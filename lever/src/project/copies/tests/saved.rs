@@ -458,6 +458,46 @@ fn a_cancelled_or_unsaved_copy_leaves_the_point_and_later_edits_for_a_retry() {
 }
 
 #[test]
+fn a_saved_copy_keeps_files_private_when_ignore_rules_change_before_publication() {
+    for (rule, task) in [(".gitignore", false), (".git/info/exclude", true)] {
+        let fixture = if task { Fixture::repository() } else { Fixture::new() };
+        put(&fixture.source, "draft", "saved");
+        let source = recorded(&fixture, task);
+        put(&fixture.source, "draft", "later");
+        let mut saved = None;
+        let deadline = Instant::now() + TIME_LIMIT;
+        let result = make(
+            &earlier(),
+            &source,
+            &fixture.state,
+            (&fixture.cancel, deadline),
+            &OnceLock::new(),
+            |prepared| {
+                let copy = prepared.copy;
+                let stage = prepared_folder(&copy)?;
+                assert_eq!(fs::read(Path::new(&stage.path).join("draft"))?, b"saved");
+                crate::project::recovery::integration::remember(&fixture.state, &copy, &stage, prepared.paths)?;
+                saved = Some(copy);
+                Ok(())
+            },
+            |state| {
+                put(&fixture.source, rule, "draft\n");
+                rustix::fs::syncfs(state)
+            },
+        );
+        let copy = saved.unwrap();
+        assert!(!at(&copy).exists(), "published despite {rule}");
+        assert!(result.err().unwrap().message().contains("changed"));
+        let retry = recover(&copy, deadline, source.saved.as_ref(), || Ok(()));
+        assert!(retry.unwrap_err().message().contains("changed"));
+        assert!(!at(&copy).exists());
+        assert_eq!(fs::read(fixture.source.join("draft")).unwrap(), b"later");
+        let stage = prepared_folder(&copy).unwrap();
+        assert_eq!(fs::read(Path::new(&stage.path).join("draft")).unwrap(), b"saved");
+    }
+}
+
+#[test]
 fn a_recovery_retry_checks_access_after_the_flush_and_time_after_permission() {
     let fixture = Fixture::new();
     let source = recorded(&fixture, false);

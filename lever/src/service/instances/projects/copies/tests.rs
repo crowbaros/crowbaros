@@ -451,6 +451,32 @@ fn a_new_project_inside_a_saved_copy_needs_a_retry_before_publication() {
 }
 
 #[test]
+fn a_saved_copy_discarded_for_new_ignore_rules_can_be_requested_again() {
+    for task in [false, true] {
+        let mut desk = Desk::new();
+        let request = desk.saved_request();
+        let key = if task { "earlier" } else { "peer 1" };
+        desk.service.hold_pending_copies_for_test(true);
+        assert_eq!(desk.order(1, request.clone(), task, None), None);
+        until("a complete copy waiting for publication", || {
+            desk.folders().iter().any(|name| name.starts_with(".preparing-"))
+        });
+        fs::write(desk.source.join(".gitignore"), "text\n").unwrap();
+        desk.service.hold_pending_copies_for_test(false);
+        let mut ended = Ended::new();
+        desk.settle(&mut ended);
+        assert!(said(&ended[key]).contains("changed"));
+        desk.holds_only(&[]);
+        assert_eq!(desk.order(1, request, task, None), None);
+        let mut retried = Ended::new();
+        desk.settle(&mut retried);
+        let copy = retried[key].as_ref().unwrap();
+        assert!(!at(copy).join("text").exists());
+        assert_eq!(fs::read(desk.source.join("text")).unwrap(), b"later");
+    }
+}
+
+#[test]
 fn a_recovery_point_must_still_belong_to_the_same_readable_turn_at_publication() {
     for change in [
         "UPDATE threads SET archived=1",
