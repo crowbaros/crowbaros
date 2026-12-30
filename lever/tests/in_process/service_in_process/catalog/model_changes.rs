@@ -287,11 +287,16 @@ fn a_model_lookup_with_no_running_session_times_out_without_changing_the_thread(
     for shared in [false, true] {
         let dir = TempDir::new();
         let thread = saved_thread(&dir, "s-1");
+        Store::open(&dir.0.join("lever.db"), unix_now())
+            .unwrap()
+            .set_thread_switches(&thread, &[("fast".into(), true)].into(), unix_now())
+            .unwrap();
         let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
         let resume = json!({"op":"resume","thread":thread});
         let before = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
         assert_eq!(before["reply"], "resumed", "{before}");
         assert_eq!(before["model"], "m/kept", "{before}");
+        assert_eq!(before["switches"], json!({"fast":true}), "{before}");
         change_model(&mut svc, &mut log, &thread);
         if shared {
             assert!(
