@@ -32,6 +32,11 @@ impl Service {
     pub(super) fn validate_move(&mut self, review: &ReviewThreadMove, log: &mut Log) -> Result<(), ProjectError> {
         let id = &review.transfer.thread;
         if let Some(departure) = self.recorded().departure(id)? {
+            if departure.abandoned {
+                return Err(ProjectError::Refused(
+                    "The original pairing was removed. This archive stays read only.",
+                ));
+            }
             let mut saved = departure.review;
             saved.destination.address = review.destination.address;
             return if saved == *review { Ok(()) } else { Err(CHANGED) };

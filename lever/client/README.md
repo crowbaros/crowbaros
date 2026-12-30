@@ -1102,6 +1102,10 @@ IP:PORT` on the owner and `fleet connect ID IP:PORT` on the visitor.
 the destination route with `--accept-moves`, then run `fleet move THREAD
 ID` here. Check the IDs and type `yes` at the prompt. After a disconnect
 check `fleet all` here. Repeat the same move to recover its receipt.
+`fleet remove ID` lists any pending moves to that peer before asking to
+discard their deliveries. The destination may already have the threads.
+After removal, `--delete THREAD` asks separately before deleting an
+unconfirmed move's read-only archive here.
 
 For [linked projects](../linked-projects.md), the owner opens
 `crowbar-agent fleet share-project ID PROJECT IP:PORT`. On the visitor,

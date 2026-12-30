@@ -55,6 +55,60 @@ fn ask(lever: &mut Connection, request: Request) -> Result<Answer, String> {
     }
 }
 
+pub(super) fn check_removal(lever: &mut Connection, pair: &FleetPair) -> Result<Vec<String>, Ended> {
+    let list = ThreadListing::load(None, |req| ask(lever, req)).map_err(|error| failed(&error))?;
+    let mut pending = Vec::new();
+    for departure in &list.departures {
+        if departure.pending() && departure.review.destination.pair == *pair {
+            let id = &departure.review.transfer.thread;
+            let title = list
+                .threads
+                .iter()
+                .find(|row| row.thread == *id)
+                .map_or("", |row| row.title.as_str());
+            eprintln!(
+                "Unconfirmed move  {}  {}  →  {}",
+                id.escape_debug(),
+                title.escape_debug(),
+                identity(&pair.peer)
+            );
+            pending.push(id.clone());
+        }
+    }
+    if !pending.is_empty() {
+        eprintln!(
+            "The destination may already have these threads. Removing this pairing ends delivery and retries. The archives here stay read only."
+        );
+    }
+    pending.sort_unstable();
+    Ok(pending)
+}
+
+pub(crate) fn check_archive_delete(lever: &mut Connection, thread: &str) -> io::Result<Option<Ended>> {
+    let list = match ThreadListing::load(None, |req| ask(lever, req)) {
+        Ok(list) => list,
+        Err(error) => return Ok(Some(failed(&error))),
+    };
+    let Some(departure) = list.departure(thread).filter(|entry| entry.abandoned) else {
+        return Ok(None);
+    };
+    use std::io::IsTerminal;
+    eprintln!(
+        "This pairing was removed. {} may already have this thread. You can’t undo deleting the archive here.",
+        identity(&departure.review.destination.pair.peer)
+    );
+    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
+        eprintln!("Confirm deletion in a terminal.");
+        return Ok(Some(Ended::Refused));
+    }
+    lever.start_terminal_choice()?;
+    confirm(
+        lever,
+        &format!("Delete the local archive for {}?", thread.escape_debug()),
+        None,
+    )
+}
+
 fn display(list: &ThreadListing, local: Option<&FleetMachine>) {
     let (owner, state) = match &list.owner {
         None => (local.map_or_default(identity), "This machine"),
@@ -86,6 +140,9 @@ fn display(list: &ThreadListing, local: Option<&FleetMachine>) {
             let peer = identity(&entry.review.destination.pair.peer);
             match &entry.received {
                 Some(target) => println!("  {id}  {title}  ·  Moved to {peer}  {}", target.escape_debug()),
+                None if entry.abandoned => println!(
+                    "  {id}  {title}  ·  Pairing removed  ·  {peer} may have this thread  ·  read-only archive"
+                ),
                 None => println!("  {id}  {title}  ·  Move unconfirmed to {peer}  ·  repeat fleet move to check"),
             }
             continue;

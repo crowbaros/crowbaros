@@ -120,7 +120,10 @@ fn pair_machines(owner: &RunningLever, reader: &RunningLever) -> FleetPair {
 
 fn revoke(lever: &RunningLever, pair: &FleetPair) {
     let mut person = handshake(&lever.person);
-    let action = FleetRequest::Revoke { pair: pair.clone() };
+    let action = FleetRequest::Revoke {
+        pair: pair.clone(),
+        abandon_moves: Vec::new(),
+    };
     assert_eq!(request(&mut person, action), FleetReply::Revoked { pair: pair.clone() });
     assert!(!list(lever).contains(pair));
 }

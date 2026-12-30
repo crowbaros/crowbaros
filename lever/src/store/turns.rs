@@ -63,6 +63,7 @@ impl From<String> for BeginTurnError {
 /// Serialized JSON metadata for image and document attachments persisted with a turn.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TurnAttachments<'a> {
+    pub(crate) private_activity: bool,
     pub queued_id: Option<&'a str>,
     pub(crate) sent_by: Option<MessageSource>,
     pub(crate) has_quotes: bool,
@@ -274,6 +275,16 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn keep_turn_private(&self, thread: &str, turn: u64) -> Result<(), String> {
+        match self.conn.execute(
+            "UPDATE turns SET private_activity=1 WHERE thread_id=?1 AND turn_number=?2",
+            params![thread, turn as i64],
+        ) {
+            Ok(1) => Ok(()),
+            _ => Err("Lever could not keep this turn private. No action was taken.".into()),
+        }
+    }
+
     /// Atomically begins a turn together with its serialized image and document
     /// attachment metadata in a single SQLite transaction.
     pub(crate) fn begin_turn_with_attachments(
@@ -313,6 +324,9 @@ impl Store {
             self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, attachments.origin.cloned(), now)?;
+        if attachments.private_activity {
+            self.keep_turn_private(thread_id, turn)?;
+        }
         if attachments.has_quotes {
             self.mark_turn_quotes(thread_id, turn)?;
         }

@@ -107,6 +107,14 @@ impl ReviewThreadMove {
 pub struct ThreadDeparture {
     pub review: ReviewThreadMove,
     pub received: Option<String>,
+    #[serde(default)]
+    pub abandoned: bool,
+}
+
+impl ThreadDeparture {
+    pub fn pending(&self) -> bool {
+        !self.abandoned && self.received.is_none()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

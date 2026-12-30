@@ -3,6 +3,8 @@ mod projects;
 mod tasks;
 mod threads;
 
+pub(crate) use threads::check_archive_delete;
+
 use crate::commands::confirm;
 use crate::connection::{Connection, Happening, PrivateInput, Typing, plain};
 use crate::ended::Ended;
@@ -324,11 +326,21 @@ fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> i
             },
         ),
         Operation::Remove => {
+            let abandon_moves = match threads::check_removal(lever, &pair) {
+                Ok(ids) => ids,
+                Err(ended) => return Ok(ended),
+            };
             lever.start_terminal_choice()?;
             if let Some(ended) = confirm(lever, "Remove this pairing and close its routes here?", None)? {
                 return Ok(ended);
             }
-            let result = request(lever, FleetRequest::Revoke { pair: pair.clone() })?;
+            let result = request(
+                lever,
+                FleetRequest::Revoke {
+                    pair: pair.clone(),
+                    abandon_moves,
+                },
+            )?;
             if !matches!(result, Some(FleetReply::Revoked { pair: removed }) if removed == pair) {
                 return Ok(Ended::Failed);
             }

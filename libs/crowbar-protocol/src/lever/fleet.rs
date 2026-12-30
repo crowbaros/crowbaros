@@ -201,6 +201,8 @@ pub enum FleetRequest {
     Cancel {},
     Revoke {
         pair: FleetPair,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        abandon_moves: Vec<String>,
     },
     Listen {
         pair: FleetPair,

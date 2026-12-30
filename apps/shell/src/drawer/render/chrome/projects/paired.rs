@@ -150,6 +150,19 @@ impl Panel<'_, '_> {
                 let owner = self.view.owner_label(&entry.review.destination.pair.peer);
                 if let Some(target) = &entry.received {
                     body = body.child(line(format!("Moved to {owner} · {target}"), p.text, p));
+                } else if entry.abandoned || self.view.owner(Some(&entry.review.transfer.pairing)).is_none() {
+                    body = body.child(line(
+                        format!("Pairing removed. {owner} may already have this thread. This archive is read only."),
+                        p.text,
+                        p,
+                    ));
+                    if entry.abandoned {
+                        buttons = buttons.child(self.button(
+                            &format!("delete:{id}"),
+                            "Delete archive…",
+                            Pick::DeleteArchive(id.clone()),
+                        ));
+                    }
                 } else {
                     body = body.child(line(
                         format!("Move to {owner} not confirmed. This archive is read only."),

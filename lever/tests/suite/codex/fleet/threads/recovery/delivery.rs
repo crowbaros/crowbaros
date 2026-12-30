@@ -74,10 +74,30 @@ fn a_revoked_delivery_can_be_deleted_but_never_restored() {
     let mut owner = start(&a.0);
     let receiver = start(&b.0);
     let (id, review) = pending(&owner, &receiver);
-    revoke(&owner, &review.destination.pair);
+    let pair = &review.destination.pair;
+    let mut person = handshake(&owner.person);
+    for changed in [vec![], vec!["t-another"]] {
+        let stale = call(
+            &mut person,
+            json!({"op":"fleet","action":"revoke","pair":pair,"abandon_moves":changed}),
+        );
+        assert_eq!(stale["code"], "refused");
+        assert!(list(&owner).contains(pair));
+    }
+    let removal = FleetRequest::Revoke {
+        pair: pair.clone(),
+        abandon_moves: vec![id.clone()],
+    };
+    assert_eq!(
+        request(&mut person, removal),
+        FleetReply::Revoked { pair: pair.clone() }
+    );
+    assert!(list_threads(&owner, None, None).1[0].abandoned);
+    assert!(!list(&owner).contains(pair));
     owner.kill_and_wait();
     let owner = start(&a.0);
     let mut person = handshake(&owner.person);
+    assert!(list_threads(&owner, None, None).1[0].abandoned);
     let restore = call(&mut person, json!({"op":"archive","thread":id,"archived":false}));
     assert_eq!(restore["reply"], "error", "{restore}");
     assert!(ask(&owner, Request::Move { review }).is_err());
@@ -171,4 +191,46 @@ fn a_large_move_can_keep_making_progress_past_the_first_connection_deadline() {
         .unwrap();
     assert_eq!(answer, text);
     assert_eq!(move_to(&owner, &review), target);
+}
+
+#[test]
+fn a_restart_after_removing_trust_drops_only_the_lost_pairings_deliveries() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let c = TempDir::new();
+    let mut owner = start(&a.0);
+    let receiver = start(&b.0);
+    let other = start(&c.0);
+    let (lost, original) = pending(&owner, &receiver);
+    let (kept, remaining) = pending(&owner, &other);
+    let file = owner.state.join("fleet-v1.json");
+    owner.kill_and_wait();
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["pairs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pair| pair["pairing"] != original.destination.pair.pairing);
+    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let owner = start(&a.0);
+    let departures = list_threads(&owner, None, None).1;
+    assert_eq!(departures.len(), 2);
+    assert!(
+        departures
+            .iter()
+            .any(|entry| entry.review.transfer.thread == lost && entry.abandoned)
+    );
+    assert!(
+        departures
+            .iter()
+            .any(|entry| entry.review.transfer.thread == kept && entry.pending())
+    );
+    let mut local = handshake(&owner.person);
+    assert_eq!(call(&mut local, json!({"op":"delete","thread":kept}))["reply"], "error");
+    assert_ne!(call(&mut local, json!({"op":"delete","thread":lost}))["reply"], "error");
+    let (_sharing, to) = share(&other, &remaining.destination.pair.reversed(), true);
+    let Answer::Review { review, retry: true } = ask(&owner, review_at(&to, &kept)).unwrap() else {
+        panic!("the other move must stay deliverable");
+    };
+    let received = move_to(&owner, &review);
+    assert_eq!(list_threads(&other, None, None).0.threads[0].thread, received);
 }

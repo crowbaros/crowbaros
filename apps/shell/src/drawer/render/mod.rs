@@ -777,6 +777,7 @@ impl Render for AgentSurface {
                         .map(str::to_string)
                         .filter(|_| controller.delete_target.is_none())
                 });
+            let moved = target.is_some_and(|id| state.threads().iter().any(|row| row.thread == id && row.moved_away));
             let in_front = controller.delete_target.is_none();
             body = body
                 .child(
@@ -796,6 +797,11 @@ impl Render for AgentSurface {
                             .child(title),
                     )
                 })
+                .when(moved, |body| body.child(card()
+                    .text_size(p.interface.px(style::BODY))
+                    .line_height(p.interface.line(style::BODY_LINE))
+                    .text_color(rgb(p.text))
+                    .child("The destination may already have this thread. Deletion removes only the archive here.")))
                 .child(
                     card()
                         .text_size(p.interface.px(style::BODY))

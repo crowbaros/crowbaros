@@ -267,3 +267,88 @@ fn reverse_tab_from_the_filter_reaches_paired_threads_without_displacing_activit
     win.simulate_keystrokes("enter");
     assert!(has(win, Role::Dialog, "Paired threads"));
 }
+
+#[gpui::test]
+fn an_unconfirmed_move_without_its_pairing_offers_only_a_read_or_a_reviewed_delete(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (tx, commands) = CommandSender::capture_commands();
+    model.update(cx, |m, _| m.agent_tx = Some(tx));
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"t-notes","title":"Notes","turns":1,"state":"done","archived":true,"moved_away":true}
+        ]}),
+    );
+    win.simulate_keystrokes("alt-t");
+    let (serial, _) = take(&commands);
+    let destination = owner().destination().unwrap();
+    let pair = &destination.pair;
+    answer(
+        &view,
+        win,
+        serial,
+        Answer::Reply(Reply::Owners {
+            local: Some(pair.local.clone()),
+            peers: Vec::new(),
+        }),
+    );
+    let (serial, Job::List(None)) = take(&commands) else {
+        panic!("missing local list")
+    };
+    let row = PairedThread {
+        thread: "t-notes".into(),
+        title: "Notes".into(),
+        project: None,
+        state: ThreadState::Done,
+        updated: 1,
+        waiting: false,
+        archived: true,
+    };
+    let transfer = ThreadTransfer {
+        source: pair.local.id.clone(),
+        destination: pair.peer.id.clone(),
+        pairing: pair.pairing.clone(),
+        thread: row.thread.clone(),
+        instance: "writer".into(),
+        revision: "0".repeat(64),
+    };
+    let review = ReviewThreadMove {
+        destination,
+        transfer,
+        source_revision: "1".repeat(64),
+        title: row.title.clone(),
+        project: None,
+        turns: 1,
+        withheld: 0,
+    };
+    let departure = crowbar_protocol::lever::ThreadDeparture {
+        review,
+        received: None,
+        abandoned: true,
+    };
+    answer(
+        &view,
+        win,
+        serial,
+        Answer::List(ThreadListing {
+            owner: None,
+            online: true,
+            threads: vec![row],
+            departures: vec![departure],
+        }),
+    );
+    assert!(has(win, Role::Button, "Read archive"));
+    for hidden in ["Check move", "Move…", "Restore thread"] {
+        assert!(!has(win, Role::Button, hidden));
+    }
+    choose(win, "Delete archive…");
+    assert!(has(win, Role::Button, "Delete thread"));
+    assert!(!commands.try_iter().any(|c| matches!(c, AgentCommand::Lifecycle { .. })));
+    choose(win, "Cancel");
+    assert!(!commands.try_iter().any(|c| matches!(c, AgentCommand::Lifecycle { .. })));
+}

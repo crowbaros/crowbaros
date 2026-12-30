@@ -3,8 +3,8 @@ mod moves;
 use super::{Store, from_json, links::history};
 use crate::project::ProjectError;
 use crowbar_protocol::lever::{
-    FLEET_THREAD_PAGE, FleetDestination, FleetPair, PairedOwner, PairedThread, PairedThreadPage, PairedThreadRead,
-    ThreadState,
+    FLEET_THREAD_PAGE, FleetDestination, FleetMachine, FleetPair, PairedOwner, PairedThread, PairedThreadPage,
+    PairedThreadRead, ThreadState,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -17,8 +17,7 @@ fn public_turn() -> String {
     format!(
         "{} AND r.sent_input IS NULL
         AND NOT EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=r.id)
-        AND NOT EXISTS(SELECT 1 FROM goal_note_sources WHERE turn_id=r.id)
-        AND NOT EXISTS(SELECT 1 FROM root_asks WHERE thread_id=r.thread_id AND turn_number=r.turn_number)",
+        AND NOT EXISTS(SELECT 1 FROM goal_note_sources WHERE turn_id=r.id)",
         history::PUBLIC_TURNS
     )
 }
@@ -164,7 +163,38 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn recover_thread_moves(
+        &self,
+        saved: impl FnOnce() -> Option<(FleetMachine, Vec<FleetPair>)>,
+    ) -> Result<(), String> {
+        let pending = self.pending_thread_moves().map_err(|e| e.to_string())?;
+        if !pending.is_empty()
+            && let Some((local, pairs)) = saved()
+        {
+            let mut lost = std::collections::HashSet::new();
+            for entry in pending {
+                let pair = entry.review.destination.pair;
+                if pair.local == local && !pairs.contains(&pair) && lost.insert(pair.pairing.clone()) {
+                    self.fleet_revoked(&pair)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn forget_thread_route(&self, pair: &FleetPair) -> rusqlite::Result<()> {
+        for entry in self.pending_thread_moves()? {
+            if entry.review.destination.pair == *pair {
+                let id = &entry.review.transfer.thread;
+                self.conn.execute(
+                    "UPDATE meta SET value=json_set(value,'$.abandoned',json('true'))
+                    WHERE key='thread_departure:'||?1",
+                    [id],
+                )?;
+                self.conn
+                    .execute("DELETE FROM meta WHERE key='thread_delivery:'||?1", [id])?;
+            }
+        }
         let prefix = format!("thread_rows:{}:", pair.pairing);
         self.conn.execute(
             "DELETE FROM meta WHERE key=?1 OR (key>?2 AND key<?3)",

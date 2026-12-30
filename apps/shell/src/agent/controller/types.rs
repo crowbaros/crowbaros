@@ -1248,6 +1248,7 @@ pub(crate) enum PairedAction {
     Input(String),
     Connect,
     Local(String),
+    DeleteArchive(String),
     Read { pairing: String, thread: String },
     Earlier,
     Latest,

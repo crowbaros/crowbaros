@@ -104,6 +104,18 @@ impl Service {
                 "Only the person can pair machines or route requests.",
             );
         }
+        if let FleetRequest::Revoke { pair, abandon_moves } = &request {
+            match self.recorded().pending_thread_moves(pair) {
+                Ok(pending) if pending == *abandon_moves => (),
+                Ok(_) => {
+                    return wire::error_outcome(
+                        ErrorCode::Refused,
+                        "The pending moves changed. Review them before removing this pairing.",
+                    );
+                }
+                Err(error) => return wire::error_outcome(error.code(), error.message()),
+            }
+        }
         if let FleetRequest::Route { thread, .. } | FleetRequest::AcceptTasks { thread, .. } = &request
             && !self.can_route(thread)
         {

@@ -137,6 +137,11 @@ pub fn run() -> ExitCode {
         Command::HarnessesSet(opts) => commands::harnesses_set(&mut lever, opts),
         Command::HarnessesRemove { id } => commands::harnesses_remove(&mut lever, id),
         Command::HarnessesReset { id } => commands::harnesses_reset(&mut lever, id),
+        Command::Lifecycle { op, thread } if op == "delete" => fleet::check_archive_delete(&mut lever, thread)
+            .and_then(|confirmation| match confirmation {
+                Some(ended) => Ok(ended),
+                None => commands::lifecycle(&mut lever, op, thread),
+            }),
         Command::Lifecycle { op, thread } => commands::lifecycle(&mut lever, op, thread),
         Command::List => commands::list(&mut lever),
         Command::Decisions => commands::decisions(&mut lever),

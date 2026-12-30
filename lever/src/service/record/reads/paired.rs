@@ -63,6 +63,16 @@ impl Recorded<'_> {
         Ok(review)
     }
 
+    pub(in crate::service) fn pending_thread_moves(&self, pair: &FleetPair) -> Result<Vec<String>, ProjectError> {
+        Ok(self
+            .store
+            .pending_thread_moves()?
+            .into_iter()
+            .filter(|entry| entry.review.destination.pair == *pair)
+            .map(|entry| entry.review.transfer.thread)
+            .collect())
+    }
+
     pub(in crate::service) fn departure(&self, id: &str) -> Result<Option<ThreadDeparture>, ProjectError> {
         self.store.departure(id)
     }

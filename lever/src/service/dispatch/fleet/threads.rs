@@ -103,9 +103,10 @@ impl Service {
 
     fn local_threads(&self, after: Option<&str>) -> Result<Answer, ProjectError> {
         let recorded = self.recorded();
-        let page = recorded.paired_threads(after, false)?;
+        let mut page = recorded.paired_threads(after, false)?;
         let mut departures = Vec::new();
-        for row in &page.threads {
+        for row in &mut page.threads {
+            row.waiting |= self.waiting_on_person(&row.thread);
             if row.archived
                 && let Some(departure) = recorded.departure(&row.thread)?
             {
@@ -161,7 +162,7 @@ impl Service {
                 }
                 Request::Review { destination, thread } if pairs.contains(&destination.pair) => {
                     let entry = self.recorded().departure(&thread)?.ok_or(CHANGED)?;
-                    if entry.review.destination.pair != destination.pair {
+                    if entry.abandoned || entry.review.destination.pair != destination.pair {
                         return Err(ProjectError::Refused(
                             "This thread already moved or is waiting for a receipt from another machine. Check Paired threads.",
                         ));

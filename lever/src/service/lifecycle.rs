@@ -262,7 +262,7 @@ impl Service {
         };
         if archive != Some(true) {
             match self.recorded().departure(thread) {
-                Ok(Some(departure)) if departure.received.is_none() => {
+                Ok(Some(departure)) if departure.pending() => {
                     return error_outcome(
                         ErrorCode::Refused,
                         "Check the move in Paired threads before changing this record.",

@@ -81,8 +81,9 @@ changes. When a peer answers, a terminal on the owner discards any
 unfinished answer before showing the next prompt.
 
 Ctrl+C on the owner closes its listener. `crowbar-agent fleet remove ID`
-asks for confirmation, closes that pairing's routes here and removes
-local trust. Either end can prevent further contacts. The other end
+lists any [unconfirmed moves](paired-threads.md#when-a-move-stops-partway)
+to that peer and asks for confirmation. Removing trust closes those
+routes and discards the pending deliveries. Either end can prevent further contacts. The other end
 keeps its own record until removed there. Pairing those same machines
 again creates a distinct pairing.
 
@@ -108,7 +109,7 @@ thread and unattributed callers cannot manage fleet connections.
 | `TaskTargets`, `Assign`, `SyncTask`, `TaskQuestion`, `AnswerTask`, `CloseTask` | [Choose, save and follow assignments](fleet-tasks.md#person-socket) from their parent thread. |
 | `Route { pair, thread, listen }` | `Routing { pair, thread, address }` then `Wait` to serve the chosen peer for that thread. |
 | `Contact { destination, operation }` | `Received { destination, response }` after a fresh authenticated exchange with the selected peer. |
-| `Revoke { pair }` | `Revoked { pair }` after removal from the local record. |
+| `Revoke { pair, abandon_moves }` | `Revoked { pair }` after removal from the local record. Confirm the exact sorted source thread IDs of pending moves to this peer. Omit the list if empty. |
 
 ### Initial list exchange
 

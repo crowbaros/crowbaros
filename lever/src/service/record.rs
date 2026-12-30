@@ -2370,6 +2370,26 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn keep_turn_private(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.store.keep_turn_private(thread, turn)
+    }
+
+    pub(super) fn desktop_caller(
+        &self,
+        thread: &str,
+        is_subagent: bool,
+        session: Option<&str>,
+    ) -> Result<(u64, Option<String>), String> {
+        let caller = Recorded::new(self.store, self.journal, self.turns).tool_caller(
+            thread,
+            is_subagent,
+            session,
+            "This turn was stopped.",
+        )?;
+        self.keep_turn_private(thread, caller.0)?;
+        Ok(caller)
+    }
+
     pub(super) fn expire_goal_applications(&self, points: &[String], log: &mut Log) -> Vec<Broadcast> {
         self.store
             .expire_goal_applications(points)

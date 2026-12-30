@@ -122,7 +122,7 @@ impl Worker {
                     now().saturating_add(CODE_LIFETIME),
                 )
             }
-            FleetRequest::Revoke { pair } => {
+            FleetRequest::Revoke { pair, .. } => {
                 self.trust.revoke(&pair)?;
                 Ok(FleetReply::Revoked { pair })
             }

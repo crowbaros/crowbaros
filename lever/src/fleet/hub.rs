@@ -96,7 +96,7 @@ impl Fleet {
         let answering = matches!(&request,FleetRequest::Contact {operation,..} if operation.is_answer());
         let pair = match &request {
             FleetRequest::AcceptTasks { pair, .. }
-            | FleetRequest::Revoke { pair }
+            | FleetRequest::Revoke { pair, .. }
             | FleetRequest::ShareThreads { pair, .. }
             | FleetRequest::ShareProject { pair, .. }
             | FleetRequest::Listen { pair, .. }

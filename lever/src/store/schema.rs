@@ -814,6 +814,7 @@ CREATE TABLE turns (
     failure TEXT,
     error_is_ours INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 0,
+    private_activity INTEGER NOT NULL DEFAULT 0 CHECK(private_activity IN (0,1)),
     from_person INTEGER NOT NULL DEFAULT 0,
     sent_by INTEGER,
     sent_input INTEGER,
@@ -1019,6 +1020,10 @@ CREATE TABLE root_asks (
     title TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+CREATE TRIGGER private_root_ask AFTER INSERT ON root_asks
+BEGIN
+    UPDATE turns SET private_activity=1 WHERE thread_id=NEW.thread_id AND turn_number=NEW.turn_number;
+END;
 CREATE TABLE subagent_acts (
     id TEXT PRIMARY KEY,
     subagent_id TEXT NOT NULL REFERENCES subagents(id) ON DELETE CASCADE,

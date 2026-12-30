@@ -4225,6 +4225,9 @@ impl Service {
                 &message.text,
                 request.mode.as_deref().filter(|_| !target.new_thread),
                 crate::store::TurnAttachments {
+                    private_activity: !request.secrets.is_empty()
+                        || !prepared.attached.audits.is_empty()
+                        || super::secrets::attached_file(&target.thread_id, &message.text),
                     queued_id: request.queued_id.as_deref(),
                     sent_by: request.sent_by,
                     has_quotes: request.has_quotes,

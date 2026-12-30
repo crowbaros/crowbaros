@@ -24,6 +24,14 @@ impl Store {
         Ok(value(&self.conn, &format!("thread_departure:{thread}"))?)
     }
 
+    pub(crate) fn pending_thread_moves(&self) -> rusqlite::Result<Vec<ThreadDeparture>> {
+        self.conn.prepare_cached(
+            "SELECT value FROM meta WHERE key GLOB 'thread_departure:*'
+             AND EXISTS(SELECT 1 FROM meta delivery WHERE delivery.key='thread_delivery:'||(meta.value->>'$.review.transfer.thread'))
+             ORDER BY key"
+        )?.query_map([], |row| super::from_json(row, "value", &row.get::<_, String>(0)?))?.collect()
+    }
+
     pub(crate) fn thread_move_review(
         &self,
         destination: &FleetDestination,
@@ -129,6 +137,7 @@ impl Store {
             let departure = ThreadDeparture {
                 review: review.clone(),
                 received: None,
+                abandoned: false,
             };
             tx.execute(
                 "INSERT INTO meta(key,value) VALUES('thread_departure:'||?1,?2),('thread_delivery:'||?1,?3)",
@@ -152,7 +161,7 @@ impl Store {
         let departure = self.departure(id)?.ok_or(CHANGED)?;
         let mut saved = departure.review;
         saved.destination.address = review.destination.address;
-        if saved != *review || departure.received.is_some() {
+        if saved != *review || departure.received.is_some() || departure.abandoned {
             return Err(CHANGED);
         }
         let body: String =
@@ -171,7 +180,8 @@ impl Store {
             let tx = self.conn.unchecked_transaction()?;
             let id = &transfer.thread;
             let mut departure = self.departure(id)?.ok_or(CHANGED)?;
-            if departure.review.transfer != *transfer
+            if departure.abandoned
+                || departure.review.transfer != *transfer
                 || departure.received.as_deref().is_some_and(|thread| thread != received)
             {
                 return Err(CHANGED);

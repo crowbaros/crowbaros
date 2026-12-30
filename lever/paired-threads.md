@@ -51,7 +51,10 @@ where needed. Read attached work, Side, forks and sessions awaiting history on
 their own machine. Other reads show up to eight turns at a time. A long
 message can be shortened for reading. Turns with attachments, Shares,
 steering, requests, private inputs, goal notes or another sender stay on
-the owner. A read with missing turns says so.
+the owner. This includes private files, desktop interactions and root
+requests even after the file is erased, the request is answered or Lever
+restarts. When the first turn is private, the owner also withholds the
+title. A read with missing turns says so.
 
 ## Move an existing thread
 
@@ -74,9 +77,9 @@ the owner. A read with missing turns says so.
    ordinary messages and replies in order. If the reviewed harness is
    still enabled, Lever keeps that choice even when the default changes.
    Otherwise it uses the destination's enabled default. Choose access
-   there before continuing. Nothing runs on arrival. On the first message Lever gives
-   the new harness session a bounded history, identified as context from
-   another machine. Prior approvals grant no access. Choose a local folder
+   there before continuing. Nothing runs on arrival. On the first
+   message Lever gives the new harness session a bounded history,
+   identified as context from another machine. Prior approvals grant no access. Choose a local folder
    separately if needed.
 
 The source keeps a read-only archive. In **Archived**, choose **Paired
@@ -112,11 +115,17 @@ deleted destination thread. If there is no enabled harness, enable one on
 the destination and retry. A transfer can take up to two minutes while
 [frames keep arriving](fleet.md#protocol-and-limits).
 
-Until the receipt arrives the archive cannot be deleted or reopened
-for writing. Removing the pairing before recovery prevents further
-delivery on that binding. When the destination confirms, the source
-discards the pending delivery and keeps the destination ID with the
-archive.
+While delivery is pending, the archive cannot be deleted or reopened
+for writing. When the destination confirms, the source discards the
+pending delivery and keeps the destination ID with the archive.
+
+If the destination is lost, `crowbar-agent fleet remove ID` lists the
+unconfirmed moves to that machine. Check what arrived there if you can.
+Removing the pairing discards the pending deliveries and ends retries.
+It cannot recall a thread that already arrived. The original archive
+stays read only. To delete it locally, choose **Delete archive…** in
+**Paired threads** or run `crowbar-agent --delete THREAD` and confirm
+in a terminal. Pairing the same machines again never restarts delivery.
 
 ## Client contract
 

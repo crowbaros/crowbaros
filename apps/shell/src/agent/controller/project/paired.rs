@@ -170,7 +170,7 @@ impl PairedView {
     fn choose_destination(&self, pairing: &str, id: &str) -> Option<FleetDestination> {
         let peer = self.owner(Some(pairing))?.online()?;
         if let Some(item) = self.here()?.departure(id)
-            && (item.received.is_some() || item.review.destination.pair != peer.pair)
+            && (!item.pending() || item.review.destination.pair != peer.pair)
         {
             return None;
         }
@@ -222,7 +222,9 @@ impl PairedView {
             (PairedPage::Index, Pick::Choose(id)) => {
                 let here = self.here()?;
                 if !here.threads.iter().any(|row| row.thread == id && !row.archived)
-                    && !here.departure(&id).is_some_and(|d| d.received.is_none())
+                    && !here
+                        .departure(&id)
+                        .is_some_and(|d| d.pending() && self.owner(Some(&d.review.transfer.pairing)).is_some())
                 {
                     return None;
                 }
@@ -311,6 +313,12 @@ impl PairedView {
             let owner = self.owners.iter_mut().find(|row| row.pairing() == pairing.as_deref())?;
             owner.visible = owner.visible.saturating_add(SHOW);
             return None;
+        }
+        if matches!(self.page, PairedPage::Index)
+            && let Pick::DeleteArchive(id) = &action
+            && self.here()?.departure(id)?.abandoned
+        {
+            return Some(ThreadAction::AskDeleteThread(id.clone()));
         }
         if matches!(self.page, PairedPage::Index)
             && let Pick::Local(id) = action
