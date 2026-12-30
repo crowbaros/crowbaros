@@ -1689,8 +1689,10 @@ exercise the choices and verify which prompts reach the harness.
   up to eight groups, separately from its latest tasks. For older
   groups, open the assignment in the project conversation.
   **Open thread** lets you revise just that copy. Alt+Left takes you
-  back to the same goal and draft. If a window closes, the thread and
-  copy stay available.
+  back to the same goal and draft. Focus returns to the task link.
+  If only the group is still listed, focus returns to its
+  **Compare versions** link.
+  If a window closes, the thread and copy stay available.
 
   Use Tab and Shift+Tab to reach each version. Press Space or Enter on
   **Select** or **Deselect**, then choose **Save choice**. To clear a

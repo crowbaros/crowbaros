@@ -3446,10 +3446,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   When bringing back alternatives for that goal, require the whole
   saved choice for each group in the comparison. Bind the change IDs
   and preview to every group's decision, even if only one group
-  contributes changes. Recheck the attached turns and working files
-  after a restart and before each write. Keep the decision with each
-  contributing source in the receipt. A correction, a new choice or
-  a change to a chosen version invalidates the earlier selection.
+  contributes changes. While applying, hold those decisions until the
+  worker finishes. Check for an active application when recording the
+  choice, including when the review started earlier. Recheck the attached
+  turns and working files after a restart and before each write.
+  Keep the decision with each contributing source in the receipt.
+  A correction, a new choice or a change to a chosen version
+  invalidates the earlier selection.
   Selecting grants no authority to integrate or discard. Use the existing
   review and confirmation for removal, including a separate decision for
   unique work.
