@@ -15,7 +15,11 @@ fn command(before: &str) -> &str {
     let mut quote = None;
     for (at, ch) in before.rmatch_indices(['\n', '\r', ';', '|', '&', '\'', '"', '`']) {
         let prefix = &before[..at];
-        if continued(prefix) {
+        if continued(prefix)
+            || (ch == "'"
+                && prefix.ends_with(char::is_alphanumeric)
+                && before[at + 1..].starts_with(char::is_alphanumeric))
+        {
             continue;
         }
         if matches!(ch, "\n" | "\r") {
@@ -34,27 +38,36 @@ fn command(before: &str) -> &str {
     before
 }
 
-fn previous_arguments(before: &str) -> impl Iterator<Item = &str> + Clone {
+fn previous_arguments(before: &str) -> impl DoubleEndedIterator<Item = &str> + Clone {
     command(before)
         .rsplit(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | ',' | '[' | ':'))
         .filter(|s| !s.is_empty() && *s != "\\")
 }
 
-pub(super) fn form_option(before: &str, field: &str) -> bool {
+pub(super) fn form_option(before: &str) -> bool {
     let mut args = previous_arguments(before.strip_suffix('=').unwrap_or(before));
-    let option = args.next();
-    let key = field.rsplit(['"', '\'']).next().unwrap_or_default();
-    let data = match option {
-        Some("--data" | "--data-raw") => true,
-        Some("-d") => {
-            matches!(key, "client_secret" | "access_token" | "refresh_token")
-                || args
-                    .clone()
-                    .any(|arg| matches!(arg, "http" | "https" | "POST" | "application/x-www-form-urlencoded"))
+    matches!(args.next(), Some("-d" | "--data" | "--data-raw"))
+        && args
+            .rev()
+            .find(|arg| !matches!(*arg, "env" | "command" | "sudo" | "$" | ">") && !super::starts_assignment(arg))
+            .and_then(|program| program.rsplit('/').next())
+            == Some("curl")
+}
+
+fn shell_command<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
+    while let Some(arg) = args.next() {
+        if matches!(arg.rsplit('/').next(), Some("sh" | "bash" | "dash" | "zsh" | "ksh")) {
+            return true;
         }
-        _ => false,
-    };
-    data && args.any(|arg| !arg.starts_with('-'))
+        if !arg.starts_with('-')
+            && !args
+                .next()
+                .is_some_and(|option| option.starts_with('-') && option.ends_with('o'))
+        {
+            return false;
+        }
+    }
+    false
 }
 
 fn remote_command<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
@@ -86,12 +99,7 @@ pub(super) fn content(before: &str, outer: Frame) -> Content {
         .rsplit('/')
         .next()
         .unwrap_or_default();
-    if (first.starts_with('-')
-        && first.ends_with('c')
-        && args
-            .clone()
-            .find(|arg| !arg.starts_with('-'))
-            .is_some_and(|shell| matches!(shell.rsplit('/').next(), Some("sh" | "bash" | "dash" | "zsh" | "ksh"))))
+    if (first.starts_with('-') && first.ends_with('c') && shell_command(args.clone()))
         || (second == "alias" && first.ends_with('='))
         || (!first.starts_with('-') && remote_command(args))
     {

@@ -9,6 +9,12 @@ fn variable_end(value: &str) -> Option<&str> {
         .then(|| value.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_'))
 }
 
+fn bare_key_end(value: &str) -> Option<&str> {
+    value
+        .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        .then(|| value.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+}
+
 fn environment_end(value: &str) -> Option<&str> {
     let reference = value.strip_prefix('$')?;
     let braced = reference.strip_prefix('{');
@@ -96,22 +102,47 @@ fn attached_header(option: Word<'_>, value: Word<'_>) -> bool {
     header_argument(body.map_or(value, Word::parameter))
 }
 
-struct HeaderReference;
+fn quoted_field(text: &str) -> Option<(&str, &str)> {
+    let quote = text.chars().next().filter(|ch| matches!(ch, '"' | '\'' | '`'))?;
+    text[1..].split_once(quote)
+}
 
-impl<'de> serde::Deserialize<'de> for HeaderReference {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value: &str = serde::Deserialize::deserialize(deserializer)?;
-        header_reference(value)
-            .then_some(Self)
-            .ok_or_else(|| serde::de::Error::custom("Use a reference for each header."))
+fn public_media_type(name: &str, value: &str) -> bool {
+    (name.eq_ignore_ascii_case("Accept") || name.eq_ignore_ascii_case("Content-Type"))
+        && matches!(
+            value,
+            "application/json" | "application/x-www-form-urlencoded" | "text/plain" | "*/*"
+        )
+}
+
+fn header_map(source: &str) -> Option<&str> {
+    let mut rest = source.strip_prefix('{')?.trim_start();
+    loop {
+        if let Some(tail) = rest.strip_prefix('}') {
+            return Some(tail);
+        }
+        let (name, after) = if let Some(quoted) = quoted_field(rest) {
+            quoted
+        } else {
+            let after = bare_key_end(rest)?;
+            (&rest[..rest.len() - after.len()], after)
+        };
+        let (value, after) = quoted_field(after.trim_start().strip_prefix(':')?.trim_start())?;
+        if !header_reference(value) && !public_media_type(name, value) {
+            return None;
+        }
+        rest = after.trim_start();
+        if !rest.starts_with('}') {
+            rest = rest.strip_prefix(',')?.trim_start();
+        }
     }
 }
 
-fn header_references(source: &str) -> bool {
-    serde_json::Deserializer::from_str(source)
-        .into_iter::<std::collections::BTreeMap<&str, HeaderReference>>()
-        .next()
-        .is_some_and(|map| map.is_ok())
+fn assigned_literal(name: &str, value: Word<'_>) -> bool {
+    if unwrapped(name).eq_ignore_ascii_case("headers") && value.raw.starts_with('{') {
+        return header_map(value.source).is_none();
+    }
+    value.literal()
 }
 
 fn authorization(word: &str, value: Word<'_>) -> bool {
@@ -211,9 +242,6 @@ fn private_value(name: &str, value: Word<'_>, next: Option<Word<'_>>) -> bool {
     if field.eq_ignore_ascii_case("access-control-allow-headers") && (value.raw == "*" || value.quoted() == Some("*")) {
         return false;
     }
-    if field.eq_ignore_ascii_case("headers") && value.raw.starts_with('{') {
-        return !header_references(value.source);
-    }
     if field.eq_ignore_ascii_case("authorization") {
         if value.starts_quoted() {
             return value.quoted().is_none_or(|s| !s.is_empty() && !header_reference(s));
@@ -222,7 +250,7 @@ fn private_value(name: &str, value: Word<'_>, next: Option<Word<'_>>) -> bool {
             return next.is_some_and(Word::literal);
         }
     }
-    value.literal()
+    assigned_literal(name, value)
 }
 
 fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item = Word<'a>> + Clone) -> bool {
@@ -276,7 +304,7 @@ fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item 
         if form || unwrapped(name) == "--header" && attached_header(word, value) {
             continue;
         }
-        if value.literal() {
+        if assigned_literal(name, value) {
             return true;
         }
     }
@@ -328,7 +356,7 @@ pub(crate) fn in_definition(text: &str) -> bool {
                         if private_value(name, value, following.next()) {
                             return true;
                         }
-                    } else if value.literal() {
+                    } else if assigned_literal(name, value) {
                         return true;
                     }
                 }

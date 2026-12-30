@@ -1,6 +1,6 @@
 mod command;
 
-use super::super::{starts_assignment, variable_end};
+use super::super::{bare_key_end, starts_assignment};
 use command::{Content, content, continued, form_option};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,8 +39,8 @@ enum Frame {
     Quoted(Quote, usize),
     Object,
     List,
-    Parentheses,
-    Substitution,
+    Parentheses(usize),
+    Substitution(usize),
     Overflow,
 }
 
@@ -64,13 +64,17 @@ fn prose_continues(rest: &str) -> bool {
         .is_some_and(|next| next.trim_start_matches([' ', '\t']).starts_with(char::is_alphabetic))
 }
 
-fn mapping_start(text: &str) -> bool {
-    variable_end(text).is_some_and(|tail| tail.trim_start().starts_with([':', '=']))
+fn mapping_start(text: &str, table: bool) -> bool {
+    bare_key_end(text).is_some_and(|tail| {
+        let tail = tail.trim_start();
+        tail.starts_with(':') || (table && tail.starts_with('='))
+    })
 }
 
 fn next_field(rest: &str, frame: Frame) -> bool {
     rest.strip_prefix(',').is_some_and(|next| {
-        word_end(next) || next.starts_with(['"', '\'', '{', '[']) || (frame == Frame::Object && mapping_start(next))
+        let next = next.trim_start();
+        !next.is_empty() && (frame == Frame::List || Quote::at(next).is_some() || mapping_start(next, true))
     })
 }
 
@@ -84,7 +88,15 @@ fn opens_collection(before: &str, after: &str, outer: Frame, opener: char) -> bo
     }
     inner.starts_with(['{', '['])
         || (opener == '[' && inner.starts_with("--"))
-        || (opener == '{' && mapping_start(inner))
+        || (opener == '{' && mapping_start(inner, before.trim_end().ends_with('=')))
+}
+
+fn list_option(prefix: &str) -> bool {
+    prefix.strip_prefix("--").is_some_and(|flag| {
+        flag.trim_end_matches('=')
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 fn member(before: &str, frame: Frame) -> bool {
@@ -92,12 +104,7 @@ fn member(before: &str, frame: Frame) -> bool {
     if frame == Frame::List {
         return before.rsplit_once(['[', ',']).is_some_and(|(_, prefix)| {
             let prefix = prefix.trim();
-            prefix.is_empty()
-                || prefix.strip_prefix("--").is_some_and(|flag| {
-                    flag.trim_end_matches('=')
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
+            prefix.is_empty() || list_option(prefix)
         });
     }
     before
@@ -106,7 +113,7 @@ fn member(before: &str, frame: Frame) -> bool {
         .is_some_and(|(_, key)| {
             let key = key.trim();
             Quote::at(key).is_some_and(|mark| key.ends_with(mark.mark()))
-                || variable_end(key).is_some_and(str::is_empty)
+                || bare_key_end(key).is_some_and(str::is_empty)
         })
 }
 
@@ -147,14 +154,21 @@ impl<'a> Context<'a> {
         true
     }
 
-    fn finish_line(&mut self) {
+    fn finish_line(&mut self, before: &str) {
+        let blank = before
+            .rsplit(['\n', '\r'])
+            .next()
+            .is_none_or(|line| line.trim().is_empty());
         let mut discard = 0;
         for (depth, frame) in self.frames.iter().enumerate() {
             match frame {
-                Frame::Root | Frame::Substitution => break,
+                Frame::Root => break,
+                Frame::Substitution(_) if discard == 0 && !blank => break,
                 Frame::List | Frame::Object if depth == 0 => break,
                 Frame::List | Frame::Object => (),
-                Frame::Quoted(..) | Frame::Overflow | Frame::Parentheses => discard = depth + 1,
+                Frame::Quoted(..) | Frame::Overflow | Frame::Parentheses(_) | Frame::Substitution(_) => {
+                    discard = depth + 1
+                }
             }
         }
         for _ in 0..discard {
@@ -169,8 +183,8 @@ impl<'a> Context<'a> {
             let before = &self.text[..end - part.len()];
             let top = self.frames[0];
             if matches!(ch, '\n' | '\r') {
-                if !continued(before) {
-                    self.finish_line();
+                if !continued(before) && !(ch == '\n' && before.ends_with('\r')) {
+                    self.finish_line(before);
                 }
             } else if top != Frame::Overflow {
                 if let Some(mark) = Quote::at(part) {
@@ -185,8 +199,10 @@ impl<'a> Context<'a> {
                     part = &part[mark.mark().len()..];
                     continue;
                 }
-                if let Some(rest) = part.strip_prefix("$(") {
-                    self.push(Frame::Substitution);
+                if !matches!(top, Frame::Quoted(Quote::Single | Quote::Code, _))
+                    && let Some(rest) = part.strip_prefix("$(")
+                {
+                    self.push(Frame::Substitution(before.len() + 2));
                     part = rest;
                     continue;
                 }
@@ -199,8 +215,8 @@ impl<'a> Context<'a> {
                     }
                     ']' if top == Frame::List => self.pop(),
                     '}' if top == Frame::Object => self.pop(),
-                    '(' if !matches!(top, Frame::Quoted(..)) => self.push(Frame::Parentheses),
-                    ')' if matches!(top, Frame::Parentheses | Frame::Substitution) => self.pop(),
+                    '(' if !matches!(top, Frame::Quoted(..)) => self.push(Frame::Parentheses(before.len() + 1)),
+                    ')' if matches!(top, Frame::Parentheses(_) | Frame::Substitution(_)) => self.pop(),
                     _ => (),
                 }
             }
@@ -211,12 +227,33 @@ impl<'a> Context<'a> {
 
     pub(super) fn form(&self, source: &str, field: &str) -> bool {
         let start = self.text.len() - source.len();
-        let attached = ["--data=", "--data-raw=", "-d"]
+        let attached = ["--data=", "--data-raw="]
             .into_iter()
             .find(|flag| source.starts_with(flag))
+            .or_else(|| {
+                source
+                    .strip_prefix("-d")
+                    .filter(|rest| Quote::at(rest).is_some() || source.starts_with(field))
+                    .map(|_| "-d")
+            })
             .map_or(0, str::len);
-        form_option(&self.text[..start + attached], field)
-            || matches!(self.frames[0], Frame::Quoted(_, at) if form_option(&self.text[..at], field))
+        self.form_before(start + attached, &self.frames)
+            || matches!(self.frames[0], Frame::Quoted(_, at) if self.form_before(at, &self.frames[1..]))
+    }
+
+    fn form_before(&self, end: usize, frames: &[Frame]) -> bool {
+        let start = match frames[0] {
+            Frame::Parentheses(at) | Frame::Substitution(at) => at,
+            Frame::Quoted(quote, at) => {
+                if quote != Quote::Code && !matches!(content(&self.text[..at], frames[1]), Content::Command) {
+                    return false;
+                }
+                at + quote.mark().len()
+            }
+            Frame::Overflow => return false,
+            _ => 0,
+        };
+        form_option(&self.text[start..end])
     }
 
     pub(super) fn ends(&self, source: &str, mut rest: &str, mut closed: Option<Quote>) -> bool {
@@ -226,21 +263,48 @@ impl<'a> Context<'a> {
             match frame {
                 Frame::Overflow => return false,
                 Frame::Root => break,
-                Frame::Parentheses | Frame::Substitution => return rest.starts_with(')') || argument_end(rest),
+                Frame::Parentheses(_) | Frame::Substitution(_) => {
+                    if let Some(tail) = rest.trim_start().strip_prefix(')') {
+                        rest = tail;
+                        structured = true;
+                        continue;
+                    }
+                    if let Frame::Parentheses(at) = frame
+                        && self.text[..at - 1].ends_with(char::is_alphanumeric)
+                        && rest
+                            .trim_start()
+                            .strip_prefix(',')
+                            .is_some_and(|tail| starts_assignment(tail.trim_start()))
+                    {
+                        return true;
+                    }
+                    break;
+                }
                 Frame::List | Frame::Object => {
                     if !structured && !member(&self.text[..start], frame) {
                         break;
                     }
                     let closer = if frame == Frame::List { ']' } else { '}' };
-                    if let Some(tail) = rest.strip_prefix(',')
-                        && tail.starts_with(closer)
+                    let trimmed = rest.trim_start();
+                    if frame == Frame::List
+                        && trimmed.len() < rest.len()
+                        && (trimmed.starts_with("--") || trimmed.starts_with('|'))
+                        && self.text[..start]
+                            .rsplit_once('[')
+                            .is_some_and(|(_, prefix)| list_option(prefix.trim()))
                     {
-                        rest = tail;
+                        return true;
+                    }
+                    rest = trimmed;
+                    if let Some(tail) = rest.strip_prefix(',')
+                        && tail.trim_start().starts_with(closer)
+                    {
+                        rest = tail.trim_start();
                     } else if next_field(rest, frame) {
                         return true;
                     }
                     let Some(tail) = rest.strip_prefix(closer) else {
-                        break;
+                        return false;
                     };
                     rest = tail;
                     structured = true;
@@ -252,7 +316,7 @@ impl<'a> Context<'a> {
                         start = at;
                         continue;
                     }
-                    if structured || mark == Quote::Code {
+                    if mark == Quote::Code {
                         break;
                     }
                     let outer = self.frames.get(index + 1).copied().unwrap_or_default();
