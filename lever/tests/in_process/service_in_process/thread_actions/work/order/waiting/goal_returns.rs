@@ -943,7 +943,6 @@ fn goal_continuation_declined_interrupted_work_remains_held_after_the_parent_rea
     decline_request(&work, child);
     work.breaks_off(other, 1);
     work.breaks_off(child, 1);
-    work.compared(child, 1);
     let (read, _) = work.reads(&thread, child);
     assert_eq!(read["state"], "interrupted", "{read}");
     work.finishes(&thread, 2);
@@ -1016,7 +1015,6 @@ fn goal_continuation_reading_a_declined_interruption_releases_only_the_other_rep
         }
         decline_request(&work, broken);
         work.breaks_off(broken, 1);
-        work.compared(broken, 1);
         assert_eq!(work.reads(&middle, broken).0["state"], "interrupted");
         work.finishes(&middle, 1);
         if ends_later {

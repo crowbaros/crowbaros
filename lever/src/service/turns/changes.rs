@@ -187,6 +187,13 @@ impl History {
         self.active.get(thread).is_some_and(|c| c.phase.wait().is_some())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn finishing_for_test(&self) -> Vec<(String, u64)> {
+        let finishing = |(_, entry): &(&String, &Capture)| matches!(entry.phase, Phase::Finishing(_));
+        let turn = |(thread, entry): (&String, &Capture)| (thread.clone(), entry.turn);
+        self.active.iter().filter(finishing).map(turn).collect()
+    }
+
     pub(super) fn has_turn(&self, thread: &str, turn: u64) -> bool {
         self.active.get(thread).is_some_and(|entry| entry.turn == turn)
     }

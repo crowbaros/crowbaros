@@ -382,11 +382,10 @@ impl Working {
     }
 
     fn comparing(&self, thread: &str, turn: u64) -> bool {
-        let unsaved = format!(
-            "SELECT count(*)||'' FROM turn_changes c JOIN turns t ON t.id=c.turn_id
-                WHERE t.thread_id=?1 AND t.turn_number={turn} AND c.compared_at IS NULL"
-        );
-        self.text(&unsaved, thread) != "0"
+        self.pair
+            .service
+            .comparisons_for_test()
+            .contains(&(thread.to_owned(), turn))
     }
 
     fn mode(&self) -> String {

@@ -2412,6 +2412,12 @@ impl Service {
         self.turns.changes.held_for_test = hold;
     }
 
+    /// The ended turns whose folder comparison still runs.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn comparisons_for_test(&self) -> Vec<(String, u64)> {
+        self.turns.changes.finishing_for_test()
+    }
+
     pub(super) fn working_parents_to_tell(&self) -> Vec<String> {
         self.turns
             .working_turns()

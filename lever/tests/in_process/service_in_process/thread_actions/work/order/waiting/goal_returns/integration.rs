@@ -27,7 +27,6 @@ fn goal_integration_a_continued_copy_keeps_its_owning_goal() {
     work.prompt_in(&child, 2)
         .expect("the same child continues in the same copy");
     work.done(&child, 2);
-    work.compared(&child, 2);
     let another = person(
         &mut work.pair,
         &json!({"op":"change-goal","version":1,"project":project,
