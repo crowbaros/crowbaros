@@ -674,7 +674,12 @@ fn codex_with_account(keyring: Arc<MemoryKeyring>, sensitive: bool) -> Rig {
     std::fs::write(
         &program,
         r#"#!/bin/sh
-if [ "$1" = --version ]; then echo 'codex-cli 0.180.0'; exit 0; fi
+if [ "$1" = --version ]; then
+    if [ -e "$0.version-wait" ]; then touch "$0.version-waiting"; fi
+    while [ -e "$0.version-wait" ]; do sleep 0.01; done
+    echo 'codex-cli 0.180.0'
+    exit 0
+fi
 read -r line
 echo '{"id":0,"result":{}}'
 read -r line
@@ -682,7 +687,10 @@ read -r line
 case "$line" in *account/read*) ;; *) exit 1;; esac
 echo asked >> "$0.calls"
 [ ! -e "$0.no-answer" ] || exit 0
-if [ -e "$0.wait" ]; then touch "$0.waiting"; fi
+if [ -e "$0.wait" ]; then
+    if [ "$API_KEY" = example ]; then touch "$0.saw-key"; fi
+    touch "$0.waiting"
+fi
 while [ -e "$0.wait" ]; do sleep 0.01; done
 echo '{"id":1,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt","email":"work@example.org"}}}'
 cat >/dev/null
@@ -762,6 +770,48 @@ fn a_first_secret_check_keeps_its_codex_answer_only_when_the_launch_keys_match()
             let sent = rig.ask(&send);
             assert_eq!(sent["reply"], "sent", "{sent}");
         }
+    }
+}
+
+#[test]
+fn a_codex_account_check_reports_the_keys_it_read_after_the_version_check() {
+    for added in [true, false] {
+        let keyring = MemoryKeyring::unlocked();
+        if !added {
+            keyring.seed("work", "API_KEY", "example");
+        }
+        let mut rig = codex_with_account(keyring, true);
+        assert_eq!(rig.settled()["state"], "signed-in");
+        let before = rig.account_calls("codex");
+        let version = rig.dir.0.join("codex.version-wait");
+        let account = rig.dir.0.join("codex.wait");
+        std::fs::write(&version, "").unwrap();
+        std::fs::write(&account, "").unwrap();
+        rig.request_check(7);
+        rig.wait_until("the version check never started", |rig| {
+            rig.dir.0.join("codex.version-waiting").exists()
+        });
+        if added {
+            rig.keyring.seed("work", "API_KEY", "example");
+        } else {
+            rig.keyring.remove("work", "API_KEY").unwrap();
+        }
+        std::fs::remove_file(version).unwrap();
+        rig.wait_until("the account check never started", |rig| {
+            rig.dir.0.join("codex.waiting").exists()
+        });
+        assert_eq!(rig.dir.0.join("codex.saw-key").exists(), added);
+        read_codex_offer(&mut rig);
+        std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+        std::fs::remove_file(account).unwrap();
+        let checked = &rig.wait_for_reply(7)["instances"][0];
+        let expected = if added { json!(["API_KEY"]) } else { Value::Null };
+        for result in [checked, &rig.check()] {
+            assert_eq!(result["state"], "signed-in");
+            assert_eq!(result["signed_in_as"], "work@example.org");
+            assert_eq!(result["sensitive_env_set"], expected);
+        }
+        assert_eq!(rig.account_calls("codex") - before, 2);
     }
 }
 
@@ -1023,6 +1073,7 @@ fn claude_account(key: Option<&str>) -> Rig {
 if [ "$1" = --version ]; then
     if [ -e "$0.version-wait" ]; then touch "$0.version-waiting"; fi
     while [ -e "$0.version-wait" ]; do sleep 0.01; done
+    [ ! -e "$0.no-version" ] || exit 0
     echo '2.1.345 (Claude Code)'
     exit 0
 fi
@@ -1030,6 +1081,7 @@ read -r line
 echo asked >> "$0.calls"
 while [ -e "$0.wait" ]; do sleep 0.01; done
 [ ! -e "$0.no-answer" ] || exit 0
+if [ -e "$0.response" ]; then cat "$0.response"; exit 0; fi
 account='{"apiKeySource":"environment"}'
 [ ! -e "$0.signed-out" ] || account='{"tokenSource":"none"}'
 printf '{"type":"control_response","response":{"request_id":"probe_init","subtype":"success","response":{"account":%s,"claude_code_version":"2.1.345"}}}\n' "$account"
@@ -1307,6 +1359,57 @@ fn hold_model_reply(rig: &mut Rig, who: &str) -> HarnessEvent {
     );
     rig.wait_until("the Model lookup never started", |rig| rig.handle.spawns() == 1);
     account_reply(Some(who))
+}
+
+#[test]
+fn a_claude_initialization_without_an_account_still_checks_the_reported_version() {
+    let mut rig = claude_account(None);
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    std::fs::write(rig.dir.0.join("claude.no-version"), "").unwrap();
+    std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+    std::fs::remove_file(rig.dir.0.join(".credentials.json")).unwrap();
+    for (version, expected) in [("2.1.345", "sign-in-unknown"), ("2.1.284", "unsupported-version")] {
+        let response = json!({"type":"control_response","response":{
+            "request_id":"probe_init","subtype":"success","response":{"claude_code_version":version}
+        }});
+        std::fs::write(rig.dir.0.join("claude.response"), response.to_string()).unwrap();
+        let checked = rig.check();
+        assert_eq!(checked["version"], version);
+        assert_eq!(checked["state"], expected);
+        assert!(checked["signed_in_as"].is_null());
+    }
+}
+
+#[test]
+fn a_missing_claude_account_cannot_replace_a_confirmed_name_but_a_rejection_can() {
+    let mut rig = claude_account(None);
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    read_claude_offer(&mut rig, Some("person@example.org"));
+    let silent = rig.dir.0.join("claude.no-answer");
+    let refresh = json!({"op":"check-instances"});
+    for (body, rejected) in [
+        (json!({"account":null}), false),
+        (json!({}), false),
+        (json!({"account":{"tokenSource":"none"}}), true),
+    ] {
+        let response = json!({"type":"control_response","response":{
+            "request_id":"probe_init","subtype":"success","response":body
+        }});
+        std::fs::write(rig.dir.0.join("claude.response"), response.to_string()).unwrap();
+        std::fs::remove_file(&silent).unwrap();
+        let checked = &rig.ask(&refresh)["instances"][0];
+        std::fs::write(&silent, "").unwrap();
+        let missed = &rig.ask(&refresh)["instances"][0];
+        for result in [checked, missed] {
+            if rejected {
+                assert_eq!(result["state"], "not-signed-in");
+                assert!(result["signed_in_as"].is_null());
+            } else {
+                assert_eq!(result["state"], "signed-in");
+                assert_eq!(result["signed_in_as"], "person@example.org");
+            }
+        }
+    }
 }
 
 #[test]

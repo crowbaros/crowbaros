@@ -198,7 +198,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     let program_path = resolve_executable(&instance.program, &env);
     let version_args = (spec.version_args)(instance).filter(|_| run_version);
     let KeyringProbe {
-        sensitive_env_set,
+        mut sensitive_env_set,
         keyring_locked,
         locked_detail,
         keyring_probed,
@@ -282,7 +282,11 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     let mut probe_account = spec.probe_account.filter(|_| run_version && !signin_locked);
     let env = if run_version && spec.account_probe_needs_keyring && !instance.sensitive_env.is_empty() {
         match keyring.read_env(&instance.id, &instance.sensitive_env) {
-            Ok(secrets) => settings::to_harness_config_with_secrets(instance, &secrets).env,
+            Ok(secrets) => {
+                let config = settings::to_harness_config_with_secrets(instance, &secrets);
+                sensitive_env_set = secrets.into_iter().map(|(name, _)| name).collect();
+                config.env
+            }
             Err(_) if !spec.tracks_signin => {
                 probe_account = None;
                 env
@@ -305,17 +309,17 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     } else {
         env
     };
-    if let Some(probe_account) = probe_account
+    let (answer, version) = if let Some(probe_account) = probe_account
         && let Some(probe) = probe_account(&program_path, instance, &env, ACCOUNT_TIMEOUT)
     {
-        let effective_version = version.clone().or(probe.version);
-        if let Some(reason) = factory::unsupported_version(instance, effective_version.as_deref()) {
+        let version = version.or(probe.version);
+        if let Some(reason) = factory::unsupported_version(instance, version.as_deref()) {
             return ProbeResult {
                 confirmed_by: None,
                 account: None,
                 installed: true,
                 state: InstanceState::UnsupportedVersion,
-                version: effective_version,
+                version,
                 signed_in_as: None,
                 state_detail: Some(reason),
                 sensitive_env_set,
@@ -323,41 +327,25 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                 keyring_probed,
             };
         }
-        if probe.authenticated {
-            return ProbeResult {
-                confirmed_by: Some(probe.request),
-                account: probe.identity,
-                installed: true,
-                state: InstanceState::SignedIn,
-                version: effective_version,
-                signed_in_as: probe.signed_in_as,
-                state_detail: None,
-                sensitive_env_set,
-                keyring_locked: false,
-                keyring_probed,
-            };
-        }
-        if sensitive_env_implies_signin(instance.kind, &sensitive_env_set) {
-            return ProbeResult {
-                confirmed_by: Some(probe.request),
-                account: None,
-                installed: true,
-                state: InstanceState::SignedIn,
-                version: effective_version,
-                signed_in_as: None,
-                state_detail: None,
-                sensitive_env_set,
-                keyring_locked: false,
-                keyring_probed,
-            };
-        }
+        (probe.answer.map(|answer| (probe.request, answer)), version)
+    } else {
+        (None, version)
+    };
+    if let Some((request, answer)) = answer {
+        let (state, account, signed_in_as) = if answer.authenticated {
+            (InstanceState::SignedIn, answer.identity, answer.signed_in_as)
+        } else if sensitive_env_implies_signin(instance.kind, &sensitive_env_set) {
+            (InstanceState::SignedIn, None, None)
+        } else {
+            (InstanceState::NotSignedIn, None, None)
+        };
         return ProbeResult {
-            confirmed_by: Some(probe.request),
-            account: None,
+            confirmed_by: Some(request),
+            account,
             installed: true,
-            state: InstanceState::NotSignedIn,
-            version: effective_version,
-            signed_in_as: None,
+            state,
+            version,
+            signed_in_as,
             state_detail: None,
             sensitive_env_set,
             keyring_locked: false,

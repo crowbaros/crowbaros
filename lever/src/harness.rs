@@ -1726,10 +1726,15 @@ impl AccountRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountProbe {
     pub request: AccountRequest,
+    pub answer: Option<AccountAnswer>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountAnswer {
     pub identity: Option<AccountIdentity>,
     pub authenticated: bool,
     pub signed_in_as: Option<String>,
-    pub version: Option<String>,
 }
 
 pub(crate) struct AccessFolder {

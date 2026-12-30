@@ -40,7 +40,7 @@ use crowbar_protocol::lever::{
 pub(crate) use discovery::discoverer;
 use format::{
     crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
-    format_tool_result_detail, from_claude_mode, opened_file, parse_account_auth, parse_ask_user_question,
+    format_tool_result_detail, from_claude_mode, initialize_account, opened_file, parse_ask_user_question,
     parse_initialize_catalog, parse_initialize_commands, single_choice_answers_map, structured_question_answers_map,
     to_claude_mode, tool_result_images,
 };

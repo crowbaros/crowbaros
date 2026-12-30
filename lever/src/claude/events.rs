@@ -432,15 +432,14 @@ impl ClaudeHarness {
     }
 
     fn read_account(&mut self, request: AccountRequest, body: &Value, events: &mut Vec<HarnessEvent>) {
-        let Some(account) = body.get("account").filter(|value| value.is_object()) else {
+        let Some(account) = initialize_account(body) else {
             return;
         };
-        let (authenticated, signed_in_as) = parse_account_auth(account);
-        self.signed_in_as.clone_from(&signed_in_as);
+        self.signed_in_as.clone_from(&account.signed_in_as);
         events.push(HarnessEvent::AccountChecked {
             request,
-            authenticated,
-            signed_in_as,
+            authenticated: account.authenticated,
+            signed_in_as: account.signed_in_as,
         });
     }
 

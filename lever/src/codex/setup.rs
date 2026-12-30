@@ -1,6 +1,7 @@
 use crate::harness::{
-    AccountIdentity, AccountProbe, AccountRequest, FirstTitleTiming, GuidanceFiles, HarnessConfig, HarnessKindSpec,
-    InstructionChannel, PersonSettings, SettingsAbove, SettingsFiles, canonicalize_best_effort, texts_in,
+    AccountAnswer, AccountIdentity, AccountProbe, AccountRequest, FirstTitleTiming, GuidanceFiles, HarnessConfig,
+    HarnessKindSpec, InstructionChannel, PersonSettings, SettingsAbove, SettingsFiles, canonicalize_best_effort,
+    texts_in,
 };
 use crate::shared_mcp::import::{Definition, Source};
 use crate::sys::{self, WorkerChild};
@@ -202,7 +203,7 @@ impl AccountResponse {
         format!("codex:{:x}", Sha256::digest(scope.to_string()))
     }
 
-    fn status(self, store: String, request: AccountRequest) -> AccountProbe {
+    fn status(self, store: String) -> AccountAnswer {
         let authenticated = self.authenticated();
         let identity = authenticated.then(|| AccountIdentity {
             continuation_key: self.continuation_key(&store),
@@ -213,12 +214,10 @@ impl AccountResponse {
             .filter(|a| a.kind == "chatgpt")
             .and_then(|a| a.email)
             .filter(|label| label.len() <= 254 && label.contains('@') && !label.chars().any(char::is_control));
-        AccountProbe {
-            request,
+        AccountAnswer {
             identity,
             authenticated,
             signed_in_as,
-            version: None,
         }
     }
 }
@@ -241,7 +240,11 @@ fn probe_account(
     let mut probe = Probe::start(&config, timeout).ok()?;
     let request = AccountRequest::start();
     let account = probe.account().ok()?;
-    Some(account.status(configured_store(&config).ok()?, request))
+    Some(AccountProbe {
+        request,
+        answer: Some(account.status(configured_store(&config).ok()?)),
+        version: None,
+    })
 }
 
 pub(super) struct Probe {
@@ -379,7 +382,7 @@ mod tests {
         let account_status = |result| {
             serde_json::from_value::<AccountResponse>(result)
                 .ok()
-                .map(|account| account.status("store".into(), AccountRequest::start()))
+                .map(|account| account.status("store".into()))
         };
         for (requires, expected) in [(true, false), (false, true)] {
             let result = json!({"requiresOpenaiAuth":requires,"account":null,"models":["visible"]});
@@ -437,7 +440,7 @@ mod tests {
         .unwrap();
         let saved = account.continuation_key(&store);
         assert!(!saved.contains(original));
-        let identity = account.status(store.clone(), AccountRequest::start()).identity;
+        let identity = account.status(store.clone()).identity;
         let can_recover =
             |key: &str| crate::factory::can_resume_parent(&instance, Some(key), &configured, identity.as_ref(), launch);
         assert!(can_recover(&saved));

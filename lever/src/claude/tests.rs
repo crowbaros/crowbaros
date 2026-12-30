@@ -1484,8 +1484,9 @@ printf '%s\n' '{"type":"control_response","response":{"subtype":"success","reque
 
     let got = probe_claude_account(&script, &super::builtin_instance(), &[], Duration::from_secs(3))
         .expect("should parse response even on immediate EOF");
-    assert!(got.authenticated);
-    assert_eq!(got.signed_in_as.as_deref(), Some("fast@example.org"));
+    let account = got.answer.unwrap();
+    assert!(account.authenticated);
+    assert_eq!(account.signed_in_as.as_deref(), Some("fast@example.org"));
     assert_eq!(got.version.as_deref(), Some("2.1.337"));
     let _ = std::fs::remove_dir_all(&tmp);
 }

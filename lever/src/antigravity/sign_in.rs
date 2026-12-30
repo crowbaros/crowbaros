@@ -1,5 +1,5 @@
 use super::KIND;
-use crate::harness::{AccountProbe, AccountRequest, HarnessConfig};
+use crate::harness::{AccountAnswer, AccountProbe, AccountRequest, HarnessConfig};
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{ANTIGRAVITY_INHERITED_ENV, HarnessInstanceConfig};
 use std::io::{ErrorKind, Read};
@@ -72,9 +72,11 @@ pub(super) fn probe(
     }
     Some(AccountProbe {
         request,
-        identity: None,
-        authenticated,
-        signed_in_as: None,
+        answer: Some(AccountAnswer {
+            identity: None,
+            authenticated,
+            signed_in_as: None,
+        }),
         version: None,
     })
 }
