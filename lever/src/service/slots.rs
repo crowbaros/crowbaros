@@ -2410,6 +2410,11 @@ impl Service {
             .min()
     }
 
+    pub(super) fn kill_ephemeral_harness(&mut self, harness: Box<dyn Harness>) {
+        let mut keep = self.active_harness_pids(None);
+        self.kill_harness(harness, false, &mut keep);
+    }
+
     pub(super) fn kill_harness(&mut self, harness: Box<dyn Harness>, in_cgroup: bool, keep: &mut Vec<u32>) {
         let Some((pid, started)) = harness.pid().zip(harness.start_time()) else {
             return harness.kill_tree(keep);

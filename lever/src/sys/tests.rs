@@ -145,6 +145,7 @@ fn one_cleanup_pass_can_find_stop_and_reap_a_non_utf8_process() {
     kill_process_group(pid, started, &[]);
     wait_until_gone(pid);
     let reaped = reap_orphans_with_info(&[]);
+    assert_eq!(child.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
     assert_eq!(reaped.len(), 1);
     assert_eq!(reaped[0].pid, pid);
     assert_eq!(reaped[0].start_time, Some(started));

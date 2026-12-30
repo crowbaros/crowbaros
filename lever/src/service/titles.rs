@@ -1104,11 +1104,6 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn kill_ephemeral_harness(&mut self, harness: Box<dyn Harness>) {
-        let mut keep = self.active_harness_pids(None);
-        self.kill_harness(harness, false, &mut keep);
-    }
-
     /// Ends every run at once, as Lever stops.
     pub(super) fn stop_title_runs(&mut self) {
         self.stop_image_gen_runs();
