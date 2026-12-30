@@ -38,6 +38,7 @@ impl Inputs {
 #[derive(PartialEq, Eq)]
 enum Resolution {
     Missing,
+    NotDirectory,
     Target(Option<Stamp>),
     Directory(String),
 }
@@ -46,15 +47,11 @@ fn absent(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
-fn unresolved(error: &io::Error) -> bool {
-    absent(error) || error.raw_os_error() == Some(libc::ELOOP)
-}
-
 impl Resolution {
     fn target(path: &Path) -> io::Result<Self> {
         match path.metadata() {
             Ok(meta) => Ok(Self::Target(Some(Stamp::from(&meta)))),
-            Err(error) if unresolved(&error) => Ok(Self::Target(None)),
+            Err(error) if absent(&error) => Ok(Self::Target(None)),
             Err(error) => Err(error),
         }
     }
@@ -62,6 +59,7 @@ impl Resolution {
     fn matches(&self, path: &Path) -> bool {
         match self {
             Self::Missing => path.symlink_metadata().is_err_and(|error| absent(&error)),
+            Self::NotDirectory => !path.is_dir(),
             Self::Target(_) => Self::target(path).is_ok_and(|now| now == *self),
             Self::Directory(id) => open_folder(path)
                 .and_then(|dir| identity(&dir))
@@ -151,6 +149,10 @@ impl RuleWatch {
         self.watch_path(path)
     }
 
+    pub(super) fn skipped_link(&mut self, path: &Path) -> Result<()> {
+        self.remember(path, Resolution::NotDirectory)
+    }
+
     pub(super) fn target(&mut self, path: &Path) -> Result<()> {
         self.remember(path, Resolution::target(path)?)?;
         self.watch_path(path)
@@ -169,7 +171,7 @@ impl RuleWatch {
         }
         match self.changes.add_watch(path, MASK) {
             Ok(wd) => self.inputs.entry(wd).or_default().all = true,
-            Err(e) if unresolved(&e) => {}
+            Err(e) if absent(&e) => {}
             Err(e) => return Err(failed(e)),
         }
         Ok(())

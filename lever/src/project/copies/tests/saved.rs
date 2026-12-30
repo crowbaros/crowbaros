@@ -769,31 +769,59 @@ fn a_saved_delegate_rechecks_a_personal_settings_link_during_permission() {
     }
 }
 
+fn personal_link(fixture: &Fixture, name: &str) -> (CopySource, PathBuf) {
+    let agents = fixture.root.join("agents");
+    let dotfiles = fixture.root.join("dotfiles");
+    fs::create_dir(&agents).unwrap();
+    fs::create_dir(&dotfiles).unwrap();
+    symlink("../dotfiles/team", agents.join(name)).unwrap();
+    symlink("loop", agents.join("loop")).unwrap();
+    let mut source = recorded(fixture, true);
+    let task = source.task.as_mut().unwrap();
+    task.settings = crate::factory::describe(crowbar_protocol::lever::HarnessKind::OpenCode).settings_files;
+    task.person.files.push(agents);
+    (source, dotfiles.join("team"))
+}
+
 #[test]
 fn a_saved_delegate_checks_personal_links_that_resolve_to_settings_folders() {
-    for appears in [false, true] {
+    for (exists, appears) in [(false, false), (false, true), (true, true), (true, false)] {
         let fixture = Fixture::new();
-        let agents = fixture.root.join("agents");
-        let dotfiles = fixture.root.join("dotfiles");
-        fs::create_dir(&agents).unwrap();
-        fs::create_dir(&dotfiles).unwrap();
-        symlink("../dotfiles/team", agents.join("team")).unwrap();
-        symlink("loop", agents.join("loop")).unwrap();
-        let mut source = recorded(&fixture, true);
-        let task = source.task.as_mut().unwrap();
-        task.settings = crate::factory::describe(crowbar_protocol::lever::HarnessKind::OpenCode).settings_files;
-        task.person.files.push(agents);
+        let (source, target) = personal_link(&fixture, if exists { "notes.txt" } else { "team" });
+        if exists {
+            fs::write(&target, "notes").unwrap();
+        }
         let result = change_during_permission(&fixture, source, || {
             if appears {
+                if exists {
+                    fs::remove_file(&target).unwrap();
+                }
                 let rule = format!(
                     "---\npermission:\n  read:\n    \"{}/**\": \"deny\"\n---\n",
                     fixture.source.display()
                 );
-                put(&dotfiles, "team/careful.md", rule);
+                put(&target, "careful.md", rule);
+            } else if exists {
+                fs::write(&target, "edited notes").unwrap();
             }
         });
-        assert_eq!(result.is_err(), appears, "linked settings appeared: {appears}");
+        assert_eq!(
+            result.is_err(),
+            appears,
+            "target existed: {exists}, folder appeared: {appears}"
+        );
     }
+}
+
+#[test]
+fn a_saved_delegate_skips_unreadable_notes_linked_from_a_settings_folder() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let (source, target) = personal_link(&fixture, "notes.txt");
+    fs::write(&target, "notes").unwrap();
+    fs::set_permissions(target, fs::Permissions::from_mode(0o000)).unwrap();
+    change_during_permission(&fixture, source, || {}).unwrap();
 }
 
 fn edit_through_another_name(fixture: &Fixture, path: &str, contents: &[u8]) {
