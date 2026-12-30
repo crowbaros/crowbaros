@@ -70,7 +70,7 @@ pub(super) fn thread(scene: &str) -> ResumedThread {
                 steer: false,
                 stop: false,
                 stopping: false,
-                reason: Some("OpenCode hasn’t enabled Stop or messages for this subagent.".into()),
+                reason: Some("This harness hasn’t enabled Stop or messages for this subagent.".into()),
             });
             check.subagents.push(first);
             ("opencode", "OpenCode")
