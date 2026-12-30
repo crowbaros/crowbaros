@@ -7,7 +7,7 @@ const PROJECT: &str = "Review project/tide/instructions/project.md";
 const GLOBAL: &str = "Review global/instructions/style.md";
 const INCOMING: &str = "List the fixes first. Include a link to each issue.";
 
-fn inspect(window: &mut VisualTestContext) {
+pub(crate) fn inspect(window: &mut VisualTestContext) {
     press(window, ENTRY);
     assert_eq!(focus_name(window), "Sharing address");
     let inspect = format!("Inspect offer from Notebook · {}", "B".repeat(43));
@@ -20,6 +20,24 @@ fn inspect(window: &mut VisualTestContext) {
     window.simulate_input("127.0.0.1:7143");
     press(window, &inspect);
     assert_eq!(focus_name(window), "Back");
+}
+
+#[gpui::test]
+fn settings_compares_the_exact_printable_text_and_project_choices(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions", cx);
+    let text = "Don't use \"force\".\tUse a\\b.";
+    assert!(change_elsewhere(&view, window, text).is_some());
+    inspect(window);
+    press(window, PROJECT);
+    assert!(assert_window_tree(window).find(Role::Label, text).is_some());
+    press(window, "Skip");
+    press(window, "Review project/tide/project.json");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Label, r#"{"name":"Book","icon":"pencil","pinned":true}"#)
+            .is_some()
+    );
 }
 
 fn escape(window: &mut VisualTestContext, focus: &str) {

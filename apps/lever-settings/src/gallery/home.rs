@@ -1,8 +1,8 @@
 use super::{BackendError, GalleryBackend, GalleryHome};
 use crate::backend::home::{Answer, Pending, Query, Source};
 use crowbar_protocol::lever::{
-    AgentHomeReply, DefinitionPath, FleetDestination, FleetMachine, FleetPair, HomeOffer, HomeReview, HomeSelection,
-    LinkedProject, MachineId, ProjectPlace, SharedDefinition,
+    AgentHomeReply, DefinitionKind, DefinitionPath, FleetDestination, FleetMachine, FleetPair, HomeOffer, HomeReview,
+    HomeSelection, LinkedProject, MachineId, ProjectPlace, SharedDefinition,
 };
 
 fn source(local: Option<String>) -> Result<Source, BackendError> {
@@ -50,6 +50,7 @@ impl GalleryBackend {
                     ("project/tide/instructions/project.md", false),
                     ("project/tide/instructions/check.md", false),
                     ("project/tide/instructions/old.md", true),
+                    ("project/tide/project.json", false),
                 ] {
                     definitions.push(SharedDefinition {
                         path: DefinitionPath::try_from(raw.to_owned()).map_err(|_| unavailable())?,
@@ -69,6 +70,9 @@ impl GalleryBackend {
             Query::Compare(request) => {
                 let target = request.target().ok_or_else(unavailable)?;
                 let incoming = match target.name() {
+                    "project" if target.kind() == DefinitionKind::Project => {
+                        Some(r#"{"name":"Book","icon":"pencil","pinned":true}"#.into())
+                    }
                     "project" => Some("List the fixes first. Include a link to each issue.".into()),
                     "check" => Some("Check the release notes before publishing.".into()),
                     "style" => Some("Keep each paragraph short.".into()),

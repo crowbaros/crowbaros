@@ -9,6 +9,9 @@ use crowbar_protocol::lever::{DefinitionKind, FleetMachine, HomeReview, ReviewHo
 use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, Div, Focusable, Role, Task, Window, div, prelude::*, px, rgb};
 
+#[cfg(test)]
+mod tests;
+
 const OPEN: &str = "paired-home-open";
 const BACK: &str = "paired-home-back";
 
