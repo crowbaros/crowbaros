@@ -29,7 +29,7 @@ fn effort_options(id: &str) -> Vec<EffortOption> {
 }
 
 fn finish_checks(svc: &mut Service, log: &mut Log, idle: usize) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     while svc.wait_poll_fds().len() > idle {
         let wake = svc.on_wake(log);
         assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
@@ -497,7 +497,9 @@ fn recover_project_folder_race_refuses_in_flight_assign_prompt_steer_destination
     );
     finish_turn(&mut env.svc, &env.handle, &mut env.log, &steer_child, 1);
     env.svc.on_wake(&mut env.log);
+    finish_checks(&mut env.svc, &mut env.log, idle);
 
+    let settled = idle;
     let (prompt_child, _) = env.assign_delegate("race-prompt", "rev-prompt");
     let idle = env.svc.wait_poll_fds().len();
     env.svc.on_wake(&mut env.log);
@@ -594,6 +596,7 @@ fn recover_project_folder_race_refuses_in_flight_assign_prompt_steer_destination
     );
     assert_eq!(queued["reply"], "queued", "{queued}");
     let queued_id = queued["queued"].as_str().unwrap().to_owned();
+    finish_checks(&mut env.svc, &mut env.log, settled);
     let store = Store::open(&env.db_path, unix_now()).unwrap();
     store
         .finish_turn(&env.parent, turn2_num, &TurnState::Done, None, unix_now())
@@ -1049,6 +1052,7 @@ fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recov
     );
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
+    let idle = svc.wait_poll_fds().len();
     handle.push_event(HarnessEvent::SessionReady {
         thread_id: parent.clone(),
         session_id: "parent-sess".into(),
@@ -1057,7 +1061,6 @@ fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recov
         current_model: Some("org/neon-8".into()),
     });
     svc.on_harness_readable(&mut log);
-    let idle = svc.wait_poll_fds().len();
     svc.on_wake(&mut log);
     finish_checks(&mut svc, &mut log, idle);
     handle.push_event(HarnessEvent::AccessChanged {
@@ -1070,6 +1073,7 @@ fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recov
     svc.on_harness_readable(&mut log);
     finish_turn(&mut svc, &handle, &mut log, &parent, 1);
     svc.on_wake(&mut log);
+    finish_checks(&mut svc, &mut log, idle);
     handle.take_calls();
 
     fulcrum.grant_visual(&parent, "window", "0x1", "allowance");
@@ -1111,6 +1115,7 @@ fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recov
     }));
     finish_turn(&mut svc, &handle, &mut log, &parent, 2);
     svc.on_wake(&mut log);
+    finish_checks(&mut svc, &mut log, idle);
 
     let idle = svc.wait_poll_fds().len();
     let immediate = svc
