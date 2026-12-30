@@ -172,6 +172,50 @@ fn comparing_in_a_narrow_drawer_saves_only_the_chosen_versions_and_keeps_the_dra
 }
 
 #[gpui::test]
+fn version_review_distinguishes_an_unchanged_member_of_a_stale_pair_outside_a_goal(cx: &mut TestAppContext) {
+    let (view, win, commands) = surface(cx, true);
+    let mut reply = result(compare(win, &commands), true);
+    let AgentEvent::CopiesChecked {
+        result: Ok(CopyResponse::Versions(review)),
+        ..
+    } = &mut reply
+    else {
+        panic!()
+    };
+    assert!(review.goal.is_none());
+    review.versions[1].revision = Some("edit-Long-again".into());
+    review.versions[1].latest.as_mut().unwrap().turn = 2;
+    hear(&view, win, reply);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let label = |name: &str| {
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Group)
+            .filter_map(|(_, node)| node.label())
+            .find(|text| text.starts_with(name))
+            .unwrap()
+    };
+    let short = label("Short · assignment done");
+    assert!(
+        short.contains("Earlier choice · turn 1 · review the whole set"),
+        "{short}"
+    );
+    assert!(
+        !short.contains("changed or is unavailable") && !short.contains("Unselected"),
+        "{short}"
+    );
+    let long = label("Long · assignment done");
+    assert!(long.contains("This version changed or is unavailable"), "{long}");
+    assert!(has(win, Role::Button, "Select · Short"));
+    assert!(has(win, Role::Button, "Select · Long"));
+    assert!(!has(win, Role::Button, "Compare changes"));
+    focus_button(win, "Select · Short");
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Button, "Deselect · Short"));
+    assert!(has(win, Role::Button, "Save choice"));
+}
+
+#[gpui::test]
 fn version_review_never_confirms_an_incomplete_or_stale_choice_in_the_drawer(cx: &mut TestAppContext) {
     let (view, win, commands) = surface(cx, false);
     for case in ["extra", "missing", "stale", "partial", "replaced", "earlier"] {
