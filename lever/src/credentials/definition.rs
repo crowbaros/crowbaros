@@ -18,7 +18,15 @@ fn words(text: &str) -> impl Iterator<Item = Word<'_>> + Clone {
         rest = &rest[piece.len()..];
         let raw = piece.trim_end_matches(separator);
         let quote = start && raw.trim_matches('>').is_empty();
-        let fence = start && (raw.starts_with("```") || raw.starts_with("~~~"));
+        let fence = start
+            && raw
+                .strip_prefix("```")
+                .or_else(|| raw.strip_prefix("~~~"))
+                .is_some_and(|language| {
+                    language
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'+'))
+                });
         start = piece.ends_with(['\n', '\r']) || quote;
         (!raw.is_empty() && !quote && !fence).then_some(Word { raw, source })
     })
@@ -85,11 +93,22 @@ fn header_reference(value: &str) -> bool {
             .is_some_and(|(kind, token)| scheme(kind) && reference(token))
 }
 
+struct HeaderReference;
+
+impl<'de> serde::Deserialize<'de> for HeaderReference {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value: &str = serde::Deserialize::deserialize(deserializer)?;
+        header_reference(value)
+            .then_some(Self)
+            .ok_or_else(|| serde::de::Error::custom("Use a reference for each header."))
+    }
+}
+
 fn header_references(source: &str) -> bool {
     serde_json::Deserializer::from_str(source)
-        .into_iter::<std::collections::BTreeMap<&str, &str>>()
+        .into_iter::<std::collections::BTreeMap<&str, HeaderReference>>()
         .next()
-        .is_some_and(|map| map.is_ok_and(|headers| headers.values().all(|value| header_reference(value))))
+        .is_some_and(|map| map.is_ok())
 }
 
 fn boundary(rest: &str) -> bool {
@@ -97,6 +116,22 @@ fn boundary(rest: &str) -> bool {
         .chars()
         .next()
         .is_none_or(separator)
+}
+
+fn marked_reference(raw: &str) -> bool {
+    let outer = raw.trim_end_matches(['.', ';', '!', '?', ')']);
+    if let Some(value) = outer.trim_end_matches('}').strip_suffix(['"', '\'']) {
+        return reference(value);
+    }
+    if outer.ends_with('`') {
+        return reference(outer.trim_matches('`'));
+    }
+    ["**", "*", "__", "_", "~~"].iter().any(|marker| {
+        outer
+            .strip_prefix(marker)
+            .and_then(|s| s.strip_suffix(marker))
+            .is_some_and(reference)
+    })
 }
 
 impl<'a> Word<'a> {
@@ -118,7 +153,11 @@ impl<'a> Word<'a> {
             return self.quoted().is_none_or(|value| !value.is_empty() && !reference(value));
         }
         if let Some(rest) = reference_end(self.source) {
-            return !boundary(rest);
+            return if self.raw.starts_with('<') || rest.starts_with(['"', '\'', '`']) {
+                !boundary(rest)
+            } else {
+                !rest.is_empty() && !rest.starts_with(char::is_whitespace)
+            };
         }
         if let Some((value, next)) = self.raw.split_once('&')
             && environment_reference(value)
@@ -126,7 +165,14 @@ impl<'a> Word<'a> {
         {
             return false;
         }
-        !self.raw.is_empty() && !reference(unwrapped(self.raw))
+        if let Some(tail) = self.source[self.raw.len()..].strip_prefix([',', '['])
+            && !tail.is_empty()
+            && !tail.starts_with(char::is_whitespace)
+            && environment_reference(self.raw)
+        {
+            return true;
+        }
+        !self.raw.is_empty() && !reference(self.raw) && !marked_reference(self.raw)
     }
 }
 
@@ -280,11 +326,11 @@ pub(crate) fn in_definition(text: &str) -> bool {
     }
     let mut words = words(text);
     let mut previous = "";
-    while let Some(raw) = words.next() {
+    while let Some(current) = words.next() {
         let mut following = words.clone();
-        let argument = following.next().filter(|_| !raw.raw.ends_with(['.', '!', '?']));
+        let argument = following.next().filter(|_| !current.raw.ends_with(['.', '!', '?']));
         let next = argument.map(|value| unwrapped(value.raw));
-        let word = unwrapped(raw.raw);
+        let word = unwrapped(current.raw);
         let before = std::mem::replace(&mut previous, word);
         if user_option(word, next) || argument.is_some_and(|value| authorization(word, value)) {
             return true;
@@ -292,7 +338,7 @@ pub(crate) fn in_definition(text: &str) -> bool {
         if public_option(word, next) {
             continue;
         }
-        if assignment(before, raw, words.clone()) {
+        if assignment(before, current, words.clone()) {
             return true;
         }
         if let (Some(next), Some(argument)) = (next, argument)
