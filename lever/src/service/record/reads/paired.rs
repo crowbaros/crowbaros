@@ -112,10 +112,17 @@ impl Recorder<'_> {
         transfer: &ThreadTransfer,
         history: &MovedHistory,
         cwd: &str,
+        instance: &str,
         harness: &str,
     ) -> Result<String, ProjectError> {
         check_history(self.turns.secrets(), history)?;
-        self.store
-            .receive_thread(transfer, history, cwd, harness, crate::service::wire::unix_now())
+        self.store.receive_thread(
+            transfer,
+            history,
+            cwd,
+            instance,
+            harness,
+            crate::service::wire::unix_now(),
+        )
     }
 }

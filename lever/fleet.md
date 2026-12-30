@@ -179,7 +179,10 @@ framed history before the receipt. Each Noise message has a two-byte big-endian
 length. Handshake messages are limited to 512 bytes and application
 plaintext to 48 KiB. Lever limits the projected question or outgoing
 call to 40 KiB before framing. The ordinary exchange deadline is ten
-seconds.
+seconds. After a destination accepts a move, each complete history frame
+except the last receives an authenticated byte count. The last receives
+the move receipt. Each step has ten seconds, with two minutes for the
+whole transfer. Cancelling or removing the pairing still stops contact.
 
 Each Lever keeps its own static private key and confirmed pairings in
 the private, atomically replaced `fleet-v1.json` under its state

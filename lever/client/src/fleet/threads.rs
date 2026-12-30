@@ -245,7 +245,7 @@ fn move_thread(lever: &mut Connection, destination: FleetDestination, thread: &s
     eprintln!("{}", review.counts());
     eprintln!("Keep a read-only archive here. Files, requests and permissions stay here.");
     eprintln!(
-        "Continue under No project with {}. Choose access on the destination.",
+        "Continue under No project with {} or the local default if unavailable. Choose access on the destination.",
         review.transfer.instance.escape_debug()
     );
     let question = if retry {

@@ -155,11 +155,11 @@ fn a_large_move_can_keep_making_progress_past_the_first_connection_deadline() {
             std::thread::sleep(Duration::from_secs(4));
         }
         relay.destination.write_all(&data).unwrap();
+        relay.source.write_all(&packet(&mut relay.destination)).unwrap();
         if data.len() < 48 * 1024 + 18 {
             break;
         }
     }
-    relay.source.write_all(&packet(&mut relay.destination)).unwrap();
     let response = read_until(&mut relay.peer, |value| value.get("reply").is_some());
     assert_eq!(response["result"], "moved", "{response}");
     let target = response["thread"].as_str().unwrap();

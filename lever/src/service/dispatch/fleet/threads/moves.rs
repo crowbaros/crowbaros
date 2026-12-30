@@ -3,9 +3,14 @@ use crate::fleet::Transfer;
 use crowbar_protocol::lever::{MovedHistory, ReviewThreadMove, ThreadTransfer};
 
 impl Service {
-    pub(super) fn receiving_instance(&self) -> Result<String, ProjectError> {
+    pub(super) fn receiving_instance(&self, reviewed: Option<&str>) -> Result<String, ProjectError> {
+        if let Some(id) = reviewed
+            && self.instance_config(id).is_some_and(|config| config.enabled)
+        {
+            return Ok(id.to_owned());
+        }
         self.default_instance_id().ok_or(ProjectError::Refused(
-            "Choose a harness on the destination before moving a thread there.",
+            "Enable a harness on the destination, then try the move again.",
         ))
     }
 
@@ -71,13 +76,11 @@ impl Service {
         if let Some(thread) = self.recorded().thread_arrival(&transfer)? {
             return Ok(Report::Received { transfer, thread });
         }
-        if self.receiving_instance()? != transfer.instance {
-            return Err(CHANGED);
-        }
-        let name = self.resolve_thread_harness_name(&transfer.instance, None);
+        let instance = self.receiving_instance(Some(&transfer.instance))?;
+        let name = self.resolve_thread_harness_name(&instance, None);
         let thread = self
             .record()
-            .receive_thread(&transfer, &history, &wire::default_cwd(), &name)?;
+            .receive_thread(&transfer, &history, &wire::default_cwd(), &instance, &name)?;
         effects
             .broadcasts
             .push(wire::thread_updated(&thread, wire::ThreadChange::default()));

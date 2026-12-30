@@ -51,8 +51,8 @@ impl Store {
             ))?;
         let source: String = self.conn.query_row(
             "SELECT json_array(title,cwd,project_id,project_state,harness_instance,model,mode,updated_at,
-                (SELECT max(turn_number) FROM turns WHERE thread_id=?1)) FROM threads WHERE id=?1",
-            [id],
+                (SELECT max(turn_number) FROM turns WHERE thread_id=?1),?2) FROM threads WHERE id=?1",
+            params![id, instance],
             |r| r.get(0),
         )?;
         let mut history = MovedHistory {
@@ -201,6 +201,7 @@ impl Store {
         transfer: &ThreadTransfer,
         history: &MovedHistory,
         cwd: &str,
+        instance: &str,
         harness: &str,
         now: i64,
     ) -> Result<String, ProjectError> {
@@ -219,12 +220,12 @@ impl Store {
                 "INSERT INTO threads(id,title,title_by,cwd,project_state,harness_instance,harness_name,mode,
                 created_at,updated_at,needs_handoff,handoff_kind)
              VALUES(?1,?2,'person',?3,'chosen',?4,?5,?6,?7,?7,1,'paired')",
-                params![id, history.title, cwd, transfer.instance, harness, CHOOSE_ACCESS, now],
+                params![id, history.title, cwd, instance, harness, CHOOSE_ACCESS, now],
             )?;
             {
                 let mut insert = tx.prepare(
-                    "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at,from_person)
-                VALUES(?1,?2,?3,?4,?5,?6,?7,1)",
+                    "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at,from_person,incomplete)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,1,?5 IN ('failed','interrupted'))",
                 )?;
                 for (n, turn) in history.turns.iter().enumerate() {
                     insert.execute(params![

@@ -393,7 +393,7 @@ impl Panel<'_, '_> {
             ))
             .child(line(
                 format!(
-                    "Continue under No project with {}. Choose access on the destination.",
+                    "Continue under No project with {} or the local default if unavailable. Choose access on the destination.",
                     review.transfer.instance
                 ),
                 p.text,

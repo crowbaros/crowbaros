@@ -503,7 +503,7 @@ fn moving_a_thread_syncs_each_commit_before_the_peer_can_rely_on_it() {
     let history = serde_json::from_slice(&bytes).unwrap();
     let mut changed = review.transfer.clone();
     changed.revision.clear();
-    let receive = |transfer| target.receive_thread(transfer, &history, "/tmp", "Writer", 13);
+    let receive = |transfer| target.receive_thread(transfer, &history, "/tmp", "writer", "Writer", 13);
     assert!(receive(&changed).is_err());
     assert_eq!(level(&target), usual);
     let imported = receive(&review.transfer).unwrap();

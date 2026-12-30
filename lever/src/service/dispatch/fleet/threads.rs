@@ -262,15 +262,13 @@ impl Service {
                 })
             }
             Call::Offer {} => Ok(Report::Offered {
-                instance: self.receiving_instance()?,
+                instance: self.receiving_instance(None)?,
             }),
             Call::Take { transfer } => {
                 if let Some(thread) = self.recorded().thread_arrival(&transfer)? {
                     return Ok(Report::Received { transfer, thread });
                 }
-                if self.receiving_instance()? != transfer.instance {
-                    return Err(CHANGED);
-                }
+                self.receiving_instance(Some(&transfer.instance))?;
                 Ok(Report::Ready { transfer })
             }
         }

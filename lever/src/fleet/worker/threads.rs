@@ -5,7 +5,10 @@ use super::{
 use crowbar_protocol::lever::{FleetThreadCall as Call, FleetThreadReport as Report, MovedHistory, ThreadTransfer};
 use std::net::SocketAddr;
 use std::sync::mpsc;
+use std::time::Duration;
 use zeroize::Zeroizing;
+
+const TRANSFER_LIMIT: Duration = Duration::from_secs(120);
 
 pub(crate) enum Transfer {
     Release {
@@ -37,17 +40,30 @@ pub(super) fn after_offer(
     if !matches!(call.as_ref(),Call::Take{transfer:requested} if transfer==requested && transfer.goes_to(pair)) {
         return Err(Failure::Verification);
     }
+    let deadline = transport::now().saturating_add(TRANSFER_LIMIT);
     let (reply, result) = mpsc::channel();
     worker.notify(News::Transfer(Box::new(Transfer::Release {
         pair: pair.clone(),
         transfer: transfer.clone(),
         reply,
     })))?;
-    let history = Zeroizing::new(result.recv().map_err(|_| Failure::Cancelled)?);
+    let history = Zeroizing::new(
+        result
+            .recv_timeout(transport::remaining(deadline)?)
+            .map_err(|_| Failure::Cancelled)?,
+    );
     worker.trust.key_for(pair)?;
+    channel.transfer_step(deadline);
     channel.send(&history.len())?;
+    let mut sent = 0;
     for part in history.chunks(transport::MAX_BODY) {
+        channel.transfer_step(deadline);
         channel.send_bytes(part)?;
+        sent += part.len();
+        channel.transfer_step(deadline);
+        if sent < history.len() && channel.receive::<usize>()? != sent {
+            return Err(Failure::Verification);
+        }
     }
     channel.receive()
 }
@@ -58,17 +74,24 @@ fn arrival(
     pair: &FleetPair,
     transfer: &ThreadTransfer,
 ) -> Result<FleetReport> {
+    let deadline = transport::now().saturating_add(TRANSFER_LIMIT);
+    channel.transfer_step(deadline);
     let length: usize = channel.receive()?;
     if !(1..=MovedHistory::MAX_BYTES).contains(&length) {
         return Err(Failure::Size);
     }
     let mut bytes = Zeroizing::new(Vec::new());
     while bytes.len() < length {
+        channel.transfer_step(deadline);
         let part = channel.receive_bytes()?;
         if part.len() != (length - bytes.len()).min(transport::MAX_BODY) {
             return Err(Failure::Size);
         }
         bytes.extend_from_slice(&part);
+        if bytes.len() < length {
+            channel.transfer_step(deadline);
+            channel.send(&bytes.len())?;
+        }
     }
     let history: MovedHistory = serde_json::from_slice(&bytes).map_err(|_| Failure::Verification)?;
     if !history.valid() {
@@ -82,7 +105,11 @@ fn arrival(
         history,
         reply,
     })))?;
-    result.recv().map_err(|_| Failure::Cancelled)
+    let receipt = result
+        .recv_timeout(transport::remaining(deadline)?)
+        .map_err(|_| Failure::Cancelled)?;
+    channel.transfer_step(deadline);
+    Ok(receipt)
 }
 
 pub(super) fn serve(worker: &Worker, pair: FleetPair, address: SocketAddr, accept_moves: bool) -> Result<FleetReply> {

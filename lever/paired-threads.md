@@ -71,8 +71,10 @@ the owner. A read with missing turns says so.
    never move a thread.
 4. Open the received thread under **No project** on the destination.
    It has its own local ID even if the original ID was free. It has the
-   ordinary messages and replies in order. Choose access there before
-   continuing. Nothing runs on arrival. On the first message Lever gives
+   ordinary messages and replies in order. If the reviewed harness is
+   still enabled, Lever keeps that choice even when the default changes.
+   Otherwise it uses the destination's enabled default. Choose access
+   there before continuing. Nothing runs on arrival. On the first message Lever gives
    the new harness session a bounded history, identified as context from
    another machine. Prior approvals grant no access. Choose a local folder
    separately if needed.
@@ -86,6 +88,8 @@ ordinary turn. Resolve active work, open windows and attached tasks
 first. A thread in a copy, a fork or one holding a goal stays on its
 owner. Lever refuses a transfer larger than 8 MiB of encoded history or
 16,384 ordinary turns. No transfer uses the shorter reading preview.
+Acts stay local, so retrying a failed or interrupted turn on the
+destination warns that work may be repeated.
 
 ## When a move stops partway
 
@@ -104,7 +108,9 @@ update its address if needed and choose **Check move**. Review the same
 destination and choose **Finish move**. Repeating `fleet move THREAD ID`
 also checks the receipt. A retry can finish delivery or return the
 recorded destination ID. It cannot create a second thread or restore a
-deleted destination thread.
+deleted destination thread. If there is no enabled harness, enable one on
+the destination and retry. A transfer can take up to two minutes while
+[frames keep arriving](fleet.md#protocol-and-limits).
 
 Until the receipt arrives the archive cannot be deleted or reopened
 for writing. Removing the pairing before recovery prevents further

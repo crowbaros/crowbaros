@@ -287,6 +287,10 @@ impl<'a> Channel<'a> {
         ))
     }
 
+    pub(super) fn transfer_step(&mut self, deadline: Duration) {
+        self.frames.until = now().saturating_add(IO_LIMIT).min(deadline);
+    }
+
     pub(super) fn await_confirmation(&mut self) {
         if let Some(expires) = self.frames.pairing {
             self.frames.until = expires;
