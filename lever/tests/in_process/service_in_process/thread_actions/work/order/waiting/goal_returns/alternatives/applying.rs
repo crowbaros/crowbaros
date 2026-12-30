@@ -156,6 +156,29 @@ fn goal_alternatives_a_new_turn_without_edits_in_either_chosen_child_withdraws_a
 }
 
 #[test]
+fn goal_alternatives_continuing_a_chosen_assignment_withdraws_a_granted_write() {
+    let mut versions = Versions::returned(false);
+    let release = hold_grant(&mut versions);
+    let child = versions.group["tasks"][1]["child"].as_str().unwrap();
+    let work = &mut versions.work;
+    let send = json!({"op":"send","thread":versions.thread,"conversation":versions.project,"draft_key":"read-again",
+        "expected_mode":FULL,"workspace":{"type":"root","folder":work.pair.project},
+        "goal":{"goal":versions.goal,"expected_revision":1},"text":"Have the second writer check the ending again."});
+    let sent = by_person(&mut work.pair, &send);
+    assert_eq!(sent["turn"], 4, "{sent}");
+    work.prompt_in(&versions.thread, 4).unwrap();
+    let assignment = with(
+        "fake",
+        &json!({"continue_child":child,"brief":"Read the ending without edits."}),
+    );
+    let given = receipt(&work.passes_on(&versions.thread, "read-again", &assignment));
+    assert_eq!(given["tasks"][0]["child"], child);
+    work.prompt_in(child, 2).unwrap();
+    work.done(child, 2);
+    expect_withdrawn(&mut work.pair, release);
+}
+
+#[test]
 fn goal_alternatives_archiving_the_child_or_parent_withdraws_a_granted_write() {
     for parent in [false, true] {
         let mut versions = Versions::returned(false);
