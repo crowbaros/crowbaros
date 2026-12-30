@@ -8,7 +8,7 @@ use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
 use super::decisions::{Decision, DecisionLink, RequestLink};
-use super::delegate::{DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, SendDelegate, TurnDelegate};
+use super::delegate::{Assignment, DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, SendDelegate, TurnDelegate};
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
@@ -17,7 +17,7 @@ use super::harness::{
     StatusInfo, Switches, TitleModel,
 };
 use super::serde_helpers::{
-    default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
+    condition, default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
     deserialize_double_option, deserialize_lenient_vec, is_false,
 };
 use super::starts::{ProjectStart, SetProjectStart};
@@ -36,10 +36,6 @@ use std::collections::BTreeMap;
 pub const SURFACE_MAX_FRAME: usize = 24 * 1024 * 1024;
 pub const MAX_ASSIGNMENT_BYTES: usize = 64 * 1024;
 pub const MAX_CONDITION_BYTES: usize = 4096;
-
-fn condition<'de, D: Deserializer<'de>, T: Deserialize<'de>>(value: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(value).map(Some)
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,44 +82,6 @@ fn each_result() -> TaskReport {
 
 fn is_each_result(report: &TaskReport) -> bool {
     *report == TaskReport::Each
-}
-
-/// The work one delegate is given.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Assignment {
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-    pub instance: String,
-    pub model: String,
-    pub effort: String,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
-    pub brief: String,
-    /// Less access than the parent, or `parent` when nothing less will do.
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub access: Option<DelegateAccess>,
-    /// An earlier child of this parent that takes the work.
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub continue_child: Option<String>,
-    /// Text chosen to go with the brief.
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub context: Option<String>,
-    /// The files or folders the delegate is expected to change, relative to
-    /// the thread's folder. They grant and restrict nothing.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub done_when: Option<String>,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub stop_when: Option<String>,
-    /// Assignments of this request that must succeed first, counted from 1 in
-    /// the order given. Each is listed before this one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub after: Vec<u32>,
-    /// Where the delegate works, or none to let Lever choose.
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<super::LaunchWorkspace>,
 }
 
 /// What became of a [`DelegateRequest`], with one entry for each assignment in

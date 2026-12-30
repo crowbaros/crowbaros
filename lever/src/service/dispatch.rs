@@ -731,12 +731,12 @@ impl Service {
                         "Only the person can inspect or change definitions.",
                     );
                 }
+                let secrets = self.secret_files();
                 if let crowbar_protocol::lever::AgentHomeRequest::Edit { path, text, .. } = &request
                     && (path.kind() == crowbar_protocol::lever::DefinitionKind::Project
-                        && self.secret_files().private_on_this_machine(text)
+                        && secrets.private_on_this_machine(text)
                         || crate::agent_home::private_role_or_team(path, text, |value| {
-                            self.secret_files().private_on_this_machine(value)
-                                || !super::requests::can_record_scope(value)
+                            secrets.private_on_this_machine(value) || !super::requests::can_record_scope(value)
                         }))
                 {
                     return error_outcome(ErrorCode::Refused, "Keep private values out of the Agent’s home.");

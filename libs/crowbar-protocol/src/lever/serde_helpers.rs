@@ -4,6 +4,10 @@ use super::words::{ActState, ErrorCode, RequestState, SubagentState, ThreadState
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+pub(super) fn condition<'de, D: Deserializer<'de>, T: Deserialize<'de>>(value: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
+}
+
 pub(super) fn default_true() -> bool {
     true
 }

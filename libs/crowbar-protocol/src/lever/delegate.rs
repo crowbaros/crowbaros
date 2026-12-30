@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT
 
+mod assignment;
+mod roles;
 mod saved;
+mod teams;
 
 use super::harness::{DelegateModel, DelegateStatus};
-pub use saved::{SavedChoice, SavedMember};
+pub use assignment::Assignment;
+pub use roles::*;
+pub use saved::*;
 use serde::{Deserialize, Serialize};
+pub use teams::*;
 
 pub const MAX_ACTIVE_DELEGATES: usize = 3;
 pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
@@ -207,7 +213,7 @@ impl TurnDelegate {
                 .is_some_and(|choice| choice.members.iter().any(|member| member.access.limited()))
     }
 
-    pub fn chosen_access(&self, assignment: &super::Assignment) -> Option<DelegateAccess> {
+    pub fn chosen_access(&self, assignment: &Assignment) -> Option<DelegateAccess> {
         if let Some(saved) = &self.saved {
             let matching = saved.members.iter().filter(|member| {
                 member
