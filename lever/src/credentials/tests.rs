@@ -87,6 +87,44 @@ fn shared_jwt_markers_are_independent_of_field_order() {
 }
 
 #[test]
+fn shared_json_references_end_at_the_closing_quote() {
+    let blocked: Vec<_> = [
+        r#"{"token":"$TOKEN"}"#,
+        r#"{"token": "$TOKEN"}"#,
+        r#"{"token":"${TOKEN}"}"#,
+        r#"{"Authorization": "Bearer $TOKEN"}"#,
+        r#"{"Authorization":"Bearer $TOKEN"}"#,
+        r#"{"headers":{"token":"$TOKEN"}}"#,
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    assert!(in_definition(r#"{"token":"example-private"}"#));
+    assert!(in_definition(r#"{"Authorization":"Bearer example-private"}"#));
+}
+
+#[test]
+fn shared_url_credentials_end_before_an_unrelated_address() {
+    let blocked: Vec<_> = [
+        "[https://example.org](mailto:alice@example.org)",
+        r#"{"url":"https://example.org","email":"alice@example.org"}"#,
+        "https://[::1]/example",
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for url in [
+        "https://person:example-private@[::1]/example",
+        "[https://example.org](https://person:example-private@example.org)",
+        "https://person:example,private@example.org",
+    ] {
+        assert!(in_definition(url), "{url}");
+    }
+}
+
+#[test]
 fn shared_option_warnings_end_at_the_sentence_boundary() {
     for text in [
         "Never use `--password`. Read credentials from stdin.",
