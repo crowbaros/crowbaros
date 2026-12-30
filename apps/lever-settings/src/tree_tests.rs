@@ -1961,6 +1961,7 @@ fn a_pending_sign_in_check_waits_for_the_answer_before_offering_sign_in(cx: &mut
     let (view, window) = open("sensitive-set", cx);
     for (state, label, disabled) in [
         (InstanceState::CheckingSignIn, "Checking sign-in…", true),
+        (InstanceState::SignInUnknown, "Sign-in unknown", true),
         (InstanceState::NotSignedIn, "Not signed in", false),
     ] {
         show_instances(&view, window, |i| {
@@ -2015,6 +2016,7 @@ fn an_empty_model_list_links_to_setup_only_when_the_next_step_is_there(cx: &mut 
         (InstanceState::Locked, false),
         (InstanceState::NotInstalled, true),
         (InstanceState::CheckingSignIn, false),
+        (InstanceState::SignInUnknown, false),
         (InstanceState::NotSignedIn, true),
         (InstanceState::SignedIn, true),
     ] {

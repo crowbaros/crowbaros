@@ -212,7 +212,10 @@ impl AgentRenderSnapshot {
             && let Some(progress) = state.setup_progress()
         {
             Some(progress)
-        } else if let Some(pending @ crate::agent::InstanceUnusable::CheckingSignIn { .. }) = state.instance_unusable()
+        } else if let Some(
+            pending @ (crate::agent::InstanceUnusable::CheckingSignIn { .. }
+            | crate::agent::InstanceUnusable::SignInUnknown { .. }),
+        ) = state.instance_unusable()
         {
             Some(pending.fixed_harness_hint())
         } else if state.needs_model_choice() || state.no_models_available() {

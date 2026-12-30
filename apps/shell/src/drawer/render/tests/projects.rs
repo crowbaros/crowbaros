@@ -452,7 +452,7 @@ fn the_first_run_card_waits_for_sign_in_before_suggesting_setup(cx: &mut TestApp
             "id":"work","kind":"codex","name":"Work","program":"codex","enabled":true,"state":state
         }]})
     };
-    for answer in ["not-signed-in", "signed-in"] {
+    for answer in ["sign-in-unknown", "not-signed-in", "signed-in"] {
         deliver(&view, win, instance("checking-sign-in"));
         assert!(!has(win, Role::Button, "Open Lever Settings"));
         assert!(!has(win, Role::Button, "Sign in"));
@@ -465,8 +465,11 @@ fn the_first_run_card_waits_for_sign_in_before_suggesting_setup(cx: &mut TestApp
         assert!(!has(win, Role::Status, "Checking sign-in…"));
         assert_eq!(has(win, Role::Button, "Sign in"), answer == "not-signed-in");
         model.read_with(win, |m, _| {
-            assert_eq!(m.agent.state().needs_first_run_card(), answer == "not-signed-in");
+            assert_eq!(m.agent.state().needs_first_run_card(), answer != "signed-in");
         });
+        if answer == "sign-in-unknown" {
+            assert!(has(win, Role::Button, "Open Lever Settings"));
+        }
     }
 }
 

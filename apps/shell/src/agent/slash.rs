@@ -468,6 +468,10 @@ fn target_status_refusal(name: &str, target: &DelegateTarget) -> (&'static str, 
             "Checking sign-in…",
             format!("Lever is checking sign-in for {name}. Try again shortly."),
         ),
+        DelegateStatus::SignInUnknown => (
+            "Sign-in unknown",
+            format!("Lever couldn’t check sign-in for {name}. Choose Check harnesses in Lever Settings."),
+        ),
         DelegateStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
         DelegateStatus::DelegationOff => (
             "Delegation disabled",

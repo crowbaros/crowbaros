@@ -7967,6 +7967,12 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
             },
         ),
         (
+            InstanceState::SignInUnknown,
+            InstanceUnusable::SignInUnknown {
+                name: "Claude Work".into(),
+            },
+        ),
+        (
             InstanceState::NotSignedIn,
             InstanceUnusable::NotSignedIn {
                 name: "Claude Work".into(),

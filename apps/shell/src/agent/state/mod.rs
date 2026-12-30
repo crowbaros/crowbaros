@@ -40,6 +40,7 @@ pub(crate) enum InstanceUnusable {
     Removed { name: String },
     NotInstalled { name: String },
     CheckingSignIn { name: String },
+    SignInUnknown { name: String },
     NotSignedIn { name: String },
     Locked { name: String },
     UnsupportedVersion { name: String },
@@ -55,6 +56,7 @@ impl InstanceUnusable {
             InstanceState::Off => Some(Self::Off { name: name() }),
             InstanceState::NotInstalled => Some(Self::NotInstalled { name: name() }),
             InstanceState::CheckingSignIn => (!has_models()).then(|| Self::CheckingSignIn { name: name() }),
+            InstanceState::SignInUnknown => Some(Self::SignInUnknown { name: name() }),
             InstanceState::NotSignedIn => {
                 let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
                 (!free_hosted && !has_models()).then(|| Self::NotSignedIn { name: name() })
@@ -75,6 +77,7 @@ impl InstanceUnusable {
             Self::Removed { .. } => "This harness was removed. Start a new thread",
             Self::NoInstanceOn | Self::Off { .. } => "Turn on this harness in Lever Settings",
             Self::CheckingSignIn { .. } => "Checking sign-in…",
+            Self::SignInUnknown { .. } => "Choose Check harnesses in Lever Settings",
             Self::NotSignedIn { .. } => "Sign in to this harness",
             Self::NotInstalled { .. } | Self::Locked { .. } | Self::UnsupportedVersion { .. } => {
                 "Check this harness in Lever Settings"
@@ -90,6 +93,7 @@ impl InstanceUnusable {
             Self::Removed { .. } => "Removed",
             Self::NotInstalled { .. } => "Not installed",
             Self::CheckingSignIn { .. } => "Checking sign-in…",
+            Self::SignInUnknown { .. } => "Sign-in unknown",
             Self::NotSignedIn { .. } => "Not signed in",
             Self::Locked { .. } => "Locked",
             Self::UnsupportedVersion { .. } => "Unsupported",
@@ -104,6 +108,7 @@ impl InstanceUnusable {
             | Self::Removed { name }
             | Self::NotInstalled { name }
             | Self::CheckingSignIn { name }
+            | Self::SignInUnknown { name }
             | Self::NotSignedIn { name }
             | Self::Locked { name }
             | Self::UnsupportedVersion { name } => format!("{name} ({})", self.badge_tag()),
@@ -121,6 +126,9 @@ impl InstanceUnusable {
             }
             Self::NotInstalled { name } => format!("{name} is not installed — open Lever Settings"),
             Self::CheckingSignIn { name } => format!("Checking sign-in for {name}…"),
+            Self::SignInUnknown { name } => {
+                format!("Lever couldn’t check sign-in for {name}. Choose Check harnesses in Lever Settings.")
+            }
             Self::NotSignedIn { name } if has_other_enabled => {
                 format!("{name} is not signed in — sign in below or pick another harness")
             }
@@ -1017,7 +1025,10 @@ impl AgentState {
 
     pub(crate) fn no_harness_signed_in(&self) -> Option<&HarnessInstanceStatus> {
         let enabled = self.enabled_instances();
-        if self.instances.checking_sign_in() || enabled.iter().any(|instance| self.unusable(instance).is_none()) {
+        if self.instances.checking_sign_in()
+            || self.sign_in_unknown()
+            || enabled.iter().any(|instance| self.unusable(instance).is_none())
+        {
             return None;
         }
         let signed_out = || enabled.iter().filter(|instance| self.signs_in(instance));
@@ -1026,6 +1037,12 @@ impl AgentState {
             .find(|instance| Some(instance.config.id.as_str()) == active)
             .or(signed_out().next())
             .copied()
+    }
+
+    pub(crate) fn sign_in_unknown(&self) -> bool {
+        self.instances
+            .iter()
+            .any(|i| i.config.enabled && i.state == InstanceState::SignInUnknown)
     }
 
     pub(crate) fn can_sign_in_to(&self, id: &str) -> bool {
@@ -1782,7 +1799,10 @@ impl AgentState {
         if self.draft_project().is_some()
             && let Some(reason) = self.instance_unusable()
         {
-            if matches!(reason, InstanceUnusable::CheckingSignIn { .. }) {
+            if matches!(
+                reason,
+                InstanceUnusable::CheckingSignIn { .. } | InstanceUnusable::SignInUnknown { .. }
+            ) {
                 return Some(reason.placeholder(false));
             }
             if reason == InstanceUnusable::NoInstanceOn {

@@ -341,6 +341,9 @@ impl ThreadPermit {
             .for_work(self.instance.kind)
         {
             InstanceState::CheckingSignIn => InstanceReadiness::Checking,
+            InstanceState::SignInUnknown => {
+                InstanceReadiness::Unavailable(error_outcome(ErrorCode::Refused, crate::probe::SIGN_IN_UNKNOWN))
+            }
             InstanceState::Ready | InstanceState::SignedIn => InstanceReadiness::Ready,
             InstanceState::NotSignedIn => InstanceReadiness::Unavailable(error_outcome(
                 ErrorCode::Refused,

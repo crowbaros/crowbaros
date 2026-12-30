@@ -840,6 +840,11 @@ impl Render for AgentSurface {
                     "No harness is signed in",
                     format!("Sign in to {} in a terminal to start a thread.", harness.config.name),
                 )
+            } else if state.sign_in_unknown() {
+                (
+                    "Lever couldn’t check sign-in",
+                    "Choose Check harnesses in Lever Settings to try again.".to_owned(),
+                )
             } else {
                 (
                     "No harness is ready",

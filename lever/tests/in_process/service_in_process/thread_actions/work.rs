@@ -478,6 +478,7 @@ fn delegate_targets_distinguishes_the_first_sign_in_check_from_a_signed_out_harn
     for (answer, expected) in [
         (InstanceState::SignedIn, "signed-in"),
         (InstanceState::NotSignedIn, "not-signed-in"),
+        (InstanceState::SignInUnknown, "sign-in-unknown"),
     ] {
         let extra = vec![json!({"id":"slow","name":"Slow","kind":"codex","program":"example"})];
         let (mut pair, gate) = Pair::during_startup_check("full-access", answer, extra);
@@ -503,9 +504,17 @@ fn delegate_targets_distinguishes_the_first_sign_in_check_from_a_signed_out_harn
         let expected_target = if answer == InstanceState::SignedIn {
             "catalog-unknown"
         } else {
-            "not-signed-in"
+            expected
         };
         assert_eq!(target["status"], expected_target, "{settled}");
+        if answer == InstanceState::SignInUnknown {
+            let only = targets(&mut pair, json!({"instance":"slow"}));
+            assert_eq!(only["targets"], json!([]), "{only}");
+            assert_eq!(only["message"], target["detail"]);
+            assert!(only["message"].as_str().unwrap().contains("Check harnesses"), "{only}");
+            assert!(target.get("access").is_none(), "{settled}");
+            assert_eq!(settled["targets"][0]["status"], "available");
+        }
         pair.start_gated_probe(&gate, answer);
         assert_eq!(status(&mut pair), expected);
     }

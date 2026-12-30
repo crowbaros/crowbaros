@@ -491,6 +491,7 @@ impl Service {
                 ));
             }
             InstanceState::CheckingSignIn
+            | InstanceState::SignInUnknown
             | InstanceState::NotSignedIn
             | InstanceState::SignedIn
             | InstanceState::Ready => {}

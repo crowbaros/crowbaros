@@ -415,6 +415,7 @@ impl InstanceCoordinator {
         }
         probe.state = InstanceState::SignedIn;
         probe.signed_in_as = next_who;
+        probe.state_detail = None;
         true
     }
 }
@@ -812,7 +813,12 @@ impl Service {
                                         InstanceState::NotSignedIn
                                     };
                                     existing.state_detail = None;
-                                } else if !kr.keyring_locked && existing.state == InstanceState::NotSignedIn {
+                                } else if !kr.keyring_locked
+                                    && matches!(
+                                        existing.state,
+                                        InstanceState::NotSignedIn | InstanceState::SignInUnknown
+                                    )
+                                {
                                     if let Some(who) = kr.local_signin.clone() {
                                         if existing.signed_in_as.is_none() {
                                             existing.signed_in_as = who;
@@ -823,6 +829,9 @@ impl Service {
                                         &existing.sensitive_env_set,
                                     ) {
                                         existing.state = InstanceState::SignedIn;
+                                    }
+                                    if existing.state == InstanceState::SignedIn {
+                                        existing.state_detail = None;
                                     }
                                 }
                             }

@@ -728,7 +728,10 @@ Harness instances are never passed on Lever's command line.
   or Claude Code, `status` and updates to subscribers say
   `checking-sign-in` during the first account check. This can also
   happen after unlocking the keyring. A routine refresh keeps the last
-  answer until the new one arrives. The settled states are `off`,
+  answer until the new one arrives. If an account check for Codex or
+  Claude Code returns no answer and there is no local evidence of sign-in,
+  Lever reports `sign-in-unknown`. Choose **Check harnesses** in Lever
+  Settings to ask again. The other settled states are `off`,
   `not-installed`, `not-signed-in`, `signed-in`, `ready` (for generic ACP
   commands, and Antigravity while its
   sign-in is not known), `locked`, or `unsupported-version` (with the
@@ -6412,6 +6415,11 @@ folder. It never widens access to make an assignment fit.
 Ask for targets again shortly. Other targets stay available. If no target can
 take work yet, the Agent gets an empty list with the same advice. Tasks already
 waiting to start keep waiting for the check.
+
+`sign-in-unknown` means the account check ended without an answer.
+Lever offers no Models for delegation to that harness. Check the harness
+again in Lever Settings before assigning work to it. Other targets remain
+available.
 
 `catalog-unknown` means that no thread or list has read the harness's Models in
 this folder yet. Asking who can take work starts no harness, so it stays that

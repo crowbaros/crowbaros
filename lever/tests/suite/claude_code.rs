@@ -170,11 +170,18 @@ fn a_first_account_check_that_times_out_leaves_sign_in_unknown_until_a_reply() {
     assert_eq!(instances[1]["state"], "signed-in", "{status}");
     assert_eq!(instances[0]["state"], "sign-in-unknown", "{status}");
     assert!(instances[0]["signed_in_as"].is_null());
+    assert!(
+        instances[0]["state_detail"]
+            .as_str()
+            .unwrap()
+            .contains("Check harnesses")
+    );
     let current = call(&mut person, json!({"op":"status"}));
     assert_eq!(current["harnesses"][0]["state"], "sign-in-unknown", "{current}");
     std::fs::remove_file(gate).unwrap();
     let refreshed = call(&mut person, json!({"op":"check-instances","id":"slow"}));
     assert_eq!(refreshed["instances"][0]["state"], "signed-in", "{refreshed}");
+    assert!(refreshed["instances"][0]["state_detail"].is_null());
 }
 
 #[test]

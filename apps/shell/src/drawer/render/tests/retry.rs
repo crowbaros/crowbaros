@@ -354,6 +354,13 @@ fn an_open_thread_shows_the_sign_in_check_on_send_without_suggesting_setup(cx: &
     drawer.model.read_with(drawer.win, |m, _| {
         assert_eq!(m.agent.render_snapshot().send_blocker(), Some("Checking sign-in…"));
     });
+    drawer.hear(&instances(&[("work", "codex", "Codex", "sign-in-unknown")]));
+    drawer.model.read_with(drawer.win, |m, _| {
+        assert_eq!(
+            m.agent.render_snapshot().send_blocker(),
+            Some("Choose Check harnesses in Lever Settings")
+        );
+    });
     assert!(!drawer.offers("Sign in"));
     assert_eq!(drawer.draft(), "Write this down");
 }

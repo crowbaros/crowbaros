@@ -67,6 +67,8 @@ fn told_to_agent(reasons: &str, models_unread: &'static str) -> &'static str {
         CHECKING_SIGN_IN
     } else if reasons.contains(DelegateStatus::CatalogUnknown.label()) {
         models_unread
+    } else if reasons.contains(DelegateStatus::SignInUnknown.label()) {
+        crate::probe::SIGN_IN_UNKNOWN
     } else {
         NO_ELIGIBLE_HARNESS
     }

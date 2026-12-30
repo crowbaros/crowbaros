@@ -24,6 +24,7 @@ use std::time::Duration;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) const ACCOUNT_CHECK_BUDGET: Duration = VERSION_TIMEOUT.saturating_add(ACCOUNT_TIMEOUT);
+pub(crate) const SIGN_IN_UNKNOWN: &str = "Lever couldn’t check sign-in. Choose Check harnesses in Lever Settings.";
 /// Maximum bytes read from a `--version` probe.
 const MAX_VERSION_BYTES: usize = 4096;
 
@@ -353,6 +354,17 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             version,
             signed_in_as: who,
             state_detail: None,
+            sensitive_env_set,
+            keyring_locked: false,
+            keyring_probed,
+        },
+        None if probe_account.is_some() && spec.tracks_signin => ProbeResult {
+            account: None,
+            installed: true,
+            state: InstanceState::SignInUnknown,
+            version,
+            signed_in_as: None,
+            state_detail: Some(SIGN_IN_UNKNOWN.into()),
             sensitive_env_set,
             keyring_locked: false,
             keyring_probed,
