@@ -6,6 +6,7 @@ use crate::project::actions::CopySetup;
 use crate::project::copies::removal::REMOVING;
 use crate::project::copies::{BRANCH_TAKEN, CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, FolderFingerprint, ForkChoice, ProjectError};
+use crate::store::SharedCopy;
 use crowbar_protocol::lever::{
     ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, ProjectCopies, ProjectCopy, ThreadCopy, ThreadLaunch,
 };
@@ -14,6 +15,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
+const USES_COPY: &str = "copy_id=?1 OR cwd=?2 OR (cwd>=?2||'/' AND cwd<?2||'0')
+    OR id IN (SELECT w.thread FROM shared_copy_folders w JOIN threads t ON t.id=w.thread AND t.cwd=w.cwd
+              WHERE w.copy_id=?1)";
 const COPY_IN_USE: &str = "Another thread already uses this copy. Choose a different copy.";
 pub(super) const COPY_FOR_TASK: &str = "This copy is being prepared for a delegate. Choose a different copy.";
 
@@ -133,8 +137,7 @@ impl Store {
                 let used_by = self
                     .conn
                     .query_row(
-                        "SELECT id,title FROM threads WHERE copy_id=?1 OR cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0')
-                         ORDER BY copy_id IS NULL,archived,id LIMIT 1",
+                        &format!("SELECT id,title FROM threads WHERE {USES_COPY} ORDER BY copy_id IS NULL,archived,id LIMIT 1"),
                         params![copy.id, path],
                         |row| {
                             Ok(CopyUser {
@@ -433,9 +436,9 @@ impl Store {
         let path = &copy.working.path;
         Ok(self.copies_directory()?.join(&copy.id) == Path::new(path)
             && self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_copies WHERE id=?1 AND json_extract(setup,'$.task') IS NOT NULL
-                    AND NOT EXISTS(SELECT 1 FROM threads WHERE copy_id=?1 OR cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0'))
-                    AND NOT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1))",
+                &format!("SELECT EXISTS(SELECT 1 FROM project_copies WHERE id=?1 AND json_extract(setup,'$.task') IS NOT NULL
+                    AND NOT EXISTS(SELECT 1 FROM threads WHERE {USES_COPY})
+                    AND NOT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1))"),
                 params![copy.id, path],
                 |row| row.get::<_, bool>(0),
             )?)
@@ -506,12 +509,84 @@ impl Store {
         }
     }
 
+    pub(in crate::store) fn share_copy_folder(
+        &self,
+        thread: &str,
+        cwd: &str,
+        copy: &str,
+        folder: FolderFingerprint,
+    ) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO shared_copy_folders(thread,cwd,copy_id,folder_fingerprint) VALUES(?1,?2,?3,?4)",
+                params![thread, cwd, copy, folder],
+            )
+            .map(drop)
+    }
+
+    pub(super) fn move_copy_folder(&self, thread: &str, cwd: &str, folders: &[Folder]) -> Result<(), ProjectError> {
+        let copy = self.copy_in_path(cwd)?;
+        if !self.copy_folder_path_matches(cwd, folders, copy.is_some())? {
+            return Err(copy_mismatch());
+        }
+        if let Some((copy, _)) = copy {
+            if !folders
+                .iter()
+                .any(|folder| copy.working.is(&folder.path, &folder.identity))
+            {
+                return Err(copy_mismatch());
+            }
+            self.conn
+                .execute("DELETE FROM shared_copy_folders WHERE thread=?1", [thread])?;
+            self.share_copy_folder(thread, cwd, &copy.id, FolderFingerprint::checked(folders))?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::store::threads) fn inherit_copy_folder(&self, thread: &str, parent: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO shared_copy_folders(thread,cwd,copy_id,folder_fingerprint)
+                 SELECT t.id,w.cwd,w.copy_id,w.folder_fingerprint FROM shared_copy_folders w
+                 JOIN threads t ON t.id=?1 AND t.cwd=w.cwd WHERE w.thread=?2",
+                params![thread, parent],
+            )
+            .map(drop)
+    }
+
+    pub(crate) fn shared_copy(&self, thread: &str) -> Result<Option<SharedCopy>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM thread_sides WHERE child=t.id)
+                    OR EXISTS(SELECT 1 FROM thread_forks WHERE thread_id=t.id),
+                    EXISTS(SELECT 1 FROM tasks WHERE child_thread=t.id)
+                    OR EXISTS(SELECT 1 FROM promotions WHERE child_thread=t.id)
+                 FROM shared_copy_folders s JOIN threads t ON t.id=s.thread AND t.cwd=s.cwd WHERE s.thread=?1",
+            )
+            .and_then(|mut query| {
+                query.query_row([thread], |row| {
+                    Ok(if row.get::<_, bool>(0)? {
+                        SharedCopy::Inherited
+                    } else if row.get::<_, bool>(1)? {
+                        SharedCopy::Delegate
+                    } else {
+                        SharedCopy::Direct
+                    })
+                })
+            })
+            .optional()
+            .map_err(|e| format!("could not check the shared copy: {e}"))
+    }
+
     pub(crate) fn check_kept_copy(&self, thread: &str) -> Result<(), ProjectError> {
         let row = self
             .conn
-            .query_row("SELECT copy_id,cwd FROM threads WHERE id=?1", [thread], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
-            })
+            .query_row(
+                "SELECT coalesce(t.copy_id,s.copy_id),t.cwd FROM threads t
+                 LEFT JOIN shared_copy_folders s ON s.thread=t.id AND s.cwd=t.cwd WHERE t.id=?1",
+                [thread],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+            )
             .optional()?;
         if let Some((id, cwd)) = row {
             if let Some(id) = id {
@@ -584,14 +659,11 @@ impl Store {
         caller: Option<&str>,
     ) -> Result<Option<BTreeSet<String>>, ProjectError> {
         self.copy_available(&copy.id)?;
-        let below = format!("{}/", copy.working.path);
-        let (claimed, next_path) = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM threads WHERE copy_id=?1 OR cwd=?2),
-             (SELECT cwd FROM threads WHERE cwd>=?3 ORDER BY cwd LIMIT 1)",
-            params![copy.id, copy.working.path, below],
-            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
-        )?;
-        if claimed || next_path.is_some_and(|path| path.starts_with(&below)) {
+        if self.conn.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM threads WHERE {USES_COPY})"),
+            params![copy.id, copy.working.path],
+            |row| row.get::<_, bool>(0),
+        )? {
             return Ok(None);
         }
         let setup = self.copy_setup(copy)?;
@@ -623,7 +695,7 @@ impl Store {
             .optional()?)
     }
 
-    pub(in crate::store::threads) fn copy_id_in_path(&self, cwd: &str) -> Result<Option<(String, bool)>, ProjectError> {
+    pub(in crate::store) fn copy_id_in_path(&self, cwd: &str) -> Result<Option<(String, bool)>, ProjectError> {
         let copies = self.copies_directory()?;
         let Ok(relative) = Path::new(cwd).strip_prefix(&copies) else {
             return Ok(None);
@@ -723,18 +795,25 @@ impl Store {
     }
 
     fn direct_copy(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
-        let Some(cwd) = self
+        let Some((cwd, shared)) = self
             .conn
             .query_row(
-                "SELECT cwd FROM threads WHERE id=?1 AND copy_id IS NULL",
+                "SELECT t.cwd,s.copy_id FROM threads t LEFT JOIN shared_copy_folders s ON s.thread=t.id AND s.cwd=t.cwd
+                 WHERE t.id=?1 AND t.copy_id IS NULL",
                 [thread],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )
             .optional()?
         else {
             return Ok(None);
         };
-        self.copy_in_path(&cwd)
+        let copy = self.copy_in_path(&cwd)?;
+        if let Some(id) = shared
+            && copy.as_ref().is_none_or(|(copy, _)| copy.id != id)
+        {
+            return Err(copy_mismatch());
+        }
+        Ok(copy)
     }
 
     pub(crate) fn copy_in_path(&self, cwd: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
@@ -779,6 +858,39 @@ impl Store {
     pub(super) fn copy_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<Option<bool>, ProjectError> {
         if let Some(owned) = self.owned_copy_folder_matches(thread, None, folders)? {
             return Ok(Some(owned));
+        }
+        if let Some((parent, copy, saved, current)) = self
+            .conn
+            .query_row(
+                "SELECT s.parent,w.copy_id,w.folder_fingerprint,
+                    s.child IS NULL OR c.cwd=s.cwd AND (c.project_id IS NULL OR c.project_id=b.project AND c.project_state='chosen')
+                    AND (s.independent OR p.cwd IS s.cwd AND p.project_id IS c.project_id)
+             FROM shared_copy_folders w JOIN threads c ON c.id=w.thread AND c.cwd=w.cwd
+             JOIN project_copies b ON b.id=w.copy_id LEFT JOIN thread_sides s ON s.child=c.id
+             LEFT JOIN threads p ON p.id=s.parent WHERE w.thread=?1",
+                [thread],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, FolderFingerprint>(2)?,
+                        row.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            if !current || saved != FolderFingerprint::checked(folders) {
+                return Ok(Some(false));
+            }
+            if let Some(parent) = &parent {
+                if let Some(owned) = self.owned_copy_folder_matches(parent, Some(&copy), folders)? {
+                    self.check_direct_folder(folders.iter().skip(1))?;
+                    return Ok(Some(owned));
+                }
+                self.check_direct_folder(folders)?;
+                return Ok(Some(true));
+            }
         }
         if let Some(delegate) = self.delegate_copy_with_owner(thread)? {
             let working_ok = folders.first().is_some_and(|folder| {
@@ -831,10 +943,9 @@ impl Store {
     }
 
     pub(crate) fn copy_threads(&self, copy: &ProjectCopy) -> Result<Vec<CopyUser>, ProjectError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id,title FROM threads WHERE copy_id=?1 OR cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0')
-             ORDER BY copy_id IS NULL,archived,id",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT id,title FROM threads WHERE {USES_COPY} ORDER BY copy_id IS NULL,archived,id"
+        ))?;
         let rows = stmt.query_map(params![copy.id, copy.working.path], |r| {
             Ok(CopyUser {
                 thread: r.get(0)?,

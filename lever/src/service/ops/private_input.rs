@@ -116,20 +116,23 @@ impl Service {
             if self.session_change_pending(thread) {
                 continue;
             }
-            if !self.ready_for_machine_turn(thread, false) {
-                if input.can_steer {
-                    self.steer_private_input(&input, log);
-                }
+            let steering = !self.ready_for_machine_turn(thread, false);
+            if steering && (!input.can_steer || self.steerable_prompt(thread).is_none()) {
                 continue;
             }
-            let folder = match self.automatic_folder(thread, super::AutomaticWork::PrivateInput, checked) {
+            let work = super::AutomaticWork::Delivery { steering };
+            let folder = match self.automatic_folder(thread, work, checked) {
                 StartFolder::Checking | StartFolder::Retry => continue,
-                StartFolder::Changed => {
+                StartFolder::Changed | StartFolder::Denied => {
                     events.extend(self.undelivered_input(&input, log));
                     continue;
                 }
                 StartFolder::Ready(folder) => folder,
             };
+            if steering {
+                self.steer_private_input(&input, log);
+                continue;
+            }
             let message = format!("Private input provided for turn {}.", input.origin.turn);
             let Ok(mut request) = SendRequest::to_thread(thread, &message) else {
                 events.extend(self.undelivered_input(&input, log));

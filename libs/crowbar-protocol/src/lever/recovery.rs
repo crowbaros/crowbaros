@@ -1,4 +1,4 @@
-use super::{RecoveryState, TaskState, TaskSummary};
+use super::{GoalHold, RecoveryState, TaskState, TaskSummary};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +76,7 @@ impl RecoveryAction {
         let allowed = match self {
             Self::ReturnResults {} => tasks.iter().all(|t| {
                 let hold = t.recovery.and_then(|r| r.return_hold);
-                (hold.is_none() || recheck_folder && hold == Some(super::GoalHold::Folder))
+                (hold.is_none() || recheck_folder && matches!(hold, Some(GoalHold::Folder | GoalHold::Access)))
                     && (t.waits_to_start() || t.ended.is_some() && !t.state.is_active())
             }),
             _ => tasks.iter().any(|t| self.selects(t)),

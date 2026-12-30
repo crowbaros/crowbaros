@@ -1891,6 +1891,10 @@ impl<'a> Recorded<'a> {
         self.store.side_origin(child)
     }
 
+    pub(super) fn shared_copy(&self, thread: &str) -> Result<Option<crate::store::SharedCopy>, String> {
+        self.store.shared_copy(thread)
+    }
+
     pub(super) fn in_managed_copy(&self, thread: Option<&str>, cwd: &str) -> Result<bool, String> {
         self.store.in_managed_copy(thread, cwd)
     }
@@ -3121,14 +3125,15 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn confirm_report_folder(
+    pub(super) fn update_report_hold(
         &mut self,
         thread: &str,
         group: &str,
         revision: u64,
         folder: &Folder,
+        check: crate::store::ReportCheck,
     ) -> Result<(), String> {
-        self.store.confirm_report_folder(thread, group, revision, folder)
+        self.store.update_report_hold(thread, group, revision, folder, check)
     }
 
     pub(super) fn set_report_harnesses(&mut self, runnable: &[String]) -> Result<(), String> {

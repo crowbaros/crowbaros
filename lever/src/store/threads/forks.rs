@@ -257,6 +257,8 @@ impl Store {
              WHERE f.thread_id=?1
                AND ((f.before=0 AND f.boundary=?2) OR (f.before=1 AND f.boundary=?2 + 1 AND f.message='\"message\"'))
                AND t.copy_id IS NULL AND s.copy_id IS NULL AND f.native=0
+               AND NOT EXISTS(SELECT 1 FROM shared_copy_folders w JOIN thread_sides b ON b.child=w.thread
+                              WHERE w.thread=s.id AND w.cwd=s.cwd)
                AND s.harness_instance=?3 AND s.session_instance=?3 AND t.harness_instance=?3
                AND s.harness_session_id<>'' AND s.session_continuation_key<>''
                AND NOT s.needs_history AND NOT s.needs_handoff AND s.project_choices IS NULL
@@ -322,7 +324,15 @@ impl Store {
             return Err(invalid("Choose an available, independent thread."));
         }
         let point = resolve(&tx, request)?;
-        let copy = self.thread_copy(&request.thread)?;
+        let shared = self
+            .shared_copy(&request.thread)
+            .map_err(ProjectError::Storage)?
+            .is_some();
+        let copy = if shared {
+            self.copy_for_thread(&request.thread)?.map(|(copy, _)| copy)
+        } else {
+            self.thread_copy(&request.thread)?
+        };
         let origin = ForkOrigin {
             thread: request.thread.clone(),
             point,
@@ -335,11 +345,15 @@ impl Store {
             "INSERT INTO threads(id,title,cwd,project_id,project_state,harness_instance,harness_name,
                  mode,model,effort,switches,created_at,updated_at,needs_handoff,handoff_kind,
                  baseline,baseline_instance,mode_named)
-             SELECT ?1,'Fork · ' || substr(title,1,100),coalesce(?4,cwd),project_id,'chosen',harness_instance,harness_name,
+             SELECT ?1,'Fork · ' || substr(title,1,100),CASE WHEN project_id IS NULL THEN cwd ELSE coalesce(?4,cwd) END,
+                 project_id,'chosen',harness_instance,harness_name,
                  mode,model,effort,switches,?2,?2,1,'fork',
                  baseline,baseline_instance,mode_named AND baseline_instance IS NOT harness_instance FROM threads WHERE id=?3",
             params![thread, now, request.thread, copy.as_ref().map(|c| &c.source.path)],
         )?;
+        if shared {
+            self.inherit_copy_folder(&thread, &request.thread)?;
+        }
         tx.execute(
             "INSERT INTO meta(key,value) SELECT 'access_source:'||?1,value FROM meta WHERE key='access_source:'||?2",
             params![thread, request.thread],

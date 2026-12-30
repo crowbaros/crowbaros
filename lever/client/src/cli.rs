@@ -120,7 +120,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               confirm repeating a possibly sent prompt
        crowbar-agent recover THREAD --return GROUP
                                               report saved work and close the group
-       crowbar-agent promote THREAD           make a child and its attached work independent
+       crowbar-agent promote THREAD           make a child or Side independent
        crowbar-agent targets THREAD [--harness ID]
                                               show who can take a task and the access
                                               each would have
