@@ -1220,6 +1220,12 @@ pub struct DelegateCapacity {
     pub depth: Option<DelegateDepth>,
 }
 
+impl DelegateCapacity {
+    pub fn can_start_now(self) -> bool {
+        self.available > 0 && self.project.is_none_or(|project| project.available() > 0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectCapacity {
     pub limit: u8,
@@ -1253,6 +1259,17 @@ fn project_places_never_wrap_or_skip_the_queue() {
     } else {
         assert_eq!(available + used, limit);
     }
+    let mut capacity = DelegateCapacity {
+        limit: kani::any(),
+        active: kani::any(),
+        available: kani::any(),
+        branch: None,
+        project: Some(project),
+        depth: None,
+    };
+    assert_eq!(capacity.can_start_now(), capacity.available > 0 && used < limit);
+    capacity.project = None;
+    assert_eq!(capacity.can_start_now(), capacity.available > 0);
 }
 
 /// Delegates under an originating thread, at every level.

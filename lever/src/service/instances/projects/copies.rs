@@ -9,7 +9,9 @@ use crate::project::copies::{self, CopySource, SetAside};
 use crate::project::recovery::integration;
 use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
 use crate::store::CopyLaunch;
+use crate::sys::WakePipe;
 use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ErrorCode, LaunchThread, ProjectCopy, Reply};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -28,6 +30,7 @@ enum Step {
     Settled,
     Prepared(Box<ProjectCopy>, mpsc::Sender<Result<(), ProjectError>>),
     Finished(Result<Option<Observation>, ProjectError>),
+    Discarded(ProjectError, Result<SetAside, ProjectError>),
 }
 
 pub(in crate::service) enum CopyCompletion {
@@ -65,6 +68,47 @@ struct Worker {
     deadline: Instant,
     handle: std::thread::JoinHandle<()>,
     settling: bool,
+    discarding: Option<(ProjectError, SettingAside)>,
+}
+
+struct SettingAside {
+    wake: WakePipe,
+    result: mpsc::Receiver<Result<SetAside, ProjectError>>,
+}
+
+impl SettingAside {
+    fn finished(&self) -> Option<Result<SetAside, ProjectError>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err(ProjectError::Filesystem("Copy removal was interrupted.".into())))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::service::instances) struct UnusedCopies {
+    waiting: VecDeque<Box<ProjectCopy>>,
+    active: Option<(Box<ProjectCopy>, SettingAside)>,
+}
+
+impl UnusedCopies {
+    pub(super) fn push(&mut self, copy: Box<ProjectCopy>) {
+        self.waiting.push_back(copy);
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &ProjectCopy> {
+        self.active
+            .iter()
+            .map(|(copy, _)| copy.as_ref())
+            .chain(self.waiting.iter().map(Box::as_ref))
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.active.is_none() && !self.waiting.is_empty()
+    }
 }
 
 struct Reservation {
@@ -156,6 +200,10 @@ impl PendingCopy {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    fn publication_error(&self) -> Option<&ProjectError> {
+        self.worker.as_ref()?.discarding.as_ref().map(|(error, _)| error)
+    }
+
     fn awaited(&self) -> bool {
         match &self.task {
             Some(task) => !task.answered,
@@ -237,6 +285,7 @@ impl PendingCopy {
             deadline,
             handle,
             settling: false,
+            discarding: None,
         });
         Ok(())
     }
@@ -249,6 +298,12 @@ impl PendingCopy {
                 Err(mpsc::TryRecvError::Empty)
             };
         };
+        if let Some((error, removal)) = &worker.discarding {
+            return removal
+                .finished()
+                .map(|done| Step::Discarded(error.clone(), done))
+                .ok_or(mpsc::TryRecvError::Empty);
+        }
         let _ = worker.wake.read(&mut [0; 8]);
         worker.steps.try_recv()
     }
@@ -332,9 +387,9 @@ impl Service {
         self.instances
             .copies
             .iter()
-            .filter(|job| job.cancelled())
+            .filter(|job| job.cancelled() || job.publication_error().is_some())
             .filter_map(|job| job.saved.as_deref())
-            .chain(&self.instances.unused_copies)
+            .chain(self.instances.unused_copies.iter())
             .any(|copy| {
                 copy.project == project
                     && source.is_none_or(|folder| folder.identity == copy.source.identity)
@@ -521,7 +576,18 @@ impl Service {
 
     pub(in crate::service) fn copy_fds(&self) -> impl Iterator<Item = RawFd> {
         let workers = self.instances.copies.iter().filter_map(|job| job.worker.as_ref());
-        workers.map(|worker| worker.wake.as_raw_fd())
+        let unused = self
+            .instances
+            .unused_copies
+            .active
+            .iter()
+            .map(|(_, removal)| removal.wake.fd());
+        workers
+            .map(|worker| match &worker.discarding {
+                Some((_, removal)) => removal.wake.fd(),
+                None => worker.wake.as_raw_fd(),
+            })
+            .chain(unused)
     }
 
     pub(in crate::service) fn next_copy_deadline(&self) -> Option<Duration> {
@@ -559,6 +625,8 @@ impl Service {
         if job.awaited() && job.deadline().is_some_and(|end| end <= Instant::now()) {
             let error = if job.cancelled() {
                 ProjectError::Cancelled
+            } else if let Some(failure) = job.publication_error() {
+                failure.clone()
             } else if job.cancel() {
                 job.late()
             } else {
@@ -582,7 +650,7 @@ impl Service {
                 if job.task.is_some()
                     && let Some(copy) = job.saved.take()
                 {
-                    self.remove_unstarted_copy(&copy, log);
+                    self.instances.unused_copies.push(copy);
                 }
                 Err(ProjectError::Filesystem(
                     "The copy was interrupted. Check the project's copies.".into(),
@@ -637,18 +705,32 @@ impl Service {
                 return true;
             }
             Ok(Step::Finished(result)) => {
-                if result.is_err()
-                    && let Some(copy) = job.saved.take()
+                if let Err(error) = &result
+                    && let Some(copy) = &job.saved
+                    && let Some(worker) = &mut job.worker
                 {
-                    self.discard_unpublished_copy(&copy, log);
+                    match self.set_aside_copy(copy) {
+                        Ok(removal) => {
+                            worker.discarding = Some((error.clone(), removal));
+                            return true;
+                        }
+                        Err(failed) => self.discard_unpublished_copy(copy, Err(failed), log),
+                    }
+                    job.saved = None;
                 }
                 result.map(|read| job.read = read)
+            }
+            Ok(Step::Discarded(error, result)) => {
+                if let Some(copy) = job.saved.take() {
+                    self.discard_unpublished_copy(&copy, result, log);
+                }
+                Err(error)
             }
         };
         if job.awaited() || job.task.is_some() {
             let stopped = job.cancelled();
             if stopped && let Some(copy) = job.saved.take() {
-                self.remove_unstarted_copy(&copy, log);
+                self.instances.unused_copies.push(copy);
             }
             let finished = if stopped {
                 Err(ProjectError::Cancelled)
@@ -667,14 +749,29 @@ impl Service {
         false
     }
 
-    fn discard_unpublished_copy(&mut self, copy: &ProjectCopy, log: &mut Log) {
+    fn set_aside_copy(&mut self, copy: &ProjectCopy) -> Result<SettingAside, ProjectError> {
+        let wake = WakePipe::new()?;
+        let copy = copy.clone();
+        #[cfg(test)]
+        let sync = self.instances.sync_copy_removal_for_test.take();
+        let result = super::super::start_worker(wake.sender(), move || {
+            #[cfg(test)]
+            if let Some(sync) = sync {
+                return copies::set_aside_with(&copy, sync);
+            }
+            copies::set_aside(&copy)
+        })?;
+        Ok(SettingAside { wake, result })
+    }
+
+    fn discard_unpublished_copy(&mut self, copy: &ProjectCopy, result: Result<SetAside, ProjectError>, log: &mut Log) {
         let mut kept = |error: ProjectError| {
             let _ = log.write(
                 Event::Error,
                 &format!("the folder of an unfinished project copy is kept: {}", error.message()),
             );
         };
-        let folder = match copies::set_aside(copy) {
+        let folder = match result {
             Ok(aside) => aside.folder().unwrap_or_else(|error| {
                 kept(error);
                 None
@@ -687,24 +784,48 @@ impl Service {
         }
     }
 
-    pub(in crate::service) fn remove_unstarted_copy(&mut self, copy: &ProjectCopy, log: &mut Log) {
-        let unstarted = self.recorded().copy_unstarted(copy);
-        let record = self.record();
-        let removed = unstarted.and_then(|unstarted| {
-            if !unstarted {
-                record.keep_unstarted_copy(&copy.id)?;
-                return Ok(None);
-            }
-            let folder = match copies::set_aside(copy).and_then(SetAside::folder) {
-                Ok(folder) => folder,
-                Err(error) => {
-                    record.keep_unstarted_copy(&copy.id)?;
-                    return Err(error);
-                }
+    pub(super) fn advance_unused_copies(&mut self, log: &mut Log) {
+        if let Some((copy, removal)) = self.instances.unused_copies.active.take() {
+            let Some(result) = removal.finished() else {
+                self.instances.unused_copies.active = Some((copy, removal));
+                return;
             };
-            record.forget_unpublished_copy(&copy.id, &copy.working.identity)?;
-            Ok(folder)
-        });
+            self.finish_unstarted_copy(&copy, result, log);
+        }
+        while let Some(copy) = self.instances.unused_copies.waiting.pop_front() {
+            if !self.may_remove_unstarted_copy(&copy, log) {
+                continue;
+            }
+            match self.set_aside_copy(&copy) {
+                Ok(removal) => {
+                    self.instances.unused_copies.active = Some((copy, removal));
+                    return;
+                }
+                Err(error) => self.finish_unstarted_copy(&copy, Err(error), log),
+            }
+        }
+    }
+
+    fn may_remove_unstarted_copy(&mut self, copy: &ProjectCopy, log: &mut Log) -> bool {
+        let kept = match self.recorded().copy_unstarted(copy) {
+            Ok(true) => return true,
+            Ok(false) => self.record().keep_unstarted_copy(&copy.id),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = kept {
+            store_failed(log, error.message());
+        }
+        false
+    }
+
+    fn finish_unstarted_copy(&mut self, copy: &ProjectCopy, result: Result<SetAside, ProjectError>, log: &mut Log) {
+        let record = self.record();
+        let removed = match result.and_then(SetAside::folder) {
+            Ok(folder) => record
+                .forget_unpublished_copy(&copy.id, &copy.working.identity)
+                .map(|()| folder),
+            Err(error) => record.keep_unstarted_copy(&copy.id).and(Err(error)),
+        };
         match removed {
             Ok(folder) => remove_leftovers(folder.into_iter().collect()),
             Err(error) => {
@@ -713,6 +834,12 @@ impl Service {
                     &format!("a project copy that no task took is kept: {}", error.message()),
                 );
             }
+        }
+    }
+
+    fn remove_unstarted_copy(&mut self, copy: &ProjectCopy, log: &mut Log) {
+        if self.may_remove_unstarted_copy(copy, log) {
+            self.finish_unstarted_copy(copy, copies::set_aside(copy), log);
         }
     }
 

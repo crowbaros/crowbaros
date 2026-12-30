@@ -28,6 +28,8 @@ use rustix::fs::FileType;
 use seen::Seen;
 pub use settings::{PersonSettings, SettingsAbove, SettingsFiles};
 pub(super) use stage::present;
+#[cfg(test)]
+pub(crate) use stage::set_aside_with;
 pub(crate) use stage::{Leftover, SetAside, leftovers, set_aside};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
@@ -303,13 +305,30 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
     })
 }
 
-fn publish_recorded(copy: &ProjectCopy) -> Result<()> {
+fn publish_recorded(
+    copy: &ProjectCopy,
+    expired: impl Fn() -> bool,
+    sync_state: impl FnOnce(File) -> rustix::io::Result<()>,
+) -> Result<()> {
+    let permit = || {
+        if expired() {
+            return Err(failure(super::FOLDER_TIMEOUT));
+        }
+        Ok(())
+    };
+    permit()?;
     let mut stage = stage::Stage::reopen(copy)?;
-    if let Some(git) = &copy.git {
-        git::verify_branch(&stage.staging_path(), &git.branch)?;
-    }
-    verify(&copy.source)?;
-    stage.publish()
+    let state = Path::new(&copy.working.path)
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| failure("Missing Lever state folder."))?;
+    sync_state(open_folder(state)?)?;
+    stage.publish(permit, |path| {
+        if let Some(git) = &copy.git {
+            git::verify_branch(path, &git.branch)?;
+        }
+        verify(&copy.source).map(drop)
+    })
 }
 
 pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
@@ -320,12 +339,12 @@ pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
     })
 }
 
-pub(crate) fn recover(copy: &ProjectCopy) -> Result<()> {
+pub(crate) fn recover(copy: &ProjectCopy, deadline: Instant) -> Result<()> {
     let path = Path::new(&copy.working.path);
     if path
         .symlink_metadata()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        && let Err(error) = publish_recorded(copy)
+        && let Err(error) = publish_recorded(copy, || Instant::now() >= deadline, rustix::fs::syncfs)
         && verify(&copy.working).is_err()
     {
         return Err(error);
@@ -393,7 +412,15 @@ pub(crate) fn create(
     save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
 ) -> Result<Option<Observation>> {
     let source = source.into();
-    let made = make(request, &source, state, (cancel, deadline), changed, save);
+    let made = make(
+        request,
+        &source,
+        state,
+        (cancel, deadline),
+        changed,
+        save,
+        rustix::fs::syncfs,
+    );
     made.map_err(|error| match changed.get() {
         Some(changed) if error == failure(TIMEOUT) => changed.clone(),
         _ => error,
@@ -407,6 +434,7 @@ fn make(
     (cancel, deadline): (&AtomicBool, Instant),
     changed: &OnceLock<ProjectError>,
     save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
+    sync_state: impl FnOnce(File) -> rustix::io::Result<()>,
 ) -> Result<Option<Observation>> {
     let state = std::path::absolute(state)?;
     let mut tries = 0;
@@ -423,11 +451,13 @@ fn make(
             prepared => break prepared?,
         }
     };
+    let database_folder = open_folder(&state)?;
+    check(cancel, deadline)?;
     save(Box::new(copy))?;
     stage.recorded();
     check(cancel, deadline)?;
-    source.verify()?;
-    stage.publish()?;
+    sync_state(database_folder)?;
+    stage.publish(|| check(cancel, deadline), |_| source.verify().map(drop))?;
     Ok(read)
 }
 

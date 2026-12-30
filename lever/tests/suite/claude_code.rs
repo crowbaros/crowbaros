@@ -600,6 +600,73 @@ fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes
 }
 
 #[test]
+fn claude_shows_the_whole_draft_after_a_command_before_the_person_answers() {
+    let dir = TempDir::new();
+    let prompt = format!(
+        "Dear gardeners,\n\n{}\n\nThe Maple Street volunteers\n\nKeep the invitation?",
+        "Bring seeds to the library on Saturday at 10 am. ".repeat(19)
+    );
+    let (lever, mut peer) = configured_parent(
+        &dir.0,
+        json!({"default_steps":[
+            {"step":"tool_call","tool":"Bash","id":"time","ask":false,
+                "input":{"command":"printf 'Saturday at 10 am'"},"output":"Saturday at 10 am"},
+            {"step":"emit","message":{"type":"assistant","message":{"role":"assistant",
+                "content":[{"type":"thinking","thinking":"Preparing the invitation."}]}}},
+            {"step":"ask_user_question","id":"review","questions":[{"header":"Draft","question":prompt,
+                "options":[{"label":"Keep the draft"},{"label":"Make it shorter"}]}]}
+        ]}),
+    );
+    let (thread, _) = send_to(&mut peer, None, Some("claude-code"), "Draft an invitation.", &dir.0);
+    let waiting = read_until(&mut peer, |f| f["event"] == "request" && f["state"] == "waiting");
+    assert_eq!(waiting["questions"][0]["prompt"], prompt);
+    let mut surface = handshake(&lever.surface);
+    let page = resume(&mut surface, &thread);
+    let turn = &page["turns"][0];
+    assert_eq!(turn["acts"][0]["state"], "done");
+    assert_eq!(turn["requests"][0]["questions"][0]["prompt"], prompt);
+    assert!(turn["answer"].as_str().unwrap_or_default().is_empty());
+    let output = dir.0.join("terminal");
+    let mut terminal = std::process::Command::new(common::built_example("terminal-client"))
+        .env("CROWBAR_LEVER_SOCKET", &lever.person)
+        .current_dir(&dir.0)
+        .args(["--resume", &thread])
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(&output).unwrap())
+        .spawn()
+        .unwrap();
+    common::wait_until("the terminal to offer both choices", || {
+        std::fs::read_to_string(&output)
+            .unwrap_or_default()
+            .contains("Make it shorter")
+    });
+    let shown = std::fs::read_to_string(output).unwrap();
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    terminal.wait().unwrap();
+    assert!(shown.contains("Keep the draft"));
+    assert_eq!(shown.matches(&prompt).count(), 1);
+    let told = live_log_entries(&dir.0.join("account/instructions.jsonl"));
+    assert!(
+        told[0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("in the question itself")
+    );
+    let launches = live_log_entries(&dir.0.join("log"));
+    let session = launches
+        .iter()
+        .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
+        .unwrap();
+    assert!(
+        session["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "--thinking-display=summarized")
+    );
+}
+
+#[test]
 fn claude_ask_user_question_supports_single_select_multi_question_and_decline() {
     let dir = TempDir::new();
     let workdir = dir.0.join("work");
@@ -1664,25 +1731,33 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
         &json!({ "default_steps": [{ "step": "text", "text": "isolated reply" }] }),
     );
 
-    let settings = write_claude_settings(
-        &dir.0,
-        json!([
-            claude_instance_json(
-                "claude-code",
-                "Claude Personal",
-                &script_path,
-                Some(&log_one),
-                Some(&cfg_one)
-            ),
-            claude_instance_json(
-                "claude-work",
-                "Claude Work",
-                &script_path,
-                Some(&log_two),
-                Some(&cfg_two)
-            ),
-        ]),
+    let mut first = claude_instance_json(
+        "claude-code",
+        "Claude Personal",
+        &script_path,
+        Some(&log_one),
+        Some(&cfg_one),
     );
+    let mut second = claude_instance_json(
+        "claude-work",
+        "Claude Work",
+        &script_path,
+        Some(&log_two),
+        Some(&cfg_two),
+    );
+    let extra = dir.0.join("extra.txt");
+    std::fs::write(&extra, "Use short words.").unwrap();
+    first["args"].as_array_mut().unwrap().extend([
+        json!("--thinking-display=omitted"),
+        json!("--append-system-prompt"),
+        json!("Use short lines."),
+    ]);
+    second["args"].as_array_mut().unwrap().extend([
+        json!("--thinking-display"),
+        json!("omitted"),
+        json!(format!("--append-system-prompt-file={}", extra.display())),
+    ]);
+    let settings = write_claude_settings(&dir.0, json!([first, second]));
     let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
@@ -1702,13 +1777,24 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
     let (t2, turn2) = send_to(&mut person, None, Some("claude-work"), "hi two", &workdir);
     assert_eq!(turn_events(&mut person, &t2, turn2).last().unwrap()["event"], "done");
 
-    for (log, expected) in [(&log_one, &cfg_one), (&log_two, &cfg_two)] {
+    for (log, expected, custom) in [
+        (&log_one, &cfg_one, "Use short lines."),
+        (&log_two, &cfg_two, "Use short words."),
+    ] {
         let spawns = live_log_entries(log);
         let session = spawns
             .iter()
             .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
             .unwrap();
         assert_eq!(session["claude_config_dir"], expected.to_str().unwrap());
+        let args = session["argv"].to_string();
+        assert!(args.contains("omitted") && !args.contains("summarized"), "{args}");
+        let told = live_log_entries(&expected.join("instructions.jsonl"));
+        let text = told[0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("in the question itself") && text.contains(custom),
+            "{text}"
+        );
     }
 }
 
@@ -1889,6 +1975,7 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
         .filter_map(Value::as_str)
         .collect();
     assert!(argv.contains(&"--no-session-persistence"), "{argv:?}");
+    assert!(!argv.iter().any(|arg| arg.starts_with("--thinking-display")));
     assert!(argv.contains(&r#"{"disableAllHooks":true}"#), "{argv:?}");
     let tools = argv.iter().position(|a| *a == "--tools").expect("--tools is given");
     assert_eq!(argv.get(tools + 1), Some(&""), "{argv:?}");

@@ -107,7 +107,16 @@ A target with the status `catalog-unknown` is one whose Models Lever hasn't
 read in this folder. Call `list_harnesses` with its instance, then ask again.
 Do the same when a refusal says so. It is no reason to leave a harness out.
 
-If `targets` is still empty, give the person the returned `message` and stop.
+With no instance filter, `paired` lists destinations the person opened for
+this thread. For work on another machine, give `delegate` the selected
+`offer` as `paired` and one assignment with its exact instance, Model,
+effort, read-only access and a self-contained brief. Only purpose and
+conditions can accompany that brief. Keep private details here. The
+person reviews it before sending. Keep the task ID. If delivery is
+unconfirmed, ask the person to check it. Never send a second assignment
+to replace an uncertain one. Only the destination can confirm Stop.
+
+If no target is available, give the person the returned `message` and stop.
 Keep folder paths, internal IDs and capacity counts out of the explanation.
 If `capacity.available` is zero, explain that a task or follow-up needs to finish
 first. This thread has three places, and Lever Settings limit how many can work

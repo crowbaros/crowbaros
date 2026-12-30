@@ -8,7 +8,8 @@ use crate::log::Log;
 use crate::probe::SIGN_IN_UNKNOWN;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
 use crowbar_protocol::lever::{
-    DelegateOutcome, DelegateStatus, DelegateTarget, ErrorCode, FleetTaskState, FleetTaskView, TaskState, TaskSummary,
+    DelegateOutcome, DelegateStatus, DelegateTarget, ErrorCode, FleetTaskState, FleetTaskView, FleetWork, TaskState,
+    TaskSummary,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -20,6 +21,15 @@ struct Discovery {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Handoff {
+    key: String,
+    paired: String,
+    purpose: Option<String>,
+    assignments: [FleetWork; 1],
+}
+
+#[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Cancel {
     Task(String),
@@ -27,7 +37,7 @@ enum Cancel {
 }
 
 #[derive(Serialize)]
-struct StopAdvice<'a> {
+struct TaskAdvice<'a> {
     #[serde(flatten)]
     outcome: &'a WireReply,
     message: &'a str,
@@ -48,12 +58,23 @@ fn stop_reply(mut outcome: RequestOutcome, thread: &str, tasks: Result<Vec<TaskS
                 return task_reply(outcome);
             }
             let parents = threads.into_iter().collect::<Vec<_>>().join(", ");
-            format!(
-                "Stop on a paired machine is pending. Ask the person to use fleet sync for each pending task in {parents}."
-            )
+            if tasks.iter().any(|task| {
+                matches!(
+                    task.fleet.as_deref(),
+                    Some(FleetTaskView::Outgoing { handoff: true, .. })
+                )
+            }) {
+                format!(
+                    "Stop is pending on the assigned machine. Lever sends it through the open handoff route. If disconnected, ask the person to reopen the route or use fleet sync in {parents}."
+                )
+            } else {
+                format!(
+                    "Stop on a paired machine is pending. Ask the person to use fleet sync for each pending task in {parents}."
+                )
+            }
         }
     };
-    outcome.reply = Some(tool_json(&StopAdvice {
+    outcome.reply = Some(tool_json(&TaskAdvice {
         outcome: reply,
         message: &message,
     }));
@@ -156,6 +177,43 @@ impl Service {
         let mut prompts = Vec::new();
         if let Some(WireReply::Delegated(receipt)) = outcome.reply.as_ref().and_then(ReplyFrame::as_reply) {
             let mut receipt = receipt.clone();
+            if let [member] = receipt.tasks.as_mut_slice()
+                && let DelegateOutcome::Paired { fleet, .. } = &mut member.outcome
+            {
+                let saved = self
+                    .recorded()
+                    .group_tasks(&receipt.thread, &receipt.group)
+                    .ok()
+                    .and_then(|group| group.into_iter().find(|task| task.id == member.task))
+                    .and_then(|task| task.fleet);
+                let message = if let Some(saved) = saved {
+                    *fleet = saved;
+                    match fleet.status() {
+                        Some(FleetTaskState::Unsent) => "Saved here. Ask the person to send it with fleet sync.",
+                        Some(FleetTaskState::Unconfirmed)
+                            if matches!(fleet.as_ref(), FleetTaskView::Outgoing { child: None, .. }) =>
+                        {
+                            "Delivery is unconfirmed. Do not send a second assignment. Ask the person to check the owner first. If the brief never arrived, fleet sync can send the brief and start work."
+                        }
+                        Some(FleetTaskState::Unconfirmed) => {
+                            "Delivery is unconfirmed. Do not send a second assignment. Ask the person to check with fleet sync."
+                        }
+                        Some(FleetTaskState::LocalDecision) => "A decision waits on the assigned machine.",
+                        Some(FleetTaskState::Question) => "Ask the person to check the question with fleet decide.",
+                        Some(FleetTaskState::Refused) => "The destination refused this assignment.",
+                        Some(FleetTaskState::Stopping) => "Stop is pending. Only the assigned machine can confirm it.",
+                        _ => "Keep the task ID for Stop or task_result. The assigned machine confirms the outcome.",
+                    }
+                } else {
+                    "Saved here. Lever could not confirm the outcome. Ask the person to check the assignment."
+                };
+                outcome.reply = Some(tool_json(&TaskAdvice {
+                    outcome: &WireReply::Delegated(receipt),
+                    message,
+                }));
+                outcome.subscribe = None;
+                return outcome;
+            }
             let mut members = None;
             for member in &mut receipt.tasks {
                 if let DelegateOutcome::Started { child, mode, .. } = &member.outcome
@@ -202,7 +260,12 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn targets_reply(&self, thread: &str, mut outcome: RequestOutcome) -> RequestOutcome {
+    pub(in super::super) fn targets_reply(
+        &self,
+        thread: &str,
+        include_paired: bool,
+        mut outcome: RequestOutcome,
+    ) -> RequestOutcome {
         let models_unread = self.models_unread(thread);
         let Some(mut choices @ WireReply::DelegateTargets { .. }) =
             outcome.reply.as_ref().and_then(ReplyFrame::as_reply).cloned()
@@ -226,7 +289,19 @@ impl Service {
             }
         }
         outcome.subscribe = None;
-        outcome.reply = Some(if !targets.iter().any(takes_work) {
+        let paired = if include_paired {
+            self.paired_targets(thread)
+        } else {
+            Vec::new()
+        };
+        outcome.reply = Some(if !paired.is_empty() && capacity.is_some() {
+            if !targets.iter().any(takes_work) {
+                targets.clear();
+            }
+            let mut reply = serde_json::json!(choices);
+            reply["paired"] = serde_json::json!(paired);
+            tool_json(&reply)
+        } else if !targets.iter().any(takes_work) {
             let message = unavailable_message(targets, models_unread);
             tool_json(&serde_json::json!({"targets": [], "message": message}))
         } else if capacity.is_some() {
@@ -288,18 +363,38 @@ impl Service {
                     let (_, chosen) = self.goal_caller(thread, &caller)?;
                     goal = goal.or(chosen);
                 }
-                if let Some(fields) = args.as_object_mut() {
-                    let named = [
-                        fields.insert("thread".into(), thread.into()),
-                        fields.insert("turn".into(), turn.into()),
-                    ];
-                    if named.iter().any(Option::is_some) {
+                let mut request = if args.get("paired").is_some() {
+                    if !args["assignments"][0].is_object() {
                         return Err(bad_request(
-                            "The work comes from this thread’s current turn. Omit thread and turn.",
+                            "Give the assignment as one object in the assignments list.",
                         ));
                     }
-                }
-                let mut request: DelegateGroup = super::super::decode::delegate_request(args)?.into();
+                    let Handoff {
+                        key,
+                        paired,
+                        purpose,
+                        assignments: [work],
+                    } = serde_json::from_value(args).map_err(|_| {
+                        bad_request(
+                            "Give one offered read-only assignment, with no history, files, workspace or other tasks.",
+                        )
+                    })?;
+                    let fleet = self.handoff_assignment(thread, &key, paired, work)?;
+                    DelegateGroup::for_fleet(thread.into(), turn, key, purpose, fleet)
+                } else {
+                    if let Some(fields) = args.as_object_mut() {
+                        let named = [
+                            fields.insert("thread".into(), thread.into()),
+                            fields.insert("turn".into(), turn.into()),
+                        ];
+                        if named.iter().any(Option::is_some) {
+                            return Err(bad_request(
+                                "The work comes from this thread’s current turn. Omit thread and turn.",
+                            ));
+                        }
+                    }
+                    super::super::decode::delegate_request(args)?.into()
+                };
                 request.inherited_goal = inherited && goal.is_some();
                 request.goal = goal;
                 let (allowed, replaces) = approval.map_or_default(|approval| (approval.work, approval.replaces));
@@ -359,6 +454,19 @@ impl Service {
                     let result = self.lookup_task_result(thread, &TaskResultPage { task, offset: 0 })?;
                     if result.task.independent {
                         return Err(bad_request("This thread is independent. Only the person can stop it."));
+                    }
+                    if (result.task.ended.is_none() || result.task.can_stop_group())
+                        && matches!(
+                            result.task.fleet.as_deref(),
+                            Some(FleetTaskView::Outgoing {
+                                handoff: true,
+                                independent: false,
+                                ..
+                            })
+                        )
+                    {
+                        let stop = self.plan_group_stop(thread, &result.task.group, self.agent_of(thread))?;
+                        return Ok((caller, TaskTool::StopGroup(stop)));
                     }
                     if let Some(state) = result.task.fleet.as_deref().and_then(FleetTaskView::status) {
                         match state {
@@ -558,7 +666,11 @@ impl Service {
                     },
                     Some(caller),
                 );
-                return self.targets_reply(thread, outcome);
+                return self.targets_reply(
+                    thread,
+                    instance.is_none() && self.project_delegation().is_empty(),
+                    outcome,
+                );
             }
             TaskTool::Give(proposal) => {
                 let Proposal {

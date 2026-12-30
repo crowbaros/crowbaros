@@ -14,7 +14,8 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Spelling plan](spelling-plan.md) | Offline spelling in the drawer, Editor and screenshot labels, with shared settings, delivery issues and acceptance checks |
 | [The Software app's design](software-app.md) | Approved mockups for finding, installing and updating apps in one place, in Dark, Light and a narrow window, with the rules behind each screen |
 | [Projects in Lever](lever-projects.md) | Starting and finding threads in a project, Side, copies and [delivery checks](lever-project-issues.md) |
-| [Local project workflow acceptance](lever-project-workflow.md) | The deterministic cross-client G9 check and the scripted desktop and terminal route for issue #2025 |
+| [Project walkthrough](lever-project-walkthrough-2026-12-30.md) | Starting from a folded project, returning to drafts and requests, following direct links, reviewing the list in both themes and verifying edits from two copies |
+| [Local project workflow acceptance](lever-project-workflow.md) | How to run the seven requests for #1046 and [what the scripted comparison showed](lever-project-workflow-2026-12-30.md) |
 | [Capabilities in Lever](lever-capabilities.md) | Specialized Providers, harness-backed image generation, MCP/app seam and [delivery checks](lever-capabilities-issues.md) |
 | [Remote access](remote-access.md) | Phone control for Lever over Tailscale, `crowbar-remote`, P-256 DPoP pairing, `crowbar-mobile` and [delivery checks](remote-access-issues.md) |
 | [Lever plan](lever-plan.md) | Eight goals, design decisions, current behavior and [remaining issues and acceptance checks](lever-issues.md) |
@@ -32,6 +33,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Installing Antigravity](antigravity-install-2026-12-12.md) | Lever Settings, the official CLI download, restart, existing programs and install conflicts |
 | [Messages without an answer](lever-unanswered-turns-2026-12-23.md) | What Codex, Claude Code, OpenCode and Antigravity report with no network, a lost connection, no sign-in and a limit, and what Lever makes of it |
 | [Reading a draft before answering Claude Code](lever-claude-drafts-2026-12-26.md) | Two hosted Models through Lever, the terminal while the question waited and a replay in the Agent drawer |
+| [Reading a draft after a command](lever-claude-drafts-2026-12-30.md) | A missing invitation with Claude Code and Opus 5.6, and the full invitation in a waiting question |
 | [A follow-up while a command runs](lever-claude-follow-ups-2026-12-24.md) | How long Claude Code, Codex and OpenCode hold a message during a command, what `send_now` and `background_tasks` do, and both through Lever |
 | [Antigravity sign-in recovery](antigravity-sign-in-2026-12-12.md) | Per-instance login guidance and retrying a failed turn after the CLI regains access to a sign-in |
 | [Antigravity sign-in status](antigravity-sign-in-status-2026-12-23.md) | What `agy login --status` answers when signed in, without a keyring and for separate folders |

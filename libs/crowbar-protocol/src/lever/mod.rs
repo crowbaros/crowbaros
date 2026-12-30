@@ -18,6 +18,7 @@ mod generated_image;
 mod goal_hold;
 mod goals;
 mod guidance;
+mod handoff;
 mod harness;
 mod integration;
 mod launch;

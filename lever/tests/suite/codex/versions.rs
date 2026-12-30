@@ -10,6 +10,20 @@ fn answer(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, S
 }
 
 #[test]
+fn readiness_rechecks_the_selected_harness_after_a_missed_first_account_reply() {
+    let dir = TempDir::new();
+    let marker = dir.0.join("fail-account");
+    std::fs::write(&marker, "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let initial = call(&mut peer, json!({"op":"instances"}));
+    assert_ne!(real_client::instance_state(&initial, "fixture"), "signed-in");
+    std::fs::remove_file(marker).unwrap();
+    let models = real_client::instance_ready(&mut peer, &dir.0, "fixture", "signed-in");
+    assert_eq!(models["models"][0]["id"], "fixture");
+}
+
+#[test]
 fn a_newer_codex_works_and_takes_a_limited_task_and_an_older_one_says_what_it_needs() {
     for version in ["0.177.0", "0.250.3", "1.0.0"] {
         let dir = TempDir::new();
