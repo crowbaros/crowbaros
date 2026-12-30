@@ -23,6 +23,7 @@ label, an instance ID from crowbar-agent harnesses or a project ID from home pro
 Read a saved file first. Use --expect with its full revision to replace it.
 Edits read definitions from standard input. Keep secrets out of Git history.
 For SKILL.md start with ---, name: NAME, description: TEXT and --- on separate lines.
+Use fleet share-home and fleet sync-home for reviewed definitions on paired machines.
 Append --json for structured results from any definition command.";
 
 pub(crate) fn input(request: &mut Request) -> Result<(), &'static str> {

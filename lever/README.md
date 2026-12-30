@@ -1290,6 +1290,10 @@ IDs start with a letter or digit and can contain hyphens and underscores.
 Names use lowercase letters and digits with single hyphens between words.
 Both are ASCII, up to 64 characters.
 
+To [review definitions on a paired machine](fleet-home.md), offer selected
+paths at one saved revision. Each accepted file gets its own local
+commit. Pairing or linking a project alone transfers no definitions.
+
 Each definition holds up to 64 KiB of nonempty UTF-8. Instructions and
 skills use Markdown. A skill
 starts with four lines, then its instructions. For `global/skills/check/SKILL.md`
@@ -3747,7 +3751,8 @@ person's phone.
 
 The person socket also carries [fleet requests](fleet.md). A person can
 pair two machines and open a direct route for questions from one local
-thread or [share one project](linked-projects.md) with a selected peer.
+thread, [share one project](linked-projects.md) or
+[offer selected definitions](fleet-home.md) to a paired machine.
 A person using the surface or person socket can inspect and visit a
 linked project, [browse paired threads or move one](paired-threads.md)
 and [send read-only work from its goal](fleet-tasks.md#send-part-of-a-project-goal)

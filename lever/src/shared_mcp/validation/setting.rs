@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{
-    credentials::{label, private_label},
-    launcher,
-};
+use super::{credentials::label, launcher};
+use crate::credentials::private_label;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::shared_mcp) enum Setting {

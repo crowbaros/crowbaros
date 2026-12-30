@@ -132,7 +132,7 @@ pub(super) fn serve_project(
         worker.trust.key_for(&pair)?;
         let report = match call {
             FleetCall::Verify {} => FleetReport::Verified {},
-            FleetCall::Pending {} => FleetReport::VerificationOnly {},
+            FleetCall::Pending {} | FleetCall::Home(_) => FleetReport::VerificationOnly {},
             FleetCall::Answer { .. } => FleetReport::Stale {},
             FleetCall::Threads(_) | FleetCall::Task(_) => FleetReport::Invalid {},
             FleetCall::Project(call) => project_call(worker, &pair, &place, folder, database, *call)?,

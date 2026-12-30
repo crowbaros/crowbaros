@@ -2,6 +2,7 @@ mod checkout;
 mod history;
 mod instructions;
 mod roster;
+pub(crate) mod sharing;
 
 pub(crate) use roster::{RoleRead, Roster};
 
@@ -97,10 +98,10 @@ fn validate(path: &DefinitionPath, text: &str) -> Result<()> {
     }
     let credentials = |value: &str| {
         let lower = value.to_ascii_lowercase();
-        crate::shared_mcp::credential_marker(&lower) || crate::shared_mcp::credential_in_prose(value)
+        crate::credentials::credential_marker(&lower) || crate::credentials::credential_in_prose(value)
     };
     let private = if path.kind() == DefinitionKind::Role {
-        credentials(&path.to_string()) || crate::shared_mcp::credential_in_prose(text)
+        credentials(&path.to_string()) || crate::credentials::credential_in_prose(text)
     } else {
         private_role_or_team(path, text, credentials)
     };

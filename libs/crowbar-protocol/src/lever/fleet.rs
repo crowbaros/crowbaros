@@ -1,3 +1,4 @@
+mod home;
 mod places;
 mod projects;
 pub use places::*;
@@ -7,6 +8,7 @@ pub use tasks::*;
 pub use threads::*;
 
 use super::harness::SecretValue;
+pub use home::*;
 pub use projects::*;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -136,6 +138,7 @@ pub enum FleetAnswer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetCall {
+    Home(FleetHomeCall),
     Threads(Box<FleetThreadCall>),
     Project(Box<FleetProjectCall>),
     Task(Box<FleetTaskCall>),
@@ -147,6 +150,7 @@ pub enum FleetCall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "report", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetReport {
+    Home(Box<FleetHomeReport>),
     Threads(Box<FleetThreadReport>),
     Project(Box<FleetProjectReport>),
     Task(Box<FleetTaskReport>),
@@ -169,6 +173,8 @@ impl FleetCall {
     /// Matches a report to this operation on an authenticated connection.
     pub fn accepts(&self, pair: &FleetPair, report: &FleetReport) -> bool {
         match (self, report) {
+            (Self::Home(call), FleetReport::Home(report)) => call.accepts(pair, report),
+            (Self::Home(_), FleetReport::VerificationOnly {} | FleetReport::Stale {}) => true,
             (Self::Threads(call), FleetReport::Threads(answer)) => call.accepts(pair, answer),
             (Self::Project(call), FleetReport::Project(answer)) => call.accepts(pair, answer),
             (Self::Project(_), FleetReport::VerificationOnly {} | FleetReport::Stale {}) => true,
@@ -220,6 +226,15 @@ pub enum FleetRequest {
         pair: FleetPair,
         thread: String,
         listen: SocketAddr,
+    },
+    ShareHome {
+        pair: FleetPair,
+        listen: SocketAddr,
+        selection: HomeSelection,
+    },
+    ReviewHome(Box<ReviewHome>),
+    ApplyHome {
+        confirmation: String,
     },
     ShareThreads {
         pair: FleetPair,
@@ -314,6 +329,11 @@ pub enum FleetReply {
         thread: String,
         address: SocketAddr,
     },
+    SharingHome {
+        offer: Box<HomeOffer>,
+        address: SocketAddr,
+    },
+    HomeReview(Box<HomeReview>),
     SharingThreads {
         pair: FleetPair,
         address: SocketAddr,

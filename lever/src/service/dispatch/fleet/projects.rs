@@ -150,8 +150,8 @@ impl Service {
             }
             Request::Unlink { .. } | Request::GoalTask { .. } => return refused("Check the selected link."),
         };
-        if let Err(error) = self.peers.fleet.submit(peer, state, action, job) {
-            return refused(error.explanation().1);
+        if let Err(error) = self.peers.fleet.submit(peer, state, action, job, None) {
+            return refused(&error.explanation().1);
         }
         self.peers.linked.contacts.insert(peer, request);
         wire::RequestOutcome::default()
@@ -185,6 +185,7 @@ impl Service {
         let result = match result {
             Err(error) => {
                 let (code, reason) = error.explanation();
+                let reason = reason.as_ref();
                 return match request {
                     Request::Visit { link, operation } => {
                         let reason = if error == Failure::Unavailable && operation.key().is_some() {

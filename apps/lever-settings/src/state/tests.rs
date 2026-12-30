@@ -272,6 +272,10 @@ impl LeverBackend for FakeBackend {
         unreachable!()
     }
 
+    fn paired_home(&self, _: crate::backend::home::Query) -> Result<crate::backend::home::Answer, BackendError> {
+        unreachable!()
+    }
+
     fn agent_home(
         &self,
         _: crowbar_protocol::lever::AgentHomeRequest,

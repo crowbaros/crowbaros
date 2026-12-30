@@ -2,18 +2,16 @@
 
 mod credentials;
 mod launcher;
-mod prose;
 mod setting;
 
 use super::{Result, Values};
-use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
-use credentials::{private_arguments, private_field};
+use crate::credentials::{basic_auth, credential_marker, private_field};
+use credentials::private_arguments;
 use crowbar_protocol::lever::{
     MAX_MCP_ARGUMENTS, MAX_MCP_SERVERS, MAX_MCP_VARIABLES, McpSetup, McpTarget, SharedMcpServer, check_base_url,
     is_valid_instance_id,
 };
 pub(super) use launcher::summary;
-pub(crate) use prose::credential_in_prose;
 pub(super) use setting::{Setting, ordinary_scalar};
 use std::collections::HashSet;
 use std::path::Path;
@@ -27,18 +25,7 @@ pub(super) fn private(text: &str) -> bool {
         || credential_marker(&lower)
         || text
             .split_once(' ')
-            .is_some_and(|(scheme, value)| scheme.eq_ignore_ascii_case("basic") && basic_credential(value))
-}
-
-fn decode_basic(value: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
-    STANDARD_NO_PAD
-        .decode(value.trim().trim_end_matches('='))
-        .ok()
-        .map(zeroize::Zeroizing::new)
-}
-
-fn basic_credential(value: &str) -> bool {
-    decode_basic(value).is_some_and(|decoded| decoded.contains(&b':'))
+            .is_some_and(|(scheme, value)| basic_auth(scheme, value))
 }
 
 pub(super) fn complete_components(text: &str, value: &str) -> bool {
@@ -62,25 +49,6 @@ fn private_path(path: &str) -> bool {
             part.split_once(['=', ':', ';'])
                 .is_some_and(|(field, _)| private_field(field))
         })
-}
-
-fn known_key(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-        .any(|part| {
-            ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "eyjh"]
-                .iter()
-                .any(|marker| part.starts_with(marker))
-        })
-        || lower.contains("-----begin ")
-}
-
-fn opaque(part: &str) -> bool {
-    part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit())
-}
-
-pub(crate) fn credential_marker(lower: &str) -> bool {
-    known_key(lower) || lower.contains("bearer ") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(opaque)
 }
 
 pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {

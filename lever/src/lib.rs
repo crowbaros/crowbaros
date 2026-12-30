@@ -12,6 +12,7 @@ pub(crate) mod cgroup;
 pub mod channel;
 pub(crate) mod claude;
 pub(crate) mod codex;
+mod credentials;
 pub(crate) mod departing;
 pub mod discovery;
 mod disk_worker;

@@ -135,7 +135,7 @@ impl Service {
                         "Move not confirmed. Refresh Paired threads and check the original owner before trying again.",
                     );
                 }
-                return wire::error_outcome(code, message);
+                return wire::error_outcome(code, &message);
             }
             Ok(reply) => reply,
         };

@@ -1,3 +1,4 @@
+mod home;
 mod projects;
 mod tasks;
 mod threads;
@@ -6,14 +7,15 @@ use super::transport::{self, Channel, Key, Role, accept, connect, decode, encode
 use super::trust::{Trust, valid_name};
 use super::{Failure, Result};
 use crowbar_protocol::lever::{
-    FleetCall, FleetDestination, FleetMachine, FleetPair, FleetReply, FleetReport, FleetRequest, FleetTaskReport,
-    SecretValue,
+    DefinitionPath, FleetCall, FleetDestination, FleetHomeReport, FleetMachine, FleetPair, FleetReply, FleetReport,
+    FleetRequest, FleetTaskReport, HomeOffer, SecretValue,
 };
 pub(crate) use projects::{ProjectContact, ProjectJob};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 pub(crate) use threads::Transfer;
@@ -29,6 +31,12 @@ pub(crate) struct Route {
 
 pub(super) enum News {
     Continue(FleetReply),
+    CheckHome {
+        offer: Box<HomeOffer>,
+        text: Option<String>,
+        reply: mpsc::Sender<Result<bool>>,
+    },
+    ApplyHome(Box<crowbar_protocol::lever::HomeReview>),
     Incoming {
         route: Route,
         call: FleetCall,
@@ -91,6 +99,7 @@ impl Worker {
         commands: mpsc::Receiver<FleetRequest>,
         first: FleetRequest,
         project: ProjectJob,
+        home: Option<PathBuf>,
     ) {
         let worker = Worker {
             trust,
@@ -98,7 +107,16 @@ impl Worker {
             news,
             commands,
         };
-        let result = worker.start(first, &project);
+        if let FleetRequest::ReviewHome(request) = first {
+            let news = home
+                .as_deref()
+                .ok_or(Failure::HomeLocal)
+                .and_then(|home| home::review(&worker, home, *request))
+                .unwrap_or_else(|reason| News::Done(Err(reason), Vec::new()));
+            let _ = worker.notify(news);
+            return;
+        }
+        let result = worker.start(first, &project, home.as_deref());
         let suggestions = project.suggestions(&result);
         let _ = worker.notify(News::Done(result, suggestions));
     }
@@ -124,7 +142,7 @@ impl Worker {
         Ok(next)
     }
 
-    fn start(&self, first: FleetRequest, job: &ProjectJob) -> Result<FleetReply> {
+    fn start(&self, first: FleetRequest, job: &ProjectJob, home: Option<&Path>) -> Result<FleetReply> {
         match first {
             FleetRequest::List {} => self.trust.list(),
             FleetRequest::Offer { name, listen } => self.offer(name, listen, CODE_LIFETIME),
@@ -145,7 +163,14 @@ impl Worker {
                 Ok(FleetReply::Revoked { pair })
             }
             FleetRequest::AcceptTasks { pair, thread, listen } => tasks::serve(self, pair, thread, listen),
-            FleetRequest::TaskTargets { .. }
+            FleetRequest::ShareHome {
+                pair,
+                listen,
+                selection,
+            } => home::serve(self, home.ok_or(Failure::HomeLocal)?, pair, listen, selection),
+            FleetRequest::ReviewHome(_)
+            | FleetRequest::ApplyHome { .. }
+            | FleetRequest::TaskTargets { .. }
             | FleetRequest::Handoffs { .. }
             | FleetRequest::Assign { .. }
             | FleetRequest::TaskQuestion { .. }
@@ -232,6 +257,30 @@ impl Worker {
         Ok(FleetReply::Paired { pair })
     }
 
+    fn check_definition(&self, offer: &HomeOffer, file: Option<(&DefinitionPath, &str)>) -> Result<()> {
+        if offer
+            .selection
+            .definitions
+            .iter()
+            .any(|entry| crate::credentials::in_definition(&entry.path.to_string()))
+        {
+            return Err(Failure::HomePrivate);
+        }
+        let (reply, result) = mpsc::channel();
+        self.notify(News::CheckHome {
+            offer: Box::new(offer.clone()),
+            text: file.map(|(_, text)| text.to_owned()),
+            reply,
+        })?;
+        let public = result.recv().map_err(|_| Failure::Cancelled)??;
+        if let Some((path, text)) = file
+            && (!public || crate::agent_home::sharing::checked_text(path, text).is_err())
+        {
+            return Err(Failure::HomeFile(Box::new(path.clone())));
+        }
+        Ok(())
+    }
+
     fn contact(&self, destination: FleetDestination, operation: FleetCall) -> Result<FleetReply> {
         let pair = &destination.pair;
         let key = self.trust.key_for(pair)?;
@@ -251,6 +300,11 @@ impl Worker {
             Ok(response)
         });
         let response = confirmed_report(pair, &operation, received)?;
+        if let FleetReport::Home(report) = &response
+            && let FleetHomeReport::Offered(offer) = report.as_ref()
+        {
+            self.check_definition(offer, None)?;
+        }
         Ok(FleetReply::Received { destination, response })
     }
 
@@ -293,7 +347,7 @@ impl Worker {
             };
             self.trust.key_for(&pair)?;
             let report = match (&route, call) {
-                (_, FleetCall::Project(_)) => FleetReport::VerificationOnly {},
+                (_, FleetCall::Project(_) | FleetCall::Home(_)) => FleetReport::VerificationOnly {},
                 (_, FleetCall::Threads(_) | FleetCall::Task(_)) => FleetReport::Invalid {},
                 (_, FleetCall::Verify {}) => FleetReport::Verified {},
                 (None, FleetCall::Pending {}) => FleetReport::VerificationOnly {},
@@ -306,6 +360,7 @@ impl Worker {
                 FleetReport::Answered { .. } | FleetReport::LocalOnly {} | FleetReport::Idle {} => offered = None,
                 FleetReport::Threads(_)
                 | FleetReport::Task(_)
+                | FleetReport::Home(_)
                 | FleetReport::Project(_)
                 | FleetReport::Stale {}
                 | FleetReport::Invalid {}

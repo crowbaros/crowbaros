@@ -1,4 +1,4 @@
-use super::{decode_basic, known_key, opaque, private_field};
+use super::{decode_basic, explicit_marker, opaque, private_field};
 
 fn basic_pair(value: &str) -> bool {
     if !value.bytes().any(|byte| byte.is_ascii_alphabetic()) {
@@ -266,7 +266,7 @@ fn bearer_value(text: &str) -> bool {
 
 pub(crate) fn credential_in_prose(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    if known_key(&lower) || url_credentials(text) || basic_in_prose(text) {
+    if explicit_marker(&lower) || url_credentials(text) || basic_in_prose(text) {
         return true;
     }
     let mut lines = lower.lines();

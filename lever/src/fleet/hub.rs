@@ -32,6 +32,15 @@ pub(crate) enum Update {
         peer: u64,
         contact: Box<ProjectContact>,
     },
+    CheckHome {
+        offer: Box<crowbar_protocol::lever::HomeOffer>,
+        text: Option<String>,
+        reply: mpsc::Sender<Result<bool>>,
+    },
+    ApplyHome {
+        peer: u64,
+        review: Box<crowbar_protocol::lever::HomeReview>,
+    },
     Incoming {
         peer: u64,
         route: Route,
@@ -74,11 +83,15 @@ impl Fleet {
         state: PathBuf,
         request: FleetRequest,
         project: ProjectJob,
+        home: Option<PathBuf>,
     ) -> Result<Vec<(u64, Failure)>> {
         let expired = self.expired.remove(&peer);
         if matches!(
             request,
-            FleetRequest::Confirm { .. } | FleetRequest::Wait {} | FleetRequest::Cancel {}
+            FleetRequest::Confirm { .. }
+                | FleetRequest::Wait {}
+                | FleetRequest::Cancel {}
+                | FleetRequest::ApplyHome { .. }
         ) {
             if expired {
                 return Err(Failure::Expired);
@@ -99,9 +112,11 @@ impl Fleet {
             | FleetRequest::Revoke { pair, .. }
             | FleetRequest::ShareThreads { pair, .. }
             | FleetRequest::ShareProject { pair, .. }
+            | FleetRequest::ShareHome { pair, .. }
             | FleetRequest::Listen { pair, .. }
             | FleetRequest::Route { pair, .. } => Some(pair.clone()),
             FleetRequest::Contact { destination, .. } => Some(destination.pair.clone()),
+            FleetRequest::ReviewHome(request) => Some(request.destination.pair.clone()),
             _ => None,
         };
         let capacity = match request {
@@ -122,7 +137,7 @@ impl Fleet {
         let (send, news) = mpsc::channel();
         std::thread::Builder::new()
             .name("lever-fleet".into())
-            .spawn(move || Worker::run(trust, stop, send, receive, request, project))
+            .spawn(move || Worker::run(trust, stop, send, receive, request, project, home))
             .map_err(|_| Failure::Busy)?;
         let mut stopped = Vec::new();
         if removing {
@@ -168,6 +183,11 @@ impl Fleet {
                         suggestions: Vec::new(),
                         result: Ok(answer),
                     });
+                }
+                Ok(News::CheckHome { offer, text, reply }) => updates.push(Update::CheckHome { offer, text, reply }),
+                Ok(News::ApplyHome(review)) => {
+                    updates.push(Update::ApplyHome { peer, review });
+                    return false;
                 }
                 Ok(News::Incoming { route, call, reply }) => updates.push(Update::Incoming {
                     peer,

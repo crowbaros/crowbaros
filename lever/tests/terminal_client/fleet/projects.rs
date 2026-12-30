@@ -41,7 +41,7 @@ pub(super) fn pair(owner: &Lab, visitor: &Lab) -> (String, String) {
     )
 }
 
-fn project(lab: &Lab, folder: &str) -> String {
+pub(super) fn project(lab: &Lab, folder: &str) -> String {
     let folder = lab.directory.join("home").join(folder);
     fs::create_dir_all(&folder).unwrap();
     let opened = request(lab, &json!({"op":"open-project","path":folder}));
@@ -55,7 +55,7 @@ pub(super) fn works(lab: &Lab, args: &[&str]) -> String {
     result.out
 }
 
-fn route(owner: &Lab, peer: &str, there: &str) -> (Running, String) {
+pub(super) fn route(owner: &Lab, peer: &str, there: &str) -> (Running, String) {
     let sharing = Running::start(owner.agent(&["fleet", "share-project", peer, there, "127.0.0.1:0"]));
     sharing.wait_for_err("Ctrl+C closes this route.");
     let output = sharing.err.lock().unwrap().clone();

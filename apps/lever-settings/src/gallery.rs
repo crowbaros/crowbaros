@@ -2,6 +2,8 @@
 //! Fixed-fixture gallery scenes for capturing each Lever Settings page and
 //! state without a live Lever service. Built only with `--features gallery`.
 
+mod home;
+
 use crate::backend::{BackendError, LeverBackend};
 use crate::drawer_place::DrawerPlace;
 use crate::state::{AddHarnessWizard, AddStep, CapabilityTarget, LeverSettingsState, PageId, ProviderSettingsState};
@@ -328,7 +330,7 @@ pub(crate) fn sample_actions(scene: &str) -> ProjectInfo {
 pub(crate) struct GalleryBackend {
     access: std::sync::Mutex<InstanceAccess>,
     capabilities: std::sync::Mutex<CapabilityStatus>,
-    home: std::sync::Mutex<GalleryHome>,
+    home: std::sync::Arc<std::sync::Mutex<GalleryHome>>,
     #[cfg(test)]
     pub(crate) opened: std::sync::Mutex<Vec<String>>,
     #[cfg(test)]
@@ -422,7 +424,7 @@ impl GalleryBackend {
                 complete: false,
             }),
             capabilities: std::sync::Mutex::new(providers),
-            home: std::sync::Mutex::new(GalleryHome::for_scene(scene)),
+            home: std::sync::Arc::new(std::sync::Mutex::new(GalleryHome::for_scene(scene))),
             #[cfg(test)]
             opened: std::sync::Mutex::default(),
             #[cfg(test)]
@@ -448,6 +450,10 @@ impl LeverBackend for GalleryBackend {
             }
         }
         Ok(access.clone())
+    }
+
+    fn paired_home(&self, query: crate::backend::home::Query) -> Result<crate::backend::home::Answer, BackendError> {
+        self.home_query(query)
     }
 
     fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError> {

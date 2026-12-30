@@ -4,6 +4,8 @@
 //! where the Agent's surface shows), and `LeverBackend` seam for displayless
 //! tests.
 
+pub(crate) mod home;
+
 use crate::drawer_place::{DrawerPlace, default_drawer_path, file_fingerprint, read_drawer_place_at};
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_ipc::frames::{FrameError, FramedStream, LARGE_MAX_FRAME, VERSION_1};
@@ -143,6 +145,7 @@ pub(crate) trait LeverBackend: Send + Sync {
     fn read_drawer_place(&self) -> DrawerPlace;
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
     fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError>;
+    fn paired_home(&self, query: home::Query) -> Result<home::Answer, BackendError>;
     fn project_guidance(&self, project: &str) -> Result<Guidance, BackendError>;
     fn open_file(&self, path: &str) -> Result<(), BackendError>;
     fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError>;
@@ -240,11 +243,7 @@ impl LiveLeverBackend {
     }
 
     fn request_before(&self, req: &ClientRequest, deadline: Instant) -> Result<Reply, BackendError> {
-        let mut stream = self.connect(deadline)?;
-        stream
-            .write_frame_before(req, deadline)
-            .map_err(|e| BackendError::Disconnected(format!("Could not send request to Lever: {e}")))?;
-        reply_before(&mut stream, deadline, |e| format!("Lost connection to Lever: {e}"))
+        exchange_before(&mut self.connect(deadline)?, req, deadline)
     }
 
     /// Spawns a background watcher thread that subscribes to Lever's `watch`
@@ -462,6 +461,13 @@ fn action_refusal(err: crowbar_actions::ActionError) -> BackendError {
 
 fn read_next_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply, BackendError> {
     reply_before(stream, deadline, |e| e.to_string())
+}
+
+fn exchange_before(stream: &mut FramedStream, req: &ClientRequest, deadline: Instant) -> Result<Reply, BackendError> {
+    stream
+        .write_frame_before(req, deadline)
+        .map_err(|e| BackendError::Disconnected(format!("Could not send request to Lever: {e}")))?;
+    reply_before(stream, deadline, |e| format!("Lost connection to Lever: {e}"))
 }
 
 fn reply_before(
@@ -768,6 +774,11 @@ impl LeverBackend for LiveLeverBackend {
                 "Lever did not confirm the folder’s image generation limits.".into(),
             )),
         }
+    }
+
+    fn paired_home(&self, query: home::Query) -> Result<home::Answer, BackendError> {
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        query.run(self.connect(deadline)?, deadline)
     }
 
     fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError> {

@@ -1,3 +1,4 @@
+mod home;
 mod projects;
 mod tasks;
 mod threads;
@@ -13,8 +14,8 @@ use super::{RequestSender, Service, wire};
 use crate::fleet::{Failure, Route, Update};
 use crate::log::Log;
 use crowbar_protocol::lever::{
-    ErrorCode, FleetAnswer, FleetCall, FleetChoice, FleetDecision, FleetQuestion, FleetReply, FleetReport,
-    FleetRequest, FleetTicket, Reply, RequestState, fleet_message_fits,
+    ErrorCode, FleetAnswer, FleetCall, FleetChoice, FleetDecision, FleetHomeCall, FleetQuestion, FleetReply,
+    FleetReport, FleetRequest, FleetTicket, Reply, RequestState, fleet_message_fits,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -23,7 +24,7 @@ fn reply(peer_id: u64, result: Result<FleetReply, Failure>) -> wire::PeerReply {
         Ok(answer) => Reply::Fleet(Box::new(answer)).into(),
         Err(reason) => {
             let (code, text) = reason.explanation();
-            wire::error_reply(code, text)
+            wire::error_reply(code, &text)
         }
     };
     wire::PeerReply {
@@ -124,7 +125,22 @@ impl Service {
         {
             return wire::error_outcome(ErrorCode::Refused, "Choose an available thread on this machine.");
         }
-        match request {
+        match &request {
+            FleetRequest::ShareHome { selection, .. } if !selection.valid() => {
+                return wire::error_outcome(
+                    ErrorCode::InvalidRequest,
+                    "Choose up to 16 distinct definitions at one revision.",
+                );
+            }
+            FleetRequest::ReviewHome(request) if self.home_target(request).is_none() => {
+                return wire::error_outcome(ErrorCode::Refused, home::UNLINKED);
+            }
+            FleetRequest::Contact {
+                operation: FleetCall::Home(FleetHomeCall::Read { .. }),
+                ..
+            } => {
+                return wire::error_outcome(ErrorCode::Refused, "Review one of the offered definitions first.");
+            }
             FleetRequest::Contact {
                 operation: FleetCall::Threads(_),
                 ..
@@ -179,11 +195,15 @@ impl Service {
         let Some(state) = self.store_dir() else {
             return wire::error_outcome(ErrorCode::StorageError, "Lever could not open the fleet record.");
         };
+        let home = match &request {
+            FleetRequest::ShareHome { .. } | FleetRequest::ReviewHome(_) => self.pending_actions.person_home(),
+            _ => None,
+        };
         let revoked = match &request {
             FleetRequest::Revoke { pair, .. } => Some(pair.clone()),
             _ => None,
         };
-        match self.peers.fleet.submit(peer, state, request, job) {
+        match self.peers.fleet.submit(peer, state, request, job, home) {
             Ok(stopped) => {
                 if let Some(pair) = revoked {
                     self.revoke_handoffs(&pair);
@@ -209,7 +229,7 @@ impl Service {
             }
             Err(reason) => {
                 let (code, text) = reason.explanation();
-                wire::error_outcome(code, text)
+                wire::error_outcome(code, &text)
             }
         }
     }
@@ -239,6 +259,17 @@ impl Service {
                     }
                 }
                 Update::Transfer { peer, transfer } => self.transfer_thread(peer, *transfer, log, &mut effects),
+                Update::CheckHome { offer, text, reply } => {
+                    let result = if self.can_send_to_peer(&offer) {
+                        Ok(self.public_definition(text.as_deref()))
+                    } else {
+                        Err(Failure::HomePrivate)
+                    };
+                    let _ = reply.send(result);
+                }
+                Update::ApplyHome { peer, review } => {
+                    effects.push_outcome(Some(peer), self.apply_home(peer, *review));
+                }
                 Update::Project { peer, contact } => self.project_contact(peer, *contact, log, &mut effects),
                 Update::Incoming {
                     peer,
@@ -253,7 +284,7 @@ impl Service {
                             continue;
                         }
                         FleetCall::Threads(call) => self.share_threads(peer, &route.pair, *call),
-                        FleetCall::Project(_) => FleetReport::VerificationOnly {},
+                        FleetCall::Project(_) | FleetCall::Home(_) => FleetReport::VerificationOnly {},
                         FleetCall::Pending {} => self.pending_for_peer(&route),
                         FleetCall::Answer { ticket, answer } => {
                             self.answer_from_peer(&route, ticket, answer, log, &mut effects)

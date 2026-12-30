@@ -280,6 +280,13 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   folder, with the harnesses known to read each one, and the files above it
   that a harness reads itself. Those open in Editor and Lever leaves them
   alone.
+- **From a paired machine** under **General** or **Projects** opens a
+  [review of definitions](../../lever/fleet-home.md). Use **General** for
+  global, machine and harness files or choose the linked local project.
+  Enter the address from `fleet share-home`, check the machine ID and
+  choose **Inspect**. Compare one path at a time. **Skip** or Escape
+  leaves that version alone. A save or removal keeps the earlier version
+  in local history. Applying project preferences is a separate step.
 - **Actions** under **Projects** names the commands this project can run,
   such as **Build PDF** or **Run tests**. Choose **Add action** and give it
   a name and one line of shell. If the project has several folders, choose

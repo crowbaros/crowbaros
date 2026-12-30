@@ -154,20 +154,26 @@ separately. Linking does not transfer files or sync the repository.
    read it first and pass `--expect REV`. Use simple commands with
    relative paths in the primary folder. Check for private arguments.
    Git retains old versions.
-2. Review `project/LOCAL/project.json` and any project instructions, skills,
-   [roles and teams](README.md#named-teams) with `crowbar-agent home read PATH`.
-   On the receiving machine,
-   make those reviewed files available in the Agent's home under their
-   source project ID, for example with `crowbar-agent home edit PATH < FILE`.
-   Never copy Lever's private state, pairing record, credential store or
-   harness configuration.
-3. Check `crowbar-agent home list` on the receiving machine and review
-   the current revision. Run `crowbar-agent fleet use-project LOCAL ID REV`
-   there, using **its** local project ID, the source machine's public ID
-   and the full revision available here. The saved link identifies the
-   source project. Different existing definitions or actions with the
-   same name or ID require review. A storage failure can leave
-   some edits saved. Check the current revision before continuing.
+2. Use [a separate definition route](fleet-home.md) to offer
+   `project/LOCAL/project.json` and any project instructions, skills,
+   [roles or teams](README.md#named-teams).
+   Choose **Projects** in Lever Settings on the receiving machine or
+   run `crowbar-agent fleet sync-home ID IP:PORT --project LOCAL` with
+   **its** local project ID. Review each mapped path and version.
+3. To apply the saved project preferences here, check the receiving
+   revision with `crowbar-agent home list`. Read
+   `project/LOCAL/project.json` and run
+   `crowbar-agent fleet use-project LOCAL ID REV --from-local`. Use the
+   local project ID, the other machine's public ID and the full local
+   revision. This reads only the preferences under the local project ID.
+
+If you brought reviewed files into the Agent's home under their source
+project ID yourself, use `crowbar-agent fleet use-project LOCAL ID REV`
+without `--from-local`. The saved link identifies the source project.
+This also copies missing project instructions, skills, roles and teams to the local
+scope. Different definitions or actions with the same name or ID require
+review. A storage failure can leave some edits saved. Check the current
+revision before continuing.
 
 The definition carries the name, icon, pin, preferred instance, Model,
 effort, switches and selected action definitions. Access stays local.

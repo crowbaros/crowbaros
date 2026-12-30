@@ -701,11 +701,18 @@ const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
 /// of an owner's can stand in its place. No other string may. An entry that
 /// gives no reason, or whose file no longer holds the string, fails the
 /// check.
-const OUTSIDE_NAMES_KEPT: &[(&str, &str, &str)] = &[(
-    "apps/shell/src/gallery/fixtures.rs",
-    "xbps-query -f restic | grep sv",
-    "sample text of a command, shown in a scene of the shell's design gallery; nothing runs it",
-)];
+const OUTSIDE_NAMES_KEPT: &[(&str, &str, &str)] = &[
+    (
+        "apps/shell/src/gallery/fixtures.rs",
+        "xbps-query -f restic | grep sv",
+        "sample text of a command, shown in a scene of the shell's design gallery; nothing runs it",
+    ),
+    (
+        "lever/src/credentials/definition/words/context/command.rs",
+        "curl",
+        "Lever recognizes the command in shared text to distinguish form fields from database passwords. It cannot link crowbar-actions and runs no command here.",
+    ),
+];
 
 /// Code that some crates alone write, outside tests: the code as it is
 /// spelled, the crates that write it, and what any other crate does

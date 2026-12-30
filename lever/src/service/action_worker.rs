@@ -157,6 +157,10 @@ impl PendingActions {
         self.definitions.home().cloned()
     }
 
+    pub(super) fn person_home(&self) -> Option<PathBuf> {
+        self.definitions.person_home()
+    }
+
     pub(super) fn has_agent_home(&self) -> bool {
         self.definitions.home().is_some()
     }
