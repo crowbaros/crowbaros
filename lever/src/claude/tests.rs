@@ -3050,6 +3050,17 @@ fn background_work_holds_the_harness_until_the_last_of_it_ends() {
 
 #[test]
 fn native_controls_workflow_completion_survives_an_exit_with_stdout_held_open() {
+    for suffix in ["", "{"] {
+        workflow_completion_at_exit(suffix, false);
+    }
+}
+
+#[test]
+fn native_controls_workflow_completion_survives_more_than_one_read_budget_at_exit() {
+    workflow_completion_at_exit("", true);
+}
+
+fn workflow_completion_at_exit(suffix: &str, backlog: bool) {
     use crate::harness::{Harness, HarnessEvent};
     use std::time::{Duration, Instant};
 
@@ -3066,14 +3077,24 @@ fn native_controls_workflow_completion_survives_an_exit_with_stdout_held_open() 
         set: &[],
         remove: &[],
     };
-    let args = ["-c".into(), "exec 3<&0; read -r line <&3 &".into()];
+    let notification = json!({"type":"system","session_id":session,"subtype":"task_notification","task_id":"group",
+            "tool_use_id":"launch","status":"completed"});
+    let args = [
+        "-c".into(),
+        r#"printf '%s\n%s' "$1" "$2"; exec 3<&0; read -r line <&3 &"#.into(),
+        "workflow".into(),
+        notification.to_string(),
+        suffix.into(),
+    ];
     let mut transport = super::ClaudeTransport::spawn("Claude", "/bin/sh", &args, env, None, None, None).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !transport.process.has_exited() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(!transport.process.read_messages(|_| unreachable!()));
+    if backlog {
+        transport.process.replay_after_read_budget(&notification);
+    }
     harness.transport = Some(transport);
     for event in [
         json!({"type":"system","session_id":session,"subtype":"task_started","task_type":"local_workflow",
@@ -3081,8 +3102,6 @@ fn native_controls_workflow_completion_survives_an_exit_with_stdout_held_open() 
         json!({"type":"user","session_id":session,"message":{"role":"user","content":[
             {"type":"tool_result","tool_use_id":"launch","content":"Workflow launched"}]},
             "tool_use_result":{"status":"async_launched","taskId":"group","taskType":"local_workflow","runId":"wf_index"}}),
-        json!({"type":"system","session_id":session,"subtype":"task_notification","task_id":"group",
-            "tool_use_id":"launch","status":"completed"}),
     ] {
         heard(&mut harness, event);
     }
@@ -3104,7 +3123,7 @@ fn native_controls_workflow_completion_survives_an_exit_with_stdout_held_open() 
             harness_subagent_id, state: Some(state), ..
         } if harness_subagent_id == "group" && state == "done")
     });
-    assert!(completed, "{events:?}");
+    assert!(completed, "{suffix:?} {events:?}");
 }
 
 #[test]

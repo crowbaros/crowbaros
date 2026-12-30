@@ -685,11 +685,7 @@ impl Harness for ClaudeHarness {
             self.handle_message(msg, &mut events);
         }
         let eof = eof
-            || !self.workflows.is_empty()
-                && self
-                    .transport
-                    .as_mut()
-                    .is_some_and(|t| t.process.has_exited() && t.process.output_drained());
+            || !self.workflows.is_empty() && self.transport.as_mut().is_some_and(|t| t.process.exited_after_output());
         workflow::poll_due(self, &mut events);
         if eof {
             self.reader_permissions.clear();
@@ -758,7 +754,13 @@ impl Harness for ClaudeHarness {
         if self.workflow_exit.is_some() {
             return false;
         }
-        let exited = self.transport.as_mut().is_some_and(|t| t.process.has_exited());
+        let exited = self.transport.as_mut().is_some_and(|t| {
+            if self.workflows.is_empty() {
+                t.process.has_exited()
+            } else {
+                t.process.exited_after_output()
+            }
+        });
         if !exited {
             return false;
         }
