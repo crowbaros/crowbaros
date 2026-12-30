@@ -6732,11 +6732,43 @@ mode. A client composing a first message before a thread exists may omit
   {"instance":"work","name":"Work","status":"available","access":"parent","mode":"ask-first","allows":"Can change files and run commands with network access. The harness can contact its provider.","messages":true,"models":[{"id":"work/one","efforts":["low","high"]}],"read_only":{"status":"available","access":["files-only","commands-with-scratch"],"messages":false,"models":[{"id":"work/one","efforts":["low","high"]}]}},
   {"instance":"example","name":"Example","status":"available","access":"files-only","mode":"read-only+never","allows":"Can read files. Cannot run commands or edit the project. The harness can contact its provider. Free hosted Models only.","why":"Lever can’t match this harness to the parent’s access, so this delegate can only read.","messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}],"read_only":{"status":"available","access":["files-only"],"messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}]}},
   {"instance":"other","name":"Other","status":"unsupported-version","detail":"Read-only delegates need Antigravity 1.5.30 or newer.","messages":false,"models":[]}
-]}
+],"saved":{
+  "revision":null,
+  "roles":{
+    "work":[
+      {"name":"implementer","source":null,"requires":"edits"},
+      {"name":"researcher","source":null,"requires":"none"},
+      {"name":"reviewer","source":null,"requires":"none"},
+      {"name":"tester","source":null,"requires":"commands"}
+    ],
+    "example":[
+      {"name":"implementer","source":null,"requires":"edits"},
+      {"name":"researcher","source":null,"requires":"none"},
+      {"name":"reviewer","source":null,"requires":"none"},
+      {"name":"tester","source":null,"requires":"commands"}
+    ],
+    "other":[
+      {"name":"implementer","source":null,"requires":"edits"},
+      {"name":"researcher","source":null,"requires":"none"},
+      {"name":"reviewer","source":null,"requires":"none"},
+      {"name":"tester","source":null,"requires":"commands"}
+    ]
+  },
+  "teams":[{"name":"second-look","source":null,"members":[{"role":"researcher"},{"role":"reviewer"}]}]
+}}
 ```
 
 `parent_mode` is the access the parent has now. A parent that plans reports its
 planning access, whatever mode the person chose for it.
+
+`saved` is present when the parent can use [roles and teams](#named-teams).
+`roles` lists the definitions in scope for each receiving instance, even
+one that is unavailable. Check `requires` against the target's access.
+A null `source` identifies an example. A personal definition names the
+`selected` file and the files it `shadowed`. Use `revision` for a message
+that selects a personal file. It is null for an empty Agent home. An
+optional `problem` explains why a role or team cannot be chosen.
+`members` appears when this parent has a teammate it can resume.
 
 `copies` says whether a delegate that can change files could have [its own
 copy](#where-a-delegate-works), as `"available":true`, or `false` with a `why`.

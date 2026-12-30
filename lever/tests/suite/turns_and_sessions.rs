@@ -1627,6 +1627,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     let example = &documented["targets"][0];
     assert_eq!(keys(ready), keys(example));
     assert_eq!(keys(&ready["read_only"]), keys(&example["read_only"]));
+    let saved = &available["saved"];
+    let example = &documented["saved"];
+    assert_eq!(keys(saved), keys(example));
+    assert_eq!(saved["revision"], example["revision"]);
+    assert_eq!(saved["roles"]["fixture"], example["roles"]["work"]);
+    assert_eq!(saved["teams"], example["teams"]);
     record(available, &mut seen_replies, &mut seen_events);
     let give_group = |fixture: &Path, caller: &mut UnixStream, parent: &str, group: &Value| {
         std::fs::write(fixture.join("hold-review"), "").unwrap();
