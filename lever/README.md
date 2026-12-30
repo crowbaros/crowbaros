@@ -11165,7 +11165,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   the copy, the worker syncs the prepared directory, checks the source
   and the prepared folder's identity, then checks permission to publish
   just before the rename. See the
-  [copy measurements and recovery checks](../docs/development/lever-project-copies-2026-12-30.md).
+  [copy measurements](../docs/development/lever-project-copies-2026-12-30.md)
+  and [recovery and task start checks](../docs/development/lever-copy-recovery-2026-12-30.md).
   Lever keeps a prepared copy unless it was made for a delegate and no
   task took it.
   Lever can clear an unused delegate’s copy under either its prepared or
