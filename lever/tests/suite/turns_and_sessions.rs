@@ -1658,10 +1658,31 @@ fn lever_speaks_every_message_documented_in_readme() {
         .iter()
         .filter(|b| b["assignments"].is_array() && b["op"].is_null())
         .partition(|b| waits(b));
-    let ([ordered], [group, ..]) = (ordered.as_slice(), groups.as_slice()) else {
-        panic!("{ordered:?} {groups:?}")
+    let [ordered] = ordered.as_slice() else {
+        panic!("{ordered:?}")
     };
+    let delegated = blocks.iter().find(|b| b["reply"] == "delegated").unwrap();
+    let group = groups.iter().find(|b| b["key"] == delegated["key"]).unwrap();
     let group_receipt = &give_group(&group_fixture.0, &mut caller, &parent_id, group);
+    {
+        let team = groups.iter().find(|b| b["team"] == "second-look").unwrap();
+        let fixture = TempDir::new();
+        let (_lever, mut caller, parent) = crate::codex::delegate_parent(&fixture.0);
+        let receipt = give_group(&fixture.0, &mut caller, &parent, team);
+        let tasks = ask_lever(&mut caller, json!({"op":"tasks","thread":parent}));
+        let tasks = tasks["tasks"].as_array().unwrap();
+        let assignments = team["assignments"].as_array().unwrap();
+        let given = receipt["tasks"].as_array().unwrap();
+        assert_eq!(given.len(), assignments.len());
+        assert_eq!(given.len(), 2);
+        for (task, assignment) in given.iter().zip(assignments) {
+            assert!(task["child"].is_string(), "{task}");
+            let summary = tasks.iter().find(|t| t["id"] == task["task"]).unwrap();
+            assert_eq!(summary["role"]["team"], team["team"]);
+            assert_eq!(summary["role"]["name"], assignment["role"]);
+        }
+        std::fs::remove_file(fixture.0.join("hold-review")).unwrap();
+    }
     {
         let fixture = TempDir::new();
         let (_lever, mut caller, parent) = crate::codex::delegate_parent(&fixture.0);
