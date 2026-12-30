@@ -2,6 +2,7 @@
 
 mod credentials;
 mod launcher;
+mod prose;
 mod setting;
 
 use super::{Result, Values};
@@ -12,6 +13,7 @@ use crowbar_protocol::lever::{
     is_valid_instance_id,
 };
 pub(super) use launcher::summary;
+pub(crate) use prose::credential_in_prose;
 pub(super) use setting::{Setting, ordinary_scalar};
 use std::collections::HashSet;
 use std::path::Path;
@@ -71,137 +73,6 @@ fn opaque(part: &str) -> bool {
 
 pub(crate) fn credential_marker(lower: &str) -> bool {
     known_key(lower) || lower.contains("bearer ") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(opaque)
-}
-
-fn url_credentials(text: &str) -> bool {
-    text.split("://").skip(1).any(|rest| {
-        rest.split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
-            .next()
-            .is_some_and(|authority| authority.contains('@'))
-    })
-}
-
-fn token_limit(field: &str, value: &str) -> bool {
-    (field.ends_with("tokens") || matches!(field, "token_limit" | "token-limit"))
-        && !value.is_empty()
-        && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn list_item(line: &str) -> Option<&str> {
-    let (marker, item) = line.trim_start().split_once(char::is_whitespace)?;
-    let numbered = marker
-        .strip_suffix(['.', ')'])
-        .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
-    (numbered || matches!(marker, "-" | "+" | "*")).then(|| item.trim_start())
-}
-
-fn credential_assignment(line: &str, following: Option<&str>) -> bool {
-    line.match_indices(['=', ':']).any(|(at, separator)| {
-        let label = line[..at].trim_end();
-        let quotes = ['"', '\''];
-        let plain = label.trim_matches(['"', '\'', '*', '_', '`']).trim();
-        let field = plain
-            .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches(['-', '_']);
-        if matches!(field, "key" | "header" | "headers") || !private_field(field) {
-            return false;
-        }
-        let decoration = |c: char| c.is_whitespace() || matches!(c, '*' | '_' | '`');
-        let mut rest = line[at + 1..].trim_start_matches(decoration);
-        if rest.is_empty() {
-            rest = following.unwrap_or_default().trim_start_matches(decoration);
-        }
-        if rest.is_empty() || rest.starts_with('=') {
-            return false;
-        }
-        let punctuation = |c: char| !c.is_ascii_alphanumeric();
-        let mut words = rest.split_whitespace();
-        let first = words.next().unwrap_or_default();
-        let value = first.trim_matches(punctuation);
-        if token_limit(field, value) {
-            return false;
-        }
-        if separator == "=" || label.ends_with(quotes) || rest.starts_with(quotes) {
-            return true;
-        }
-        let prose = plain != field;
-        if prose && value.contains('/') && !value.bytes().any(|byte| byte.is_ascii_digit()) {
-            return false;
-        }
-        let next = words.next().filter(|word| !word.starts_with('#'));
-        if field.ends_with("authorization") {
-            let suspect = next.is_some_and(|word| {
-                let word = word.trim_matches(punctuation);
-                let status = prose && word.len() == 3 && matches!(word.parse::<u16>(), Ok(100..=599));
-                !status && looks_like_value(word)
-            });
-            if matches!(value, "basic" | "bearer" | "token" | "apikey" | "api-key" | "digest")
-                || suspect
-                || plain == field && words.next().is_none() && !rest.ends_with(['.', '!', '?'])
-            {
-                return true;
-            }
-        }
-        let api_key = field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey");
-        let single = next.is_none() || first.contains('`');
-        looks_like_value(value)
-            || single
-                && (api_key || !prose && matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token"))
-    })
-}
-
-fn looks_like_value(value: &str) -> bool {
-    value.len() >= 16 || value.bytes().any(|b| b.is_ascii_digit())
-}
-
-pub(crate) fn credential_in_prose(lower: &str) -> bool {
-    if known_key(lower) || url_credentials(lower) {
-        return true;
-    }
-    let mut lines = lower.lines().peekable();
-    while let Some(line) = lines.next() {
-        let line = list_item(line).unwrap_or(line).trim();
-        let following = lines
-            .peek()
-            .copied()
-            .filter(|next| !next.trim().is_empty() && list_item(next).is_none() && !next.trim_start().starts_with('#'));
-        let indented = following.filter(|next| next.starts_with(char::is_whitespace));
-        if credential_assignment(line, indented) || credential_words(line, following) {
-            return true;
-        }
-    }
-    false
-}
-
-fn credential_words(line: &str, following: Option<&str>) -> bool {
-    let mut previous = "";
-    let mut after_bearer_token = false;
-    let wrapped = following.filter(|_| !line.ends_with(['.', '!', '?']));
-    let values = std::iter::once(line)
-        .chain(wrapped)
-        .flat_map(|line| line.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=')));
-    for value in values {
-        let value = value.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-        if value.is_empty() {
-            continue;
-        }
-        if (previous == "bearer" || after_bearer_token) && looks_like_value(value) {
-            return true;
-        }
-        after_bearer_token = previous == "bearer" && matches!(value, "token" | "tokens");
-        for word in value
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|word| !word.is_empty())
-        {
-            if opaque(word) && (!crowbar_protocol::lever::is_definition_revision(word) || private_field(previous)) {
-                return true;
-            }
-            previous = word;
-        }
-    }
-    false
 }
 
 pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {

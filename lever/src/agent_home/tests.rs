@@ -948,6 +948,16 @@ fn role_instructions_can_discuss_authorization_and_token_limits() {
         "Check authorization: reject missing sessions.",
         "Check authorization: lever/src/service",
         "Check the api_key: read it from the keyring.",
+        "Check authorization: basic auth must be disabled.",
+        "- **Authorization:** token checks must verify expiry.",
+        "Check the api_key: `None` must be rejected.",
+        "**Password:** `null` must be rejected.",
+        "Token: see #1067 for the expiry rules.",
+        "- **Password:** see #1067 for the rules.",
+        "- **Authorization:** return 401 for missing sessions.",
+        "Check authorization: token expiry must be verified.",
+        "Check authorization: basic authentication is disabled.",
+        "Check authorization: bearer tokens should expire.",
         "- **Authorization:** confirm each route checks the caller.",
         "Password: reject empty values.",
         "Token: check expiry.",
@@ -983,6 +993,12 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
         "Use Bearer\n    example123token456",
         "Use Bearer\nexample123token456",
         "Authorization: Custom 401",
+        "Send this bearer token:\n```\nexample123token456\n```",
+        "Send this bearer token:\n\n    example123token456",
+        "Send this bearer token:\n```text\n1234567890abcdef1234567890abcdef12345678\n```",
+        "Use this bearer:\n~~~text\nexample123token456\n~~~",
+        "Read these bearer tokens:\n\n    example123token456",
+        "Send `Authorization: Token opensesame` to the service.",
         "Password:\n    opensesame",
         "**Password:**\n    example123",
         "Authorization:\n    ApiKey example123",
@@ -1002,7 +1018,33 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
             .request(edit(path, None, text))
             .is_err_and(|error| error.message.contains("credentials"))
     });
-    assert_eq!(refused, [true; 28]);
+    assert_eq!(refused, [true; 34]);
+}
+
+proptest! {
+    #[test]
+    fn role_validation_distinguishes_issue_and_status_numbers_from_credential_values(
+        issue in 1_u32..=u32::MAX,
+        status in 100_u16..600,
+    ) {
+        let path = key("global/roles/reviewer.md");
+        for text in [
+            format!("Token: see #{issue} for the rules."),
+            format!("- **Password:** see #{issue} for the rules."),
+            format!("- **Authorization:** return {status} for this request."),
+            format!("Check authorization: return {status}."),
+        ] {
+            prop_assert!(validate(&path, &text).is_ok(), "{}", text);
+        }
+        for text in [
+            format!("Authorization: Custom {status}"),
+            format!("Send this bearer token:\n\n    example{issue}"),
+            format!("Send this bearer token:\n```text\nexample{issue}\n```"),
+        ] {
+            let result = validate(&path, &text);
+            prop_assert!(result.is_err_and(|err| err.message.contains("credentials")));
+        }
+    }
 }
 
 #[test]

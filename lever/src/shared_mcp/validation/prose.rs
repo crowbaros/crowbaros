@@ -1,0 +1,168 @@
+use super::{known_key, opaque, private_field};
+
+fn url_credentials(text: &str) -> bool {
+    text.split("://").skip(1).any(|rest| {
+        rest.split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    })
+}
+
+fn token_limit(field: &str, value: &str) -> bool {
+    (field.ends_with("tokens") || matches!(field, "token_limit" | "token-limit"))
+        && !value.is_empty()
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn list_item(line: &str) -> Option<&str> {
+    let (marker, item) = line.trim_start().split_once(char::is_whitespace)?;
+    let numbered = marker
+        .strip_suffix(['.', ')'])
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+    (numbered || matches!(marker, "-" | "+" | "*")).then(|| item.trim_start())
+}
+
+fn starts_comment(word: &str) -> bool {
+    word.strip_prefix('#')
+        .is_some_and(|tail| !tail.starts_with(|ch: char| ch.is_ascii_digit()))
+}
+
+fn credential_assignment(line: &str, following: Option<&str>) -> bool {
+    let mut in_code = false;
+    line.match_indices(['=', ':', '`']).any(|(at, separator)| {
+        if separator == "`" {
+            in_code = !in_code;
+            return false;
+        }
+        let label = line[..at].trim_end();
+        let quotes = ['"', '\''];
+        let plain = label.trim_matches(['"', '\'', '*', '_', '`']).trim();
+        let field = plain
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches(['-', '_']);
+        if matches!(field, "key" | "header" | "headers") || !private_field(field) {
+            return false;
+        }
+        let decoration = |c: char| c.is_whitespace() || matches!(c, '*' | '_' | '`');
+        let mut rest = line[at + 1..].trim_start_matches(decoration);
+        if rest.is_empty() {
+            rest = following.unwrap_or_default().trim_start_matches(decoration);
+        }
+        if rest.is_empty() || rest.starts_with('=') {
+            return false;
+        }
+        let punctuation = |c: char| !c.is_ascii_alphanumeric();
+        let mut words = rest.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let value = first.trim_matches(punctuation);
+        if token_limit(field, value) {
+            return false;
+        }
+        if separator == "=" || label.ends_with(quotes) || rest.starts_with(quotes) {
+            return true;
+        }
+        let prose = plain != field;
+        if prose && value.contains('/') && !value.bytes().any(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        let next = words.next().filter(|word| !starts_comment(word));
+        if field.ends_with("authorization") {
+            let scheme = matches!(value, "basic" | "bearer" | "token" | "apikey" | "api-key" | "digest");
+            let more = next.is_some() && words.next().is_some_and(|word| !starts_comment(word));
+            let header = !prose && !rest.ends_with(['.', '!', '?']);
+            if in_code || !more && (scheme || header) {
+                return true;
+            }
+            if let Some(word) = next {
+                let word = word.trim_matches(punctuation);
+                let status =
+                    !scheme && (prose || more) && word.len() == 3 && matches!(word.parse::<u16>(), Ok(100..=599));
+                if !status && looks_like_value(word) {
+                    return true;
+                }
+            }
+        }
+        let api_key = field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey");
+        let single = next.is_none() || in_code && first.contains('`');
+        looks_like_value(value)
+            || single
+                && (api_key || !prose && matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token"))
+    })
+}
+
+fn looks_like_value(value: &str) -> bool {
+    value.len() >= 16 || value.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn bearer_label(line: &str) -> bool {
+    let Some(label) = line.trim_end_matches(['*', '_', '`']).strip_suffix(':') else {
+        return false;
+    };
+    let mut words = label
+        .rsplit(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty());
+    match words.next() {
+        Some("bearer") => true,
+        Some("token" | "tokens") => words.next() == Some("bearer"),
+        _ => false,
+    }
+}
+
+fn following_line<'a>(line: &str, mut lines: std::str::Lines<'a>) -> Option<&'a str> {
+    let next = if bearer_label(line) {
+        lines.find(|candidate| {
+            let text = candidate.trim();
+            !text.is_empty() && !text.starts_with("```") && !text.starts_with("~~~")
+        })
+    } else {
+        lines.next()
+    };
+    next.filter(|next| !next.trim().is_empty() && list_item(next).is_none() && !next.trim_start().starts_with('#'))
+}
+
+pub(crate) fn credential_in_prose(lower: &str) -> bool {
+    if known_key(lower) || url_credentials(lower) {
+        return true;
+    }
+    let mut lines = lower.lines();
+    while let Some(line) = lines.next() {
+        let line = list_item(line).unwrap_or(line).trim();
+        let following = following_line(line, lines.clone());
+        let indented = following.filter(|next| next.starts_with(char::is_whitespace));
+        if credential_assignment(line, indented) || credential_words(line, following) {
+            return true;
+        }
+    }
+    false
+}
+
+fn credential_words(line: &str, following: Option<&str>) -> bool {
+    let mut previous = "";
+    let mut after_bearer_token = false;
+    let wrapped = following.filter(|_| !line.ends_with(['.', '!', '?']));
+    let values = std::iter::once(line)
+        .chain(wrapped)
+        .flat_map(|line| line.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=')));
+    for value in values {
+        let value = value.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if value.is_empty() {
+            continue;
+        }
+        if (previous == "bearer" || after_bearer_token) && looks_like_value(value) {
+            return true;
+        }
+        after_bearer_token = previous == "bearer" && matches!(value, "token" | "tokens");
+        for word in value
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+        {
+            if opaque(word) && (!crowbar_protocol::lever::is_definition_revision(word) || private_field(previous)) {
+                return true;
+            }
+            previous = word;
+        }
+    }
+    false
+}
