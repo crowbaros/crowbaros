@@ -146,7 +146,7 @@ fn goal_alternatives_choose_again_from_the_keyboard_and_cancel_before_preview(cx
                         .then(|| node.label())
                         .flatten()
                         .filter(|label| label.contains("Copy copy-Short"))
-                        .map(|label| label.to_string())
+                        .map(ToString::to_string)
                 })
                 .unwrap()
         };
