@@ -157,6 +157,44 @@ fn an_instance_update_can_require_the_same_revision_the_person_confirmed() {
 }
 
 #[test]
+fn a_moved_settings_file_explains_recovery_and_retains_the_project_limits() {
+    let dir = TempDir::new();
+    let path = dir.0.join("private-config/lever.json");
+    let backup = path.with_extension("bak");
+    let rules = json!([{"folder":dir.0,"allowed":[]}]);
+    let settings = json!({"version":2,"instances":[],"project_delegation":rules});
+    write_atomic(&path, &serde_json::to_vec(&settings).unwrap());
+    let extra = ["--settings".into(), path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    let snapshot = ask_lever(&mut person, json!({"op":"instances"}));
+    assert_eq!(snapshot["project_delegation"], rules, "{snapshot}");
+    std::fs::rename(&path, &backup).unwrap();
+    let missing = wait_for_instances(&mut person, |reply| reply["settings_error"].is_string());
+    assert_eq!(missing["project_delegation"], rules);
+    let status = ask_lever(&mut person, json!({"op":"status"}));
+    assert_eq!(status["settings_error"], missing["settings_error"]);
+    let reason = status["settings_error"].as_str().unwrap().to_lowercase();
+    assert!(
+        reason.contains("missing") && reason.contains("restore") && reason.contains("restart"),
+        "{reason}"
+    );
+    let public = ask_lever(&mut surface, json!({"op":"instances"}));
+    assert!(public["settings_error"].is_string());
+    assert!(!public.to_string().contains("private-config"));
+    let edit = json!({"op":"set-new-thread","new_thread":{}});
+    assert_eq!(ask_lever(&mut person, edit.clone())["code"], "settings-error");
+    assert!(!path.exists());
+    std::fs::rename(&backup, &path).unwrap();
+    let restored = wait_for_instances(&mut person, |reply| reply.get("settings_error").is_none());
+    assert_eq!(restored["project_delegation"], rules);
+    assert_eq!(ask_lever(&mut person, edit)["reply"], "new-thread");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
     let dir = TempDir::new();
     let settings_path = dir.0.join("cfg/crowbaros/lever.json");

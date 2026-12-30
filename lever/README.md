@@ -724,9 +724,10 @@ Harness instances are never passed on Lever's command line.
   process Lever starts for that instance and never stops a running turn. If
   the file is unreadable or invalid, Lever keeps its last good settings in
   place and reports why in `settings_error` on `status` and `instances`.
-  If the file disappears after Lever loads it, Lever keeps the last good
-  settings. Reports that need the original folder’s harness limits wait for
-  the file to return.
+  If the file disappears while Lever is running, Lever reports that it is
+  missing and keeps the last good settings. Settings edits and reports that
+  need the original folder’s harness limits wait for a valid file. Restore the
+  file to keep your choices or restart Lever without it to use the defaults.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`. When Lever has no local sign-in for Codex
   or Claude Code, `status` and updates to subscribers say
@@ -3704,8 +3705,9 @@ Reply:
   threads (from `lever.json`).
 - `last_pick`: person's last picked `{instance, model, effort}` persisted by
   Lever in SQLite.
-- `settings_error`: omitted when `lever.json` is valid or absent; explains why
-  the last read of `lever.json` failed while Lever keeps its last good settings.
+- `settings_error` explains why Lever could not read `lever.json`, including
+  when a file it read earlier goes missing. Lever omits the field when the
+  file is valid or when it starts without a file.
 
 #### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-access`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-delegation`, `set-project-delegation`, `set-title-model`
 

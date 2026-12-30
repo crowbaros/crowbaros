@@ -46,13 +46,6 @@ impl StoreWatcher {
         &self.targets
     }
 
-    pub(crate) fn replace_targets(&mut self, targets: Vec<Target>) {
-        if self.targets != targets {
-            self.watcher.replace_targets(targets.clone());
-            self.targets = targets;
-        }
-    }
-
     pub(crate) fn covers(&self, targets: &[Target]) -> bool {
         self.targets == targets && (0..targets.len()).all(|index| self.watcher.at_target(index))
     }

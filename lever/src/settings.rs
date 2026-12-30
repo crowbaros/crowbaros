@@ -9,8 +9,7 @@
 
 use crate::factory;
 use crate::harness::{self, HarnessConfig};
-use crate::watcher::StoreWatcher;
-use crowbar_fs::dir_watcher::Target;
+use crowbar_fs::dir_watcher::{DirWatcher, Target};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
@@ -812,7 +811,7 @@ pub enum ReloadOutcome {
 /// parse/read error (if any), and the `inotify` watcher for live updates.
 pub struct SettingsManager {
     path: Option<PathBuf>,
-    watcher: Option<StoreWatcher>,
+    watcher: Option<DirWatcher>,
     settings: LeverSettings,
     error: Option<String>,
     last_raw: Option<Vec<u8>>,
@@ -833,7 +832,12 @@ impl SettingsManager {
     /// defaults when missing (or when unreadable at startup, recording the
     /// error), and arms an `inotify` watcher on it.
     pub fn from_file(path: PathBuf) -> Self {
-        let watcher = StoreWatcher::new(settings_targets(&path)).ok().flatten();
+        let watcher = DirWatcher::replacing(Vec::new(), SETTINGS_EVENTS)
+            .ok()
+            .map(|(mut watcher, _)| {
+                arm_settings_watch(&mut watcher, &path, settings_targets(&path));
+                watcher
+            });
         let (settings, error, last_raw) = match read_settings_file(&path) {
             ReadSettings::Missing => (LeverSettings::default(), None, None),
             ReadSettings::Loaded(s, raw) => (*s, None, Some(raw)),
@@ -874,7 +878,7 @@ impl SettingsManager {
     }
 
     pub fn watcher_fd(&self) -> Option<RawFd> {
-        self.watcher.as_ref().map(StoreWatcher::fd)
+        self.watcher.as_ref().map(DirWatcher::raw_fd)
     }
 
     pub fn settings(&self) -> &LeverSettings {
@@ -888,7 +892,7 @@ impl SettingsManager {
     /// Drains the file watcher and reloads the settings file if it changed.
     /// A bad file leaves `self.settings` (the last good settings) untouched.
     pub fn on_watcher_readable(&mut self) -> ReloadOutcome {
-        let changed = self.watcher.as_mut().is_some_and(StoreWatcher::drain_changed);
+        let changed = self.watcher.as_mut().is_some_and(|watcher| watcher.drain().changed);
         if !changed {
             return ReloadOutcome::Unchanged;
         }
@@ -901,9 +905,12 @@ impl SettingsManager {
             return ReloadOutcome::Unchanged;
         };
         if let Some(watcher) = self.watcher.as_mut() {
-            watcher.replace_targets(settings_targets(path));
+            arm_settings_watch(watcher, path, settings_targets(path));
         }
         match read_settings_file(path) {
+            ReadSettings::Missing if self.last_raw.is_some() || self.error.is_some() => self.reload_failed(
+                "Lever’s settings file is missing. Restore it or restart Lever to use the defaults.".into(),
+            ),
             ReadSettings::Missing => ReloadOutcome::Unchanged,
             ReadSettings::Loaded(next, raw) => {
                 let next = *next;
@@ -920,19 +927,19 @@ impl SettingsManager {
                     ReloadOutcome::Unchanged
                 }
             }
-            ReadSettings::Error(err) => {
-                let changed = self.error.as_deref() != Some(err.as_str());
-                self.revisions.clear();
-                self.project_revision = self.project_revision.wrapping_add(1);
-                self.error = Some(err.clone());
-                self.last_raw = None;
-                if changed {
-                    ReloadOutcome::Error(err)
-                } else {
-                    ReloadOutcome::Unchanged
-                }
-            }
+            ReadSettings::Error(err) => self.reload_failed(err),
         }
+    }
+
+    fn reload_failed(&mut self, err: String) -> ReloadOutcome {
+        if self.error.as_deref() == Some(err.as_str()) {
+            return ReloadOutcome::Unchanged;
+        }
+        self.revisions.clear();
+        self.project_revision = self.project_revision.wrapping_add(1);
+        self.error = Some(err.clone());
+        self.last_raw = None;
+        ReloadOutcome::Error(err)
     }
 
     pub(crate) fn project_revision(&self) -> u64 {
@@ -1029,6 +1036,26 @@ impl SettingsManager {
     }
 }
 
+const SETTINGS_EVENTS: u32 = libc::IN_MODIFY
+    | libc::IN_ATTRIB
+    | libc::IN_CREATE
+    | libc::IN_MOVED_FROM
+    | libc::IN_MOVED_TO
+    | libc::IN_DELETE
+    | libc::IN_DELETE_SELF
+    | libc::IN_MOVE_SELF;
+
+fn arm_settings_watch(watcher: &mut DirWatcher, path: &Path, mut targets: Vec<Target>) {
+    for _ in 0..16 {
+        watcher.replace_targets(targets.clone());
+        let current = settings_targets(path);
+        if current == targets {
+            break;
+        }
+        targets = current;
+    }
+}
+
 fn settings_targets(path: &Path) -> Vec<Target> {
     let mut targets = Vec::new();
     let mut dir = PathBuf::from(".");
@@ -1098,6 +1125,53 @@ mod tests {
         assert_eq!(mgr.settings().instance(CODEX_INSTANCE_ID), Some(&builtin_codex()));
         assert!(!builtin_codex().enabled);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn remove_settings_after_loading(invalid: bool) {
+        let dir = temp_dir("deleted");
+        let path = dir.join("lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        let mut settings = LeverSettings::default();
+        settings.project_delegation.push(ProjectDelegation {
+            folder: dir.to_str().unwrap().into(),
+            allowed: Default::default(),
+        });
+        manager.save(settings).unwrap();
+        manager.on_watcher_readable();
+        let saved = manager.settings().clone();
+        if invalid {
+            std::fs::write(&path, "{").unwrap();
+            assert!(matches!(manager.on_watcher_readable(), ReloadOutcome::Error(_)));
+            assert!(manager.error().unwrap().contains("JSON"));
+        }
+        std::fs::remove_file(&path).unwrap();
+        let change = manager.on_watcher_readable();
+        let reason = manager.error().unwrap_or_default().to_lowercase();
+        assert!(
+            reason.contains("missing"),
+            "deleted file, previous parse error {invalid}: {change:?}"
+        );
+        assert!(reason.contains("restore") && reason.contains("restart"), "{reason}");
+        assert!(matches!(change, ReloadOutcome::Error(_)));
+        assert_eq!(manager.settings(), &saved);
+        assert!(!manager.backing_file_unchanged());
+        assert_eq!(manager.reload_now(), ReloadOutcome::Unchanged);
+        write_settings_file(&path, &saved).unwrap();
+        assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Updated);
+        assert!(manager.error().is_none());
+        assert!(manager.backing_file_unchanged());
+        assert_eq!(manager.settings(), &saved);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleted_settings_explain_how_to_restore_the_file_and_keep_its_limits() {
+        remove_settings_after_loading(false);
+    }
+
+    #[test]
+    fn deleted_settings_replace_an_old_parse_error_with_the_missing_file_reason() {
+        remove_settings_after_loading(true);
     }
 
     #[test]
@@ -1427,6 +1501,46 @@ mod tests {
         assert_eq!(mgr.on_watcher_readable(), ReloadOutcome::Updated);
         assert_eq!(mgr.settings().new_thread.mode.as_deref(), Some("full-access"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watcher_finds_a_settings_folder_created_between_lookup_and_watch_placement() {
+        let dir = temp_dir("staged");
+        let path = dir.join("config/app/lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        std::fs::create_dir(dir.join("config")).unwrap();
+        let watcher = manager.watcher.as_mut().unwrap();
+        assert!(watcher.drain().changed);
+        let planned = settings_targets(&path);
+        std::fs::create_dir(dir.join("config/app")).unwrap();
+        arm_settings_watch(watcher, &path, planned);
+        assert!(matches!(read_settings_file(&path), ReadSettings::Missing));
+        let mut settings = LeverSettings::default();
+        settings.new_thread.mode = Some("full-access".into());
+        write_settings_file(&path, &settings).unwrap();
+        assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Updated);
+        assert_eq!(manager.settings().new_thread.mode.as_deref(), Some("full-access"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn watcher_recovers_when_read_permission_on_the_settings_file_returns() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("permissions");
+        let path = dir.join("lever.json");
+        write_settings_file(&path, &LeverSettings::default()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+        let mut manager = SettingsManager::from_file(path.clone());
+        let unreadable = manager.error().is_some();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if unreadable {
+            assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Updated);
+            assert!(manager.error().is_none());
+        } else {
+            assert!(manager.watcher.as_mut().unwrap().drain().changed);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
