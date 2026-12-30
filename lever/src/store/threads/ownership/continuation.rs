@@ -152,8 +152,9 @@ impl Store {
              FROM goal_turns w
              WHERE w.thread=?1 AND w.turn=?4 AND w.wake_turn IS NOT NULL),
              source AS (
-                 SELECT o.*,NOT EXISTS (SELECT 1 FROM goal_turns x
-                     WHERE x.thread=?1 AND x.turn=o.source AND x.goal<>o.goal) AS owns_source
+                 SELECT o.*,NOT EXISTS (SELECT 1 FROM tasks a JOIN fleet_outbox f ON f.task=a.id
+                     WHERE a.group_id=coalesce(?3,(SELECT id FROM task_groups WHERE parent_thread=?1 AND return_turn=?4))
+                       AND f.binding->>'$.goal.goal'=o.goal) AS check_source
                  FROM origin o)
              SELECT
                 p.visibility<>'visible' OR p.archive_id IS NOT NULL OR owner.archived OR owner.project_id IS NOT p.id
@@ -169,7 +170,7 @@ impl Store {
                         WHERE s.instance NOT IN (SELECT value FROM json_each(a.runnable)))),
                 EXISTS(SELECT 1 FROM goal_denials r
                     WHERE r.thread_id=?1
-                    AND (r.turn_number=s.source AND s.owns_source OR r.turn_number>s.source AND EXISTS (
+                    AND (r.turn_number=s.source AND s.check_source OR r.turn_number>s.source AND EXISTS (
                         SELECT 1 FROM goal_turns x WHERE x.thread=?1 AND x.turn=r.turn_number AND x.goal=s.goal)))
                 OR EXISTS(SELECT 1 FROM task_groups g JOIN tasks a ON a.group_id=g.id
                     WHERE g.parent_thread=?1 AND g.parent_turn=s.source
@@ -184,7 +185,7 @@ impl Store {
                                AND (a.read_turn IS NULL OR a.state='interrupted')
                       END),
                 EXISTS(SELECT 1 FROM turns b WHERE b.thread_id=?1
-                    AND (b.turn_number=s.source AND s.owns_source OR b.turn_number>s.source AND EXISTS (
+                    AND (b.turn_number=s.source AND s.check_source OR b.turn_number>s.source AND EXISTS (
                         SELECT 1 FROM goal_turns x WHERE x.thread=?1 AND x.turn=b.turn_number AND x.goal=s.goal))
                     AND (b.state IN ('interrupted','stopped') OR b.state='failed' AND b.prompted
                         AND (b.turn_number<>s.source OR s.retry_after_stop IS NULL))),
