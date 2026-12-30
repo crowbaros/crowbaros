@@ -150,6 +150,7 @@ fn goal_alternatives_choose_again_from_the_keyboard_and_cancel_before_preview(cx
                 .unwrap()
         };
         let shown = short(win);
+        assert!(shown.contains("Earlier choice · turn 2"), "{shown}");
         assert!(
             !shown.contains("Unselected") && !shown.contains("Selected ·"),
             "{shown}"

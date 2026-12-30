@@ -1,7 +1,7 @@
 use super::{ClientRequest, Connection, Ended, Reply, Result, plain, refused};
 use crowbar_protocol::lever::{ProjectVersion, VersionReview, VersionsRequest};
 
-fn show(review: &VersionReview, row: &ProjectVersion) {
+fn show(review: &VersionReview, row: &ProjectVersion, current: bool) {
     println!(
         "\n{} · {} · assignment {}",
         plain(&row.name),
@@ -11,8 +11,10 @@ fn show(review: &VersionReview, row: &ProjectVersion) {
     if let Some(choice) = &row.alternative.chosen {
         let status = if !review.can_choose() {
             "Recorded choice"
-        } else if review.current(row) {
+        } else if current {
             "Chosen"
+        } else if review.current(row) {
+            "Earlier choice · review the whole set"
         } else {
             "Earlier choice · changed or unavailable"
         };
@@ -102,8 +104,9 @@ fn compare(review: &VersionReview) {
             plain(&first.alternative.basis)
         );
     }
+    let chosen = review.chosen_copies();
     for row in &review.versions {
-        show(review, row);
+        show(review, row, chosen.is_some());
     }
     if review.can_choose() {
         println!("Visiting a workspace needs a display. You can inspect, revise and choose here.");
@@ -114,7 +117,7 @@ fn compare(review: &VersionReview) {
         let project = plain(&first.alternative.project);
         if let Some(goal) = &review.goal {
             println!("Back to the goal  crowbar-agent project {project} --status");
-            if let Some(copies) = review.chosen_copies() {
+            if let Some(copies) = chosen {
                 println!(
                     "Compare chosen changes  crowbar-agent integrate {project} {} --for-goal {} --expect {}",
                     plain(&copies.join(" ")),

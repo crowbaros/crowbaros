@@ -2,7 +2,7 @@ use super::*;
 use crate::drawer::focus::reveal_on_focus;
 use crowbar_protocol::lever::{ProjectVersion, VersionReview};
 
-fn details(review: &VersionReview, row: &ProjectVersion, picked: bool) -> Vec<String> {
+fn details(review: &VersionReview, row: &ProjectVersion, picked: bool, active: bool) -> Vec<String> {
     let mut lines = vec![format!("{} · assignment {}", row.name, row.assigned)];
     if review.goal.is_some() {
         lines.push(format!("Copy {}", row.copy.copy_id));
@@ -20,7 +20,7 @@ fn details(review: &VersionReview, row: &ProjectVersion, picked: bool) -> Vec<St
                 Some(revision) => format!("Recorded choice · turn {} · goal revision {revision}", choice.turn),
                 None => format!("Recorded choice · turn {}", choice.turn),
             });
-        } else if review.current(row) {
+        } else if active {
             lines.push(format!("Saved choice · turn {}", choice.turn));
         } else if let Some(revision) = choice.goal_revision {
             lines.push(format!(
@@ -35,7 +35,7 @@ fn details(review: &VersionReview, row: &ProjectVersion, picked: bool) -> Vec<St
             ));
         }
     }
-    if review.can_choose() && row.can_choose() && picked != review.current(row) {
+    if review.can_choose() && row.can_choose() && picked != active {
         lines.push(
             if picked {
                 "Selected · save to keep this choice"
@@ -154,9 +154,10 @@ impl AgentSurface {
             list = list.child(format!("Same starting files · {basis}"));
         }
         list = list.child("Open a thread to inspect its changes or ask for a revision.");
+        let current = review.chosen_copies().is_some();
         for row in &review.versions {
             let picked = versions.selected.contains(&row.task);
-            let lines = details(review, row, picked);
+            let lines = details(review, row, picked, current && row.alternative.chosen.is_some());
             let mut item = div()
                 .id(SharedString::from(format!("version:{}", row.task)))
                 .role(Role::Group)
