@@ -351,7 +351,13 @@ impl GoalsPanel {
                     .map(|message| format!("Task {task} is saved here. {message} Check its status on this goal."));
                 return true;
             }
-            Err(message) => self.error = Some(message),
+            Err(message) => {
+                self.error = Some(message);
+                if matches!(form.step, PairedStep::Machines(_)) {
+                    self.paired = None;
+                    show(effects);
+                }
+            }
             _ => self.error = Some("Check the saved link and try again.".into()),
         }
         false

@@ -127,3 +127,24 @@ fn an_offer_for_an_address_the_person_replaced_cannot_be_chosen(cx: &mut TestApp
     deliver_event(&d.view, d.win, response(fresh, Ok(offer())));
     assert!(has(d.win, Role::Button, "Choose"));
 }
+
+#[gpui::test]
+fn a_failed_machine_lookup_returns_to_the_goal_for_a_fresh_attempt(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("l");
+    let (serial, Request::Links { .. }, None) = next(&d) else {
+        panic!()
+    };
+    let message = "Could not read linked projects. Try again.";
+    deliver_event(&d.view, d.win, response(serial, Err(message.into())));
+    assert!(has(d.win, Role::Alert, message));
+    assert!(has(d.win, Role::Button, "Send to machine"));
+    d.keys("l");
+    let (retry, Request::Links { .. }, None) = next(&d) else {
+        panic!()
+    };
+    assert_ne!(serial, retry);
+    deliver_event(&d.view, d.win, response(retry, Ok(PairedAnswer::Links(vec![link()]))));
+    assert!(!has(d.win, Role::Alert, message));
+    assert!(has(d.win, Role::Button, "Choose Writer"));
+}
