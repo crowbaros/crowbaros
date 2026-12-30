@@ -21,6 +21,7 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     drag::{DragStart, EVERY_ACTION},
     model::{
+        agent_input::FocusHolder,
         data_device::DataSource,
         drag::{AgentDrag, Drag, DragOffer},
         ids::{ClientId, OfferId, SourceId},
@@ -174,15 +175,22 @@ impl State {
                     }
                     None => None,
                 };
-                if !self.client(client_id).is_some() {
-                    if let Some(new) = new {
-                        self.cancel_source(new);
+                match self.selection_writer(client_id, serial) {
+                    Some(FocusHolder::Agent(thread)) => {
+                        self.set_agent_clipboard(&thread, new);
+                        return Ok(());
                     }
-                    return Ok(());
-                }
-                if let Some(thread) = self.agent_thread_for_selection(client_id, serial) {
-                    self.set_agent_clipboard(&thread, new);
-                    return Ok(());
+                    None => {
+                        if let Some(source) = new {
+                            self.cancel_source(source);
+                        }
+                        if let Some(thread) = self.agent_selection_holder_for_client(client_id) {
+                            let current = self.agent_thread(&thread).and_then(|state| state.clipboard);
+                            self.offer_source_to_client(client_id, current);
+                        }
+                        return Ok(());
+                    }
+                    Some(FocusHolder::Human) => {}
                 }
                 let old = self.data.replace_selection(new);
                 if let Some(old) = old.filter(|old| Some(*old) != new) {

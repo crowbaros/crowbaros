@@ -23,23 +23,9 @@ use crate::{
 };
 
 impl State {
-    /// Determines whether a `set_selection` request from `client_id` with
-    /// `serial` belongs to an Agent thread (returning `Some(thread)`) or to the
-    /// person (`None`).
-    pub(crate) fn agent_thread_for_selection(&self, client_id: ClientId, serial: u32) -> Option<String> {
-        if let Some(thread) = self.agent_input.tree_selection_holder(client_id) {
-            return Some(thread);
-        }
-        if let Some(thread) = self.agent_input.thread_for_serial(serial) {
-            return Some(thread.to_string());
-        }
-        if self.agent_input.is_human_serial(serial) {
-            return None;
-        }
-        if serial == 0 {
-            return self.agent_selection_holder_for_client(client_id);
-        }
-        None
+    pub(crate) fn selection_writer(&self, client: ClientId, serial: u32) -> Option<FocusHolder> {
+        self.client(client)?;
+        self.agent_input.selection_writer(client, serial)
     }
 
     /// Returns the Agent thread currently owning `client_id`'s offered

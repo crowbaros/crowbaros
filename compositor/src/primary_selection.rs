@@ -22,6 +22,7 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     data_device::{CLIENT_MIME_BYTES, SOURCE_MIME_TYPES},
     model::{
+        agent_input::FocusHolder,
         ids::{ClientId, PrimaryOfferId, PrimarySourceId},
         primary_selection::PrimarySource,
     },
@@ -132,15 +133,22 @@ impl State {
             return;
         };
         let new = source.and_then(|source| self.primary_source_of(client_id, source));
-        if !self.client(client_id).is_some() {
-            if let Some(new) = new {
-                self.cancel_primary_source(new);
+        match self.selection_writer(client_id, serial) {
+            Some(FocusHolder::Agent(thread)) => {
+                self.set_agent_primary_selection(&thread, new);
+                return;
             }
-            return;
-        }
-        if let Some(thread) = self.agent_thread_for_selection(client_id, serial) {
-            self.set_agent_primary_selection(&thread, new);
-            return;
+            None => {
+                if let Some(source) = new {
+                    self.cancel_primary_source(source);
+                }
+                if let Some(thread) = self.agent_selection_holder_for_client(client_id) {
+                    let current = self.agent_thread(&thread).and_then(|state| state.primary);
+                    self.offer_primary_source_to_client(client_id, current);
+                }
+                return;
+            }
+            Some(FocusHolder::Human) => {}
         }
         let old = std::mem::replace(&mut self.primary.selection, new);
         if let Some(old) = old.filter(|old| Some(*old) != new) {

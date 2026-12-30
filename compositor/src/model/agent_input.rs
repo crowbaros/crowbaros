@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     os::fd::OwnedFd,
     sync::Arc,
     time::Duration,
@@ -181,7 +181,7 @@ pub(crate) struct AgentInput {
     client_pointer_focus: HashMap<ClientId, (SurfaceId, FocusHolder)>,
     /// Which side's clipboard/primary selection was last offered to each client.
     client_selection_holder: HashMap<ClientId, FocusHolder>,
-    tree_selection: HashSet<ClientId>,
+    last_press_before_act: HashMap<ClientId, Option<u32>>,
     /// Global stop latch set by `Super+Escape` or the shell mark's stop control.
     /// Refuses Agent input across every thread and window while keeping shares intact.
     global_stop: bool,
@@ -232,10 +232,6 @@ impl AgentInput {
             .rev()
             .find(|(s, _)| *s == serial)
             .map(|(_, t)| t.as_str())
-    }
-
-    pub(crate) fn is_human_serial(&self, serial: u32) -> bool {
-        self.human_serials.iter().rev().any(|&s| s == serial)
     }
 
     pub(crate) fn forget_thread_serials(&mut self, thread: &str) {
@@ -437,9 +433,7 @@ impl AgentInput {
             .map(|(cid, _)| *cid)
             .collect();
         for (cid, (_, holder)) in &self.client_keyboard_focus {
-            if matches!(holder, FocusHolder::Agent(t) if t == thread)
-                && !matches!(self.client_selection_holder.get(cid), Some(FocusHolder::Human))
-                && !clients.contains(cid)
+            if matches!(holder, FocusHolder::Agent(t) if t == thread) && !self.client_selection_holder.contains_key(cid)
             {
                 clients.push(*cid);
             }
@@ -457,26 +451,38 @@ impl AgentInput {
     }
 
     pub(crate) fn note_tree_selection(&mut self, client: ClientId) {
-        self.tree_selection.insert(client);
+        self.last_press_before_act
+            .insert(client, self.human_serials.back().copied());
     }
 
-    pub(crate) fn tree_selection_holder(&self, client: ClientId) -> Option<String> {
-        if self.tree_selection.contains(&client) {
-            self.agent_selection_holder(client)
-        } else {
-            None
+    pub(crate) fn selection_writer(&self, client: ClientId, serial: u32) -> Option<FocusHolder> {
+        if let Some(thread) = self.thread_for_serial(serial) {
+            return Some(FocusHolder::Agent(thread.to_owned()));
         }
+        if let Some(boundary) = self.last_press_before_act.get(&client) {
+            return self
+                .human_serials
+                .iter()
+                .rev()
+                .take_while(|&&value| Some(value) != *boundary)
+                .any(|&value| value == serial)
+                .then_some(FocusHolder::Human);
+        }
+        if serial == 0
+            && let Some(thread) = self.agent_selection_holder(client)
+        {
+            return Some(FocusHolder::Agent(thread));
+        }
+        Some(FocusHolder::Human)
     }
 
     /// Sets which side's selection was last offered to `client`.
     pub(crate) fn set_selection_holder(&mut self, client: ClientId, holder: FocusHolder) {
-        self.tree_selection.remove(&client);
         self.client_selection_holder.insert(client, holder);
     }
 
     /// Removes and returns `client`'s selection holder.
     pub(crate) fn remove_selection_holder(&mut self, client: ClientId) -> Option<FocusHolder> {
-        self.tree_selection.remove(&client);
         self.client_selection_holder.remove(&client)
     }
 
@@ -522,6 +528,7 @@ impl AgentInput {
         self.client_keyboard_focus.remove(&client);
         self.client_pointer_focus.remove(&client);
         self.remove_selection_holder(client);
+        self.last_press_before_act.remove(&client);
         self.client_keymap.remove(&client);
     }
 
