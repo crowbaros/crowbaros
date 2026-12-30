@@ -135,6 +135,19 @@ fn goal_alternatives_the_terminal_follows_the_saved_pair_from_status_to_preview(
         preview.contains("--apply") && preview.contains("Choice 1 · turn 1"),
         "{preview}"
     );
+    let chosen = query(versions);
+    for output in [&changes, &preview] {
+        for row in chosen["versions"].as_array().unwrap() {
+            let revision = row["alternative"]["chosen"]["revision"].as_str().unwrap();
+            let short = &revision[..12];
+            assert!(
+                output.contains(&format!("Choice 1 · turn 1 · Version {short}")),
+                "{output}"
+            );
+            assert!(output.contains(&format!("Chosen files  {revision}")), "{output}");
+        }
+        assert!(!output.contains("\n  Version "), "{output}");
+    }
     run_here(&[
         "project",
         project,

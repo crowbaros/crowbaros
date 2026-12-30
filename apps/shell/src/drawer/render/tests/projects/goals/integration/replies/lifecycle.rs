@@ -105,6 +105,28 @@ fn goal_integration_losing_the_project_cancels_the_inspection_when_the_panel_clo
     closed(agent, key, effects);
 }
 
+#[test]
+fn goal_alternatives_the_receipt_keeps_each_chosen_file_version_beside_its_copy_after_the_tasks_leave_view() {
+    let (mut agent, _, key) = pending_goal();
+    let mut inspection = review();
+    inspection["type"] = json!("inspection");
+    let sources = ["opening", "ending"].map(|name| {
+        json!({
+            "copy":name, "folder":{"path":format!("/copies/{name}"),"identity":name},
+            "thread":name,"task":name,"start":"initial","revision":format!("comparison-{name}"),
+            "version":{"group":"maps","task":name,"basis":"common","decision":2,
+                "chosen":{"goal_revision":1,"turn":2,"outcome":"done","revision":format!("edit-{name}"),"at":1}}
+        })
+    });
+    inspection["receipt"]["sources"] = json!(sources);
+    agent.handle_event(reply(key, inspection, None));
+    let status = agent.project().goals().unwrap().destination.as_deref().unwrap();
+    for name in ["opening", "ending"] {
+        let source = format!("From copy {name}\nChoice 2 · turn 2 · Version edit-{name}");
+        assert!(status.contains(&source), "{status}");
+    }
+}
+
 fn continued_status(applied: &str, earlier: Option<&str>) -> String {
     let mut agent = conversation();
     let query = read(act(&mut agent, GoalAction::Open));
