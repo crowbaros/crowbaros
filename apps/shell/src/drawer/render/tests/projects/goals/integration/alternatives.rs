@@ -136,7 +136,27 @@ fn goal_alternatives_choose_again_from_the_keyboard_and_cancel_before_preview(cx
         assert!(!has(win, Role::Button, "Select · Rough"));
         assert!(!has(win, Role::Button, "Compare changes"));
         assert!(!has(win, Role::Button, "Review removal · Ending · Copy copy-Short"));
+        let short = |win: &mut VisualTestContext| {
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            tree.nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.role() == Role::Group)
+                        .then(|| node.label())
+                        .flatten()
+                        .filter(|label| label.contains("Copy copy-Short"))
+                        .map(|label| label.to_string())
+                })
+                .unwrap()
+        };
+        let shown = short(win);
+        assert!(
+            !shown.contains("Unselected") && !shown.contains("Selected ·"),
+            "{shown}"
+        );
         activate(win, "Select · Ending · Copy copy-Short");
+        let pending = short(win);
+        assert!(pending.contains("Selected · save to keep this choice"), "{pending}");
         activate(win, "Select · Ending · Copy copy-Long");
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         assert!(tree.nodes.iter().any(|(_, node)| {
