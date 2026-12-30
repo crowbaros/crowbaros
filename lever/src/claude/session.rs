@@ -16,6 +16,8 @@ use crowbar_protocol::lever::ProjectCopy;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+const VISIBLE_REPLY: &str = "Text before a tool call can be hidden. Put anything the person needs to read in full in your final answer or, if they need it to answer a question, in the question itself.";
+
 impl ClaudeHarness {
     pub(super) fn depart(&mut self, transport: ClaudeTransport) {
         self.departing.extend(transport.stop());
@@ -101,6 +103,13 @@ impl ClaudeHarness {
                 ]);
                 if unsaved {
                     args.extend(unsaved_args());
+                } else if !self
+                    .config
+                    .args
+                    .iter()
+                    .any(|arg| arg == "--thinking-display" || arg.starts_with("--thinking-display="))
+                {
+                    args.push("--thinking-display=summarized".into());
                 }
                 args.extend(self.config.args.iter().cloned());
                 super::settings::turn_off(&mut args, &servers_off).map_err(HarnessSpawnError::Harness)?;
@@ -149,8 +158,13 @@ impl ClaudeHarness {
         }
         let mut request = initialize_request(&req_id);
         request["request"]["promptSuggestions"] = serde_json::Value::Bool(self.options.prompt_suggestions && !unsaved);
-        if let Some(text) = &self.instructions {
-            request["request"]["appendSystemPrompt"] = text.as_str().into();
+        let prompt = match (unsaved, &self.instructions) {
+            (true, instructions) => instructions.clone(),
+            (false, None) => Some(VISIBLE_REPLY.to_owned()),
+            (false, Some(text)) => Some(format!("{VISIBLE_REPLY}\n\n{text}")),
+        };
+        if let Some(text) = prompt {
+            request["request"]["appendSystemPrompt"] = text.into();
             request["request"]["systemPromptSnapshot"] = false.into();
         }
         let requested_hooks = !unsaved && spawn.mcp_servers.iter().any(|s| s.name == mcp::MCP_SERVER_NAME);
