@@ -1526,7 +1526,7 @@ impl Parent {
             &mut self.log,
             child,
             &format!("session-{child}"),
-            "read-only+never",
+            receipt["tasks"][0]["mode"].as_str().unwrap(),
         );
         self.handle.push_event(HarnessEvent::PromptFinished {
             thread_id: child.into(),

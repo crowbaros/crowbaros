@@ -206,8 +206,13 @@ impl StandingChoice {
         self.remote.as_ref().map(|view| &view.machine().id)
     }
 
+    fn role(&self) -> Option<&str> {
+        Some(&self.target.saved.as_ref()?.members.first()?.role)
+    }
+
     pub(super) fn same_target(&self, other: &Self) -> bool {
         self.machine() == other.machine()
+            && self.role().zip(other.role()).is_none_or(|(one, two)| one == two)
             && self
                 .target
                 .matches_assignment(&other.target.instance, &other.target.model, &other.target.effort)

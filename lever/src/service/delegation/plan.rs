@@ -35,6 +35,23 @@ pub(in crate::service) enum DelegatePlans {
     Ready(Vec<DelegatePlan>, Option<FolderFingerprint>, u8),
 }
 
+fn chosen_access(targets: &[TurnDelegate], choice: &Assignment) -> Option<DelegateAccess> {
+    let same_role = |target: &TurnDelegate| {
+        target.saved.as_ref().is_some_and(|saved| {
+            saved.members.iter().any(|member| {
+                choice.role.as_ref() == Some(&member.role)
+                    && member.target.matches(&choice.instance, &choice.model, &choice.effort)
+            })
+        })
+    };
+    let named = targets.iter().any(same_role);
+    targets
+        .iter()
+        .filter(|target| !named || target.saved.is_none() || same_role(target))
+        .filter_map(|target| target.chosen_access(choice))
+        .reduce(|one, other| if one.exceeds(other) { other } else { one })
+}
+
 fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
     if can_write || choice.files.is_empty() {
         Ok(())
@@ -165,10 +182,7 @@ impl Service {
             .enumerate()
             .map(|(index, choice)| {
                 let place = shown.and_then(|shown| shown.get(index)?.place());
-                let chosen = chosen
-                    .iter()
-                    .filter_map(|target| target.chosen_access(choice))
-                    .reduce(|one, other| if one.exceeds(other) { other } else { one });
+                let chosen = chosen_access(&chosen, choice);
                 match self.propose_one(&giving, parent, request, (index, place), chosen) {
                     Ok(Proposed::Start {
                         given: Given::Limited(access, Some(why)),

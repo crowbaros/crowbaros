@@ -431,13 +431,20 @@ fn a_retry_that_could_not_be_saved_keeps_the_original_choice_available() {
 }
 
 fn start_team(parent: &mut Parent, together: bool) -> [Value; 2] {
-    let picked = choice();
+    start_chosen_team(parent, together, choice())
+}
+
+fn start_chosen_team(parent: &mut Parent, together: bool, picked: Value) -> [Value; 2] {
     let sent = send(&mut parent.svc, &mut parent.log, &parent.thread, &picked);
     assert_eq!(sent["turn"], 2, "{sent}");
     parent.prompted(2);
-    let research = assignment_for("researcher");
-    let review = assignment_for("reviewer");
-    let mut call = delegate_call(&parent.auth, "team", json!([research[0], review[0]]));
+    let assignments = [0, 1].map(|index| {
+        let pick = &picked["choice"]["members"][index];
+        let mut member = assignment_for(pick["role"].as_str().unwrap())[0].clone();
+        member["access"] = pick["access"].clone();
+        member
+    });
+    let mut call = delegate_call(&parent.auth, "team", json!(assignments));
     call["arguments"]["team"] = json!("second-look");
     if together {
         call["arguments"]["report"] = json!("group");
@@ -549,4 +556,35 @@ fn ordinary_delegates_in_one_group_can_retry_separately() {
         require_review(&mut parent, target(model), "Requested: Review Codex");
     }
     parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn retries_keep_the_separate_access_of_two_roles_on_one_model() {
+    for full in [0, 1] {
+        let dir = TempDir::new();
+        let mut parent = whenever_useful(&dir);
+        let mut pick = choice();
+        pick["choice"]["members"][full]["access"] = json!("parent");
+        let members = start_chosen_team(&mut parent, true, pick);
+        for (i, member) in members.iter().enumerate() {
+            let task = &member["tasks"][0];
+            let expected = if i == full { "parent" } else { "commands" };
+            assert_eq!(task["access"], expected, "{task}");
+            parent.child_ends(member, failed());
+        }
+        parent.reported(2);
+        let roles = ["researcher", "reviewer"];
+        require_review(&mut parent, chosen_target("gpt-5.4"), "Access: Read-only commands");
+        let mut wider = assignment_for(roles[1 - full]);
+        wider[0]["access"] = json!("parent");
+        require_review(&mut parent, wider, "Requested: Team second-look");
+        for (i, role) in roles.into_iter().enumerate() {
+            let mut assignment = assignment_for(role);
+            assignment[0].as_object_mut().unwrap().remove("access");
+            let retry = receipt_or_card(&mut parent, role, assignment).unwrap();
+            let expected = if i == full { "parent" } else { "commands" };
+            assert_eq!(retry["tasks"][0]["access"], expected, "{retry}");
+        }
+        parent.svc.shutdown(&mut parent.log).unwrap();
+    }
 }
