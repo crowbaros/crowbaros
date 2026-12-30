@@ -273,7 +273,7 @@ pub(super) fn subagent_row(
         .border_1()
         .border_color(transparent_black())
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(8.))
         .text_size(p.interface.px(style::SMALL))
         .line_height(p.interface.line(18.))
@@ -281,6 +281,7 @@ pub(super) fn subagent_row(
             div()
                 .debug_selector(|| "subagent-harness".into())
                 .flex_none()
+                .h(p.interface.line(18.))
                 .flex()
                 .items_center()
                 .child(harness_icon),
@@ -1662,6 +1663,7 @@ impl AgentSurface {
                         .debug_selector(|| "turn-elapsed".into())
                         .flex_none()
                         .font(tabular_font(p.interface))
+                        .font_weight(FontWeight::MEDIUM)
                         .child(format!("· {time}")),
                 )
             })
