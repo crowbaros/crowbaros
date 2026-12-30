@@ -404,13 +404,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHERE g.delivery='held' AND (r.goal IS NOT NULL OR w.goal IS NOT NULL);
          CREATE TEMP VIEW held_report_checks AS
          SELECT w.group_id,w.held,w.cwd,w.copy_id,g.parent_thread,g.recovery_version,g.folder_id
-         FROM main.goal_wakes w JOIN main.task_groups g ON g.id=w.group_id
-         WHERE w.group_id IS NOT NULL AND w.held IN ('goal-folder','goal-access') AND g.delivery='held'
+         FROM main.task_groups g JOIN main.goal_wakes w ON w.group_id=g.id
+         WHERE g.delivery='held' AND (w.held IS NULL OR w.held IN ('goal-folder','goal-access'))
            AND (w.held='goal-folder' OR w.copy_id IS NOT NULL OR EXISTS (
                SELECT 1 FROM main.shared_copy_folders s WHERE s.thread=g.parent_thread AND s.cwd=w.cwd));
          CREATE TEMP TABLE report_harnesses (runnable TEXT NOT NULL);
          CREATE TEMP TRIGGER recovery_folder AFTER UPDATE OF held ON main.goal_wakes
-         WHEN OLD.group_id IS NOT NULL AND OLD.held IN ('goal-folder','goal-access') AND NEW.held IS NOT OLD.held
+         WHEN OLD.group_id IS NOT NULL AND NEW.held IS NOT OLD.held
+           AND (OLD.held IN ('goal-folder','goal-access') OR OLD.held IS NULL
+               AND EXISTS (SELECT 1 FROM held_report_checks WHERE group_id=NEW.group_id))
          BEGIN
              INSERT INTO changed_recoveries VALUES(OLD.group_id) ON CONFLICT DO NOTHING;
          END;

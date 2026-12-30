@@ -4243,11 +4243,13 @@ harness is unavailable, the report stays on hold. Lever checks again
 when the harness or its sign-in changes.
 
 If Lever cannot verify the working folder, a second folder in the same
-project cannot take its place. Opening the goals or watching projects
-checks the original folder and its harness limits again without sending
-anything. After restoring the folder, branch or access, choose **Return
-saved results** or use `crowbar-agent recover THREAD --return GROUP` in
-the terminal. That command asks Lever to check the folder and access before
+project cannot take its place. Opening Goals or watching projects checks
+the original folder and its harness limits again without sending anything.
+For a managed copy, these checks also catch a second change of access or
+branch before you return the report. Goals and Tasks show what needs
+attention. After restoring the folder, branch or access, choose **Return
+saved results** or use `crowbar-agent recover THREAD --return GROUP` in the
+terminal. That command asks Lever to check the folder and access before
 sending, even if the task list still shows either hold. If any hold still
 applies, the report stays with the task.
 

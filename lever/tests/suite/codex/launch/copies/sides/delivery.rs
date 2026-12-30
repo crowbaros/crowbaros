@@ -1,4 +1,5 @@
 use super::*;
+use crowbar_protocol::lever::GoalHold;
 
 fn direct_copy_at(
     dir: &Path,
@@ -264,13 +265,29 @@ enum Restore {
     Terminal,
     BranchThenAccess,
     AccessThenBranch,
+    DenyAgain,
+    SwitchAgain,
+}
+
+fn wait_for_report_choice(peer: &mut UnixStream, goals: &Value) {
+    wait_until("the original folder to allow this harness again", || {
+        let page = call(peer, goals.clone());
+        page["goals"][0]["continuations"][0]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Review the saved result"))
+    });
+    let restored = call(peer, json!({"op":"tasks","thread":goals["thread"]}));
+    assert!(restored["tasks"][0]["recovery"]["return_hold"].is_null(), "{restored}");
 }
 
 fn goal_report_with_limits(restore: Restore) {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     let desk = dir.0.join("Desk");
-    if matches!(restore, Restore::AccessThenBranch | Restore::BranchThenAccess) {
+    if matches!(
+        restore,
+        Restore::AccessThenBranch | Restore::BranchThenAccess | Restore::SwitchAgain
+    ) {
         repo(&root);
     } else {
         fs::create_dir(&root).unwrap();
@@ -356,15 +373,11 @@ fn goal_report_with_limits(restore: Restore) {
     if matches!(restore, Restore::BranchThenAccess) {
         let page = call(&mut peer, goals.clone());
         let held = &page["goals"][0]["continuations"][0];
-        assert_eq!(
-            held["reason"],
-            crowbar_protocol::lever::GoalHold::Folder.reason(),
-            "{held}"
-        );
+        assert_eq!(held["reason"], GoalHold::Folder.reason(), "{held}");
         git(path, &["switch", copy["git"]["branch"].as_str().unwrap()]);
         wait_until("the restored branch to leave only the harness limit", || {
             let page = call(&mut peer, goals.clone());
-            page["goals"][0]["continuations"][0]["reason"] == crowbar_protocol::lever::GoalHold::Access.reason()
+            page["goals"][0]["continuations"][0]["reason"] == GoalHold::Access.reason()
         });
     }
     let page = call(&mut peer, goals.clone());
@@ -382,7 +395,7 @@ fn goal_report_with_limits(restore: Restore) {
     let blocked = call(&mut peer, release.clone());
     assert_eq!(blocked["code"], "refused", "{blocked}");
     assert_eq!(reason.as_deref(), Some("goal-access"), "{result}");
-    assert_eq!(result["reason"], crowbar_protocol::lever::GoalHold::Access.reason());
+    assert_eq!(result["reason"], GoalHold::Access.reason());
     assert_eq!(turn_count(&mut peer, parent), 2);
     if matches!(restore, Restore::AccessThenBranch) {
         git(path, &["switch", "-c", "other"]);
@@ -392,20 +405,50 @@ fn goal_report_with_limits(restore: Restore) {
         wait_until("Goals and Tasks to show the remaining branch change", || {
             let page = call(&mut peer, goals.clone());
             let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
-            page["goals"][0]["continuations"][0]["reason"] == crowbar_protocol::lever::GoalHold::Folder.reason()
+            page["goals"][0]["continuations"][0]["reason"] == GoalHold::Folder.reason()
                 && tasks["tasks"][0]["recovery"]["return_hold"] == "folder"
         });
         assert_eq!(turn_count(&mut peer, parent), 2);
         git(path, &["switch", copy["git"]["branch"].as_str().unwrap()]);
     }
-    wait_until("the original folder to allow this harness again", || {
+    wait_for_report_choice(&mut peer, &goals);
+    if matches!(restore, Restore::DenyAgain | Restore::SwitchAgain) {
+        let mut drawer = handshake(&lever.surface);
+        resume(&mut drawer, parent);
+        let hold = if matches!(restore, Restore::DenyAgain) {
+            set_limits(&mut peer, &json!([]), &denied);
+            GoalHold::Access
+        } else {
+            git(path, &["switch", "-c", "other"]);
+            let watch = call(&mut peer, json!({"op":"projects","watch":true}));
+            assert_eq!(watch["reply"], "projects", "{watch}");
+            GoalHold::Folder
+        };
+        wait_until("Tasks to show the new obstacle before returning the report", || {
+            if hold == GoalHold::Access {
+                call(&mut peer, goals.clone());
+            }
+            let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+            tasks["tasks"][0]["recovery"]["return_hold"] == json!(hold)
+        });
+        let change = read_until(&mut drawer, |event| {
+            event["event"] == "task"
+                && event["task"]["id"] == task["task"]
+                && event["task"]["recovery"]["return_hold"] == json!(hold)
+        });
+        assert_eq!(change["task"]["recovery"]["state"], "held", "{change}");
         let page = call(&mut peer, goals.clone());
-        page["goals"][0]["continuations"][0]["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("Review the saved result"))
-    });
-    let restored = call(&mut peer, json!({"op":"tasks","thread":parent}));
-    assert!(restored["tasks"][0]["recovery"]["return_hold"].is_null(), "{restored}");
+        assert_eq!(page["goals"][0]["continuations"][0]["reason"], hold.reason(), "{page}");
+        let blocked = call(&mut peer, release.clone());
+        assert_eq!(blocked["reply"], "error", "{blocked}");
+        assert_eq!(turn_count(&mut peer, parent), 2);
+        if hold == GoalHold::Access {
+            set_limits(&mut peer, &denied, &json!([]));
+        } else {
+            git(path, &["switch", copy["git"]["branch"].as_str().unwrap()]);
+        }
+        wait_for_report_choice(&mut peer, &goals);
+    }
     let reply = call(&mut peer, release);
     assert_eq!(reply["reply"], "ok", "{reply}");
     let report = turn_done(&mut peer, parent, 3);
@@ -416,6 +459,16 @@ fn goal_report_with_limits(restore: Restore) {
 #[test]
 fn a_goal_report_held_by_a_harness_limit_explains_the_access_change() {
     goal_report_with_limits(Restore::Access);
+}
+
+#[test]
+fn a_restored_goal_report_tracks_renewed_limits_when_opening_goals() {
+    goal_report_with_limits(Restore::DenyAgain);
+}
+
+#[test]
+fn a_restored_goal_report_tracks_a_branch_change_while_watching_projects() {
+    goal_report_with_limits(Restore::SwitchAgain);
 }
 
 #[test]
