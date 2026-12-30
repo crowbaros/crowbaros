@@ -330,6 +330,9 @@ fn receipt_or_card(parent: &mut Parent, key: &str, choices: Value) -> Result<Val
     let call = delegate_call(&parent.auth, key, choices);
     let asked = parent.svc.handle_request(2, false, true, &call, &mut parent.log);
     assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    if let Some(card) = asked.broadcasts.into_iter().find(|b| b.message["event"] == "request") {
+        return Err(card.message);
+    }
     let deadline = std::time::Instant::now() + LIMIT;
     loop {
         let effects = parent.svc.on_wake(&mut parent.log);
@@ -406,8 +409,8 @@ fn a_retry_that_could_not_be_saved_keeps_the_original_choice_available() {
     parent
         .db
         .execute_batch(
-            "CREATE TRIGGER reject_role_retry AFTER UPDATE ON meta
-             WHEN NEW.key LIKE 'task_role:%' AND NEW.value->>'$.retried_by' IS NOT NULL
+            "CREATE TRIGGER reject_role_retry AFTER INSERT ON meta
+             WHEN NEW.key LIKE 'task_retry:%'
              BEGIN SELECT RAISE(ABORT,'full'); END",
         )
         .unwrap();
@@ -498,6 +501,52 @@ fn a_group_report_allows_one_separate_retry_for_each_failed_member() {
             receipt_or_card(&mut parent, role, assignment_for(role)).expect("An exact retry needed confirmation");
         assert!(parent.chose(&retry));
         require_review(&mut parent, assignment_for(role), "Requested: Team second-look");
+    }
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn a_partial_refusal_does_not_multiply_the_failed_members_retry() {
+    let dir = TempDir::new();
+    let mut parent = whenever_useful(&dir);
+    for member in start_team(&mut parent, true) {
+        parent.child_ends(&member, failed());
+    }
+    parent.reported(2);
+    let mut review = assignment_for("reviewer")[0].clone();
+    review.as_object_mut().unwrap().remove("access");
+    review["files"] = json!(["src/main.rs"]);
+    let choices = json!([assignment_for("researcher")[0], review]);
+    let partial = receipt_or_card(&mut parent, "both", choices).unwrap();
+    assert_eq!(partial["tasks"][0]["access"], "commands", "{partial}");
+    assert!(partial["tasks"][1]["refusal"].is_string(), "{partial}");
+    let retry = receipt_or_card(&mut parent, "retry", assignment_for("reviewer")).unwrap();
+    assert_eq!(retry["tasks"][0]["access"], "commands", "{retry}");
+    require_review(&mut parent, assignment_for("reviewer"), "Requested: Team second-look");
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn ordinary_delegates_in_one_group_can_retry_separately() {
+    let dir = TempDir::new();
+    let mut parent = whenever_useful(&dir);
+    let models = ["gpt-5.4", "gpt-5.4-mini"];
+    let assignments = models.map(|model| target(model)[0].clone());
+    let first = parent.ask(&json!({
+        "op":"delegate","thread":parent.thread,"turn":1,"key":"both","report":"group","assignments":assignments
+    }));
+    assert_eq!(first["reply"], "delegated", "{first}");
+    for i in [0, 1] {
+        let member = json!({"tasks":[first["tasks"][i]]});
+        assert!(parent.chose(&member));
+        parent.child_ends(&member, failed());
+    }
+    parent.prompted(2);
+    for model in models {
+        let retry = receipt_or_card(&mut parent, model, target(model)).expect("An ordinary retry needed confirmation");
+        assert!(parent.chose(&retry));
+        assert_eq!(retry["tasks"][0]["access"], "commands");
+        require_review(&mut parent, target(model), "Requested: Review Codex");
     }
     parent.svc.shutdown(&mut parent.log).unwrap();
 }

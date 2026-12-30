@@ -64,21 +64,6 @@ fn failed(error: rusqlite::Error) -> String {
 }
 
 impl Store {
-    pub(super) fn record_retry(&self, prior: &str, retry: &str) -> Result<(), String> {
-        let recorded = self
-            .conn
-            .execute(
-                "UPDATE meta SET value=json_set(value,'$.retried_by',?2)
-                 WHERE key='task_role:'||?1 AND value->>'$.retried_by' IS NULL",
-                params![prior, retry],
-            )
-            .map_err(failed)?;
-        if recorded != 1 {
-            return Err("That assignment already has a retry. Check the teammate again.".into());
-        }
-        Ok(())
-    }
-
     pub(crate) fn previous_role(&self, request: &DelegateGroup, choice: &Assignment) -> Result<PreviousRole, String> {
         let Some(child) = &choice.continue_child else {
             return Ok(PreviousRole::Ordinary);

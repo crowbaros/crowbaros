@@ -138,13 +138,10 @@ impl Proposal {
         let mut remaining: Vec<_> = chosen.iter().filter(|item| !item.retried).collect();
         (0..self.request.assignments.len())
             .map(|index| {
-                let prior = remaining
+                let matched = remaining
                     .iter()
-                    .find(|item| self.matches_retry(&item.target, index))?
-                    .task
-                    .clone();
-                remaining.retain(|item| !self.matches_retry(&item.target, index));
-                Some(prior)
+                    .position(|item| self.matches_retry(&item.target, index))?;
+                Some(remaining.swap_remove(matched).task.clone())
             })
             .collect()
     }
@@ -431,12 +428,7 @@ impl Service {
                 }));
             }
         };
-        let retry = !request.is_outgoing() && !request.retries.is_empty()
-            && if request.roles.is_empty() {
-                !other_group()
-            } else {
-                !self.has_pending_retry(request)
-            };
+        let retry = !request.is_outgoing() && !request.retries.is_empty() && !self.has_pending_retry(request);
         if chosen.is_empty() || retry {
             return Ok(None);
         }

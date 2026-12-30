@@ -10056,10 +10056,12 @@ Request:
   different saved definition when calling `delegate`. If the assignment
   fails, its result turn keeps the requested role and the choice to
   start fresh or return to a particular child. A failed team member can
-  retry alone without repeating the team. If both members fail, each
-  can retry separately. A retry uses the original choice once, even
-  if another member reports while the retry is running. A replacement
-  or an extra assignment still needs confirmation.
+  retry alone without repeating the team. When several assignments
+  fail, each can retry separately, with or without roles. A retry uses
+  the original choice once, even if another member reports while the
+  retry is running. A refusal in a partial group leaves one chance to
+  retry that assignment. A replacement or an extra assignment still
+  needs confirmation.
 
 Reply:
 

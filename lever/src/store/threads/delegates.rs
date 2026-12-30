@@ -524,8 +524,7 @@ impl Store {
                 "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to,
                  (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
                  (SELECT value->>'$.choice' FROM meta WHERE key='task_role:'||t.id) AS choice,
-                 t.replaced_turn IS NOT NULL OR
-                     (SELECT value->>'$.retried_by' FROM meta WHERE key='task_role:'||t.id) IS NOT NULL AS retried",
+                 t.replaced_turn IS NOT NULL OR EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id) AS retried",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
@@ -989,6 +988,22 @@ impl Store {
             .map_err(|e| format!("could not check the child's session: {e}"))
     }
 
+    fn record_retry(&self, prior: &str, retry: &str) -> Result<(), String> {
+        let recorded = self
+            .conn
+            .execute(
+                "INSERT INTO meta (key,value)
+                 SELECT 'task_retry:'||id,?2 FROM tasks WHERE id=?1 AND replaced_turn IS NULL
+                 ON CONFLICT(key) DO NOTHING",
+                params![prior, retry],
+            )
+            .map_err(|e| format!("could not record the retry: {e}"))?;
+        if recorded != 1 {
+            return Err("That assignment already has a retry or replacement. Check the task again.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn record_task_start<T>(
         &self,
         what: &str,
@@ -1194,9 +1209,9 @@ impl Store {
                         "INSERT INTO meta (key,value) VALUES ('task_role:'||?1,?2)",
                         params![id, data],
                     ).map_err(|e| format!("could not save the task’s role: {e}"))?;
-                    if state != "refused" && let Some(prior) = request.retries.get(index) {
-                        self.record_retry(prior, &id)?;
-                    }
+                }
+                if let Some(prior) = request.retries.get(index) {
+                    self.record_retry(prior, &id)?;
                 }
                 if let Some(fleet) = &request.fleet {
                     self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;
