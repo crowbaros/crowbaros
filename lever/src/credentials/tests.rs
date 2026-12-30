@@ -22,7 +22,7 @@ fn shared_quoted_assignments_keep_delimiters_inside_the_value() {
 fn shared_project_actions_allow_the_same_public_options_in_compact_and_pretty_json() {
     for option in [
         "--token-limit 10",
-        "--token-limit=10",
+        "--header-row 1",
         "--primary-key user_id",
         "--max-tokens 9",
     ] {
@@ -71,7 +71,9 @@ fn shared_examples_allow_headings_switches_empty_arguments_and_references() {
         "GH_TOKEN='' gh auth login",
         "Authorization: token $GITHUB_TOKEN",
         "GH_TOKEN=$(gh auth token)",
+        "GH_TOKEN=\"$(gh auth token)\"",
         "TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+        "TOKEN: '${{ secrets.GITHUB_TOKEN }}'",
     ]
     .into_iter()
     .filter(|text| in_definition(text))
@@ -87,6 +89,7 @@ fn shared_references_do_not_exempt_literals_in_a_password() {
         "PASSWORD=\">example-private\"",
         "PASSWORD=$(printf example-private)",
         "PASSWORD=$(gh auth token)-example-private",
+        "PASSWORD=$(gh auth token-other)",
         "PASSWORD=${{ secrets.GITHUB_TOKEN }}-example-private",
         "PASSWORD=${{ 'example-private' }}",
         "PASSWORD=$TOKEN#example-private",

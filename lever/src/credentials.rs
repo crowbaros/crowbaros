@@ -155,19 +155,45 @@ fn environment_reference(value: &str) -> bool {
     let Some(reference) = value.strip_prefix('$') else {
         return false;
     };
-    if reference.starts_with('(') || reference.starts_with("{{") {
-        return true;
-    }
     let name = reference
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
         .unwrap_or(reference);
+    variable_name(name)
+}
+
+fn variable_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn reference_expression<'a>(value: &str, mut following: impl Iterator<Item = &'a str>) -> bool {
+    match value.trim_start_matches(['"', '\'', '`']) {
+        "$(gh" => {
+            following.next() == Some("auth")
+                && following
+                    .next()
+                    .is_some_and(|end| end.trim_end_matches(['"', '\'', '`']) == "token)")
+        }
+        "${{" => {
+            following
+                .next()
+                .and_then(|s| s.strip_prefix("secrets."))
+                .is_some_and(variable_name)
+                && following
+                    .next()
+                    .is_some_and(|end| end.trim_end_matches(['"', '\'', '`']) == "}}")
+        }
+        _ => false,
+    }
 }
 
 fn literal_value(word: &str) -> bool {
     let value = unwrapped(word);
-    !value.is_empty() && !value.starts_with("op://") && !value.starts_with(['<', '>']) && !environment_reference(value)
+    !value.is_empty()
+        && !value.starts_with("op://")
+        && value != "<"
+        && !(value.starts_with('<') && value.ends_with('>'))
+        && !environment_reference(value)
 }
 
 fn authorization(word: &str, value: &str) -> bool {
@@ -271,7 +297,7 @@ fn header_references(value: &str) -> bool {
         && headers.values().all(|entry| environment_reference(entry))
 }
 
-fn assignment(previous: &str, word: &str, next: Option<&str>, after: Option<&str>) -> bool {
+fn assignment<'a>(previous: &str, word: &str, following: impl Iterator<Item = &'a str> + Clone) -> bool {
     let mut rest = word;
     let url = word.contains("://");
     let mut parameter = false;
@@ -285,7 +311,8 @@ fn assignment(previous: &str, word: &str, next: Option<&str>, after: Option<&str
             continue;
         }
         let inline = inline_value(rest, parameter);
-        let Some(value) = inline.or(next) else {
+        let mut after = following.clone();
+        let Some(value) = inline.or_else(|| after.next()) else {
             continue;
         };
         if part.ends_with(':') {
@@ -303,14 +330,13 @@ fn assignment(previous: &str, word: &str, next: Option<&str>, after: Option<&str
                     "basic" | "bearer" | "token"
                 )
             {
-                let credential = if inline.is_some() { next } else { after };
-                if credential.is_some_and(literal_value) {
+                if after.next().is_some_and(literal_value) {
                     return true;
                 }
                 continue;
             }
         }
-        if literal_value(value) {
+        if literal_value(value) && !reference_expression(value, after) {
             return true;
         }
     }
@@ -323,7 +349,7 @@ pub(crate) fn in_definition(text: &str) -> bool {
     }
     let mut words = text
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']'))
-        .filter(|s| !s.trim_matches(['>', '*', '_', '~', '`']).is_empty());
+        .filter(|s| !matches!(*s, "\"" | "'") && !s.trim_matches(['>', '*', '_', '~', '`']).is_empty());
     let mut previous = "";
     while let Some(raw) = words.next() {
         let mut following = words.clone();
@@ -337,7 +363,7 @@ pub(crate) fn in_definition(text: &str) -> bool {
         if public_option(word, next) {
             continue;
         }
-        if assignment(before, raw, raw_next, following.clone().next()) {
+        if assignment(before, raw, words.clone()) {
             return true;
         }
         if let Some(next) = next
