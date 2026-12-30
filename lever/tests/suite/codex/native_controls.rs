@@ -121,3 +121,55 @@ fn a_previous_helper_turn_cannot_steer_or_stop_a_later_turn_of_the_same_helper()
     assert_eq!(call(&mut peer, stale)["reply"], "ok");
     assert!(!dir.0.join("interrupts").exists());
 }
+
+#[test]
+fn unsupported_methods_withdraw_only_the_affected_live_controls() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    let (thread, _) = send(&mut watcher, None, "network: helper starts, helper says, parent says");
+    read_until(&mut watcher, |v| v["event"] == "text");
+    let opened = resume(&mut watcher, &thread);
+    let row = &opened["turns"][0]["subagents"][0];
+    let mut peer = handshake(&lever.surface);
+    std::fs::write(dir.0.join("unsupported"), "turn/steer\nturn/interrupt\n").unwrap();
+    let target = json!({"thread":thread,"subagent":row["subagent"],"run":row["controls"]["run"]});
+    let mut steer = target.clone();
+    steer["op"] = json!("steer-subagent");
+    steer["text"] = json!("Check the last page.");
+    assert_eq!(call(&mut peer, steer.clone())["reply"], "error");
+    write_frame(&mut watcher, &json!({"op":"resume","thread":thread})).unwrap();
+    let mut live = Value::Null;
+    let saved = read_until(&mut watcher, |v| {
+        if v["event"] == "subagent" && v["subagent"] == row["subagent"] {
+            live = v["controls"].clone();
+        }
+        v.get("reply").is_some()
+    });
+    assert_eq!(live["steer"], false, "No live withdrawal of messages: {live}");
+    assert_eq!(live["stop"], true);
+    assert!(live["reason"].is_string());
+    assert_eq!(saved["turns"][0]["subagents"][0]["controls"], live);
+    assert!(!saved.to_string().contains("Check the last page."));
+    let mut stop = target;
+    stop["op"] = json!("stop-subagent");
+    assert_eq!(call(&mut peer, stop.clone())["reply"], "ok");
+    let withdrawn = read_until(&mut watcher, |v| {
+        v["event"] == "subagent"
+            && v["subagent"] == row["subagent"]
+            && v["controls"]["stop"] == false
+            && v["controls"]["stopping"] != true
+    });
+    assert_eq!(withdrawn["controls"]["steer"], false);
+    assert!(withdrawn["controls"]["reason"].is_string());
+    assert_eq!(call(&mut peer, stop)["reply"], "error");
+    assert_eq!(call(&mut peer, steer)["reply"], "error");
+    let saved = resume(&mut watcher, &thread);
+    assert_eq!(saved["turns"][0]["state"], "working");
+    assert_eq!(saved["turns"][0]["subagents"][0]["state"], "working");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("refused-methods")).unwrap(),
+        "turn/steer\nturn/interrupt\n"
+    );
+    assert!(!dir.0.join("notices").exists());
+}

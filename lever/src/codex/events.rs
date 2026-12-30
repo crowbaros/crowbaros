@@ -194,14 +194,7 @@ impl Codex {
                     helper.stopping = false;
                     helper.stop_refused = true;
                     helper.stop_notice = None;
-                    self.protocol.events.push(Event::SubagentUpdated {
-                        thread_id: self.protocol.thread.clone(),
-                        harness_subagent_id: sid,
-                        title: None,
-                        state: None,
-                        error: None,
-                        launch: None,
-                    });
+                    self.protocol.helper_controls_changed(sid);
                 }
                 return Ok(());
             }

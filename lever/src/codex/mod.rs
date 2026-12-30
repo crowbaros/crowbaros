@@ -720,6 +720,29 @@ impl Protocol {
         });
     }
 
+    fn live_helper(&self, sid: &str) -> Option<&HelperTurn> {
+        let helper = self.child_turns.get(sid)?;
+        if helper.id.is_empty()
+            || self.session.as_deref() == Some(sid)
+            || !self.children.contains_key(sid)
+            || self.ended_helpers.contains_key(sid)
+        {
+            return None;
+        }
+        Some(helper)
+    }
+
+    fn helper_controls_changed(&mut self, sid: String) {
+        self.events.push(Event::SubagentUpdated {
+            thread_id: self.thread.clone(),
+            harness_subagent_id: sid,
+            title: None,
+            state: None,
+            error: None,
+            launch: None,
+        });
+    }
+
     /// Records that this Codex version lacks `ability` and stops offering it.
     /// Tells the person once when nothing else would.
     fn lose(&mut self, ability: Ability) {
@@ -728,6 +751,17 @@ impl Protocol {
         }
         if self.limited.is_none() {
             self.events.push(self.extras.commands(Some(&self.thread)));
+        }
+        if ability == Ability::Steering {
+            let active = self
+                .child_turns
+                .keys()
+                .filter(|sid| self.live_helper(sid).is_some_and(|helper| !helper.stopping))
+                .cloned()
+                .collect::<Vec<_>>();
+            for sid in active {
+                self.helper_controls_changed(sid);
+            }
         }
         if ability == Ability::Fast {
             self.events.push(Event::CatalogUpdated {
@@ -1400,14 +1434,7 @@ impl Harness for Codex {
     }
     fn subagent_controls(&self, sid: &str) -> Option<crowbar_protocol::lever::SubagentControls> {
         use crowbar_protocol::lever::SubagentControls;
-        let helper = self.protocol.child_turns.get(sid)?;
-        if helper.id.is_empty()
-            || self.protocol.session.as_deref() == Some(sid)
-            || !self.protocol.children.contains_key(sid)
-            || self.protocol.ended_helpers.contains_key(sid)
-        {
-            return None;
-        }
+        let helper = self.protocol.live_helper(sid)?;
         if helper.stopping {
             return Some(SubagentControls::stopping(helper.run));
         }
