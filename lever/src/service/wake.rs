@@ -754,6 +754,7 @@ impl Service {
         self.finish_departures(log);
         self.stop_title_runs();
         self.close_changes(log);
+        crate::factory::finish_harness_cleanup();
         self.close_record(log)
     }
 }

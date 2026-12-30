@@ -460,6 +460,7 @@ pub fn run(options: Options) -> Result<(), String> {
 
     let result = run_service(options, started, &mut log);
     if let Err(ref err) = result {
+        crate::factory::finish_harness_cleanup();
         let _ = log.write(Event::Error, err);
     }
     result

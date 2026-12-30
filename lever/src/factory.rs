@@ -67,6 +67,10 @@ pub(crate) const ALL_HARNESS_SPECS: &[&HarnessKindSpec] = &[
     &acp::HARNESS_SPEC,
 ];
 
+pub(crate) fn finish_harness_cleanup() {
+    claude::transport::finish_mcp_config_removals();
+}
+
 fn registration(kind: HarnessKind) -> &'static KindRegistration {
     match kind {
         HarnessKind::OpenCode => &OPENCODE_KIND,
