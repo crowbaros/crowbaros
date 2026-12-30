@@ -25,12 +25,15 @@ pub(super) fn private(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("://")
         || credential_marker(&lower)
-        || text.split_once(' ').is_some_and(|(scheme, value)| {
-            scheme.eq_ignore_ascii_case("basic")
-                && STANDARD_NO_PAD
-                    .decode(value.trim().trim_end_matches('='))
-                    .is_ok_and(|decoded| zeroize::Zeroizing::new(decoded).contains(&b':'))
-        })
+        || text
+            .split_once(' ')
+            .is_some_and(|(scheme, value)| scheme.eq_ignore_ascii_case("basic") && basic_credential(value))
+}
+
+fn basic_credential(value: &str) -> bool {
+    STANDARD_NO_PAD
+        .decode(value.trim().trim_end_matches('='))
+        .is_ok_and(|decoded| zeroize::Zeroizing::new(decoded).contains(&b':'))
 }
 
 pub(super) fn complete_components(text: &str, value: &str) -> bool {

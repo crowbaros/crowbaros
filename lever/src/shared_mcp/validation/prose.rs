@@ -1,4 +1,16 @@
-use super::{known_key, opaque, private_field};
+use super::{basic_credential, known_key, opaque, private_field};
+
+fn basic_in_prose(text: &str) -> bool {
+    let mut basic = false;
+    let words = text.split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '+' | '/' | '='));
+    for word in words.filter(|s| !s.is_empty()) {
+        if basic && basic_credential(word) {
+            return true;
+        }
+        basic = word.eq_ignore_ascii_case("basic");
+    }
+    false
+}
 
 fn url_credentials(text: &str) -> bool {
     text.split("://").skip(1).any(|rest| {
@@ -27,6 +39,22 @@ fn starts_comment(word: &str) -> bool {
         .is_some_and(|tail| !tail.starts_with(|ch: char| ch.is_ascii_digit()))
 }
 
+fn field_value<'a>(label: &str, field: &str, in_code: bool, rest: &'a str) -> (&'a str, bool) {
+    let quote = if in_code {
+        Some('`')
+    } else {
+        label
+            .strip_suffix(field)
+            .and_then(|before| before.chars().next_back())
+            .filter(|ch| matches!(ch, '"' | '\''))
+    };
+    match quote.and_then(|ch| rest.split_once(ch)) {
+        Some((value, after)) if value.trim().is_empty() => (after, false),
+        Some((value, _)) => (value, true),
+        None => (rest, false),
+    }
+}
+
 fn credential_assignment(line: &str, following: Option<&str>) -> bool {
     let mut in_code = false;
     line.match_indices(['=', ':', '`']).any(|(at, separator)| {
@@ -46,7 +74,8 @@ fn credential_assignment(line: &str, following: Option<&str>) -> bool {
             return false;
         }
         let decoration = |c: char| c.is_whitespace() || matches!(c, '*' | '_' | '`');
-        let mut rest = line[at + 1..].trim_start_matches(decoration);
+        let (rest, quoted) = field_value(label, field, in_code, &line[at + 1..]);
+        let mut rest = rest.trim_start_matches(decoration);
         if rest.is_empty() {
             rest = following.unwrap_or_default().trim_start_matches(decoration);
         }
@@ -63,7 +92,7 @@ fn credential_assignment(line: &str, following: Option<&str>) -> bool {
         if separator == "=" || label.ends_with(quotes) || rest.starts_with(quotes) {
             return true;
         }
-        let prose = plain != field;
+        let prose = !quoted && plain != field;
         if prose && value.contains('/') && !value.bytes().any(|byte| byte.is_ascii_digit()) {
             return false;
         }
@@ -71,23 +100,27 @@ fn credential_assignment(line: &str, following: Option<&str>) -> bool {
         if field.ends_with("authorization") {
             let scheme = matches!(value, "basic" | "bearer" | "token" | "apikey" | "api-key" | "digest");
             let more = next.is_some() && words.next().is_some_and(|word| !starts_comment(word));
-            let header = !prose && !rest.ends_with(['.', '!', '?']);
-            if in_code || !more && (scheme || header) {
+            let sentence = prose || more || rest.ends_with(['.', '!', '?']);
+            let header = !sentence && (!quoted || next.is_some());
+            if !more && (scheme || header) {
                 return true;
             }
-            if let Some(word) = next {
-                let word = word.trim_matches(punctuation);
-                let status =
-                    !scheme && (prose || more) && word.len() == 3 && matches!(word.parse::<u16>(), Ok(100..=599));
-                if !status && looks_like_value(word) {
+            if let Some(raw) = next {
+                let word = raw.trim_matches(punctuation);
+                let status = word.len() == 3 && matches!(word.parse::<u16>(), Ok(100..=599));
+                let issue = raw.strip_prefix('#').is_some_and(|number| {
+                    let digits = number.trim_end_matches(punctuation);
+                    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                });
+                let reference = !scheme && sentence && (status || issue);
+                if !reference && looks_like_value(word) {
                     return true;
                 }
             }
         }
         let api_key = field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey");
-        let single = next.is_none() || in_code && first.contains('`');
         looks_like_value(value)
-            || single
+            || next.is_none()
                 && (api_key || !prose && matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token"))
     })
 }
@@ -97,9 +130,10 @@ fn looks_like_value(value: &str) -> bool {
 }
 
 fn bearer_label(line: &str) -> bool {
-    let Some(label) = line.trim_end_matches(['*', '_', '`']).strip_suffix(':') else {
+    let label = line.trim_end_matches(['*', '_', '`']);
+    if label.ends_with(['.', '!', '?']) {
         return false;
-    };
+    }
     let mut words = label
         .rsplit(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty());
@@ -111,19 +145,45 @@ fn bearer_label(line: &str) -> bool {
 }
 
 fn following_line<'a>(line: &str, mut lines: std::str::Lines<'a>) -> Option<&'a str> {
-    let next = if bearer_label(line) {
-        lines.find(|candidate| {
-            let text = candidate.trim();
-            !text.is_empty() && !text.starts_with("```") && !text.starts_with("~~~")
-        })
-    } else {
-        lines.next()
-    };
-    next.filter(|next| !next.trim().is_empty() && list_item(next).is_none() && !next.trim_start().starts_with('#'))
+    let mut next = lines.next()?;
+    if bearer_label(line) {
+        let mut blank = false;
+        let mut fenced = false;
+        loop {
+            let text = next.trim();
+            if text.is_empty() {
+                blank = true;
+            } else if text.starts_with("```") || text.starts_with("~~~") {
+                if fenced {
+                    return None;
+                }
+                fenced = true;
+            } else {
+                if blank && !fenced && !next.starts_with(char::is_whitespace) {
+                    return None;
+                }
+                if (blank || fenced) && !bearer_value(text) {
+                    return None;
+                }
+                break;
+            }
+            next = lines.next()?;
+        }
+    }
+    (!next.trim().is_empty() && list_item(next).is_none() && !next.trim_start().starts_with('#')).then_some(next)
 }
 
-pub(crate) fn credential_in_prose(lower: &str) -> bool {
-    if known_key(lower) || url_credentials(lower) {
+fn bearer_value(text: &str) -> bool {
+    let value = text.trim_end_matches('=');
+    looks_like_value(value)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/'))
+}
+
+pub(crate) fn credential_in_prose(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if known_key(&lower) || url_credentials(text) || basic_in_prose(text) {
         return true;
     }
     let mut lines = lower.lines();

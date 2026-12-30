@@ -928,7 +928,7 @@ fn role_prose_never_saves_labeled_credentials_as_instructions() {
 #[test]
 fn role_instructions_can_discuss_authorization_and_token_limits() {
     let path = "global/roles/reviewer.md";
-    let errors = [
+    for text in [
         "Flag calls with max_tokens=4096.",
         "Check authorization, basic input handling and errors.",
         "Check these headers: Content-Security-Policy and Content-Type.",
@@ -948,6 +948,28 @@ fn role_instructions_can_discuss_authorization_and_token_limits() {
         "Check authorization: reject missing sessions.",
         "Check authorization: lever/src/service",
         "Check the api_key: read it from the keyring.",
+        "Check authorization: see #1067 for the rules.",
+        "- **Authorization:** see #1067 for the rules.",
+        "Authorization: see #1067 for the rules.",
+        "Check `require_authorization: false` on public routes.",
+        "Ensure `authorization: required` is set on admin routes.",
+        "Reject `skip_authorization: true` outside health checks.",
+        "Use `check_authorization: fn(&Request)` in handlers.",
+        "Check each bearer token:\n\nResponsibilities:",
+        "Check each bearer token:\n\n401 responses must not include stack traces.",
+        "Review requests with a bearer token:\n\nOAuth2 scopes must match the route.",
+        "Check the bearer token:\n\nlever/src/service/auth.rs enforces expiry.",
+        "Check each bearer token:\n```\n```\nResponsibilities:",
+        "Check each bearer token:\n```\n```\nResponsibilities",
+        "Check each bearer token:\n\nResponsibilities",
+        "Reject requests without an `Authorization:` header.",
+        "- `Authorization:` confirm each route checks the caller.",
+        "`Authorization: none` must be rejected.",
+        "Check the bearer token:\n```\npython3 -m pytest tests/auth\n```",
+        "Validate the bearer token:\n```\nauthenticate_session(token)\n```",
+        "Rules for each bearer token:\n\n401 responses must not name the account.",
+        "Rules for each bearer token:\n\nResponsibilities:",
+        "- **Authorization:** return 401.",
         "Check authorization: basic auth must be disabled.",
         "- **Authorization:** token checks must verify expiry.",
         "Check the api_key: `None` must be rejected.",
@@ -969,15 +991,16 @@ fn role_instructions_can_discuss_authorization_and_token_limits() {
         "Check authorization: lever/src/service/requests.rs",
         "Keep budget_tokens: 10000",
         "Use max_completion_tokens=4096.",
-    ]
-    .map(|text| Home::new().request(edit(path, None, text)).err());
-    assert!(errors.iter().all(Option::is_none), "{errors:?}");
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_ok(), "{text:?}: {:?}", result.err());
+    }
 }
 
 #[test]
 fn a_role_cannot_save_headers_or_quoted_credentials() {
     let path = "global/roles/reviewer.md";
-    let refused = [
+    for text in [
         "password: example123",
         "X-API-Key: example123",
         "Send `X-API-Key: opensesame` with each request.",
@@ -993,6 +1016,19 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
         "Use Bearer\n    example123token456",
         "Use Bearer\nexample123token456",
         "Authorization: Custom 401",
+        "Use Bearer\n```\nexample123token456\n```",
+        "Use Bearer\n\n    example123token456",
+        "Authorization: Custom #1067",
+        "Authorization: Token #1067",
+        "Check authorization: see #1067abc for the rules.",
+        "Send `Authorization: Custom example123` to the service.",
+        "curl -H \"Authorization: Basic dXNlcjpwYXNz\" https://example.org",
+        "curl -H \"Authorization: Token opensesame\" https://example.org",
+        "curl -H \"Authorization: Bearer opensesame\" https://example.org",
+        "```sh\ncurl -H \"Authorization: Bearer opensesame\" https://example.org\n```",
+        "Send Authorization: Basic dXNlcjpwYXNz with each request.",
+        "curl -H 'Authorization: Token opensesame' https://example.org",
+        "Send Authorization: Basic YTpi with each request.",
         "Send this bearer token:\n```\nexample123token456\n```",
         "Send this bearer token:\n\n    example123token456",
         "Send this bearer token:\n```text\n1234567890abcdef1234567890abcdef12345678\n```",
@@ -1012,16 +1048,31 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
         "Use the header value Bearer abcdefghijklmnop",
         "'client_secret': 'example123'",
         "authorization = token example123",
-    ]
-    .map(|text| {
-        Home::new()
-            .request(edit(path, None, text))
-            .is_err_and(|error| error.message.contains("credentials"))
-    });
-    assert_eq!(refused, [true; 34]);
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(
+            result.is_err_and(|error| error.message.contains("credentials")),
+            "{text:?}"
+        );
+    }
 }
 
 proptest! {
+    #[test]
+    fn role_validation_recognizes_basic_values_in_their_original_case(
+        name in "[a-zA-Z]{1,8}",
+        quote in prop::sample::select(vec!["", "'", "\"", "`"]),
+    ) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let path = key("global/roles/reviewer.md");
+        let encoded = STANDARD.encode(format!("{name}:x"));
+        let header = format!("Send {quote}Authorization: Basic {encoded}{quote} with each request.");
+        let result = validate(&path, &header);
+        prop_assert!(result.is_err_and(|err| err.message.contains("credentials")));
+        let reference = format!("Reject requests without an {quote}Authorization:{quote} header.");
+        prop_assert!(validate(&path, &reference).is_ok());
+    }
+
     #[test]
     fn role_validation_distinguishes_issue_and_status_numbers_from_credential_values(
         issue in 1_u32..=u32::MAX,
@@ -1030,9 +1081,12 @@ proptest! {
         let path = key("global/roles/reviewer.md");
         for text in [
             format!("Token: see #{issue} for the rules."),
+            format!("Check authorization: see #{issue} for the rules."),
+            format!("- **Authorization:** see #{issue} for the rules."),
             format!("- **Password:** see #{issue} for the rules."),
             format!("- **Authorization:** return {status} for this request."),
             format!("Check authorization: return {status}."),
+            format!("- **Authorization:** return {status}."),
         ] {
             prop_assert!(validate(&path, &text).is_ok(), "{}", text);
         }
@@ -1040,6 +1094,8 @@ proptest! {
             format!("Authorization: Custom {status}"),
             format!("Send this bearer token:\n\n    example{issue}"),
             format!("Send this bearer token:\n```text\nexample{issue}\n```"),
+            format!("Use Bearer\n\n    example{issue}"),
+            format!("Use bearer token\n~~~text\nexample{issue}\n~~~"),
         ] {
             let result = validate(&path, &text);
             prop_assert!(result.is_err_and(|err| err.message.contains("credentials")));
