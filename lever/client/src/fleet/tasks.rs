@@ -219,7 +219,7 @@ pub(super) fn handoffs(
         return Ok(checked);
     }
     eprintln!(
-        "Following results and Stop for this parent and destination. If a status check cannot reach the owner, new handoffs pause until contact resumes. Ctrl+C ends this route. Accepted work can continue."
+        "Following results and Stop for this parent and destination. If Lever cannot reach the owner, new handoffs pause until contact resumes. Ctrl+C ends this route. Accepted work can continue."
     );
     request(lever, FleetRequest::Wait {})?;
     Ok(Ended::Failed)

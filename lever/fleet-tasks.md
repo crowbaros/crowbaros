@@ -45,16 +45,24 @@ and destination thread. The address can change. Even if there are no
 new targets, the route can still follow existing work. Reopen it to
 refresh the target list after changing settings.
 Lever checks previously contacted handoffs and sends outstanding Stops.
-If a check times out or either machine is busy, Lever marks that task
-unconfirmed and tries again. A missed connection also hides the offer
-and pauses new handoffs until this route reaches the destination again.
-If there are no more tasks to check, reopen the route to refresh the offer.
-If the owner has no record of it, Lever waits for you to sync that task
-or request Stop. Other tasks and pending approvals stay on the route.
-Lever never resends a brief on its own. Check the owner first. An explicit
-`fleet sync` can start the saved task if the owner never received it.
-If verification fails or you remove the pairing on the parent machine,
-the route closes. Removing the pairing on the destination closes its
+If a status check times out or either machine is busy, Lever marks that
+task unconfirmed and retries the check. Losing contact while sending a
+brief or checking a task pauses new handoffs on that route. Pending
+cards stay open. Choosing **Allow once** during the pause closes the
+card without saving or sending that proposal. Ask the Agent to propose
+it again when the destination is reachable and offers work. If there
+are no more tasks to check, reopen the route to refresh the offer.
+
+If the owner has no record of a task, Lever waits for you to sync it
+or request Stop. Other tasks continue on the route. Lever never resends
+a brief on its own. Check the owner first. An explicit `fleet sync` can
+send the brief and start the saved task, including when the destination
+was too busy to check it. Use the same task ID.
+
+If verification fails, the listener no longer accepts work for this
+thread or you remove the pairing on the parent machine, the route
+closes. A failed `fleet sync` to a different address leaves the open
+route alone. Removing the pairing on the destination closes its
 listener. The parent learns that it cannot reach the destination on
 its next contact, just as if the destination went offline. It keeps
 trying to check outstanding work. Close the route with Ctrl+C. A new

@@ -2445,8 +2445,11 @@ Lever to inspect or settle a request on its service loop.
   contacted handoffs for this pairing and thread. After reconnect it sends
   only status checks and pending Stops. An explicit sync can retry a start.
   A busy destination can defer a status check without interrupting
-  another task's Stop. If the destination becomes unreachable, Lever
-  hides the offer until the route receives a valid receipt. Closing the
+  another task's Stop. If it has no room to check an incoming start,
+  it returns busy and leaves the same task ID available for explicit sync.
+  If a start or status check loses contact, Lever hides the offer.
+  A valid receipt updates the route's capacity even when the owner has
+  no record of that task. Only a route with capacity offers work. Closing the
   route, revoking the local pairing or failing verification invalidates
   the offer. No address, ticket or right to answer requests goes to the Agent.
 - Stop ends unsent members locally. Once contacted, a member's Stop stays

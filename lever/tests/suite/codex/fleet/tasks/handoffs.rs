@@ -204,6 +204,106 @@ fn cancelling_by_task_id_suppresses_a_finished_handoffs_pending_report() {
     );
 }
 
+#[test]
+fn an_undelivered_start_hides_the_offer_even_if_the_parent_closes_the_task_before_polling() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (_control, proxy) = relayed(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let work = give(&offer, "wait");
+    let (turn, card) = origin.propose(json!([work, work, targets()]));
+    origin.answer_card(&card, "once");
+    drop(contact_at(&proxy));
+    let replies = tool_results(&mut origin.person, &origin.thread, turn)["replies"].take();
+    let saved = &replies[0]["tasks"][0];
+    assert_eq!(saved["fleet"]["unconfirmed"], true, "{replies}");
+    assert_eq!(replies[0], replies[1], "{replies}");
+    assert!(replies[2].get("paired").is_none(), "{replies}");
+    let task = saved["task"].as_str().unwrap();
+    let mut watcher = handshake(&origin.lever.person);
+    resume(&mut watcher, &origin.thread);
+    assert_eq!(lifecycle::close(&mut origin, task)["result"], "closed-task");
+    let closed = groups::report(&mut watcher, &origin.thread, turn);
+    assert_eq!(closed[0]["fleet"]["state"], "outcome-unknown");
+    let blocked = origin.without_review(json!([targets(), give(&offer, "part 1")]));
+    assert!(blocked[0].get("paired").is_none(), "{blocked}");
+    assert!(blocked[1]["error"].is_string(), "{blocked}");
+    assert_eq!(origin.tasks().len(), 1);
+    assert!(owner.tasks().is_empty());
+}
+
+#[test]
+fn an_invalid_assignment_listener_closes_the_offer_on_the_first_start() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (mut control, proxy) = relayed(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (_questions, other) = route(&owner.lever, &pair.reversed(), &owner.thread);
+    let (turn, card) = origin.propose(json!([give(&offer, "wait"), targets()]));
+    origin.answer_card(&card, "once");
+    relay(&proxy, other.address, true);
+    let replies = tool_results(&mut origin.person, &origin.thread, turn)["replies"].take();
+    assert_eq!(replies[0]["tasks"][0]["fleet"]["unconfirmed"], true, "{replies}");
+    assert!(replies[1].get("paired").is_none(), "{replies}");
+    assert!(read(&mut control).unwrap_err().contains("assignment route"));
+    assert!(owner.tasks().is_empty());
+}
+
+#[test]
+fn a_failed_sync_can_pause_only_the_handoff_route_it_contacted() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (_control, proxy) = relayed(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "wait")]));
+    origin.answer_card(&card, "once");
+    relay(&proxy, address, true);
+    let saved = tool_results(&mut origin.person, &origin.thread, turn);
+    let task = saved["replies"][0]["tasks"][0]["task"].as_str().unwrap();
+    lifecycle::miss_contact(&mut origin, task);
+    assert_eq!(origin.offer(&owner, &pair), offer);
+    let route = proxy.local_addr().unwrap();
+    drop(proxy);
+    rejected(&mut origin.person, sync(&origin.thread, task, route, false));
+    let choices = origin.ask_agent(json!([targets()]));
+    assert!(choices[0].get("paired").is_none(), "{choices}");
+    assert_eq!(owner.tasks().len(), 1);
+}
+
+#[test]
+fn a_reconnected_owner_without_capacity_cannot_restore_an_unknown_tasks_offer() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (_control, proxy) = relayed(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "wait")]));
+    origin.answer_card(&card, "once");
+    drop(contact_at(&proxy));
+    let saved = tool_results(&mut origin.person, &origin.thread, turn);
+    assert_eq!(saved["replies"][0]["tasks"][0]["fleet"]["unconfirmed"], true, "{saved}");
+    drop(contact_at(&proxy));
+    let settings = json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fixture"]}});
+    assert_eq!(call(&mut owner.person, settings)["reply"], "ok");
+    let status = contact_at(&proxy);
+    let choices = origin.ask_agent(json!([targets()]));
+    assert!(choices[0].get("paired").is_none(), "{choices}");
+    forward(status, address, true);
+    let choices = origin.ask_agent(json!([targets()]));
+    assert!(choices[0].get("paired").is_none(), "{choices}");
+    let blocked = origin.without_review(json!([give(&offer, "part 1")]));
+    assert!(blocked[0]["error"].is_string(), "{blocked}");
+    assert_eq!(origin.tasks().len(), 1);
+    assert!(owner.tasks().is_empty());
+}
+
 fn sibling_after_missing_start(stop: bool) {
     let mut origin = Machine::new();
     let mut owner = Machine::new();
@@ -213,21 +313,24 @@ fn sibling_after_missing_start(stop: bool) {
     let offer = origin.offer(&owner, &pair);
     let mut sibling = give(&offer, "part 1");
     sibling["arguments"]["key"] = json!("sibling");
-    let (turn, card) = origin.propose(json!([give(&offer, "wait"), sibling]));
+    let (turn, card) = origin.propose(json!([sibling, give(&offer, "wait")]));
     origin.answer_card(&card, "once");
-    drop(contact_at(&proxy));
-    let next = origin.handoff_card();
-    let status = contact_at(&proxy);
-    origin.answer_card(&next, "once");
     relay(&proxy, address, true);
+    let next = origin.handoff_card();
+    let active_check = contact_at(&proxy);
+    origin.answer_card(&next, "once");
+    drop(contact_at(&proxy));
     let result = tool_results(&mut origin.person, &origin.thread, turn);
-    let missing = &result["replies"][0]["tasks"][0];
-    let active = &result["replies"][1]["tasks"][0];
+    let active = &result["replies"][0]["tasks"][0];
+    let missing = &result["replies"][1]["tasks"][0];
+    forward(active_check, address, true);
+    relay(&proxy, address, true);
+    let status = contact_at(&proxy);
     assert_eq!(missing["fleet"]["unconfirmed"], true, "{result}");
     assert_eq!(active["fleet"]["state"], "working", "{result}");
     let mut watcher = handshake(&origin.lever.person);
     let expected = if stop {
-        let request = json!({"op":"stop-group","thread":origin.thread,"group":result["replies"][1]["group"]});
+        let request = json!({"op":"stop-group","thread":origin.thread,"group":result["replies"][0]["group"]});
         assert_eq!(call(&mut watcher, request)["reply"], "ok");
         "stopped"
     } else {
@@ -293,9 +396,9 @@ fn replay_after_losing_the_receipt_and_the_offer_finds_only_the_approved_work() 
         another
     ]));
     origin.answer_card(&card, "once");
-    relay(&proxy, address, false);
-    origin.handoff_card();
+    let start = contact_at(&proxy);
     drop(control);
+    forward(start, address, false);
     let replies = tool_results(&mut origin.person, &origin.thread, turn)["replies"].take();
     assert_eq!(replies[0]["tasks"][0]["fleet"]["unconfirmed"], true);
     assert_eq!(replies[2], replies[0]);
@@ -306,8 +409,7 @@ fn replay_after_losing_the_receipt_and_the_offer_finds_only_the_approved_work() 
     assert_eq!(origin.tasks().len(), 1);
 }
 
-#[test]
-fn a_missed_status_keeps_an_unrelated_card_open_and_retries_without_a_second_start() {
+fn answer_during_missed_status(choice: &str) {
     let mut origin = Machine::new();
     let mut owner = Machine::new();
     let pair = pair_machines(&origin.lever, &owner.lever);
@@ -325,8 +427,13 @@ fn a_missed_status_keeps_an_unrelated_card_open_and_retries_without_a_second_sta
     wait_until("the disconnected task to be marked unconfirmed", || {
         call(&mut watcher, json!({"op":"tasks","thread":origin.thread}))["tasks"][0]["fleet"]["unconfirmed"] == true
     });
-    let replies = origin.respond(turn, &next, "no");
+    let replies = origin.respond(turn, &next, choice);
     assert!(replies[1]["error"].is_string(), "{replies}");
+    if choice == "once" {
+        let message = replies[1]["error"].as_str().unwrap();
+        assert!(message.contains("reach") && message.contains("again"), "{message}");
+    }
+    assert_eq!(origin.tasks().len(), 1);
     owner.release(1);
     owner.wait_for("done", 1);
     relay(&proxy, address, true);
@@ -339,6 +446,16 @@ fn a_missed_status_keeps_an_unrelated_card_open_and_retries_without_a_second_sta
         std::fs::read_to_string(owner.directory.0.join("reviews")).unwrap(),
         "part 1\n"
     );
+}
+
+#[test]
+fn a_missed_status_keeps_an_unrelated_card_open_and_retries_without_a_second_start() {
+    answer_during_missed_status("no");
+}
+
+#[test]
+fn allowing_an_open_card_while_unreachable_explains_how_to_try_again_without_saving_or_sending() {
+    answer_during_missed_status("once");
 }
 
 #[test]

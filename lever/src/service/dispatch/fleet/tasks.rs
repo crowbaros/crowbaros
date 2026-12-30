@@ -21,6 +21,7 @@ pub(in crate::service::dispatch) enum TaskContact {
     Member {
         task: String,
         contact: i64,
+        offer: Option<String>,
         agent: Option<wire::ReplyFrame>,
     },
     Observe {
@@ -297,6 +298,7 @@ impl Service {
             pair: saved.pair,
             address,
         };
+        let offer = self.peers.handoffs.contact_offer(&saved.id, &destination);
         let mut outcome = self.submit_fleet(peer, request(destination, call));
         if outcome.reply.is_none() {
             self.peers.task_contacts.insert(
@@ -304,6 +306,7 @@ impl Service {
                 TaskContact::Member {
                     task: saved.id.task,
                     contact,
+                    offer,
                     agent: None,
                 },
             );
@@ -349,7 +352,15 @@ impl Service {
                 self.observed_handoff(peer, &task, contact, result, effects);
                 return;
             }
-            (Some(TaskContact::Member { contact, task, agent }), response) => {
+            (
+                Some(TaskContact::Member {
+                    contact,
+                    task,
+                    offer,
+                    agent,
+                }),
+                response,
+            ) => {
                 if let Ok(answer) = response {
                     match self.match_member_receipt(&task, contact, answer) {
                         Ok(event) => effects.broadcasts.extend(event),
@@ -359,6 +370,8 @@ impl Service {
                         }
                         Err(_) => (),
                     }
+                } else if let (Some(offer), Err(reason)) = (offer, response) {
+                    self.failed_handoff_contact(&offer, &task, contact, *reason, effects);
                 }
                 if let Some(saved) = agent {
                     effects.push_outcome(Some(peer), self.handoff_receipt(peer, saved));

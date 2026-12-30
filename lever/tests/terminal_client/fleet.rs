@@ -68,7 +68,13 @@ fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
         let ran = Ran::of(client.wait_with_output().unwrap());
         assert_ne!(ran.status, 0, "{ran:?}");
         if matches {
-            for text in ["Verified thread t-owner on Desk", "t-parent", "Ctrl+C", "Stop"] {
+            for text in [
+                "Verified thread t-owner on Desk",
+                "t-parent",
+                "Ctrl+C",
+                "Stop",
+                "new handoffs pause until contact resumes",
+            ] {
                 assert!(ran.err.contains(text), "{ran:?}");
             }
             assert_eq!(ran.err.contains("Review each brief"), available, "{ran:?}");

@@ -2,8 +2,8 @@ use super::{Failure, Service, TaskContact, refused, reply, request, wire};
 use crate::store::{DelegateGroup, FleetGroup, OutgoingTask};
 use crowbar_protocol::lever::{
     DelegateCapacity, ErrorCode, FleetAssignment, FleetDestination, FleetMachine, FleetPair, FleetReply, FleetReport,
-    FleetRequest, FleetTarget, FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView,
-    FleetWork, Reply,
+    FleetRequest, FleetTarget, FleetTaskCall, FleetTaskId, FleetTaskReceipt, FleetTaskReport, FleetTaskState,
+    FleetTaskView, FleetWork, Reply,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -51,21 +51,37 @@ pub(in crate::service) struct Offer {
     targets: Vec<FleetTarget>,
 }
 
+impl Route {
+    fn follows(&self, id: &FleetTaskId) -> bool {
+        self.following.contains_key(&id.task)
+            && id.parent == self.parent
+            && id.thread == self.offer.thread
+            && id.goes_to(&self.destination.pair)
+    }
+}
+
 impl Handoffs {
+    pub(super) fn contact_offer(&self, id: &FleetTaskId, destination: &FleetDestination) -> Option<String> {
+        self.routes
+            .values()
+            .find(|route| route.destination == *destination && route.follows(id))
+            .map(|route| route.offer.id.clone())
+    }
+
+    fn unreachable(&mut self, peer: u64) {
+        if let Some(route) = self.routes.get_mut(&peer) {
+            route.reachable = false;
+        }
+    }
+
     pub(super) fn received(&mut self, destination: &FleetDestination, receipt: &FleetTaskReceipt) {
-        for route in self.routes.values_mut() {
-            if route.following.contains_key(&receipt.id.task)
-                && receipt.id.parent == route.parent
-                && receipt.id.thread == route.offer.thread
-                && receipt.id.goes_to(&route.destination.pair)
-            {
-                if route.destination == *destination {
-                    route.reachable = true;
-                }
-                route.offer.capacity = receipt.limits.capacity;
-                if receipt.state.ended() {
-                    route.following.remove(&receipt.id.task);
-                }
+        for route in self.routes.values_mut().filter(|route| route.follows(&receipt.id)) {
+            if route.destination == *destination {
+                route.reachable = true;
+            }
+            route.offer.capacity = receipt.limits.capacity;
+            if receipt.state.ended() {
+                route.following.remove(&receipt.id.task);
             }
         }
     }
@@ -274,8 +290,12 @@ impl Service {
             .handoffs
             .offered(&group.thread, offer)
             .ok_or_else(|| refused(CLOSED))?;
+        if !route.reachable {
+            return Err(refused(
+                "Lever can’t reach that machine. Nothing was sent. Propose the handoff again when the route reconnects.",
+            ));
+        }
         if !self.offers_main_tools(&group.thread)
-            || !route.reachable
             || route.destination.pair != assignment.pair
             || route.offer.thread != assignment.thread
             || route.offer.capacity.is_none()
@@ -491,6 +511,39 @@ impl Service {
         }
     }
 
+    pub(super) fn failed_handoff_contact(
+        &mut self,
+        offer: &str,
+        task: &str,
+        contact: i64,
+        reason: Failure,
+        effects: &mut wire::Effects,
+    ) {
+        let Some((&peer, route)) = self
+            .peers
+            .handoffs
+            .routes
+            .iter()
+            .find(|(_, route)| route.offer.id == offer)
+        else {
+            return;
+        };
+        if !self
+            .saved_member(&route.parent, task)
+            .is_ok_and(|saved| saved.contact == contact && !saved.ended)
+        {
+            return;
+        }
+        match reason {
+            Failure::Unavailable => self.peers.handoffs.unreachable(peer),
+            Failure::AssignmentRoute | Failure::Verification | Failure::Unpaired | Failure::Storage => {
+                self.close_handoff_route(peer);
+                effects.replies.push(reply(peer, Err(reason)));
+            }
+            _ => (),
+        }
+    }
+
     pub(super) fn observed_handoff(
         &mut self,
         peer: u64,
@@ -509,10 +562,8 @@ impl Service {
             return;
         }
         if matches!(result, Err(Failure::Unavailable | Failure::Busy)) {
-            if matches!(result, Err(Failure::Unavailable))
-                && let Some(route) = self.peers.handoffs.routes.get_mut(&peer)
-            {
-                route.reachable = false;
+            if matches!(result, Err(Failure::Unavailable)) {
+                self.peers.handoffs.unreachable(peer);
             }
             self.missed_handoff(peer, &saved, false, effects);
             return;
@@ -541,9 +592,7 @@ impl Service {
             }
         };
         if receipt.state == FleetTaskState::Unconfirmed {
-            if let Some(route) = self.peers.handoffs.routes.get_mut(&peer) {
-                route.reachable = true;
-            }
+            self.peers.handoffs.received(destination, receipt);
             self.missed_handoff(peer, &saved, true, effects);
             return;
         }
