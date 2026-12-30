@@ -2420,12 +2420,17 @@ Lever to inspect or settle a request on its service loop.
   same transfer can recover the receipt after interruption. A received
   thread starts with no project or granted access. Protected decisions,
   local authority and harness sessions stay on the original machine.
-  A durable mark keeps turns with private files, desktop interactions
-  or root requests out of thread and project routes after resolution
-  or restart. Pairing removal checks the reviewed set of pending moves
-  and discards those deliveries. Their archives stay read only and can
-  be deleted locally. Startup reconciles a removal interrupted between
-  saving the trust record and updating the database.
+  Thread and project routes show status while a turn or its subagents
+  work and withhold the text until they finish. A durable mark keeps
+  turns with private files, desktop interactions or root requests off
+  both routes after resolution or restart. A title records the last
+  turn it could summarize. A withheld turn in that range also hides
+  the title. A person's own title keeps the first-turn check.
+  Pairing removal checks the reviewed set of pending moves and discards
+  those deliveries. Their archives stay read only and can be deleted
+  locally. On startup Lever checks both the caches and pending moves
+  against the saved pairings in case removal stopped between saving
+  the trust record and updating the database.
   The saved departure changes the meaning of an archived thread. A
   build without that rule must open a [different database](../lever/README.md#which-databases-lever-opens).
 - A [project route](../lever/linked-projects.md) serves the chosen

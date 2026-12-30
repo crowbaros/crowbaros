@@ -310,7 +310,11 @@ impl Panel<'_, '_> {
         }
         body = body.child(buttons);
         if record.withheld {
-            body = body.child(line("Private or large messages stay on the owner.", p.muted, p));
+            body = body.child(line(
+                "Unfinished, private or large messages stay on the owner.",
+                p.muted,
+                p,
+            ));
         }
         if record.turns.is_empty() && !record.withheld {
             body = body.child(line("No messages", p.muted, p));

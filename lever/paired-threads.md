@@ -43,18 +43,28 @@ A machine without a reachable thread route stays in the list with an
 **Offline** label. Where available, the list shows the last rows saved
 for that pairing. Those rows may be out of date. The visitor keeps no
 offline transcript. Use **Refresh** or `fleet all` to check again.
-Removing the pairing here drops its saved address and rows. A new
-pairing has a new binding even if both public IDs are unchanged.
+Removing the pairing here drops its saved address and rows. If Lever
+stops during removal, it finishes discarding them the next time it
+starts and can read the pairing record. A new pairing has a new binding
+even if both public IDs are unchanged.
 
 A local title stays visible here. Lever withholds titles from a peer
 where needed. Read attached work, Side, forks and sessions awaiting history on
 their own machine. Other reads show up to eight turns at a time. A long
-message can be shortened for reading. Turns with attachments, Shares,
-steering, requests, private inputs, goal notes or another sender stay on
-the owner. This includes private files, desktop interactions and root
-requests even after the file is erased, the request is answered or Lever
-restarts. When the first turn is private, the owner also withholds the
-title. A read with missing turns says so.
+message can be shortened for reading. While a turn or one of its
+subagents works, the visitor sees the status. The message and answer
+wait until that work ends.
+
+Turns with attachments, Shares, steering, requests, private inputs,
+goal notes or another sender stay on the owner. This includes private
+files, desktop interactions such as listing windows or switching
+workspaces, and root requests even after the file is erased, the
+request is answered or Lever restarts. A read with missing turns says so.
+
+The owner withholds the title if the first turn is withheld. A title
+written by a Model or harness also stays on the owner if it could
+summarize any other withheld turn. With an ordinary first turn you can
+name the thread yourself to give it a title the visitor can see.
 
 ## Move an existing thread
 

@@ -216,7 +216,7 @@ fn read(lever: &mut Connection, destination: FleetDestination, thread: &str, bef
         record.row.project.as_deref().unwrap_or("No project").escape_debug()
     );
     if record.withheld {
-        println!("Private or large messages stay on the owner.");
+        println!("Unfinished, private or large messages stay on the owner.");
     }
     if record.row.waiting {
         println!("Answer the pending request on the owner.");
