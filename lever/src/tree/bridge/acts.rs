@@ -56,7 +56,8 @@ impl<B: Bus> BridgeCore<B> {
                 live = self.bus.node(&key).ok()?;
             }
             let binding = window.bindings.get(&expected.id)?;
-            if (expected.parent != 0 && !live.states.showing())
+            if live.name_unavailable
+                || (expected.parent != 0 && !live.states.showing())
                 || live.role != binding.role
                 || live.actions != binding.actions
                 || long_name(&live.name) != binding.long_name

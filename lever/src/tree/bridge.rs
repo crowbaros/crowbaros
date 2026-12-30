@@ -633,7 +633,7 @@ impl<B: Bus> BridgeCore<B> {
             if node.states.focused() {
                 walk.focus = id;
             }
-            if key.0 == frame.0 && (parent == 0 || walk.bindings.contains_key(&parent)) {
+            if !node.name_unavailable && key.0 == frame.0 && (parent == 0 || walk.bindings.contains_key(&parent)) {
                 walk.bindings.insert(
                     id,
                     Binding {

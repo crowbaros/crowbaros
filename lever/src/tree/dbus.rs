@@ -230,8 +230,7 @@ impl Bus for DbusBus {
         let name = self
             .property(key, ACCESSIBLE, "Name")
             .ok()
-            .and_then(|v| String::try_from(v).ok())
-            .unwrap_or_default();
+            .and_then(|v| String::try_from(v).ok());
         let words: Vec<u32> = self.call(key, ACCESSIBLE, "GetState", &())?;
         let interfaces: Vec<String> = self.call(key, ACCESSIBLE, "GetInterfaces", &()).unwrap_or_default();
         let has = |iface: &str| interfaces.iter().any(|i| i == iface);
@@ -241,7 +240,7 @@ impl Bus for DbusBus {
                     .ok()
             })
             .flatten();
-        let actions = if has(ACTION) {
+        let actions = if name.is_some() && has(ACTION) {
             self.action_names(key).unwrap_or_default()
         } else {
             Vec::new()
@@ -272,8 +271,8 @@ impl Bus for DbusBus {
         let kids: Vec<(String, OwnedObjectPath)> = self.call(key, ACCESSIBLE, "GetChildren", &()).unwrap_or_default();
         Ok(RawNode {
             role,
-            name,
-            name_unavailable: false,
+            name_unavailable: name.is_none(),
+            name: name.unwrap_or_default(),
             states: AtspiStates::from_words(&words),
             extents,
             actions,
