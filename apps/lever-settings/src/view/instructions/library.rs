@@ -24,13 +24,20 @@ impl Collection {
         }
     }
 
+    pub(super) fn placeholder(self) -> &'static str {
+        match self {
+            Self::Roles => "Describe what the delegate should do for one assignment.",
+            Self::Teams => r#"{"members": [{"role": "reviewer"}]}"#,
+        }
+    }
+
     pub(super) fn hint(self) -> &'static str {
         match self {
             Self::Roles => {
                 "A role gives instructions for one assignment. It grants no access. To require edits or commands, start with Requires: edits or Requires: commands. Keep secrets out of saved history."
             }
             Self::Teams => {
-                r#"List one to three different roles in order. A member can pin a choice, for example {"role":"reviewer","target":{"instance":"work","model":"one","effort":"high"}}. Leave out target to choose when assigning work."#
+                r#"List one to three different roles in members. To keep a Model choice, add a target to that role, for example {"role": "reviewer", "target": {"instance": "work", "model": "one", "effort": "high"}}. Leave out target to choose each time. Keep secrets out of saved history."#
             }
         }
     }

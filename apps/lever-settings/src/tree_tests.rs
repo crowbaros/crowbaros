@@ -4941,6 +4941,12 @@ fn a_team_can_be_revised_explicitly_and_its_earlier_members_restored(cx: &mut Te
     window.simulate_keystrokes("ctrl-s");
     window.run_until_parked();
     assert_eq!(saved(window), revision);
+    window.simulate_keystrokes("ctrl-a backspace ctrl-s");
+    window.run_until_parked();
+    assert_eq!(field_text(window, &field), "");
+    assert_eq!(saved(window), revision);
+    press(window, "Discard");
+    assert_eq!(field_text(window, &field), revision);
     press(window, "History");
     press(window, "Restore the version from 1 day ago");
     assert_eq!(saved(window), example);

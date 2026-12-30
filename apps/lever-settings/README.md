@@ -213,7 +213,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   `project/p-a/roles/reviewer.md`. A project role wins over one for the
   delegate’s harness, then the machine and then the global role.
   **Save** or Ctrl+S records a version in the [Agent’s home](../../lever/README.md#personal-instructions-and-skills).
-  **Back to roles** keeps drafts. **History** can restore a saved version,
+  **Back to roles** keeps drafts. Clear edits with **Discard** and use
+  **Remove** to delete a saved role or team. Saving an empty field leaves
+  the saved version intact. **History** can restore a saved version,
   even after removal if you reopen the same path. Editing a role starts no work.
 
   Under **Manage teams**, open **second-look** or enter a name such as

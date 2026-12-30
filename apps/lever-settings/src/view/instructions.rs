@@ -297,6 +297,11 @@ impl Instructions {
 
     fn open_file(&mut self, path: DefinitionPath, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_draft(cx);
+        if let Some(library) = &self.library {
+            self.field.update(cx, |field, cx| {
+                field.set_placeholder(library.collection.placeholder(), window, cx);
+            });
+        }
         self.reset(Some(path), window, cx);
         self.revealed = false;
         window.focus(&self.field.focus_handle(cx), cx);
@@ -381,7 +386,11 @@ impl Instructions {
                 if self.conflict {
                     self.field.update(cx, |field, cx| field.set_value(text, window, cx));
                 } else {
-                    self.error = Some(NEWER_SHOWN.into());
+                    self.error = Some(if self.library.is_some() {
+                        "This file changed elsewhere. The newer version is shown. Nothing was saved.".into()
+                    } else {
+                        NEWER_SHOWN.into()
+                    });
                 }
             }
             Ok(Answer::Loaded(loaded)) => {
@@ -427,7 +436,14 @@ impl Instructions {
             return;
         }
         if text.trim().is_empty() {
-            if self.saved.is_some() {
+            if self.library.is_some() {
+                self.error = Some(if self.saved.is_some() {
+                    "This file is empty. Discard your edits to use Remove. Nothing was saved.".into()
+                } else {
+                    "Enter a definition before saving, or discard your edits.".into()
+                });
+                cx.notify();
+            } else if self.saved.is_some() {
                 self.ask(Act::Remove, window, cx);
             } else {
                 self.fill("", window, cx);
