@@ -652,12 +652,12 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
 
     let store = Store::open(&database_in(&options.state), unix_now())?;
     if store
-        .recover_thread_moves(|| crate::fleet::saved_pairs(&options.state))
+        .reconcile_thread_pairings(|| crate::fleet::saved_pairs(&options.state))
         .is_err()
     {
         let _ = log.write(
             Event::Error,
-            "could not reconcile pending thread moves after a pairing was removed",
+            "could not reconcile paired thread lists and pending moves after a pairing was removed",
         );
     }
     if !store.has_lookups()? {

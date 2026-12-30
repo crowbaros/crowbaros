@@ -163,20 +163,39 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn recover_thread_moves(
+    pub(crate) fn reconcile_thread_pairings(
         &self,
         saved: impl FnOnce() -> Option<(FleetMachine, Vec<FleetPair>)>,
     ) -> Result<(), String> {
         let pending = self.pending_thread_moves().map_err(|e| e.to_string())?;
-        if !pending.is_empty()
-            && let Some((local, pairs)) = saved()
-        {
-            let mut lost = std::collections::HashSet::new();
-            for entry in pending {
-                let pair = entry.review.destination.pair;
-                if pair.local == local && !pairs.contains(&pair) && lost.insert(pair.pairing.clone()) {
-                    self.fleet_revoked(&pair)?;
-                }
+        let cached: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM meta WHERE key GLOB 'thread_route:*' OR key GLOB 'thread_rows:*')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !cached && pending.is_empty() {
+            return Ok(());
+        }
+        let Some((local, pairs)) = saved() else {
+            return Ok(());
+        };
+        if cached {
+            let bindings: Vec<_> = pairs.iter().map(|pair| &pair.pairing).collect();
+            self.conn.execute(
+                "DELETE FROM meta WHERE (key GLOB 'thread_route:*' OR key GLOB 'thread_rows:*')
+                 AND NOT EXISTS(SELECT 1 FROM json_each(?1) binding
+                    WHERE meta.key='thread_route:'||binding.value OR instr(meta.key,'thread_rows:'||binding.value||':')=1)",
+                [serde_json::to_string(&bindings).map_err(|e| e.to_string())?],
+            ).map_err(|e| e.to_string())?;
+        }
+        let mut lost = std::collections::HashSet::new();
+        for entry in pending {
+            let pair = entry.review.destination.pair;
+            if pair.local == local && !pairs.contains(&pair) && lost.insert(pair.pairing.clone()) {
+                self.fleet_revoked(&pair)?;
             }
         }
         Ok(())

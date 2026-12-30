@@ -335,6 +335,14 @@ fn a_restart_after_removing_trust_erases_the_lost_cache_even_without_a_pending_m
     };
     assert_eq!(count(&visitor, &lost.pair), 2);
     assert_eq!(count(&visitor, &kept.pair), 2);
+    visitor.kill_and_wait();
+    let file = visitor.state.join("fleet-v1.json");
+    let saved = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"{}").unwrap();
+    let mut visitor = start(&a.0);
+    assert_eq!(count(&visitor, &lost.pair), 2);
+    assert_eq!(count(&visitor, &kept.pair), 2);
+    std::fs::write(&file, saved).unwrap();
     interrupt_removal(&mut visitor, &lost.pair);
     let visitor = start(&a.0);
     assert_eq!(list(&visitor), [kept.pair.clone()]);
