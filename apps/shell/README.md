@@ -838,6 +838,16 @@ exercise the choices and verify which prompts reach the harness.
   **File changes unavailable** means there is no reliable result.
   Only a complete comparison can say **No changes found**. It covers
   the [files Lever checks](../../lever/README.md#read-changes).
+- In **Changes**, choose **Preview undo**. Use Tab and Enter to review
+  the turn, the whole thread, a file, a task or a group. For a file with
+  separate text edits, choose the first line of one edit to narrow the
+  preview. Check the folders, later edits, conflicts and recorded tool
+  effects before confirming. Esc or **Cancel** returns to the comparison
+  without acting. A second Esc returns to the draft.
+  A stale preview shows the current choices for another decision. Files
+  with conflicting edits stay in place. **Review how to take this back**
+  opens the saved undo for a separate confirmation. Reopen the same
+  selection after an interruption to check what went back.
 - On a short screen, choose **…** beside the message to reach the model,
   permission mode, attachments and sharing controls. Press Esc or use the
   up arrow button to return to the draft. A scroll indicator appears when
@@ -1820,8 +1830,25 @@ exercise the choices and verify which prompts reach the harness.
   **Parent’s copy** where there is room. The tooltip adds the path, the project
   it came from, the branch, what an own copy was made from and what was left out.
   Type a follow-up or answer a question there.
-  It can reference paths. Its assignment fixes the Model and access.
-  Attachments, Shares and permission changes stay with the parent.
+  It can reference paths. Its assignment fixes the harness, Model, effort and
+  folder. Attachments and Shares stay with the parent.
+  If the child was given its parent’s access, choose its mode in the message
+  box between turns. Tab to the current mode and press Enter, then Tab or
+  Shift+Tab to a choice and press Enter. Escape returns to the draft.
+  `/mode` offers the same choices. If the harness is off, it tells you
+  where to turn it on. When a new turn starts during a choice, the picker
+  closes and focus returns to the draft. Lever explains a refusal and leaves
+  the current mode selected. A stricter choice holds when the parent’s limit
+  tightens and lifts again. **Detach** removes that limit. An explicit
+  restriction such as **Files only** stays in force even after detaching,
+  with an explanation in the header and no mode control.
+  [Overlapping edits](../../lever/README.md#overlapping-edits) appear below
+  the header, with **Stop** in reach. Each warning names the file and the other
+  thread. It updates without taking keyboard focus. When the list needs
+  scrolling, Tab from **Stop** reaches it. If it disappears while you’re
+  reading it with the keyboard, focus returns to the draft. An unavailable
+  parent leaves no old warnings on display. Restoring the parent refreshes
+  the assignment and its warnings, and checks the evidence for an idle child.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the
   drawer shows the parent conversation beside the child. Read replies as
   they arrive or open a sibling. **Reply in parent** returns to the parent

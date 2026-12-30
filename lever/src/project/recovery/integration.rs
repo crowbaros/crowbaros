@@ -329,7 +329,7 @@ impl Job {
             return Err(lost(PERSON));
         }
         for (index, read) in &self.reports {
-            let reports = read()?;
+            let reports = read(&BTreeSet::new())?;
             let task = self.plan.sources[*index].assignment.as_mut().ok_or_else(stale)?;
             task.reported.retain(|path| sole_reporter(&reports, path));
         }
@@ -340,7 +340,8 @@ impl Job {
         self.plan.parent.is_none()
             || self.reports.iter().all(|(index, read)| {
                 self.plan.sources[*index].assignment.as_ref().is_some_and(|task| {
-                    read().is_ok_and(|reports| task.reported.iter().all(|path| sole_reporter(&reports, path)))
+                    read(&BTreeSet::new())
+                        .is_ok_and(|reports| task.reported.iter().all(|path| sole_reporter(&reports, path)))
                 })
             })
     }

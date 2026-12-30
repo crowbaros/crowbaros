@@ -21,6 +21,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Project list](#review-the-project-list-in-both-themes) | `lab/void/project_gallery.py` | 60 frames of project navigation, drafts and keyboard focus in both themes |
 | [Delegates](#review-delegated-work) | `lab/void/project_gallery.py --delegates` | Failures, evidence, the access each delegate has and keyboard selection in both themes |
+| [Open delegate](#review-an-open-delegate) | `lab/void/project_gallery.py --open-delegate` | Overlapping edits from each child, Stop, fixed access and keyboard mode choices in both themes |
 | [Paired assignments](#review-paired-assignments) | `lab/void/project_gallery.py --paired-tasks` | Two machines with the same name, a partial result, a pending decision, Stop and the assigned thread |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Images the Agent looked at](#review-the-images-the-agent-looked-at) | `lab/void/project_gallery.py --viewed-images` | 84 frames of thumbnail rows, the full-size view, keyboard focus, a missing larger picture and a subagent in both themes |
@@ -46,6 +47,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [File links in answers](#review-a-file-link) | `lab/void/desktop_check.py --only file-links` | Eight `drawer-file-links-*.png` frames, the keyboard menu, Editor, Files and a missing path |
+| [Undo selected changes](#undo-selected-changes) | `lab/void/desktop_check.py --only selective-undo` | Seven `drawer-undo-*.png` frames, scope, cancellation, stale conflict, result and recovery |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
 | [Project moves and folder recovery](#review-project-moves-and-folder-recovery) | `lab/void/desktop_check.py --only project-moves` | Nine `drawer-moves-*.png` frames, selected text, Undo, a lost reply and folder identity checks |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
@@ -650,6 +652,37 @@ large text, then the 760 px split view and 1024 px window at large text.
 
 The gallery uses no provider and does not switch between real threads.
 
+### Review an open delegate
+
+Run `lab/void/project_gallery.py --open-delegate` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+Open the 96 numbered captures in order. In Dark and then Light, the sets
+of twelve show the 360 px drawer at default and large text, the 760 px
+split view at large text and the 1024 × 760 px window at large text.
+
+1. Read the warning inside each working delegate. Both should name
+   `worker/store.rs` and identify the other editor. Check that **Stop**
+   stays above the warning and that the text wraps.
+2. Check that the **Files only** child says it can read files and cannot
+   run commands or edit the project. There should be no mode picker.
+3. In the finished child, Tab from the draft should outline **Full access**.
+   Enter opens the modes. Check the selected mode and the explanation of
+   the parent’s limit. Shift+Tab should outline **Ask first**. Enter should
+   close the picker. Check for **Ask first** in the header and the message
+   box and “Check the count again” in the draft.
+4. In the refusal scene, read Lever’s reason and check that **Ask first**
+   is still selected. In the independent child, check that the picker
+   offers the harness’s modes without a parent limit.
+5. In the question, check that **Stop**, the warning, the first option
+   and **Submit answer** stay in view while the child asks about coverage.
+6. In the command approval, the drawer is 700 px tall. Check **Stop**,
+   the scrollable warnings, the three permission choices and the bottom
+   of the message box. The separate window stays 760 px tall.
+
+The gallery uses fixed records and a scripted mode reply. It sends no
+mode change to a provider.
+The refusal and independent child are separate scenes.
+
 ### Review project search
 
 Run `lab/void/desktop_check.py --only project-search` in a disposable
@@ -1128,6 +1161,24 @@ Open `drawer-changes-*.png` in order.
 | Click Back to thread, send the draft, open Changes and select the first file | 07-layout | The long path and paragraph wrap, the status remains visible, and the list includes a deletion and nine added pages. |
 | Press End and open the last page | 08-last | The chapter folds. The last page and its added line appear above the composer. |
 | Press Shift+Tab and Enter | 09-keyboard | The preceding file opens and the keyboard focus ring stays on its header. |
+
+### Undo selected changes
+
+Run `lab/void/desktop_check.py --only selective-undo`. The
+[scenario](scenarios/selective_undo.py) uses the scripted Codex harness
+in a disposable guest. Two tasks report separate edits. The harness
+records **Send proof** without sending anything. A later edit changes
+another line in the chapter. Open `drawer-undo-*.png` in order.
+
+| Input | Frame | What to look for |
+| --- | --- | --- |
+| Open Changes and Preview undo | 01-choices | Turn, thread, group and both tasks are reachable. |
+| Tab to the group and press Enter | 02-group | The chapter keeps later edits, the key can go back and the outside effect remains. |
+| Press Esc | 03-cancel | The comparison returns with focus on **Preview undo**. All three files remain as they were. |
+| Press Enter, choose the group again, edit the key elsewhere, then confirm by keyboard | 04-conflict | Nothing went back. The new preview leaves the key in place and agrees with the terminal. |
+| Tab to confirm and press Enter | 05-result | Only the chapter went back. Its later line and the unrelated file remain. |
+| Review taking the undo back | 06-take-back | The saved restore lists only the chapter and offers no link back to itself. |
+| Confirm by keyboard | 07-returned | The chapter edit is back. The key and later work are untouched. |
 
 ### Review a fork
 

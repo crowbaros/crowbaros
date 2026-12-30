@@ -381,7 +381,7 @@ impl Job {
         let mut chosen = self.plan.chosen_versions();
         let has_choices = !chosen.is_empty();
         let mut choices_current = || chosen.iter_mut().all(copies::version::Recheck::current);
-        let result = restore.run_checked(book, &places, &self.cancelled, |path, clear| {
+        let result = restore.run_checked(book, &places, None, &self.cancelled, |path, clear| {
             clear
                 && permit(None)
                 && self.reports_current()
@@ -423,7 +423,7 @@ impl Job {
         restore::settle(
             book,
             point,
-            &root,
+            &[&root],
             &self.plan.registered,
             Some(&original(point)),
             &self.settlement,
@@ -563,7 +563,7 @@ impl Job {
             wanted,
         };
         let places = places.reviewed(std::mem::take(&mut remaining.targets));
-        let done = restore.run_checked(book, &places, &self.cancelled, |path, clear| {
+        let done = restore.run_checked(book, &places, None, &self.cancelled, |path, clear| {
             clear
                 && permit()
                 && compare::head(&receipt.destination).is_ok_and(|current| current == head)

@@ -1,6 +1,8 @@
 use super::*;
-use crate::agent::controller::ChangeRead;
+use crate::agent::controller::{ChangeRead, UndoAction, UndoView};
+use crate::agent::types::{FileRequest, FileResult};
 use crate::agent::wire::parse_agent_event;
+use crowbar_protocol::lever::{RecoveryPreview, RecoveryScope};
 use serde_json::{Value, json};
 
 fn event(message: Value) -> AgentEvent {
@@ -356,4 +358,126 @@ fn file_changes_leave_with_the_thread_its_project_or_the_connection() {
     ctrl.handle_event(files());
     assert!(ctrl.render_snapshot().changes.is_none());
     assert!(!reads(&act(&mut ctrl, read(None)), None));
+}
+
+fn file_request(effects: Vec<AgentEffect>) -> Option<(u64, FileRequest)> {
+    effects.into_iter().find_map(|effect| match effect {
+        AgentEffect::SendLeverCommand(AgentCommand::ReviewFiles { serial, request }) => Some((serial, *request)),
+        _ => None,
+    })
+}
+
+#[test]
+fn selective_undo_only_narrows_a_preview_to_a_line_it_lists_for_that_file() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(resumed());
+    act(&mut ctrl, read(None));
+    ctrl.handle_event(files());
+    act(&mut ctrl, ThreadAction::UndoFiles(UndoAction::Choose));
+    let select = |ctrl: &mut AgentController, path: &str, line| {
+        let scope = RecoveryScope::Change {
+            path: path.into(),
+            line,
+        };
+        file_request(act(ctrl, ThreadAction::UndoFiles(UndoAction::Select(scope))))
+    };
+    assert!(select(&mut ctrl, "unknown", None).is_none());
+    assert!(select(&mut ctrl, "chapter.txt", Some(1)).is_none());
+    let (serial, FileRequest::Preview(file)) = select(&mut ctrl, "chapter.txt", None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(file.turn, 1);
+    let page = serde_json::from_value(json!({
+        "thread":"t-1","turn":1,"scope":file.scope,"at":1,"folders":["/work"],"base":"/work","digest":"page",
+        "files":[{"path":"chapter.txt","kind":"modified","outcome":"conflict","conflict":"changed-since","lines":[1,9]}]
+    }))
+    .unwrap();
+    ctrl.handle_event(AgentEvent::FilesReviewed {
+        serial,
+        result: Ok(FileResult::Preview(Box::new(page))),
+    });
+    assert!(select(&mut ctrl, "notes.txt", Some(9)).is_none());
+    assert!(select(&mut ctrl, "chapter.txt", Some(4)).is_none());
+    let (_, FileRequest::Preview(line)) = select(&mut ctrl, "chapter.txt", Some(9)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(line.thread, "t-1");
+    assert_eq!(line.turn, 1);
+    assert_eq!(
+        line.scope,
+        RecoveryScope::Change {
+            path: "chapter.txt".into(),
+            line: Some(9)
+        }
+    );
+}
+
+#[test]
+fn selective_undo_needs_the_current_review_and_ignores_late_replies_and_duplicate_activations() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(resumed());
+    act(&mut ctrl, read(None));
+    ctrl.handle_event(files());
+    let choose = |ctrl: &mut AgentController, action| act(ctrl, ThreadAction::UndoFiles(action));
+    let review = |serial, digest, stale| {
+        let preview: RecoveryPreview = serde_json::from_value(json!({
+            "thread":"t-1", "scope":{"kind":"thread"}, "turns":2, "at":1, "folders":["/work"], "base":"/work",
+            "digest":digest, "stale":stale, "files":[{"path":"chapter.txt","kind":"modified","outcome":"restores"},
+                {"path":"map","kind":"added","outcome":"conflict","conflict":"unattributed"}]
+        }))
+        .unwrap();
+        AgentEvent::FilesReviewed {
+            serial,
+            result: Ok(FileResult::Preview(Box::new(preview))),
+        }
+    };
+    let apply = |digest: &str| UndoAction::Apply(digest.into());
+    assert!(file_request(choose(&mut ctrl, apply("old"))).is_none());
+    choose(&mut ctrl, UndoAction::Choose);
+    let thread = UndoAction::Select(RecoveryScope::Thread);
+    let (old, _) = file_request(choose(&mut ctrl, thread.clone())).unwrap();
+    assert!(file_request(choose(&mut ctrl, UndoAction::Cancel)).is_none());
+    ctrl.handle_event(review(old, "old", false));
+    assert!(ctrl.render_snapshot().changes.unwrap().undo.is_none());
+    choose(&mut ctrl, UndoAction::Choose);
+    let (current, request) = file_request(choose(&mut ctrl, thread)).unwrap();
+    assert!(
+        matches!(request, FileRequest::Preview(request) if request.turn == 0 && request.scope == RecoveryScope::Thread)
+    );
+    ctrl.handle_event(review(old, "old", false));
+    assert!(file_request(choose(&mut ctrl, apply("old"))).is_none());
+    ctrl.handle_event(review(current, "first", false));
+    assert!(file_request(choose(&mut ctrl, apply("old"))).is_none());
+    let (confirmed, request) = file_request(choose(&mut ctrl, apply("first"))).unwrap();
+    assert!(
+        matches!(request, FileRequest::Restore(request) if request.digest == "first" && request.include.is_empty())
+    );
+    assert!(file_request(choose(&mut ctrl, apply("first"))).is_none());
+    for action in [
+        ThreadAction::ChangeView,
+        read(None),
+        ThreadAction::UndoFiles(UndoAction::Cancel),
+    ] {
+        act(&mut ctrl, action);
+        assert!(matches!(
+            ctrl.render_snapshot()
+                .changes
+                .as_ref()
+                .and_then(|view| view.undo.as_ref()),
+            Some(UndoView::Waiting { applying: true, .. })
+        ));
+    }
+    ctrl.handle_event(review(confirmed, "second", true));
+    assert!(file_request(choose(&mut ctrl, apply("first"))).is_none());
+    let (again, _) = file_request(choose(&mut ctrl, apply("second"))).unwrap();
+    ctrl.handle_event(AgentEvent::FilesReviewed {
+        serial: again,
+        result: Err("Disconnected".into()),
+    });
+    assert!(matches!(
+        ctrl.render_snapshot().changes.unwrap().undo,
+        Some(UndoView::Failed { .. })
+    ));
+    let (_, retry) = file_request(choose(&mut ctrl, UndoAction::Retry)).unwrap();
+    assert!(matches!(retry, FileRequest::Preview(_)));
 }

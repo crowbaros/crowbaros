@@ -103,7 +103,7 @@ impl Answer {
     /// Only where the two are one terminal does that line land in the
     /// answer's open line. Down a pipe or into a file nothing is put in the
     /// middle of the answer.
-    fn make_way(&mut self) -> Result<()> {
+    pub(crate) fn make_way(&mut self) -> Result<()> {
         if self.out.is_terminal() && stderr().is_terminal() {
             self.end_line()?;
             self.way_made = true;
@@ -175,6 +175,43 @@ pub(crate) fn task_origin(parent: &TaskParent) -> String {
         plain(&parent.group),
         access.map_or_else(String::new, |access| format!(" · {access}"))
     )
+}
+
+fn assignment_link(parent: &str, task: &TaskSummary) -> TaskParent {
+    TaskParent {
+        thread: parent.to_owned(),
+        task: task.id.clone(),
+        group: task.group.clone(),
+        turn: task.turn,
+        access: task.access,
+        mode: task.mode.clone(),
+        independent: task.independent,
+        fleet: task.fleet.clone(),
+        activity: None,
+    }
+}
+
+pub(crate) fn assignment_origin(parent: &TaskParent, task: Option<&TaskSummary>) -> String {
+    match task {
+        Some(row) if row.id != parent.task => task_origin(&assignment_link(&parent.thread, row)),
+        _ => task_origin(parent),
+    }
+}
+
+pub(crate) fn continues_assignment(previous: &TaskSummary, next: &TaskSummary) -> bool {
+    !previous.independent
+        && next.id != previous.id
+        && previous
+            .child
+            .as_ref()
+            .zip(next.child.as_ref())
+            .is_some_and(|(old, new)| old.thread == new.thread && old.turn < new.turn)
+}
+
+fn show_overlaps(overlaps: &[TaskOverlap]) {
+    for overlap in overlaps {
+        eprintln!("[task] {}", plain(&overlap.warning()));
+    }
 }
 
 pub(crate) fn switched_on(switches: &Switches) -> Option<String> {
@@ -389,9 +426,32 @@ pub(crate) fn discussion_lines<'a>(
     lines
 }
 
+pub(crate) struct WatchedTask {
+    parent: String,
+    pub(crate) row: TaskSummary,
+    archived: bool,
+}
+
+impl WatchedTask {
+    pub(crate) fn new(parent: String, mut row: TaskSummary, archived: bool) -> Self {
+        if archived {
+            row.overlaps.clear();
+        }
+        Self { parent, row, archived }
+    }
+}
+
+#[derive(PartialEq)]
+pub(crate) enum RefreshAssignment {
+    AtPrompt,
+    OnMessage,
+}
+
 #[derive(Default)]
 pub(crate) struct ThreadActivity {
     pub(crate) observed_mode: Option<(String, String)>,
+    pub(crate) pending_assignment: Option<(RefreshAssignment, Box<TaskParent>)>,
+    assignment: Option<Box<WatchedTask>>,
     tasks: HashMap<String, TaskSummary>,
     /// Titles, by Lever ID.
     pub(crate) titles: HashMap<String, String>,
@@ -440,6 +500,78 @@ impl ThreadActivity {
             prompted,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn follow_assignment(&mut self, parent: &TaskParent, task: Option<WatchedTask>) {
+        self.pending_assignment = None;
+        eprintln!("[task] {}", assignment_origin(parent, task.as_ref().map(|t| &t.row)));
+        if let Some(task) = &task {
+            show_overlaps(&task.row.overlaps);
+        }
+        self.assignment = task.map(Box::new);
+    }
+
+    pub(crate) fn follows_assignment(&self) -> bool {
+        self.assignment.is_some()
+    }
+
+    pub(crate) fn restored_assignment(&mut self, event: &Event) -> Option<(String, TaskParent)> {
+        let Event::Archived {
+            thread,
+            archived: false,
+        } = event
+        else {
+            return None;
+        };
+        let watch = self
+            .assignment
+            .as_mut()
+            .filter(|watch| watch.archived && watch.parent == *thread)?;
+        watch.archived = false;
+        Some((
+            watch.row.child.as_ref()?.thread.clone(),
+            assignment_link(thread, &watch.row),
+        ))
+    }
+
+    pub(crate) fn parent_event(&mut self, answer: &mut Answer, event: &Event) -> Result<()> {
+        let Some(watch) = &mut self.assignment else {
+            return Ok(());
+        };
+        let previous = &mut watch.row;
+        let next = match event {
+            Event::Task { thread, task }
+                if thread == &watch.parent
+                    && !watch.archived
+                    && (task.supersedes(previous) || continues_assignment(previous, task)) =>
+            {
+                task.child.as_ref().map(|_| task)
+            }
+            Event::Deleted { thread, .. } | Event::Archived { thread, archived: true } if thread == &watch.parent => {
+                None
+            }
+            _ => return Ok(()),
+        };
+        self.pending_assignment = None;
+        let overlaps = next.map_or(&[][..], |task| task.overlaps.as_slice());
+        if overlaps != previous.overlaps {
+            answer.make_way()?;
+            if overlaps.is_empty() {
+                eprintln!("[task] No current overlap warnings.");
+            } else if !previous.overlaps.is_empty() {
+                eprintln!("[task] Current overlap warnings");
+            }
+            show_overlaps(overlaps);
+        }
+        if let Some(next) = next {
+            previous.clone_from(next);
+        } else if matches!(event, Event::Archived { .. }) {
+            watch.archived = true;
+            previous.overlaps.clear();
+        } else {
+            self.assignment = None;
+        }
+        Ok(())
     }
 
     pub(crate) fn show_queued(&mut self, answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {

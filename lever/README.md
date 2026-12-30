@@ -4019,6 +4019,9 @@ a redirect or downloads a URL from a response.
 surface sockets take the same request. An unknown thread gives `no-thread`.
 Reading tasks starts no work and loads no history. With `"watch":true` the
 connection also gets the thread's events from then on, as after a `resume`.
+Each page for an archived thread carries `"archived":true`. The assignments
+keep their recorded edits. A terminal following one of its children hides
+the overlap warnings until the parent is restored.
 
 ```json
 {"op":"tasks","thread":"t-01a2b3c4d5e6"}
@@ -4614,9 +4617,10 @@ The drawer can read a task’s parent without leaving the child. On the
 surface socket, send `{"op":"task-parent","thread":"t-abcdef012345"}`
 with the **child** thread ID. Lever looks up the recorded assignment. The
 `task-parent` reply names that child in `thread` and gives the parent's
-latest page in `parent`, with the same fields as `resumed`. The connection
-receives subsequent events for the parent as well. This read starts no
-harness and marks neither thread seen.
+latest page in `parent`, with the same fields as `resumed`. If the child’s
+latest assignment predates that page, `earlier_tasks` includes its whole
+group, even after delivery. The connection receives subsequent events for
+the parent as well. This read starts no harness and marks neither thread seen.
 
 If the child has no available parent, either thread is archived, or the
 record cannot be read, the reply omits `parent`. A reply for a child the
@@ -5387,8 +5391,10 @@ What follows is about a delegate with its parent's access:
   delegate would have more, its work stops with a note and the task ends as
   stopped. The person can lower the parent's mode at any time, also while a
   delegate works. A mode chosen for a move counts only once the parent has
-  moved. The person can pick a stricter mode in the child. A wider one is
-  refused.
+  moved. Between turns the person can pick a stricter mode in the child's
+  message box or with `/mode`. Lever remembers the choice through a temporary
+  limit from the parent. A wider choice than the parent allows leaves the
+  current mode selected and shows the reason.
 - **Windows.** The child has [its own workspace](#the-agents-workspace). It
   opens apps there and uses its own windows as any thread with its access can.
   For the parent's or the person's windows it needs a share of its own.
@@ -5553,8 +5559,13 @@ when an edit in a late report was made, so the file stays `unattributed`.
 Lever compares a child that has its parent's access with the threads that work
 beside it: every thread of its [branch](#passing-work-on) with that access, above,
 below and to the side, and their Side threads. It warns when their turns ran at the same time and touch the same
-file. The warning is on the child's row in the drawer, in the terminal and in
-the results the parent gets. It never stops, delays or undoes an edit. Stop is beside it.
+file. The drawer shows the warning on the child's row and below the header
+of the open child, within reach of **Stop**. The terminal shows it when
+following either thread. The results the parent gets include it too.
+The warning never stops, delays or undoes an edit.
+Both clients follow the child's current assignment. A warning based only
+on expected files clears when either thread finishes. Deleting the other
+thread removes its warning too.
 The same file in two copies is two files, so edits in different copies never
 overlap. Delegates that share a copy are warned as in a folder.
 
@@ -10302,14 +10313,55 @@ limits, for every thread in a project. That includes a thread the person
 started in a managed copy. From a [terminal](client/README.md) it is
 `crowbar-agent files-before THREAD TURN`.
 
-A preview changes nothing:
+The drawer offers **Preview undo** under **Changes**. Both clients name
+the same selection in the preview and the restore. Leave out `scope` to
+review the whole turn, as in the example below.
+
+| Selection | `thread` | `turn` | `scope` |
+| --- | --- | --- | --- |
+| A file | Thread that worked | Required | `{"kind":"change","path":"chapter.txt"}` |
+| One text edit | Thread that worked | Required | `{"kind":"change","path":"chapter.txt","line":5}` |
+| A turn | Thread that worked | Required | Omit |
+| A task | Parent that assigned it | Omit | `{"kind":"task","task":"task-a"}` |
+| A group | Parent that assigned it | Omit | `{"kind":"group","group":"group-b"}` |
+| A thread | Thread that worked | Omit | `{"kind":"thread"}` |
+
+Use the path in the turn's preview. For text up to 512 KiB on each
+side, the file preview gives `lines` when there are separate edits.
+Each number is the first line of a change in the saved result, counted
+from 1. Adjacent lines form one edit. A deletion starts at the place to
+put the text back. Lever lists up to 64 starting lines.
+
+A task includes its assigned turn and continuations. A new assignment to
+the same child stays separate. A group collects its child assignments.
+A thread covers its own retained turns. Each preview names the actual
+`folders`, including any separate copies. Putting a copy back leaves the
+destination of an earlier [integration](#integrate-copies) alone. Use that
+integration's receipt to recover the destination.
+
+The preview processes each file once. It uses the turns that reported
+the file. A concurrent turn that merely observed a change cannot claim
+it. Lever combines the reported changes in turn order. It compares each
+intervening edit with all the work up to that point. Separate edits stay.
+If the person chose a middle version between turns or after the last
+one, the preview leaves that choice alone. If any selected edit in the
+file cannot be separated, the whole file stays. An assignment whose recovery
+point began after the first comparison counts as later even in the same
+second. Without that ordering, overlapping reports remain uncertain.
+
+`turns` counts the points reviewed. Missing history sets `incomplete`.
+A group or thread can still be reviewed when a child is gone or a copy
+is missing or has been replaced. Only work in folders Lever can still
+verify goes into the preview. If none remain, Lever refuses the request.
+
+To cancel, leave the preview without sending a restore.
 
 ```json
 {"op":"preview-recovery-point","thread":"t-01a2b3c4d5e6","turn":40}
 ```
 
 ```json
-{"reply":"recovery-preview","thread":"t-01a2b3c4d5e6","turn":40,"at":1764000000,"folders":["/home/ada/Book"],"base":"/home/ada/Book","digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","files":[{"path":"chapter.txt","kind":"modified","outcome":"restores"},{"path":"notes.txt","kind":"modified","outcome":"keeps-later-edits","threads":["t-0f9e8d7c6b5a"]},{"path":"map.png","kind":"added","outcome":"conflict","conflict":"unattributed"}],"not_covered":["drafts"],"not_covered_count":1,"other_acts":2}
+{"reply":"recovery-preview","thread":"t-01a2b3c4d5e6","turn":40,"turns":1,"at":1764000000,"folders":["/home/ada/Book"],"base":"/home/ada/Book","digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","files":[{"path":"chapter.txt","kind":"modified","outcome":"restores"},{"path":"notes.txt","kind":"modified","outcome":"keeps-later-edits","threads":["t-0f9e8d7c6b5a"]},{"path":"map.png","kind":"added","outcome":"conflict","conflict":"unattributed"}],"not_covered":["drafts"],"not_covered_count":1,"other_acts":2,"effects":[{"thread":"t-01a2b3c4d5e6","turn":40,"title":"Run the checks"},{"thread":"t-01a2b3c4d5e6","turn":40,"title":"Send the proof"}]}
 ```
 
 `outcome` says what a restore does with a file:
@@ -10318,10 +10370,10 @@ A preview changes nothing:
 | --- | --- |
 | `restores` | It goes back to how it was before the turn. A file the turn added is removed. |
 | `keeps-later-edits` | The turn's lines go back and later edits to other lines stay. |
-| `unchanged` | It already is as it was. |
+| `unchanged` | There is no remaining change to undo. |
 | `conflict` | It stays as it is, for the reason in `conflict`. |
 
-| Conflict | Meaning | The person can include it |
+| Conflict | Meaning | Can include in a whole-turn restore |
 | --- | --- | --- |
 | `unattributed` | The turn's harness didn't say it changed the file. A command, the person or another program did. | Yes |
 | `shared` | Another thread reported an edit to it during the turn. | Yes |
@@ -10331,20 +10383,30 @@ A preview changes nothing:
 | `unavailable` | The file is ignored now, is a link, belongs to another project, can’t be read or would get a different group in this folder. Other files can still go back. | No |
 
 `threads` names other threads that reported an edit to the file during the
-turn or since. An edit counts for the file that the reported path led to at the
+turn or since. When the edits separate cleanly, a thread whose work on
+that file goes back with the group is left out of this list.
+An edit counts for the file that the reported path led to at the
 time, through any link. When the path is a link itself, the harness can have
 moved the link and left its file alone, so the file is `unattributed` if nothing
-else says the turn changed it. An edit that the person made in a file while the turn's harness
-edited the same file can't be told apart. `incomplete` says that some files
+else says the turn changed it. When one batch reports a folder link
+and a path through it, the path cannot prove ownership at the new target.
+A person's edit made while the harness edits the same file in the same
+turn can be indistinguishable from the harness's work. `incomplete` says that some files
 were not looked at. `not_covered` names up to 64 paths that recovery leaves
 out, such as ignored files, and `not_covered_count` counts them all. It doesn't
 name generated and sensitive files. `other_acts` counts the commands and other
-tools of the turn. Recovery can't reverse what those did elsewhere, such as a
-message sent. It lists up to 1,000 files, those that can go back first, and
-`more` counts the rest.
+tools recorded for the selection. `effects` names up to eight by thread,
+turn and short title. For a task or group, each effect also names the
+responsible `task`, including when the child continued in a later turn.
+Sending a message, publishing or changing an outside
+service cannot be undone by restoring files. The preview lists up to 1,000
+files with those that can go back first. `more` counts the rest. Only files
+shown can go back. After a restore, review again for the next ones.
 
-To restore, send the `digest` of the preview the person saw, and in `include`
-the conflicts they chose:
+To restore, send the `digest` of the preview the person saw. It covers
+the selection, the effects, the earlier restores and every candidate,
+including files beyond the first 1,000. Only a whole-turn restore accepts
+`include` for the specific uncertain files the person chose.
 
 ```json
 {"op":"restore-recovery-point","thread":"t-01a2b3c4d5e6","turn":40,"digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","include":["map.png"]}
@@ -10359,13 +10421,25 @@ a new `recovery-preview` that has `"stale":true`. It writes every file beside
 its place first, so a full disk changes nothing either, then swaps them in one
 at a time. A file that someone changes at that very moment is put straight back
 and named in `left`. If it changes twice, the newest version is in its place
-and `left` also names the hidden file beside it that has the other. Permissions
-that someone changed since the turn stay. After an unfinished turn Lever can't
-tell who changed them, so a file keeps the ones it has now. The person can take a restore back: give its ID as
-`restore` in both requests. A preview lists earlier ones as `restores`. If a
-restore stopped partway, the next preview of that turn removes only verified
+and `left` also names the hidden file beside it that has the other.
+
+Even when the selected turns leave the original text, undo can put back
+permissions the person chose between turns. Permissions changed after
+the last turn stay. After an unfinished turn Lever can't tell who changed
+them, so a file keeps the ones it has now.
+
+To take a restore back, keep the same selection and give its ID as
+`restore` in both requests.
+A preview lists up to 32 earlier restores for that selection as `restores`,
+omitting the one being reviewed. Lever allows five seconds for a preview
+and two minutes to put files back. If a client loses the reply, review
+the selection again to check what went back.
+If a restore stopped partway, the next preview removes only verified
 temporary files, keeps what was already put back and marks it `interrupted`.
-The preview then shows the rest. A folder that is missing or was replaced is refused.
+Only files that Lever can confirm it put back count toward the receipt.
+The same selection can still find a retained receipt after all its turns
+leave the most recent 32. If a copy has gone or been replaced, review the
+group undo again. You can take it back in the remaining verified folders.
 
 Where the filesystem permits it, Lever writes an unnamed file and
 records its identity before giving it a name. After a restart Lever
@@ -10374,6 +10448,8 @@ inode, creation time where available and group, so a new device number
 after a remount does not hide a completed swap. Lever keeps a file it
 cannot identify, even an empty one, and reports its path in
 `not_covered`. A late edit to a displaced file is kept there too.
+If the turn that changed a copy has expired, the undo receipt still
+identifies the folder. Lever verifies it before listing the saved edit.
 
 Restoring is refused with `working` while the thread works. Only the person
 can use these requests, for a thread in its original project and outside the
@@ -10382,16 +10458,17 @@ archive.
 Lever keeps the files in `recovery.db` in its state folder, readable by this
 account alone. It keeps up to 32 turn points per project and drops the
 oldest turns first when their contents exceed 1 GiB. It keeps the newest
-point and any turn with an unfinished restore. Lever declines a starting
-snapshot that would leave less than 512 MiB free. Deleting a thread
+point and every source turn an unfinished restore needs. Lever declines
+a starting snapshot that would leave less than 512 MiB free. Deleting a thread
 deletes its turn points. The paths it reported editing stay, without its
 name, so that a file it and another
 turn both changed is still `shared`. They go when no turn with a recovery point
 is left from before those edits. A restored file gets a new inode, so
 extended attributes and access lists don't come back. A folder that has to be
-made again gets the permissions it had, or is private when Lever doesn't know
-them or stopped before the restore was done. A folder that the turn made stays,
-empty.
+made again gets only the permissions shared by the turns whose edits
+to its files are being undone. A folder is private when Lever doesn't
+know the permissions or stopped before the restore was done. A folder
+that the turn made stays, empty.
 
 The database also holds the starting snapshots of managed copies and
 the [results of bringing changes back](#integrate-copies). These are

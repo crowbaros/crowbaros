@@ -208,7 +208,7 @@ fn moved_original(kit: &Kit) -> super::super::restore::Place {
     kit.begin("point");
     assert!(kit.keeper.settled());
     let mut book = kit.book();
-    let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
+    let places = Places::open(&kit.root, &kit.scope, &[&kit.scope], &[]).unwrap();
     let restore = Restore {
         id: "cut".into(),
         project: "p",
@@ -222,7 +222,7 @@ fn moved_original(kit: &Kit) -> super::super::restore::Place {
             then: None,
         }],
     };
-    restore.record(&mut book).unwrap();
+    restore.record(&mut book, None).unwrap();
     let mut staged = Vec::new();
     assert!(restore.stage(&book, &places, &mut Vec::new(), &mut staged).is_ok());
     book.conn
@@ -299,7 +299,7 @@ fn an_old_unidentified_temporary_file_is_reported_even_if_its_bytes_match() {
                 then: Some(found("before")),
             }],
         };
-        restore.record(&mut book).unwrap();
+        restore.record(&mut book, None).unwrap();
         book.conn
             .execute("DELETE FROM restore_steps WHERE point='legacy'", [])
             .unwrap();
