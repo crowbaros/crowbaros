@@ -177,6 +177,51 @@ fn interrupted_copy(fixture: &Fixture) -> Box<ProjectCopy> {
 }
 
 #[test]
+fn a_removal_marker_must_reach_disk_before_a_copy_can_be_forgotten() {
+    for published in [false, true] {
+        let fixture = Fixture::new();
+        let copy = interrupted_copy(&fixture);
+        if published {
+            recover(&copy, Instant::now() + TIME_LIMIT).unwrap();
+        }
+        let copies = fixture.state.join("copies");
+        let removing = copies.join(format!(".removing-{}", copy.id));
+        let failed = stage::set_aside_with(&copy, |parent| {
+            assert_eq!(identity(parent).unwrap(), folder(&copies).identity);
+            assert_eq!(folder(&removing).identity, copy.working.identity);
+            assert!(!Path::new(&copy.working.path).exists());
+            Err(io::Error::other("marker was not saved"))
+        });
+        assert_eq!(failed.err(), Some(io::Error::other("marker was not saved").into()));
+        assert_eq!(fs::read(removing.join("page")).unwrap(), b"original");
+    }
+}
+
+#[test]
+fn a_restart_must_flush_removal_markers_left_by_a_stopped_process() {
+    let fixture = Fixture::new();
+    let copy = interrupted_copy(&fixture);
+    let prepared = prepared_folder(&copy).unwrap();
+    let copies = fixture.state.join("copies");
+    let removing = copies.join(format!(".removing-{}", copy.id));
+    fs::rename(prepared.path, &removing).unwrap();
+    let failed = stage::leftovers_with(&copies, |parent| {
+        assert_eq!(identity(parent).unwrap(), folder(&copies).identity);
+        assert_eq!(folder(&removing).identity, copy.working.identity);
+        Err(io::Error::other("marker was not saved"))
+    });
+    assert_eq!(failed.err(), Some(io::Error::other("marker was not saved").into()));
+    assert_eq!(fs::read(removing.join("page")).unwrap(), b"original");
+    let mut found = leftovers(&copies).unwrap();
+    assert_eq!(found.len(), 1);
+    let folder = found.pop().unwrap();
+    assert_eq!(folder.id(), copy.id);
+    assert_eq!(folder.identity().unwrap(), copy.working.identity);
+    folder.remove().unwrap();
+    fixture.empty();
+}
+
+#[test]
 fn a_retry_cannot_publish_without_flushing_the_record() {
     let fixture = Fixture::new();
     let copy = interrupted_copy(&fixture);
