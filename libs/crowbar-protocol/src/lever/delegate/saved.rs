@@ -22,6 +22,8 @@ pub struct Teammate {
     pub role: String,
     pub child: String,
     pub task: String,
+    #[serde(default)]
+    pub messages: bool,
     pub access: DelegateAccess,
     pub target: MemberTarget,
 }
@@ -35,6 +37,8 @@ pub struct SavedChoice {
     pub team_source: Option<DefinitionPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_blob: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub messages: bool,
     pub members: Vec<SavedMember>,
 }
 
@@ -92,6 +96,7 @@ impl SavedChoice {
                 .as_ref()
                 .is_some_and(|team| DefinitionPath::try_from(format!("global/teams/{team}.json")).is_err())
             || !valid_file(self.team_source.as_ref(), self.team_blob.as_deref())
+            || self.messages && self.members.iter().any(|member| member.continue_child.is_none())
         {
             return false;
         }
@@ -138,6 +143,9 @@ impl SavedChoice {
                 .as_ref()
                 .map_or_else(|| "CrowbarOS example".into(), ToString::to_string);
             lines.push(format!("Team {team} · {source}"));
+        }
+        if self.messages {
+            lines.push("This teammate can exchange messages with this thread.".into());
         }
         for member in &self.members {
             let source = member
@@ -268,6 +276,7 @@ impl SavedDelegates {
                     member.role == pick.role
                         && member.target == pick.target
                         && member.access == pick.access
+                        && member.messages == choice.messages
                         && &member.child == child
                         && (choice.team.is_none() || member.team == choice.team)
                 })

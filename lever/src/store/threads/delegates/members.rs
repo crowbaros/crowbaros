@@ -53,7 +53,7 @@ impl Store {
     pub(crate) fn teammates(&self, parent: &str, project: &str) -> Result<Vec<Teammate>, String> {
         let mut query = self.conn.prepare_cached(
             "WITH ranked AS (
-                SELECT t.id,t.child_thread,t.child_turn,t.limited_to,t.instance,t.model,t.effort,t.ended_at,t.cwd,
+                SELECT t.id,t.child_thread,t.child_turn,t.limited_to,t.instance,t.model,t.effort,t.ended_at,t.cwd,t.group_id,
                        m.value->>'$.team' AS team,m.value->>'$.name' AS role,g.seq,
                        row_number() OVER (PARTITION BY m.value->>'$.team',m.value->>'$.name' ORDER BY g.seq DESC,t.position) AS number
                 FROM task_groups g JOIN tasks t ON g.id=t.group_id
@@ -62,7 +62,8 @@ impl Store {
                 WHERE g.parent_thread=?1 AND t.state<>'refused'
                   AND (t.child_thread IS NOT NULL OR t.deleted_prompt_may_have_been_sent IS NOT NULL)
             )
-            SELECT r.team,r.role,r.child_thread,r.id,r.limited_to,r.instance,r.model,r.effort
+            SELECT r.team,r.role,r.child_thread,r.id,r.limited_to,r.instance,r.model,r.effort,
+                   r.limited_to<>'parent' AND EXISTS (SELECT 1 FROM task_discussions d WHERE d.group_id=r.group_id)
             FROM ranked r JOIN threads c ON c.id=r.child_thread JOIN threads giver ON giver.id=?1
             WHERE r.number=1 AND r.ended_at IS NOT NULL AND r.cwd=giver.cwd
               AND NOT c.archived AND NOT c.waits_stopped AND NOT c.needs_history AND NOT c.needs_handoff
@@ -79,6 +80,7 @@ impl Store {
                     role: row.get(1)?,
                     child: row.get(2)?,
                     task: row.get(3)?,
+                    messages: row.get(8)?,
                     access: limited_to(row)?,
                     target: MemberTarget {
                         instance: row.get(5)?,

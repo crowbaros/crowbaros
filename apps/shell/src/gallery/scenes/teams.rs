@@ -13,7 +13,7 @@ pub(super) fn readers(targets: &mut [DelegateTarget]) {
                 status: target.status,
                 detail: None,
                 access: vec![access],
-                messages: false,
+                messages: true,
                 models: target.models.clone(),
             });
         }
@@ -62,6 +62,7 @@ pub(super) fn saved(targets: &[DelegateTarget]) -> Box<SavedDelegates> {
             team: Some("second-look".into()),
             role: "reviewer".into(),
             task: "first".into(),
+            messages: true,
             child: "t-first".into(),
             target: model(&targets[1]),
             access: DelegateAccess::Commands,
@@ -87,6 +88,7 @@ pub(super) fn manage(targets: &[DelegateTarget]) -> Vec<Then> {
             team: Some("second-look".into()),
             team_source: None,
             team_blob: None,
+            messages: false,
             members,
         }),
     };

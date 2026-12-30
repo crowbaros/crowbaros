@@ -706,6 +706,7 @@ mod tests {
             team: Some(name.into()),
             team_source: None,
             team_blob: None,
+            messages: false,
             members: members
                 .iter()
                 .map(|member| SavedMember {

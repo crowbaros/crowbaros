@@ -64,6 +64,7 @@ fn matches_choice(target: &TurnDelegate, request: &DelegateGroup) -> bool {
             && matches!(request.assignments.as_slice(), [choice] if same_target(target, choice) && choice.role.is_none());
     };
     saved.team == request.team
+        && saved.messages == request.messages
         && saved.team_source.as_ref()
             == request
                 .team_offer

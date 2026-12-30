@@ -108,6 +108,7 @@ fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &Ag
         team: None,
         team_source: None,
         team_blob: None,
+        messages: member.messages,
         members: vec![SavedMember {
             role: member.role.clone(),
             target: member.target.clone(),
@@ -121,10 +122,14 @@ fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &Ag
         .team
         .as_ref()
         .map_or_else(|| member.role.clone(), |team| format!("{} · {team}", member.role));
+    let mut detail = format!("{} · {}", member.target.model, member.target.effort);
+    if member.messages {
+        detail.push_str(" · Messages on");
+    }
     let mut row = item(
         format!("return:{}", member.child),
         label.clone(),
-        format!("{} · {}", member.target.model, member.target.effort),
+        detail,
         "Return",
         pick(prefix, choice, state),
     );
@@ -427,6 +432,7 @@ impl MemberMenu<'_> {
                 .and_then(|team| team.source.as_ref())
                 .map(|source| source.selected.clone()),
             team_blob: self.team.and_then(|team| team.blob.clone()),
+            messages: false,
             members,
         };
         pick(self.prefix, selection, self.state)

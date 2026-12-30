@@ -204,3 +204,61 @@ fn an_individual_return_keeps_the_original_team_revision_after_an_edit() {
         assert_eq!(role["revision"], role_revision, "{role}");
     }
 }
+
+#[test]
+fn a_saved_teammate_reports_the_required_message_profile_after_restart() {
+    for messages in [true, false] {
+        let dir = TempDir::new();
+        let (mut lever, mut peer, parent, _) = start_proof(&dir.0);
+        let mut request = reviewer(&parent, "first", None);
+        request["messages"] = json!(messages);
+        let first = call(&mut peer, request);
+        assert_eq!(first["reply"], "delegated", "{first}");
+        assert_eq!(task_ended(&mut peer, &first)["state"], "done");
+        turn_events(&mut peer, &parent, 2);
+        let child = first["tasks"][0]["child"].as_str().unwrap();
+        lever.kill_and_wait();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        read_models(&mut peer, &dir.0.join("Book"));
+        let saved = members(&mut peer, &parent);
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert_eq!(saved[0]["child"], child);
+        assert_eq!(saved[0]["messages"], messages, "{saved:?}");
+        let member = &saved[0];
+        let mut send = json!({"op":"send","thread":parent,"text":"Review once more.",
+        "delegate":{"kind":"saved","choice":{"messages":!messages,"members":[{
+            "role":member["role"],"target":member["target"],"access":member["access"],"continue_child":child
+        }]}}});
+        let wrong = call(&mut peer, send.clone());
+        assert_eq!(wrong["code"], "refused", "{wrong}");
+        send["delegate"]["choice"]["messages"] = member["messages"].clone();
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        let sent = call(&mut peer, send);
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        turn_events(&mut peer, &parent, 3);
+        let prompts = crate::codex::side::prompts(&dir.0);
+        let mut next = prompts
+            .iter()
+            .flatten()
+            .flat_map(|text| text.lines())
+            .find_map(|line| line.strip_prefix("The person chose these assignments for this message: "))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .expect("the requested assignment in the parent’s prompt");
+        assert_eq!(next["messages"], messages);
+        assert_eq!(next["assignments"][0]["continue_child"], child);
+        next["op"] = json!("delegate");
+        next["thread"] = json!(parent);
+        next["turn"] = sent["turn"].clone();
+        next["key"] = json!("next");
+        next["assignments"][0]["brief"] = json!("Check the revised figures.");
+        let mut wrong = next.clone();
+        wrong["messages"] = json!(!messages);
+        let refused = call(&mut peer, wrong);
+        assert_eq!(refused["code"], "refused", "{refused}");
+        let receipt = call(&mut peer, next);
+        assert_eq!(receipt["tasks"][0]["child"], child, "{receipt}");
+        assert_eq!(task_ended(&mut peer, &receipt)["state"], "done");
+        drop(lever);
+    }
+}

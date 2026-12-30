@@ -5012,7 +5012,9 @@ ordinary single assignment and group paths available.
 under `saved.members`, including the earlier task, child thread and exact
 choice. An individual role can also have an idle teammate. Pass that
 `child` as `continue_child`, with the same `role`, instance, Model, effort
-and access. A single returning member needs no `team`. The task still
+and access. Copy the teammate’s `messages` value to the group request.
+A read-only teammate keeps the message exchange setting of its original
+session. A single returning member needs no `team`. The task still
 records the team it came from. Lever checks the current role and project
 rules again. The child resumes its own session even after Lever restarts.
 Use `task_result` with either task ID to inspect that assignment.
@@ -10011,7 +10013,8 @@ Request:
   team or returning teammate](#named-teams). The `choice` has one `members`
   entry per role in order. Each entry gives a `role`, a `target` with
   `instance`, `model` and `effort`, the exact `access`, the role's `source`
-  and Git `blob` if personal, and `continue_child` only for a return. A
+  and Git `blob` if personal, and `continue_child` only for a return.
+  For a return, also copy the listed member's `messages` to `choice`. A
   team adds `team` and, for a personal team, `team_source` and
   `team_blob`. Copy the selected paths and blob IDs from the offers in
   `saved`. Lever rechecks those files and every member before accepting

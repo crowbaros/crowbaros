@@ -210,6 +210,38 @@ fn a_return_is_explicit_and_the_same_name_can_start_fresh() {
 }
 
 #[test]
+fn a_return_keeps_the_teammates_messages_but_a_fresh_start_does_not() {
+    let mut ctrl = start("Check again @return");
+    let mut saved = catalog();
+    saved.members[0].messages = true;
+    saved.members[0].access = DelegateAccess::Commands;
+    let mut targets = sample_delegate_targets();
+    targets[0].read_only = Some(crowbar_protocol::lever::ReadOnlyTarget {
+        status: crowbar_protocol::lever::DelegateStatus::Available,
+        detail: None,
+        access: vec![DelegateAccess::Commands],
+        models: targets[0].models.clone(),
+        messages: true,
+    });
+    ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: Some(Box::new(saved)),
+        key: ctrl.state().delegate_targets_key(),
+        parent_mode: "full-access".into(),
+        capacity: None,
+        targets,
+    });
+    let menu = ctrl.render_snapshot().menu.unwrap();
+    assert!(menu.items[0].detail.contains("Messages on"));
+    take(&mut ctrl, "return:child-one");
+    assert!(staged(&ctrl).messages);
+    manage(&mut ctrl);
+    take(&mut ctrl, "team:second-look");
+    take(&mut ctrl, "pick:researcher:codex:gpt-5.4:high:parent");
+    take(&mut ctrl, "pick:reviewer:codex:gpt-5.4:high:parent");
+    assert!(!staged(&ctrl).messages);
+}
+
+#[test]
 fn ambiguous_or_unavailable_names_do_not_select_a_nearby_choice_or_send() {
     for (name, reason) in [
         ("check", "Choose a role, team or returning teammate"),

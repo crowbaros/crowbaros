@@ -235,6 +235,9 @@ impl Tray<'_, '_> {
                     "Role"
                 };
                 title = format!("{} · {title}", member.role);
+                if choice.messages {
+                    tools.push_str(" · Messages on");
+                }
             }
         }
         div()

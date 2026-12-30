@@ -4833,6 +4833,9 @@ fn delegation_target_prompt(target: &TurnDelegate) -> Option<String> {
             assignments.push(assignment);
         }
         let mut payload = serde_json::json!({"assignments": assignments});
+        if choice.members.iter().any(|member| member.continue_child.is_some()) {
+            payload["messages"] = choice.messages.into();
+        }
         if let Some(team) = &choice.team {
             payload["team"] = team.as_str().into();
         }
