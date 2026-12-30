@@ -10,7 +10,7 @@ GPU, and on one that draws with Mesa.
 - **Secure Boot off.** The image's GRUB is not signed, so firmware with Secure
   Boot on refuses it. Turn it off in the firmware's settings.
 - A disk to give the image whole: a USB stick or SSD of 16 GB or more, as the
-  image is 8.1 GiB. Writing the image erases everything on it.
+  image is 11.1 GiB. Writing the image erases everything on it.
 - For NVIDIA's driver, a Turing (RTX 20) GPU or later. Older NVIDIA cards are
   not carried; on them, and on any other GPU, Mesa draws.
 
