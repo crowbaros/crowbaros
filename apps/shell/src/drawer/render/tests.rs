@@ -5983,6 +5983,111 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
 }
 
 #[test]
+fn long_running_turns_and_agents_keep_seconds_in_a_narrow_drawer() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    let now = crate::agent::unix_now();
+    model.update(&mut cx, |m, _| {
+        m.preferences.reduced_motion = true;
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":true,"turns":[{
+                "turn":1,"message":"Review","state":"working","started":now-10800,
+                "subagents":[{"subagent":"helper","title":"Compare the examples","state":"working","started":now-7200}],
+                "tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check",
+                    "purpose":"Check the tests","turn":1,"position":0,"state":"working","instance":"work",
+                    "model":"example","started":now-3600,"child":{"thread":"child","turn":1}}]
+            }]}))
+            .unwrap(),
+        );
+    });
+    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(900.)));
+    win.run_until_parked();
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let timer = |prefix: &str| {
+        let (label, bounds) = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                let label = node.label()?;
+                (label.starts_with(prefix) && matches!(node.role(), Role::Label | Role::Button | Role::Status))
+                    .then(|| (label, node.bounds().unwrap()))
+            })
+            .unwrap_or_else(|| panic!("missing {prefix}"));
+        assert!(label.ends_with('s'), "{label}");
+        assert!(
+            bounds.x0 >= 0. && bounds.x1 <= 360. * scale && bounds.width() > 0.,
+            "{label} {bounds:?}"
+        );
+        (bounds.x0, bounds.x1)
+    };
+    timer("Working · 3h ");
+    assert_eq!(timer("2h "), timer("1h "));
+    let handle = win.update(|w, _| w.window_handle());
+    for _ in 0..2 {
+        win.update(gpui::Window::simulate_next_frame);
+        let wakes = win.frame_wake_count(handle);
+        win.executor().advance_clock(std::time::Duration::from_secs(1));
+        win.run_until_parked();
+        assert!(win.frame_wake_count(handle) > wakes);
+    }
+}
+
+#[test]
+fn the_first_response_timer_fits_with_larger_text() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":true,"turns":[{
+                "turn":1,"message":"Review","state":"working","started":crate::agent::unix_now()-7200
+            }]}))
+            .unwrap(),
+        );
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 390., false, cx));
+    win.simulate_resize(size(px(390.), px(900.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let text = tree
+        .nodes
+        .iter()
+        .find_map(|(_, n)| {
+            n.label()
+                .filter(|s| n.role() == Role::Status && s.starts_with("Waiting for first response · 2h "))
+        })
+        .unwrap();
+    assert!(text.ends_with('s'));
+    let interface = view.read_with(win, |v, cx| v.palette(cx).interface);
+    let font_size = interface.px(crate::drawer::style::UI);
+    let shaped = |win: &mut gpui::VisualTestContext, words: &str| {
+        px(text_size::shaped(
+            &view,
+            win,
+            words,
+            font_size.into(),
+            gpui::FontWeight::MEDIUM,
+        ))
+    };
+    let needed = shaped(win, text);
+    let caption = win.debug_bounds("turn-status-text").unwrap();
+    assert!(caption.right() <= px(390.));
+    assert!(
+        caption.size.width + px(1.) >= needed || caption.size.height >= interface.line(20.) * 2. - px(1.),
+        "{text} needs {needed:?}, got {caption:?}"
+    );
+    let timer = win.debug_bounds("turn-elapsed").unwrap();
+    assert!(timer.size.width + px(1.) >= shaped(win, &text[text.find('·').unwrap()..]));
+    assert!(timer.right() <= caption.right() && timer.bottom() <= caption.bottom());
+}
+
+#[test]
 fn independent_task_timers_keep_their_position_as_the_digits_change() {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Role, px, size};
@@ -5997,7 +6102,7 @@ fn independent_task_timers_keep_their_position_as_the_digits_change() {
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"resumed","thread":"parent",
-                "turns":[{"turn":1,"message":"Review","state":"done","tasks":[task(0,1),task(1,8)]}]}))
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":[task(0,10),task(1,88)]}]}))
             .unwrap(),
         );
     });
@@ -6014,9 +6119,22 @@ fn independent_task_timers_keep_their_position_as_the_digits_change() {
             .bounds()
             .unwrap()
     };
-    let one = timer("Independent · 1h ");
-    let eight = timer("Independent · 8h ");
-    assert_eq!((one.x0, one.x1), (eight.x0, eight.x1));
+    let ten = timer("Independent · 10h ");
+    let eighty_eight = timer("Independent · 88h ");
+    assert_eq!((ten.x0, ten.x1), (eighty_eight.x0, eighty_eight.x1));
+    let title = win.debug_bounds("task-title").unwrap();
+    let harness = win.debug_bounds("task-harness").unwrap();
+    assert!(
+        (title.center().y - harness.center().y).abs() <= px(1.) && title.left() == harness.right() + px(8.),
+        "{title:?} is not aligned with {harness:?}"
+    );
+    let access = win.debug_bounds("task-read-only").unwrap();
+    let status = win.debug_bounds("task-status").unwrap();
+    assert!(
+        access.right() <= status.left() || access.bottom() <= status.top(),
+        "{access:?} overlaps {status:?}"
+    );
+    assert!(status.right() <= px(360.));
 }
 
 #[test]
@@ -9145,8 +9263,75 @@ fn native_subagent_inside_delegated_child_opens_right_pane_and_escape_returns_to
     );
 }
 
-#[gpui::test]
-fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: &mut gpui::TestAppContext) {
+#[test]
+fn waiting_subagent_timers_hold_their_width_and_row_height_across_ticks() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    let now = crate::agent::unix_now();
+    let rows = [0, 1, 2].map(|tick| {
+        json!({
+            "subagent":format!("help-{tick}"), "title":"Check the work",
+            "state":"working", "started":now - 7200 - tick
+        })
+    });
+    let requests = [0, 1, 2].map(|tick| {
+        json!({
+            "request":format!("req-{tick}"), "subagent":format!("help-{tick}"),
+            "kind":"permission","title":"Run verification","state":"waiting",
+            "answers":[{"answer":"once","name":"Allow once"}]
+        })
+    });
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":true,
+                "turns":[{"turn":1,"message":"Review","state":"working","subagents":rows,"requests":requests}]}))
+            .unwrap(),
+        );
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 480., false, cx));
+    for width in [438., 462., 480.] {
+        win.simulate_resize(size(px(width), px(1040.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let timers = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() == gpui::Role::Label && node.label().is_some_and(|label| label.starts_with("2h "))
+            })
+            .map(|(_, node)| node.bounds().unwrap().width())
+            .collect::<Vec<_>>();
+        let heights = view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            [0, 1, 2].map(|tick| {
+                frame
+                    .controls
+                    .iter()
+                    .find(|(id, _, _)| *id == format!("subagent:help-{tick}"))
+                    .unwrap()
+                    .1
+                    .size
+                    .height
+            })
+        });
+        assert_eq!(timers.len(), 3);
+        assert_eq!(timers, [timers[0]; 3], "timer widths at {width}");
+        assert_eq!(heights, [heights[0]; 3], "row heights at {width}");
+        let title = win.debug_bounds("subagent-title").unwrap();
+        let harness = win.debug_bounds("subagent-harness").unwrap();
+        assert!(
+            (title.center().y - harness.center().y).abs() <= px(1.),
+            "{title:?} is not aligned with {harness:?} at {width}"
+        );
+    }
+}
+
+#[test]
+fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip() {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
@@ -9155,8 +9340,8 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let model = child_drawer(cx);
-    model.update(cx, |m, _| {
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
                 "event": "threads",
@@ -9184,7 +9369,7 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                         "subagent": "sub-wait",
                         "title": "Very long subagent title that must shrink gracefully on narrow viewports",
                         "state": "working",
-                        "started": now.saturating_sub(45)
+                        "started": now.saturating_sub(7245)
                     }],
                     "tasks": [
                         {
@@ -9197,7 +9382,7 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                             "purpose": "Very long waiting delegated review title that must stay inside narrow bounds",
                             "instance": "work",
                             "model": "example",
-                            "started": now.saturating_sub(50),
+                            "started": now.saturating_sub(3650),
                             "activity": "Checking narrow bounds",
                             "child": {"thread": "child-wait", "turn": 1}
                         },
@@ -9234,7 +9419,7 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
     for width in [360., 380.] {
-        win.simulate_resize(size(px(width), px(800.)));
+        win.simulate_resize(size(px(width), px(1040.)));
         win.run_until_parked();
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
@@ -9253,8 +9438,9 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
         });
         let scale = f64::from(win.update(|w, _| w.scale_factor()));
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        let mut saw_waiting_badges = 0usize;
-        let mut saw_timers = 0usize;
+        let interface = view.read_with(win, |v, cx| v.palette(cx).interface);
+        let mut badges = Vec::new();
+        let mut timers = Vec::new();
         for (_, node) in &tree.nodes {
             let Some(rect) = node.bounds() else {
                 continue;
@@ -9270,7 +9456,7 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                 );
             }
             if node.role() == gpui::Role::Label && node.label() == Some("Waiting for you") {
-                saw_waiting_badges += 1;
+                badges.push(rect);
                 assert!(
                     rect.width() > 0.0,
                     "waiting badge must have non-zero width at {width}px"
@@ -9285,7 +9471,39 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                     l == "Working" || l.ends_with('s') || l.ends_with('m') || l.starts_with("Finished ")
                 })
             {
-                saw_timers += 1;
+                timers.push(rect);
+                let text = node.label().unwrap();
+                if text.starts_with("1h ") || text.starts_with("2h ") {
+                    let width = text_size::shaped(
+                        &view,
+                        win,
+                        text,
+                        interface.px(crate::drawer::style::SMALL).into(),
+                        gpui::FontWeight::NORMAL,
+                    );
+                    assert!(
+                        rect.width() / scale + 1. >= f64::from(width),
+                        "{text} clipped at {rect:?}"
+                    );
+                    let name = if text.starts_with("1h ") {
+                        "task:task-narrow-wait"
+                    } else {
+                        "subagent:sub-wait"
+                    };
+                    let row = view.read_with(win, |v, _| {
+                        v.frame
+                            .borrow()
+                            .controls
+                            .iter()
+                            .find(|(id, _, _)| id == name)
+                            .unwrap()
+                            .1
+                    });
+                    assert!(
+                        logical_right <= f64::from(f32::from(row.right())) + 1.,
+                        "{text} {rect:?} outside {row:?}"
+                    );
+                }
                 assert!(rect.width() > 0.0, "timer label must have non-zero width at {width}px");
                 assert!(
                     logical_right <= f64::from(width) + 1.0,
@@ -9294,9 +9512,17 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                 );
             }
         }
+        for badge in &badges {
+            for timer in &timers {
+                assert!(
+                    badge.x1 <= timer.x0 || badge.y1 <= timer.y0 || timer.y1 <= badge.y0,
+                    "badge {badge:?} overlaps {timer:?}"
+                );
+            }
+        }
         assert!(
-            saw_waiting_badges >= 2 && saw_timers >= 3,
-            "expected waiting badges for native + delegated rows and all three timers at {width}px (badges={saw_waiting_badges}, timers={saw_timers})"
+            badges.len() >= 2 && timers.len() >= 3,
+            "expected both badges and all three timers at {width}px ({badges:?}, {timers:?})"
         );
     }
 
