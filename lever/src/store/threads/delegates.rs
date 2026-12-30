@@ -66,6 +66,7 @@ fn standing_choices_of(columns: &str) -> String {
 
 fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
     Ok(TurnDelegate {
+        saved: None,
         access: limited_to(row)?,
         instance: row.get("instance")?,
         name: String::new(),

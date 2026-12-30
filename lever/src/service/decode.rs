@@ -2187,6 +2187,7 @@ fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
             effort,
             ..
         } if valid_part(instance) && valid_part(model) && valid_part(effort) => Ok(Some(delegate)),
+        SendDelegate::Saved { choice } if choice.is_valid() => Ok(Some(delegate)),
         SendDelegate::Named { name }
             if !name.trim().is_empty()
                 && name.len() <= MAX_DELEGATE_NAME_BYTES

@@ -79,6 +79,7 @@ fn a_targeted_send_waits_for_storage_preserves_the_delegate_and_only_clears_the_
     ctrl.handle_intent(AgentIntent::Pick(Run::PickDelegate {
         prefix: BRIEF.into(),
         delegate: TurnDelegate {
+            saved: None,
             access: DelegateAccess::FilesOnly,
             instance: "reviewer".into(),
             name: "Reviewer".into(),

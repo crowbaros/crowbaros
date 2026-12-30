@@ -611,6 +611,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
                     let delegate = TurnDelegate {
+                        saved: None,
                         access,
                         instance: target.instance.clone(),
                         name: display.clone(),

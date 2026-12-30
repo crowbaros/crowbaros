@@ -33,6 +33,7 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
 #[test]
 fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on() {
     let target = |model: &str, access| crowbar_protocol::lever::TurnDelegate {
+        saved: None,
         access,
         instance: "work".into(),
         name: String::new(),

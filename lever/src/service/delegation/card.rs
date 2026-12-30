@@ -47,6 +47,28 @@ fn same_target(target: &TurnDelegate, choice: &Assignment) -> bool {
     target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
 
+fn matches_choice(target: &TurnDelegate, request: &DelegateGroup) -> bool {
+    let Some(saved) = &target.saved else {
+        return request.team.is_none()
+            && matches!(request.assignments.as_slice(), [choice] if same_target(target, choice) && choice.role.is_none());
+    };
+    saved.team == request.team
+        && saved.team_source.as_ref()
+            == request
+                .team_offer
+                .as_ref()
+                .and_then(|team| team.source.as_ref())
+                .map(|source| &source.selected)
+        && saved.members.len() == request.assignments.len()
+        && saved.members.iter().zip(&request.assignments).all(|(pick, choice)| {
+            pick.matches(choice)
+                && request.role(choice).is_some_and(|role| {
+                    role.offer.source.as_ref().map(|source| &source.selected) == pick.source.as_ref()
+                        && (pick.source.is_none() && saved.team_source.is_none() || saved.revision == role.revision)
+                })
+        })
+}
+
 fn starts_after(after: &[u32]) -> Option<String> {
     let positions = std::collections::BTreeSet::from_iter(after);
     let named: Vec<_> = positions.iter().map(ToString::to_string).collect();
@@ -286,8 +308,7 @@ impl Service {
     fn replaced_choice(&self, request: &DelegateGroup) -> Result<Option<Replaced>, String> {
         let (thread, turn) = (request.thread.as_str(), request.turn);
         if let Some(requested) = self.recorded().turn_delegate(thread, turn)? {
-            let exact = !request.is_outgoing()
-                && matches!(request.assignments.as_slice(), [choice] if same_target(&requested, choice));
+            let exact = !request.is_outgoing() && matches_choice(&requested, request);
             let already_assigned = self
                 .recorded()
                 .turn_has_other_group(thread, turn, &request.key)

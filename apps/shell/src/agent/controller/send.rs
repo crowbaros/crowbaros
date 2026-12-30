@@ -856,12 +856,7 @@ impl AgentController {
 
         let send_delegate = staged_delegate
             .as_ref()
-            .map(|r| crowbar_protocol::lever::SendDelegate::Exact {
-                access: r.access,
-                instance: r.instance.clone(),
-                model: r.model.clone(),
-                effort: r.effort.clone(),
-            });
+            .map(crowbar_protocol::lever::TurnDelegate::request);
         let submission = Submission {
             key: draft_key.clone(),
             owner: key,

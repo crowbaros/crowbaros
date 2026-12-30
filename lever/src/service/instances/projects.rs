@@ -338,6 +338,7 @@ pub(in super::super) enum ProjectCheck {
         queued_id: String,
         person_retry: bool,
         needs_checked_folder: bool,
+        saved: bool,
         folders: FolderRules,
     },
     ReportFolder {
@@ -1971,7 +1972,15 @@ impl Service {
             _ => None,
         };
         let role_read = match &mut check {
-            ProjectCheck::Targets { .. } => Some(None),
+            ProjectCheck::Targets { .. } | ProjectCheck::DrainDelegate { saved: true, .. } => Some(None),
+            ProjectCheck::SendDelegate { request, .. }
+                if matches!(request.as_ref(),
+                    ClientRequest::Send { delegate: Some(delegate), .. }
+                        if matches!(delegate.as_ref(), crowbar_protocol::lever::SendDelegate::Saved { .. })
+                ) =>
+            {
+                Some(None)
+            }
             ProjectCheck::ReadRoles { reads, .. } => Some(Some(std::mem::take(reads))),
             _ => None,
         }

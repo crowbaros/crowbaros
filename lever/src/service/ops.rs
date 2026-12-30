@@ -95,14 +95,6 @@ fn instance_unavailable(reply: Option<&ReplyFrame>) -> bool {
     )
 }
 
-fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
-    SendDelegate::Exact {
-        access: delegate.access,
-        instance: delegate.instance.clone(),
-        model: delegate.model.clone(),
-        effort: delegate.effort.clone(),
-    }
-}
 static NO_SWITCHES: Switches = Switches::new();
 
 fn selection(request: &ClientRequest) -> Option<(&str, Option<&str>, Option<&str>)> {
@@ -1028,7 +1020,7 @@ impl Service {
             }
         }
         let (folder, resolved_delegate) = if let Some(delegate) = &queued.delegate {
-            let exact = exact_delegate(delegate);
+            let exact = delegate.request();
             let (folder, check_cwd, folders, result) = match drain {
                 Drain::Delegate {
                     queued_id,
@@ -1126,7 +1118,7 @@ impl Service {
                             return;
                         }
                     };
-                    if needs_check || needs_checked_folder {
+                    if needs_check || needs_checked_folder || delegate.saved.is_some() {
                         let outcome = self.start_project_check(
                             None,
                             ProjectCheck::DrainDelegate {
@@ -1134,6 +1126,7 @@ impl Service {
                                 queued_id: queued.id.clone(),
                                 person_retry,
                                 needs_checked_folder,
+                                saved: delegate.saved.is_some(),
                                 folders: self.folder_rules(query_cwd),
                             },
                         );
@@ -1834,7 +1827,7 @@ impl Service {
             && client.caller == SendCaller::Person
         {
             match self.recorded().retried_turn(thread.as_deref(), retry) {
-                Ok(turn) => *delegate = turn.delegate.as_ref().map(exact_delegate).map(Box::new),
+                Ok(turn) => *delegate = turn.delegate.as_ref().map(TurnDelegate::request).map(Box::new),
                 Err(outcome) => return outcome,
             }
         }
@@ -1858,7 +1851,7 @@ impl Service {
             return outcome;
         }
         if let ClientRequest::Send {
-            delegate: Some(_),
+            delegate: Some(ref delegate),
             ref thread,
             ref cwd,
             ref draft_key,
@@ -1886,7 +1879,7 @@ impl Service {
                 self.wait_for_saved_catalog(client, request);
                 return RequestOutcome::default();
             }
-            if needs_check {
+            if needs_check || matches!(delegate.as_ref(), SendDelegate::Saved { .. }) {
                 return self.check_project_folders(
                     client.peer_id,
                     ProjectCheck::SendDelegate {

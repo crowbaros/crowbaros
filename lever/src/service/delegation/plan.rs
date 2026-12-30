@@ -167,8 +167,7 @@ impl Service {
                 let place = shown.and_then(|shown| shown.get(index)?.place());
                 let chosen = chosen
                     .iter()
-                    .filter(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
-                    .map(|target| target.access)
+                    .filter_map(|target| target.chosen_access(choice))
                     .reduce(|one, other| if one.exceeds(other) { other } else { one });
                 match self.propose_one(&giving, parent, request, (index, place), chosen) {
                     Ok(Proposed::Start {

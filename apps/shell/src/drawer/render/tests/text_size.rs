@@ -440,6 +440,7 @@ fn staged(
                 AgentIntent::Pick(Run::PickDelegate {
                     prefix: String::new(),
                     delegate: TurnDelegate {
+                        saved: None,
                         access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                         instance: "work".into(),
                         name: "Claude Code".into(),

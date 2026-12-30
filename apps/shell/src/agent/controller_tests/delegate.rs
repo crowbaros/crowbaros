@@ -363,6 +363,7 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.draft, "Check @\"/tmp/a.rs\" ");
     let expected = TurnDelegate {
+        saved: None,
         access: DelegateAccess::Parent,
         instance: "codex".into(),
         name: "Codex".into(),
@@ -506,6 +507,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
     let _ = ctrl.handle_intent(AgentIntent::Pick(Run::New));
 
     let expected = TurnDelegate {
+        saved: None,
         access: DelegateAccess::Parent,
         instance: "codex".into(),
         name: "Codex".into(),
@@ -578,6 +580,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
 fn queued_message_preserves_delegate_in_state() {
     let mut ctrl = connected_parent_controller();
     let expected = TurnDelegate {
+        saved: None,
         access: DelegateAccess::Parent,
         instance: "codex".into(),
         name: "Codex".into(),

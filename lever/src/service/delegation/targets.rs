@@ -72,9 +72,10 @@ impl Service {
                 return self.targets(&query, parent.as_ref(), &query_cwd, None, None, None);
             }
         };
+        let has_home = self.pending_actions().has_agent_home();
         let rules = self.project_delegation();
         if copy.is_none()
-            && !self.pending_actions.has_agent_home()
+            && !has_home
             && rules.is_empty()
             && self
                 .recorded()
@@ -281,54 +282,9 @@ impl Service {
             },
             None => None,
         };
-        let saved = roster.zip(giving).and_then(|(roster, giving)| {
-            if giving.limited.is_some() {
-                return None;
-            }
-            let project = match query.thread {
-                Some(thread) => self.recorded().delegation_project(thread).ok()?,
-                None => self
-                    .recorded()
-                    .launch_project(None, Some(cwd))
-                    .ok()
-                    .map(|project| project.id),
-            };
-            let mut saved = crowbar_protocol::lever::SavedDelegates {
-                revision: roster.revision.clone(),
-                ..Default::default()
-            };
-            for target in &targets {
-                let context = self.definition_context(&target.instance, project.clone());
-                let roles = roster.offers(&context).ok()?;
-                saved.roles.insert(target.instance.clone(), roles);
-            }
-            let context = self.definition_context(&giving.instance.id, project.clone());
-            let mut teams = roster.teams(&context).ok()?;
-            for team in &mut teams {
-                if team.problem.is_none() {
-                    team.problem = team
-                        .members
-                        .iter()
-                        .find_map(|member| saved.member_problem(member, &targets));
-                }
-            }
-            saved.teams = teams;
-            if let Some((thread, project)) = query.thread.zip(project.as_deref()) {
-                saved.members = self
-                    .recorded()
-                    .teammates(thread, project)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|member| {
-                        self.idle_child(thread, &member.child).ok() == Some(member.access)
-                            && saved
-                                .check_role(&member.role, &member.target, member.access, &targets)
-                                .is_ok()
-                    })
-                    .collect();
-            }
-            Some(Box::new(saved))
-        });
+        let saved = roster
+            .zip(giving)
+            .and_then(|(roster, giving)| self.saved_delegates(query.thread, cwd, roster, giving, &targets));
         reply(Reply::DelegateTargets {
             saved,
             thread,
@@ -338,6 +294,62 @@ impl Service {
             copies,
             targets,
         })
+    }
+
+    pub(super) fn saved_delegates(
+        &self,
+        thread: Option<&str>,
+        cwd: &str,
+        roster: &Roster,
+        giving: &Giving<'_>,
+        targets: &[DelegateTarget],
+    ) -> Option<Box<crowbar_protocol::lever::SavedDelegates>> {
+        if giving.limited.is_some() {
+            return None;
+        }
+        let project = match thread {
+            Some(thread) => self.recorded().delegation_project(thread).ok()?,
+            None => self
+                .recorded()
+                .launch_project(None, Some(cwd))
+                .ok()
+                .map(|project| project.id),
+        };
+        let mut saved = crowbar_protocol::lever::SavedDelegates {
+            revision: roster.revision.clone(),
+            ..Default::default()
+        };
+        for target in targets {
+            let context = self.definition_context(&target.instance, project.clone());
+            let roles = roster.offers(&context).ok()?;
+            saved.roles.insert(target.instance.clone(), roles);
+        }
+        let context = self.definition_context(&giving.instance.id, project.clone());
+        let mut teams = roster.teams(&context).ok()?;
+        for team in &mut teams {
+            if team.problem.is_none() {
+                team.problem = team
+                    .members
+                    .iter()
+                    .find_map(|member| saved.member_problem(member, targets));
+            }
+        }
+        saved.teams = teams;
+        if let Some((thread, project)) = thread.zip(project.as_deref()) {
+            saved.members = self
+                .recorded()
+                .teammates(thread, project)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|member| {
+                    self.idle_child(thread, &member.child).ok() == Some(member.access)
+                        && saved
+                            .check_role(&member.role, &member.target, member.access, targets)
+                            .is_ok()
+                })
+                .collect();
+        }
+        Some(Box::new(saved))
     }
 
     pub(super) fn read_only_offer(

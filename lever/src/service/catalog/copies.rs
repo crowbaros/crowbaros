@@ -42,6 +42,11 @@ impl Service {
                     ..
                 } => (*instance == inst.id).then(|| CatalogChoice::new(&inst.id, cwd, Some(model), Some(effort), None)),
                 SendDelegate::Named { .. } => Some(CatalogChoice::new(&inst.id, cwd, None, None, None)),
+                SendDelegate::Saved { choice } => choice
+                    .members
+                    .iter()
+                    .any(|member| member.target.instance == inst.id)
+                    .then(|| CatalogChoice::new(&inst.id, cwd, None, None, None)),
             })
             .filter(|choice| choice.needed(self, Some(folders)).is_ok_and(|probe| probe.is_some()))
             .collect()

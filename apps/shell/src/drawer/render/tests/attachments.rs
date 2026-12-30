@@ -182,6 +182,7 @@ fn staged_review_target(
                 AgentIntent::Pick(Run::PickDelegate {
                     prefix: "Review ".into(),
                     delegate: TurnDelegate {
+                        saved: None,
                         access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                         instance: "work".into(),
                         name: "Claude Code".into(),

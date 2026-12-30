@@ -1303,7 +1303,11 @@ impl Service {
                 if self.recorded().being_deleted(tid) || self.recorded().stop_pending(Some(tid)) {
                     return Err(refused("The parent is being deleted or stopped."));
                 }
-                self.require_places(tid, 1)?;
+                let count = match check.delegate {
+                    SendDelegate::Saved { choice } => choice.members.len(),
+                    _ => 1,
+                };
+                self.require_places(tid, count)?;
                 let parent_inst = self.instance_config(check.parent_instance.unwrap_or(&parent.harness_instance));
                 let Some(parent_inst) = parent_inst.filter(|inst| inst.enabled) else {
                     return Err(refused("This thread’s harness cannot delegate tasks through Lever."));
@@ -1364,6 +1368,21 @@ impl Service {
             .iter()
             .map(|inst| self.delegate_target(inst, directory, limits_owned.as_deref(), giving.as_ref()))
             .collect();
+        if let SendDelegate::Saved { choice } = check.delegate {
+            let saved = check
+                .result
+                .and_then(|result| result.roster.as_ref()?.as_ref().ok())
+                .zip(giving.as_ref())
+                .and_then(|(roster, giving)| {
+                    self.saved_delegates(check.thread, &effective_cwd, roster, giving, &targets)
+                })
+                .ok_or_else(|| {
+                    refused("Lever couldn’t check saved roles and teams. Check the choices and try again.")
+                })?;
+            saved
+                .check_choice(choice, &targets)
+                .map_err(|reason| refused(&reason))?;
+        }
         resolve_delegate_target(&targets, check.delegate).map_err(|reason| refused(&reason))
     }
 
