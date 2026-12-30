@@ -340,6 +340,8 @@ struct Script {
     #[serde(default)]
     startup_stderr: Option<String>,
     #[serde(default)]
+    refuse_stop: bool,
+    #[serde(default)]
     init_exit_after_error: bool,
     #[serde(default)]
     lists_tools: bool,
@@ -1406,9 +1408,17 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 execute_steps(ctx, &command_steps(run, backgrounds), parent_tool_use_id, task_id_scope);
             }
             Step::SessionEvent { message: raw } => {
-                let mut event = raw.clone();
-                event["session_id"] = json!(lock.lock().unwrap().session_id);
-                message(&event);
+                let frames = raw.as_array().map_or_else(|| std::slice::from_ref(raw), Vec::as_slice);
+                let mut batch = Vec::new();
+                for mut event in frames.iter().cloned() {
+                    let mut guard = lock.lock().unwrap();
+                    event["session_id"] = json!(guard.session_id);
+                    guard.save(task_id_scope, &event);
+                    writeln!(batch, "{event}").unwrap();
+                }
+                let mut out = out.lock().unwrap();
+                out.write_all(&batch).unwrap();
+                out.flush().unwrap();
             }
             Step::Emit { message: raw } => match raw {
                 Value::Array(all) => all.iter().for_each(message),
@@ -2503,6 +2513,14 @@ fn main() -> ExitCode {
                         cv.notify_all();
                     }
                     "stop_task" => {
+                        if guard.script.refuse_stop {
+                            emit(
+                                &out,
+                                &json!({"type":"control_response","response":{
+                                "subtype":"error","request_id":req_id,"error":"The task can’t be stopped."}}),
+                            );
+                            continue;
+                        }
                         if let Some(tid) = req.get("task_id").and_then(Value::as_str) {
                             append_log(
                                 guard.log_path.as_deref(),
@@ -2539,6 +2557,12 @@ fn main() -> ExitCode {
                     let mut guard = lock.lock().unwrap();
                     if limited {
                         append_log(guard.log_path.as_deref(), &json!({"event":"permission","answer":inner}));
+                    }
+                    if inner["behavior"] == "deny" {
+                        append_log(
+                            guard.log_path.as_deref(),
+                            &json!({"event":"denied","request_id":req_id}),
+                        );
                     }
                     guard.control_replies.insert(req_id.to_string(), inner);
                     cv.notify_all();

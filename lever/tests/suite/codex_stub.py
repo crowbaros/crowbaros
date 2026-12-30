@@ -434,6 +434,8 @@ for line in sys.stdin:
         with (home / "refused-methods").open("a") as output:
             print(method, file=output)
         send(id=i, error={"code": -32600, "message": f"Invalid request: unknown variant `{method}`, expected one of `initialize`"})
+        if method == "turn/steer" and params["input"][-1]["text"].startswith("[From Lever"):
+            emit("item/agentMessage/delta", turnId=str(turn), itemId="refused", delta="Notice refused.")
         continue
     if method in read_lines(home / "broken"):
         send(id=i, error={"code": -32603, "message": "Try again"})
@@ -1236,9 +1238,14 @@ for line in sys.stdin:
                     helper_turn = f"work-{turn}"
                     emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
                     emit("turn/started", threadId="worker", turn={"id": helper_turn})
+                elif step == "sibling starts":
+                    emit("thread/started", thread={"id": "sibling", "parentThreadId": sid, "agentNickname": "Sibling"})
+                    emit("turn/started", threadId="sibling", turn={"id": "sibling-turn"})
                 elif who == "nested":
                     nested = {"id": "nested", "parentThreadId": "worker"}
-                    if what == "appears":
+                    if what in ("appears", "announced"):
+                        if what == "announced":
+                            nested["agentNickname"] = "Late reader"
                         emit("thread/started", thread=nested)
                         continue
                     if what == "named":
@@ -1454,10 +1461,12 @@ for line in sys.stdin:
              "processId":"200", "command":"serve", "status":"failed", "exitCode":-1})
     elif method == "turn/interrupt":
         with (home / "interrupts").open("a") as interrupts:
-            print("helper" if params["threadId"] == "worker" else "parent", file=interrupts)
+            print({"worker": "helper", "nested": "nested"}.get(params["threadId"], "parent"), file=interrupts)
         while (home / "hold-interrupt").exists():
             time.sleep(.01)
-        if params["threadId"] == "worker":
+        if params["threadId"] == "nested":
+            emit("turn/completed", threadId="nested", turn={"id": params["turnId"], "status": "interrupted"})
+        elif params["threadId"] == "worker":
             with (home / "interrupted-helpers").open("a") as ids:
                 print(params["turnId"], file=ids)
             emit("turn/completed", threadId="worker", turn={"id": params["turnId"], "status": "interrupted"})
@@ -1469,6 +1478,15 @@ for line in sys.stdin:
                 command.wait()
                 command = None
             done("", "interrupted")
+    elif method == "turn/steer" and params["threadId"] == "worker":
+        assert params["expectedTurnId"] == helper_turn
+        assert set(params) == {"threadId", "expectedTurnId", "input"}
+        assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
+        words = params["input"][0]["text"]
+        if words == "Finish the parent before confirming.":
+            done("Parent finished.")
+        send(id=i, result={"turnId": "other" if words == "wrong turn" else helper_turn})
+        continue
     elif method == "turn/steer":
         assert params["expectedTurnId"] == str(turn)
         if is_limited:
@@ -1482,6 +1500,19 @@ for line in sys.stdin:
         if steer.startswith("[From Lever"):
             with (home / "notices").open("a") as notices:
                 notices.write(json.dumps(steer) + "\n")
+            if (home / "late-reader").exists():
+                if (home / "late-reader").read_text() == "late":
+                    emit("thread/started", thread={"id": "nested", "parentThreadId": "worker", "agentNickname": "Late reader"})
+                while not (home / "start-reader").exists():
+                    time.sleep(.01)
+                emit("turn/started", threadId="nested", turn={"id": "reading"})
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="late", delta="Late start.")
+                while not (home / "check-access").exists():
+                    time.sleep(.01)
+                result = call_tools(bridge, [{"name": "list_threads", "arguments": {}, "caller": caller}
+                                             for caller in ("nested", "sibling")])
+                (home / "access-after-stop").write_text(json.dumps(["error" in r for r in result["replies"]]))
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="checked", delta="Access checked.")
             send(id=i, result={"turnId": str(turn)})
             continue
         if steer == "disconnect":

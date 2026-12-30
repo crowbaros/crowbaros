@@ -124,7 +124,7 @@ impl Service {
         }
         if is_subagent
             && let Some(sub) = record.working_subagent_of_session(thread, session)
-            && sub.stop_asked.is_none()
+            && !sub.is_stopping()
             && let Some(reason) = record.waiting_for_launcher(thread, &sub.subagent_id)
         {
             return Err(reason);

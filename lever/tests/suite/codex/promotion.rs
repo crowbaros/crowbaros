@@ -68,7 +68,7 @@ fn restart(dir: &Path, mut lever: RunningLever) -> (RunningLever, UnixStream) {
     (lever, peer)
 }
 
-pub(super) fn terminal<'a>(dir: &'a Path, lever: &RunningLever) -> impl Fn(&[&str], &str) -> (bool, String) + 'a {
+pub(crate) fn terminal<'a>(dir: &'a Path, lever: &RunningLever) -> impl Fn(&[&str], &str) -> (bool, String) + 'a {
     let socket_dir = dir.join("crowbar-lever");
     std::fs::create_dir(&socket_dir).unwrap();
     std::os::unix::fs::symlink(&lever.person, socket_dir.join("person")).unwrap();

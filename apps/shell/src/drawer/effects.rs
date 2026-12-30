@@ -104,6 +104,7 @@ pub(super) enum ShellEffect {
 pub(super) enum ViewEffect {
     History(agent::types::HistoryDelivery),
     SetComposerText(String),
+    ClearSubagentInput(crate::agent::types::SubagentTarget, String),
     SetComposerPlaceholder(String),
     SetProjectNameText(String),
     SetProjectPlaceText(String),
@@ -190,6 +191,9 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         AgentEffect::NotifyMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::NotifyMarkOverlay)),
         AgentEffect::RefreshWindows => RoutedEffect::Shell(Box::new(ShellEffect::RefreshWindows)),
         AgentEffect::History(delivery) => RoutedEffect::View(ViewEffect::History(delivery)),
+        AgentEffect::ClearSubagentInput(target, sent) => {
+            RoutedEffect::View(ViewEffect::ClearSubagentInput(target, sent))
+        }
         AgentEffect::SetComposerText(text) => RoutedEffect::View(ViewEffect::SetComposerText(text)),
         AgentEffect::SetComposerPlaceholder(text) => RoutedEffect::View(ViewEffect::SetComposerPlaceholder(text)),
         AgentEffect::SetProjectNameText(text) => RoutedEffect::View(ViewEffect::SetProjectNameText(text)),

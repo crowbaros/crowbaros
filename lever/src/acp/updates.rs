@@ -881,6 +881,7 @@ impl AcpHarness {
             launcher.parent = None;
         }
         launcher.run = Some(run);
+        launcher.start_controls(run);
         launcher.ambiguous = sender.is_none();
         if let Some(previous) = launcher.runs.last_mut() {
             previous.replaced = true;
@@ -1362,6 +1363,8 @@ impl AcpHarness {
             {
                 self.start_run(thread_id, child_sid, calls, creator, RunEnd::of(state), events);
                 launched = true;
+            } else if resumed && let Some(launcher) = self.child_launchers.get_mut(child_sid) {
+                launcher.start_controls(SubagentLaunch::next_id());
             }
         }
         if !working && state.is_some() {
@@ -1912,6 +1915,7 @@ impl AcpHarness {
                     },
                     _ => (None, None),
                 };
+                let running = state.as_deref().map(|state| state == "working");
                 self.report_child_status(
                     &thread_id,
                     &child_sid,
@@ -1920,6 +1924,16 @@ impl AcpHarness {
                     ChildReport { title, state, error },
                     events,
                 );
+                if let Some(launch) = self.child_launchers.get_mut(&child_sid) {
+                    if let Some(running) = running {
+                        launch.running = running;
+                    }
+                    match sub.capabilities {
+                        MaybeUndefined::Undefined => {}
+                        MaybeUndefined::Null => launch.cancel_granted = false,
+                        MaybeUndefined::Value(grants) => launch.cancel_granted = grants.cancel.is_some(),
+                    }
+                }
             }
             Ok(SessionUpdate::SessionMessage(msg)) => {
                 let text = match msg.content {

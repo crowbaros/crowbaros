@@ -85,6 +85,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) opened_turns: HashSet<u64>,
     pub(crate) changes: Option<OpenChanges>,
     pub(crate) open_subagent: Option<String>,
+    pub(crate) subagent_draft: subagents::Draft,
     pub(crate) collapsed_live_footers: HashSet<u64>,
     pub(crate) collapsed_subagent_footers: HashSet<String>,
     pub(crate) side_choices: Option<usize>,
@@ -412,6 +413,10 @@ impl AgentController {
             opened_turns: self.unfolded.opened_turns.clone(),
             changes: self.unfolded.changes.clone(),
             open_subagent: self.unfolded.open_subagent.clone(),
+            subagent_draft: self
+                .unfolded
+                .subagent_drafts
+                .get(&self.state, self.unfolded.showing_subagent(&self.state)),
             collapsed_live_footers: self.unfolded.collapsed_live_footers.clone(),
             collapsed_subagent_footers: self.unfolded.collapsed_subagent_footers.clone(),
             side_choices: self.unfolded.side_choices,

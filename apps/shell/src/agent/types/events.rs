@@ -404,6 +404,11 @@ pub(crate) enum AgentEvent {
         turn: u64,
         subagent: Subagent,
     },
+    SubagentControlled {
+        target: super::SubagentTarget,
+        message: bool,
+        error: Option<String>,
+    },
     SubagentText {
         thread: String,
         turn: u64,
@@ -876,6 +881,10 @@ pub(crate) enum AgentCommand {
     Stop {
         thread: String,
         turn: Option<u64>,
+    },
+    ControlSubagent {
+        target: super::SubagentTarget,
+        text: Option<String>,
     },
     StopCommand {
         thread: String,

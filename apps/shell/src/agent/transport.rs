@@ -390,6 +390,19 @@ fn delegate_targets_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl 
     }
 }
 
+fn subagent_reply(path: &Path, request: &ClientRequest) -> Option<Reply> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut stream = FramedStream::connect_before(path, MAX_FRAME, deadline).ok()?;
+    stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
+    stream.write_frame_before(request, deadline).ok()?;
+    read_reply(
+        &mut stream,
+        |stream| read_message_before(stream, deadline),
+        |_, _| Ok(()),
+    )
+    .ok()
+}
+
 pub(super) fn start_with_stream_clone(
     path: PathBuf,
     events: Sender<AgentEvent>,
@@ -421,6 +434,7 @@ pub(super) fn start_with_stream_clone(
     let delegate_targets = delegate_targets_requests(path.clone(), events.clone());
     let open_original = images::launches(path.clone(), events.clone());
     let read_viewed_image = images::viewed_reads(path.clone(), events.clone(), images::VIEWED_IMAGE_DEADLINE);
+    let control_path = path.clone();
     let writer_for_cmds = writer.clone();
     let events_for_cmds = events.clone();
     let active_for_cmds = active_thread.clone();
@@ -523,6 +537,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::FetchEfforts { .. } => "efforts",
                 AgentCommand::FetchCommands { .. } => "commands",
                 AgentCommand::FetchDelegateTargets { .. } => "delegate-targets",
+                AgentCommand::ControlSubagent { .. } => "control-subagent",
                 AgentCommand::Stop { .. }
                 | AgentCommand::StopCommand { .. }
                 | AgentCommand::StopGroup { .. }
@@ -1072,6 +1087,35 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
+                AgentCommand::ControlSubagent { target, text } => {
+                    let message = text.is_some();
+                    let path = control_path.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let thread = target.thread.clone();
+                        let subagent = target.id.clone();
+                        let run = target.run;
+                        let request = match text {
+                            Some(text) => ClientRequest::SteerSubagent {
+                                thread,
+                                subagent,
+                                run,
+                                text,
+                            },
+                            None => ClientRequest::StopSubagent { thread, subagent, run },
+                        };
+                        let error = match subagent_reply(&path, &request) {
+                            Some(Reply::Ok) => None,
+                            Some(Reply::Error { message, .. }) => Some(message),
+                            _ if message => Some(
+                                "Delivery wasn’t confirmed. Check the subagent’s work before sending again.".into(),
+                            ),
+                            _ => Some("Couldn’t confirm Stop. Check this subagent’s status.".into()),
+                        };
+                        let _ = events.send(AgentEvent::SubagentControlled { target, message, error });
+                    });
+                    continue;
+                }
                 AgentCommand::StopCommand { thread, act } => ClientRequest::StopCommand { thread, act },
                 AgentCommand::WithdrawTask { thread, task } => ClientRequest::WithdrawTask { thread, task },
                 AgentCommand::StopGroup { thread, group } => ClientRequest::StopGroup { thread, group },

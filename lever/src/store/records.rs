@@ -1395,6 +1395,8 @@ pub struct SubagentMessageRecord {
 /// thread and identified only by Lever's own ID (`sub-...`).
 #[derive(Debug, Clone)]
 pub struct SubagentRecord {
+    pub parent: Option<String>,
+    pub controls: Option<crowbar_protocol::lever::SubagentControls>,
     pub id: String,
     pub title: String,
     pub state: SubagentState,
@@ -1419,6 +1421,7 @@ pub(crate) struct SubagentSummary {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SubagentOrigin<'a> {
     Launch,
+    Nested(&'a str),
     Pending(u64),
     Call(&'a str),
     Update,

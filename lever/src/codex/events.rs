@@ -145,7 +145,7 @@ impl Codex {
                 }
                 return Ok(());
             }
-            Pending::Steer(steer, expected) => {
+            Pending::Steer(steer, expected) | Pending::SteerHelper(steer, expected) => {
                 let event = match error {
                     None if result["turnId"].as_str() == Some(expected.as_str()) => {
                         Event::SteerAnswered { steer, taken: Ok(()) }
@@ -183,6 +183,24 @@ impl Codex {
                 };
                 if missing {
                     self.protocol.lose(Ability::BackgroundCompaction);
+                }
+                return Ok(());
+            }
+            Pending::StopNotice => {
+                if error.as_ref().is_some_and(unsupported) {
+                    self.protocol.lose(Ability::Steering);
+                }
+                return Ok(());
+            }
+            Pending::StopHelper(sid, run) => {
+                if error.is_some()
+                    && let Some(helper) = self.protocol.child_turns.get_mut(&sid)
+                    && helper.run == run
+                {
+                    helper.stopping = false;
+                    helper.stop_refused = true;
+                    helper.stop_notice = None;
+                    self.protocol.helper_controls_changed(sid);
                 }
                 return Ok(());
             }
@@ -454,6 +472,9 @@ impl Codex {
             | Pending::Extra(_)
             | Pending::Compaction
             | Pending::Steer(..)
+            | Pending::SteerHelper(..)
+            | Pending::StopHelper(..)
+            | Pending::StopNotice
             | Pending::Interrupt
             | Pending::Unsubscribe
             | Pending::DiscardFork
@@ -775,10 +796,20 @@ impl Codex {
                 });
                 if child {
                     let (state, error) = super::helper_end(outcome);
-                    p.child_turns.remove(sid);
+                    let notice = p.child_turns.remove(sid).and_then(|helper| helper.stop_notice);
                     p.ended_helpers.insert(sid.into(), p.sender_turn(sid));
                     p.withdraw_child(sid);
                     p.child(sid, "", None, Some(state), error, None);
+                    if params["turn"]["status"] == "interrupted"
+                        && let Some((parent, expected)) = notice
+                        && p.command_turn(&parent) == Some(&expected)
+                        && !p.stopping
+                    {
+                        let text = format!("[From Lever] The person stopped subagent {sid}.");
+                        let params =
+                            json!({"threadId":parent,"expectedTurnId":expected,"input":[{"type":"text","text":text}]});
+                        self.call("turn/steer", params, Pending::StopNotice);
+                    }
                 } else {
                     p.finish(outcome);
                 }
@@ -808,6 +839,22 @@ impl Protocol {
     pub(super) fn command_id(&self, sid: &str, item: &str) -> String {
         self.command_turn(sid)
             .map_or_else(|| item.into(), |turn| commands::call_id(sid, turn, item))
+    }
+
+    pub(super) fn stop_notice_target(&self, sid: &str) -> Option<(String, String)> {
+        let helper = self.children.get(sid)?;
+        if self.stopping
+            || self.extras.lacks(Ability::Steering)
+            || helper.turn != self.turn
+            || helper.parent == sid
+            || sid.len() > 128
+            || !sid
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        {
+            return None;
+        }
+        Some((helper.parent.clone(), self.command_turn(&helper.parent)?.into()))
     }
 
     fn command_turn(&self, sid: &str) -> Option<&str> {

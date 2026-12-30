@@ -342,6 +342,7 @@ impl AgentSurface {
                                                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
                                                 .focus(style::button_focus(p))
                                         })
+                                        .when(sub.parent.is_some(), |row| row.pl(px(20.)))
                                         .child(tracked(&surface.frame, control, true))
                                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                                         .on_click(cx.listener(move |this, _, w, cx| {

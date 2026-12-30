@@ -269,6 +269,10 @@ pub(super) enum PendingRpc {
 
 #[derive(Default)]
 struct ChildLauncher {
+    control_run: Option<u64>,
+    cancel_granted: bool,
+    running: bool,
+    stopping: bool,
     run: Option<u64>,
     ambiguous: bool,
     parent: Option<String>,
@@ -277,6 +281,12 @@ struct ChildLauncher {
 }
 
 impl ChildLauncher {
+    fn start_controls(&mut self, run: u64) {
+        self.control_run = Some(run);
+        self.running = false;
+        self.stopping = false;
+    }
+
     fn shares_failed_attempt(&self, run: &ObservedRun) -> bool {
         self.runs
             .iter()
@@ -1388,6 +1398,44 @@ impl Harness for AcpHarness {
             },
         );
         let _ = self.transport.process.on_writable();
+    }
+
+    fn subagent_controls(&self, session_id: &str) -> Option<crowbar_protocol::lever::SubagentControls> {
+        use crowbar_protocol::lever::SubagentControls;
+        let launch = self.child_launchers.get(session_id)?;
+        let run = launch.control_run?;
+        if launch.status != ChildStatus::Active
+            || self.session_to_thread.contains_key(session_id)
+            || !self.child_to_thread.contains_key(session_id)
+            || self.is_prompt_worker(session_id)
+        {
+            return None;
+        }
+        if launch.stopping {
+            return Some(SubagentControls::stopping(run));
+        }
+        Some(if launch.running && launch.cancel_granted {
+            SubagentControls::stop_only(run, "This harness doesn’t accept messages for individual subagents.")
+        } else {
+            SubagentControls {
+                run,
+                stop: false,
+                steer: false,
+                stopping: false,
+                reason: Some("This harness hasn’t enabled Stop or messages for this subagent.".into()),
+            }
+        })
+    }
+
+    fn stop_subagent(&mut self, session_id: &str) -> bool {
+        if !self.subagent_controls(session_id).is_some_and(|c| c.stop) {
+            return false;
+        }
+        if let Some(launch) = self.child_launchers.get_mut(session_id) {
+            launch.stopping = true;
+        }
+        self.cancel_session(session_id);
+        true
     }
 
     fn cancel_session(&mut self, session_id: &str) {

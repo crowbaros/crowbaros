@@ -21,6 +21,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Project list](#review-the-project-list-in-both-themes) | `lab/void/project_gallery.py` | 60 frames of project navigation, drafts and keyboard focus in both themes |
 | [Delegates](#review-delegated-work) | `lab/void/project_gallery.py --delegates` | Failures, evidence, the access each delegate has and keyboard selection in both themes |
+| [Subagents](#review-subagents) | `lab/void/project_gallery.py --subagent-controls` | Workflow readers, Stop, messages and unavailable controls with the keyboard in both themes |
 | [Open delegate](#review-an-open-delegate) | `lab/void/project_gallery.py --open-delegate` | Overlapping edits from each child, Stop, fixed access and keyboard mode choices in both themes |
 | [Paired assignments](#review-paired-assignments) | `lab/void/project_gallery.py --paired-tasks` | Two machines with the same name, a partial result, a pending decision, Stop and the assigned thread |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
@@ -601,6 +602,28 @@ The check compares harness starts and Model requests before and after
 list navigation. Only the final request uses the local scripted Model.
 It stops the work without approving the command. Inspect `results.json`
 and `desktop.log` for the checks on saved selection and each destination.
+
+### Review subagents
+
+Run `lab/void/project_gallery.py --subagent-controls` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+The gallery answers the drawer’s requests from fixed records. It starts
+no harness. Inspect the captures in order, first in Dark and then in Light.
+Each theme covers the 360 px drawer with default and large text and the
+1024 px window with large text.
+
+1. Find both readers under **Review both indexes**. Check focus as the
+   keyboard selects and opens the first volume. Its prompt, Read and
+   answer belong to just that volume.
+2. Check the explanation for messages, then the focus on **Stop**.
+   After Enter, the first reader should be stopped. Escape should return
+   to the thread with the second reader still working.
+3. Check the focus on **Message this subagent**, the draft and **Send**.
+   After Enter, the message should appear as **You** and the box should
+   be empty. Check the parent’s composer in the wide window.
+4. Read the reason on the OpenCode helper. It should offer neither control.
+5. Check the first reader’s **Waiting for you** badge and its two-hour
+   timer. The seconds should fit even with large text in the narrow drawer.
 
 ### Review paired assignments
 

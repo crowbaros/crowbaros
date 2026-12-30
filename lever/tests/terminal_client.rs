@@ -503,15 +503,107 @@ fn answer_no_parent(stream: &mut UnixStream, thread: &str) {
     write_framed(stream, &json!({"reply":"tasks","thread":thread,"tasks":[]}));
 }
 
-fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
-    let (client, mut stream) = person_connection(lab, &["--resume", "t-1"]);
+fn resume_record(lab: &Lab, record: Value) -> (Running, UnixStream) {
+    let (client, stream) = resume_record_as(lab, record, &["--resume", "t-1"]);
+    client.wait_for_err("Switched on: fast, ultracode\n");
+    (client, stream)
+}
+
+fn resume_record_as(lab: &Lab, mut record: Value, args: &[&str]) -> (Running, UnixStream) {
+    let (client, mut stream) = person_connection(lab, args);
     assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
     record["reply"] = json!("resumed");
     record["thread"] = json!("t-1");
     record["switches"] = json!({"deep":false,"fast":true,"ultracode":true});
     write_framed(&mut stream, &record);
-    client.wait_for_err("Switched on: fast, ultracode\n");
     (client, stream)
+}
+
+#[test]
+fn native_controls_focused_replay_splits_utf8_text_at_shared_act_offsets_in_order() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"done","message":"Check","subagents":[
+        {"subagent":"sub-1","state":"done","title":"Volume one",
+         "messages":[{"role":"prompt","text":"First prompt","order":0},
+            {"role":"answer","text":"Café chapter","order":1},
+            {"role":"person","text":"Then check the rest","order":4},
+            {"role":"answer","text":"End.","order":6}],
+         "acts":[{"act":"a","kind":"read","title":"Front","state":"done","at":5,"order":2},
+            {"act":"b","kind":"read","title":"Back","state":"done","at":5,"order":3},
+            {"act":"c","kind":"read","title":"Last","state":"done","at":13,"order":5}]}]}]);
+    let (mut client, _stream) = resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "sub-1"]);
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    let mut rest = output.as_str();
+    for part in [
+        "First prompt",
+        "Café",
+        "[act] Front",
+        "[act] Back",
+        "chapter",
+        "[you] Then check the rest",
+        "[act] Last",
+        "End.",
+    ] {
+        rest = rest
+            .split_once(part)
+            .unwrap_or_else(|| panic!("{part} out of order in {output:?}"))
+            .1;
+    }
+}
+
+#[test]
+fn native_controls_focused_answers_keep_words_and_spaces_between_deltas() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"working","message":"Check","subagents":[
+        {"subagent":"sub-1","state":"working","title":"Volume one"}]}]);
+    let (mut client, mut stream) = resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "sub-1"]);
+    client.wait_for_err("Ctrl-D closes this view.");
+    for text in ["Check", "ing", " ", "chapter ", "two.", "\n", "One", " ", "page."] {
+        write_framed(
+            &mut stream,
+            &json!({"event":"subagent-text","thread":"t-1","turn":1,
+            "subagent":"sub-1","role":"answer","text":text}),
+        );
+    }
+    client.wait_for_err("two.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"subagent","thread":"t-1","turn":1,
+        "subagent":"sub-1","title":"Volume one","state":"done"}),
+    );
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    assert!(
+        output.contains("[subagent: Volume one] Checking chapter two.\n"),
+        "{output:?}"
+    );
+    assert!(output.contains("One page.\n"), "{output:?}");
+}
+
+#[test]
+fn native_controls_focused_requests_sanitize_saved_and_live_titles() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"working","message":"Check","subagents":[
+        {"subagent":"sub-1","state":"working","title":"Volume\u{1b}[31m one"}],
+        "requests":[{"request":"r-1","kind":"read","title":"Before","subagent":"sub-1"}]}]);
+    let (mut client, mut stream) = resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "sub-1"]);
+    client.wait_for_err("Before");
+    write_framed(
+        &mut stream,
+        &json!({"event":"request","thread":"t-1","turn":1,"request":"r-2",
+        "kind":"read","title":"After","subagent":"sub-1"}),
+    );
+    client.wait_for_err("After");
+    write_framed(
+        &mut stream,
+        &json!({"event":"subagent","thread":"t-1","turn":1,
+        "subagent":"sub-1","title":"Done","state":"done"}),
+    );
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    assert_eq!(output.matches("[request (Volume").count(), 2, "{output:?}");
+    assert!(!output.contains('\u{1b}'), "{output:?}");
 }
 
 #[test]
@@ -1237,6 +1329,76 @@ fn thread_links_in_a_resumed_subagent_keep_the_open_fence_and_the_partial_label(
     assert!(output.contains("Live (t-abc)"), "{output}");
     assert!(output.contains("Figures (t-2)"), "{output}");
     assert_eq!(output.matches("~~~md").count(), 1);
+}
+
+#[test]
+fn native_controls_resume_keeps_split_fences_and_links_inside_their_message() {
+    for focused in [true, false] {
+        let lab = Lab::empty();
+        let turns = json!([{"turn":1,"state":"done","message":"Read","subagents":[
+            {"subagent":"s-1","title":"Writer","state":"working","messages":[
+                {"role":"answer","text":"~~~md\n[Example](crowbar-thread://t-a)\n~~","order":0},
+                {"role":"answer","text":"~\n[Fig","order":0}
+            ]}
+        ]}]);
+        let (mut client, mut stream) = if focused {
+            resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "s-1"])
+        } else {
+            resume_for_links(&lab, turns)
+        };
+        for (order, piece) in [
+            (0, "ures](crowbar-thread://t-2)\n[Other"),
+            (1, "wise](crowbar-thread://t-3)\n[Last"),
+        ] {
+            write_framed(
+                &mut stream,
+                &json!({"event":"subagent-text","thread":"t-1","turn":1,
+                "subagent":"s-1","role":"answer","order":order,"text":piece}),
+            );
+        }
+        write_framed(
+            &mut stream,
+            &json!({"event":"subagent","thread":"t-1","turn":1,
+            "subagent":"s-1","title":"Writer","state":"done"}),
+        );
+        client.wait_for_err("[subagent] Writer (done)");
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), 0);
+        let output = client.err.lock().unwrap();
+        for text in [
+            "[Example](crowbar-thread://t-a)",
+            "Figures (t-2)",
+            "[Other",
+            "wise](crowbar-thread://t-3)",
+            "[Last",
+        ] {
+            assert_eq!(output.matches(text).count(), 1, "{focused}: {output}");
+        }
+    }
+}
+
+#[test]
+fn native_controls_a_working_focused_answer_keeps_its_partial_link_past_the_hint() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"working","message":"Check","subagents":[
+        {"subagent":"s-1","state":"working","title":"Writer",
+        "messages":[{"role":"answer","text":"See [Fig","order":4}]}]}]);
+    let (mut client, mut stream) = resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "s-1"]);
+    client.wait_for_err("Ctrl-D closes this view.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"subagent-text","thread":"t-1","turn":1,
+        "subagent":"s-1","role":"answer","order":4,"text":"ures](crowbar-thread://t-2)"}),
+    );
+    write_framed(
+        &mut stream,
+        &json!({"event":"subagent","thread":"t-1","turn":1,
+        "subagent":"s-1","title":"Writer","state":"done"}),
+    );
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    assert!(output.contains("\nCtrl-D closes this view.\n"), "{output:?}");
+    assert_eq!(output.matches("Figures (t-2)").count(), 1, "{output:?}");
 }
 
 #[test]
@@ -2633,6 +2795,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let recovery = blocks.iter().find(|v| v["op"] == "recover-tasks").unwrap().clone();
     let stop_group = blocks.iter().find(|v| v["op"] == "stop-group").unwrap().clone();
     let stop_command = blocks.iter().find(|v| v["op"] == "stop-command").unwrap().clone();
+    let stop_subagent = blocks.iter().find(|v| v["op"] == "stop-subagent").unwrap().clone();
+    let steer_subagent = blocks.iter().find(|v| v["op"] == "steer-subagent").unwrap().clone();
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
     let requests: Vec<_> = blocks
         .iter()
@@ -2735,7 +2899,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..45 {
+        for turn_case in 0..47 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -2935,6 +3099,14 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (44, "decisions") => {
                     assert_eq!(req, query_decisions);
                     write_framed(&mut stream, &reply_decisions);
+                }
+                (45, "stop-subagent") => {
+                    assert_eq!(req, stop_subagent);
+                    write_framed(&mut stream, &reply_ok);
+                }
+                (46, "steer-subagent") => {
+                    assert_eq!(req, steer_subagent);
+                    write_framed(&mut stream, &reply_ok);
                 }
                 (42 | 43, "projects") => {
                     assert_eq!(req, json!({"op":"projects"}));
@@ -3437,6 +3609,21 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert!(decisions.out.contains("Check references"));
     assert!(decisions.out.contains("r-01a2b3c4d5e6"));
     assert!(decisions.out.contains("crowbar-agent --resume t-01a2b3c4d5e6"));
+    let stopped = lab.run(&["stop-subagent", "t-01a2b3c4d5e6", "sub-01a2b3c4d5e6", "7"], "");
+    assert_eq!(stopped.status, 0, "{stopped:?}");
+    assert_eq!(stopped.err, "Asked the subagent to stop.\n");
+    let sent = lab.run(
+        &[
+            "steer-subagent",
+            "t-01a2b3c4d5e6",
+            "sub-112233445566",
+            "9",
+            "Check the map too.",
+        ],
+        "",
+    );
+    assert_eq!(sent.status, 0, "{sent:?}");
+    assert_eq!(sent.err, "The subagent took the message.\n");
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

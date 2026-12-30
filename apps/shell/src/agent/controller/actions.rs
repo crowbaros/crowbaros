@@ -119,6 +119,8 @@ impl AgentController {
                 | ThreadAction::Changes { .. }
                 | ThreadAction::Subagent(_)
                 | ThreadAction::CloseSubagent
+                | ThreadAction::StopSubagent(_)
+                | ThreadAction::MessageSubagent(_)
                 | ThreadAction::Waits
                 | ThreadAction::ToggleLiveFooter(_)
                 | ThreadAction::ToggleSubagentFooter(_)
@@ -1866,6 +1868,14 @@ impl AgentController {
                 }
             }
             ThreadAction::ToggleSubagentFooter(id) => self.unfolded.toggle_subagent_footer(id),
+            ThreadAction::StopSubagent(target) => {
+                return self.unfolded.showing_subagent(&self.state) == Some(&target.id)
+                    && self.unfolded.subagent_drafts.send(&self.state, target, false, effects);
+            }
+            ThreadAction::MessageSubagent(target) => {
+                return self.unfolded.showing_subagent(&self.state) == Some(&target.id)
+                    && self.unfolded.subagent_drafts.send(&self.state, target, true, effects);
+            }
             ThreadAction::StopRunning(id) => {
                 if self.state.can_stop()
                     && let Some(thread) = self.state.thread().map(str::to_owned)

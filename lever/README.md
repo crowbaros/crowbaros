@@ -2772,10 +2772,16 @@ ACP today:
     helper's prompt, answer and acts under the parent turn. Lever uses the
     result's agent ID or a matching `.meta.json` file to find
     `<uuid>/subagents/agent-<id>.jsonl`. Helper files share a separate
-    64 MiB budget. Each helper file must match just one call, and each
-    call just one helper file. If the links conflict, a helper file is
-    missing or incomplete, or the subagents folder has more than 1,024
-    entries, Lever keeps the result available in the parent transcript.
+    64 MiB budget. A `Workflow` call also keeps a group. Its launch result
+    must name a single local run. Lever reads its journal and the files of
+    the readers it started from that session’s `subagents/workflows/<run>/`
+    folder. It ignores the script and any path in the result. When a call
+    explicitly resumes the same run, the last such call owns the shared
+    journal. Imported readers have no live controls. Each helper file must
+    match just one call, and each call just one helper file. If the links
+    conflict, a helper file is missing or incomplete, or the subagents
+    folder has more than 1,024 entries, Lever keeps the result available
+    in the parent transcript.
     Lever removes private share blocks even when a marker spans several
     pieces of text. It hides known session, tool and helper IDs before
     placing acts in the reply. Lever can index up to 1 MiB of IDs. If
@@ -10561,6 +10567,90 @@ for a parent turn. Use [Stop](#stop) on that turn to stop it. A
 `storage-error` means Lever could not read or save the request. It retries
 failed writes while it runs.
 
+#### `stop-subagent` and `steer-subagent`
+
+Open a subagent from the thread. With the keyboard, Tab or Shift+Tab to
+its row and press Enter. In a Claude Code workflow, open a reader under
+the workflow to see its prompt, work and answer. **Stop** there asks
+only that reader to stop. If the harness accepts messages, type in
+**Message this subagent** and press Enter. **You** marks what it took.
+Escape returns to the thread. The thread’s draft stays in its own box.
+The [terminal](client/README.md#using-it) offers the same operations.
+
+Use the thread and subagent IDs and the current `controls.run` from
+[`resume`](#resume) or a `subagent` event on the person or surface socket.
+Only the person may send these requests. The two examples are independent.
+
+```json
+{"op":"stop-subagent","thread":"t-01a2b3c4d5e6","subagent":"sub-01a2b3c4d5e6","run":7}
+```
+
+```json
+{"op":"steer-subagent","thread":"t-01a2b3c4d5e6","subagent":"sub-112233445566","run":9,"text":"Check the map too."}
+```
+
+Lever checks the current run and capability again at delivery. An old
+run, a different thread or an unavailable control gets an error. Stop
+replies `ok` when requested. Watch the subagent’s state for the outcome.
+Its siblings and parent stay active. A stalled Stop never escalates to
+the whole thread. If Codex reports a helper launched by the stopped
+subagent after the stop takes effect, that helper loses tool access and
+receives its own interrupt. Lever sends a short notice of the
+interruption to the same active parent turn. If Codex declines messages
+during a turn, the drawer and terminal warn that Lever can’t notify the
+parent. Stop stays available unless Codex declines it too.
+
+A message carries plain text only, up to 64 KiB. It adds no permissions,
+files, shares or skills. It starts no turn. An `ok` means the harness
+confirmed delivery and Lever saved the message. On a refusal the draft
+stays available in the drawer. If delivery is uncertain, check the
+reader before sending again. Lever never queues the message for a
+later run.
+
+See the [versioned capability checks](../docs/development/lever-subagent-controls-2026-12-30.md),
+the [live Claude Code workflow check](../docs/development/lever-workflow-live-2026-12-30.md)
+and the [keyboard and restart checks](../docs/development/lever-subagent-verification-2026-12-30.md).
+
+Claude Code forwards ordinary helpers’ messages and acts. For a workflow,
+Lever follows complete records in the reader files while the workflow
+runs, then reads the last records before announcing completion. To stop
+one reader, Claude Code must be at least 2.1.358 and name that reader in
+live progress. If Claude Code declines Stop, Lever removes it for that
+reader. File contents alone grant no controls. With ACP, only an explicit
+cancel grant on that child session permits Stop.
+
+A reader’s permission request can arrive before its first progress update.
+Lever waits up to five seconds for Claude Code to identify the reader in
+a workflow that was running when it asked. A new launch may reuse an
+earlier reader’s ID for a request only when it explicitly resumes that
+reader’s journal. For a resumed reader, Lever waits for the launch
+result to confirm the journal and for progress to name the reader.
+It refuses an unresolved request. Stopping the reader withdraws its
+own requests. Other readers’ requests stay open.
+
+Lever follows up to 1,024 readers per workflow and watches files for up
+to 16 workflows at once in one Claude Code session. It skips files over
+64 MiB and stops reading at a line over 8 MiB. Without a readable file
+it can show only what the harness reports in progress updates. When a
+reader finishes before the launch result arrives, Lever waits up to
+three seconds for that result to identify the folder. Once it knows the
+folder, Lever reads the available records before allowing three seconds
+for missing text. It fills any gaps from progress previews when the
+wait expires or the workflow ends. If Claude Code exits, Lever keeps
+reading completed work while the files yield records. It gives up on
+a stalled read after one second.
+
+A resumed workflow starts reading after the previous one finishes its
+last read. From the explicit resume call, the finishing workflow keeps
+only the readers it already knows. If Claude Code rejects the resume,
+the original workflow can still pick up readers from its journal.
+The new workflow shows only readers named in its own progress updates.
+They keep the work in their shared transcripts.
+
+The reader’s parent is part of the [database schema](#which-databases-lever-opens).
+On the first start with this schema, Lever opens an empty database.
+Earlier databases and project folders stay on disk.
+
 #### `stop-command`
 
 Use **Stop** beside a running command or server in the drawer, or
@@ -11195,8 +11285,8 @@ in a resumed thread. The person's messages omit it.
   {"event":"request","thread":"t-01a2b3c4d5e6","turn":1,"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"echo hi","detail":"echo hi","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"waiting"}
   ```
 
-- **`subagent`** — a subagent of the thread started, changed title, or changed
-  state (`working`, `done`, `stopped`, `failed`, or `interrupted`, with
+- **`subagent`** — a subagent of the thread started, changed title or
+  controls, or changed state (`working`, `done`, `stopped`, `failed`, or `interrupted`, with
   optional `ended` and `error`). While any subagent is `working`, the thread
   stays `working`, the harness is not stopped as idle, and the thread is not
   deleted. It still takes the person's messages and changes of
@@ -11207,9 +11297,17 @@ in a resumed thread. The person's messages omit it.
   {"event":"subagent","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","title":"Check workspace","state":"working","started":1764000001,"at":0,"order":1}
   ```
 
-- **`subagent-text`** — a piece of a subagent's `prompt` or `answer`. The
-  first piece of an `answer` that follows an act of the subagent's begins
-  with a blank line, as the first after an act does in a turn's `text`.
+  Optional `parent` is the Lever subagent ID of the group that launched
+  the reader. Optional `controls` carries a live `run`, the booleans
+  `stop` and `steer`, and, where applicable, `stopping` and a `reason`
+  to show in place of a control. Each update replaces the controls.
+  Their absence grants nothing. Lever saves the relationship and work.
+  [Controls](#stop-subagent-and-steer-subagent) come from the live harness
+  and expire with the run.
+
+- **`subagent-text`** — a piece of a subagent's `prompt` or `answer`, or a
+  message the harness took directly from the person, with role `person`.
+  A continuing `answer` after an act begins with a blank line.
   `order` says where the message it belongs to begins, and a piece with
   another `order` than the one before begins a new message. A subagent's
   messages and acts share one sequence, so each prompt stands after the acts
@@ -11223,7 +11321,7 @@ in a resumed thread. The person's messages omit it.
 
 - **`subagent-act`** — an act carried out by a subagent (same fields as `act`,
   with `subagent`). Its `at` counts the bytes the subagent had answered when
-  the act began, over all its messages that are no `prompt`, and its `order`
+  the act began, over its `answer` messages only, and its `order`
   counts within that subagent only, in the sequence its messages share (do
   not compare it against the thread-wide `order` values on top-level turn
   items):

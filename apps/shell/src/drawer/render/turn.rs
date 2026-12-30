@@ -2647,6 +2647,7 @@ impl AgentSurface {
             let row = match item {
                 agent::TimelineItem::Subagent(sub) => div()
                     .w_full()
+                    .when(sub.parent.is_some(), |row| row.pl(px(16.)))
                     .child(self.inline_subagent_row(controller, turn, sub, view, cx))
                     .into_any_element(),
                 agent::TimelineItem::TaskGroup(group) => self

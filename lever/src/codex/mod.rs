@@ -231,6 +231,9 @@ struct HelperInput {
 }
 
 struct HelperTurn {
+    run: u64,
+    stop_notice: Option<(String, String)>,
+    stop_refused: bool,
     id: String,
     parent_turn: Option<u64>,
     stopping: bool,
@@ -252,6 +255,9 @@ fn helper_end(outcome: crate::harness::TurnOutcome) -> HelperEnd {
 impl HelperTurn {
     fn new(id: &str, parent_turn: Option<u64>) -> Self {
         Self {
+            run: crate::harness::SubagentLaunch::next_id(),
+            stop_notice: None,
+            stop_refused: false,
             id: id.into(),
             parent_turn,
             stopping: false,
@@ -384,6 +390,9 @@ enum Pending {
     Compact(u64),
     Settings(u64, extras::SettingsChange),
     Steer(u64, String),
+    SteerHelper(u64, String),
+    StopHelper(String, u64),
+    StopNotice,
     Interrupt,
     Unsubscribe,
     DiscardFork,
@@ -713,6 +722,29 @@ impl Protocol {
         });
     }
 
+    fn live_helper(&self, sid: &str) -> Option<&HelperTurn> {
+        let helper = self.child_turns.get(sid)?;
+        if helper.id.is_empty()
+            || self.session.as_deref() == Some(sid)
+            || !self.children.contains_key(sid)
+            || self.ended_helpers.contains_key(sid)
+        {
+            return None;
+        }
+        Some(helper)
+    }
+
+    fn helper_controls_changed(&mut self, sid: String) {
+        self.events.push(Event::SubagentUpdated {
+            thread_id: self.thread.clone(),
+            harness_subagent_id: sid,
+            title: None,
+            state: None,
+            error: None,
+            launch: None,
+        });
+    }
+
     /// Records that this Codex version lacks `ability` and stops offering it.
     /// Tells the person once when nothing else would.
     fn lose(&mut self, ability: Ability) {
@@ -721,6 +753,17 @@ impl Protocol {
         }
         if self.limited.is_none() {
             self.events.push(self.extras.commands(Some(&self.thread)));
+        }
+        if ability == Ability::Steering {
+            let active = self
+                .child_turns
+                .keys()
+                .filter(|sid| self.live_helper(sid).is_some_and(|helper| !helper.stopping))
+                .cloned()
+                .collect::<Vec<_>>();
+            for sid in active {
+                self.helper_controls_changed(sid);
+            }
         }
         if ability == Ability::Fast {
             self.events.push(Event::CatalogUpdated {
@@ -1391,6 +1434,64 @@ impl Harness for Codex {
             self.call("thread/backgroundTerminals/terminate", params, Pending::Interrupt);
         }
     }
+    fn subagent_controls(&self, sid: &str) -> Option<crowbar_protocol::lever::SubagentControls> {
+        use crowbar_protocol::lever::SubagentControls;
+        let helper = self.protocol.live_helper(sid)?;
+        if helper.stopping {
+            return Some(SubagentControls::stopping(helper.run));
+        }
+        let steer = !self.protocol.extras.lacks(Ability::Steering);
+        let reason = match (helper.stop_refused, steer) {
+            (false, true) => None,
+            (true, true) => Some("Codex declined Stop for this subagent.".into()),
+            (false, false) => Some(
+                "Codex can’t take messages during this turn. If you stop this subagent, Lever can’t notify its parent."
+                    .into(),
+            ),
+            (true, false) => Some("Codex can’t stop or message this subagent.".into()),
+        };
+        Some(SubagentControls {
+            run: helper.run,
+            stop: !helper.stop_refused,
+            steer,
+            stopping: false,
+            reason,
+        })
+    }
+
+    fn steer_subagent(&mut self, sid: &str, steer: u64, text: &str) -> bool {
+        if !self.subagent_controls(sid).is_some_and(|c| c.steer) {
+            return false;
+        }
+        let Some(helper) = self.protocol.child_turns.get(sid) else {
+            return false;
+        };
+        let expected = helper.id.clone();
+        self.call(
+            "turn/steer",
+            json!({"threadId":sid, "expectedTurnId":expected,
+            "input":[{"type":"text","text":text}]}),
+            Pending::SteerHelper(steer, expected),
+        );
+        true
+    }
+
+    fn stop_subagent(&mut self, sid: &str) -> bool {
+        if !self.subagent_controls(sid).is_some_and(|c| c.stop) {
+            return false;
+        }
+        let notice = self.protocol.stop_notice_target(sid);
+        let Some(helper) = self.protocol.child_turns.get_mut(sid) else {
+            return false;
+        };
+        helper.stopping = true;
+        helper.stop_notice = notice;
+        let pending = Pending::StopHelper(sid.into(), helper.run);
+        let params = json!({"threadId":sid,"turnId":helper.id});
+        self.call("turn/interrupt", params, pending);
+        true
+    }
+
     fn cancel_session(&mut self, sid: &str) {
         if let Some(helper) = self.protocol.child_turns.get_mut(sid) {
             helper.stopping = true;

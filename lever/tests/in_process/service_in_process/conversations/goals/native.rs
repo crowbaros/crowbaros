@@ -370,7 +370,9 @@ fn goal_native_work_a_waking_nested_helper_keeps_its_turn_when_the_parent_is_reu
         let cancelled = task_cancellations(&book.harness);
         assert_eq!(cancelled.contains(&"child".into()), !stop_parent, "{cancelled:?}");
         let saved = book.call(json!({"op":"resume","thread":thread}));
-        assert_eq!(saved["turns"][1]["subagents"][1]["title"], "Read");
+        let original = &saved["turns"][1]["subagents"];
+        assert_eq!(original[1]["title"], "Read");
+        assert_eq!(original[1]["parent"], original[0]["subagent"]);
         assert_eq!(saved["turns"][2]["subagents"].as_array().unwrap().len(), 1);
     }
 }
