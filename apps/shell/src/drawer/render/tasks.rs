@@ -374,24 +374,24 @@ pub(super) fn stop_group_help(tasks: &[TaskSummary]) -> &'static str {
 
 pub(super) fn paired_task_note(task: &TaskSummary) -> Option<String> {
     let fleet = task.fleet.as_deref()?;
+    let FleetTaskView::Outgoing {
+        goal, handoff, child, ..
+    } = fleet
+    else {
+        return None;
+    };
     let mut label = fleet.location();
     let action = match fleet.status()? {
         FleetTaskState::Question => "Answer with fleet decide",
-        FleetTaskState::Stopping if matches!(fleet, FleetTaskView::Outgoing { handoff: true, .. }) => {
-            "Keep handoffs open or use fleet sync"
-        }
+        FleetTaskState::Stopping if *handoff => "Keep handoffs open or use fleet sync",
         FleetTaskState::Stopping => "Send or check Stop with fleet sync",
+        FleetTaskState::Unsent if goal.is_some() => "Open the goal to review this task",
         FleetTaskState::Unsent => "Start with fleet sync",
-        FleetTaskState::Unconfirmed
-            if matches!(
-                fleet,
-                FleetTaskView::Outgoing {
-                    handoff: true,
-                    child: None,
-                    ..
-                }
-            ) =>
-        {
+        FleetTaskState::Unconfirmed if goal.is_some() && child.is_none() => {
+            "Check with fleet receipt · retrying may start work"
+        }
+        FleetTaskState::Unconfirmed if goal.is_some() => "Check with fleet receipt",
+        FleetTaskState::Unconfirmed if *handoff && child.is_none() => {
             "Check the owner first · fleet sync can send the brief"
         }
         FleetTaskState::Unconfirmed => "Check with fleet sync",
