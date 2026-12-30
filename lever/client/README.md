@@ -51,7 +51,7 @@ crowbar-agent integration PROJECT POINT [--for-goal GOAL --expect N]
 crowbar-agent remove-copy PROJECT COPY
 crowbar-agent remove-copy --group GROUP
 crowbar-agent launch PROJECT|--no-project [--folder DIR]
-              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
               [--exclude PATH]... [--branch NAME] [--use-copy ID]
               [--harness ID] [--model M]
               [--effort E] [--switch NAME=on|off]... [--mode MODE]
@@ -95,7 +95,7 @@ crowbar-agent targets THREAD [--harness ID]
                                        # would have
 crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID]
-              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
               [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
               [--context TEXT] [--file PATH]... [--done-when TEXT]
               [--stop-when TEXT] BRIEF # give a task to another thread
@@ -382,6 +382,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   ```sh
   crowbar-agent copies Book
   crowbar-agent launch Book --copy current --exclude notes/private "Try a shorter ending"
+  crowbar-agent launch Book --copy before=t-book:3 "Try another ending from this draft"
   ```
 
   `--copy current` starts from the files as they are, with edits that are
@@ -392,6 +393,13 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   in a copy that `copies` shows as available, even while the project's primary
   folder is missing. `--copy none` works in the folder itself when a project
   starts in copies.
+
+  `copies` lists the recovery points for that folder. Use
+  `--copy before=THREAD:TURN` for the files saved before a turn, even
+  after a restart. Sensitive and generated names, links and Git history
+  stay out. The copy keeps saved edits, including work deleted since.
+  Later edits stay in the original. If the point is incomplete or
+  unavailable, choose another start.
 
   If the copy can't be made, or you press Ctrl-C meanwhile, nothing is sent
   and nothing runs in the original. If the launch is refused afterwards, the
@@ -735,6 +743,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   crowbar-agent delegate t-example 2 --harness codex --model gpt-5.5 --effort high \
     --copy current --compare-with "$(git merge-base main HEAD)" 'Review the change and run its tests.'
   ```
+
+  For a saved draft, use `--copy before=t-example:1` without
+  `--compare-with`. The recovery point must be for the folder the parent
+  would copy. The receipt names the chosen thread and turn.
 
   Standard error says `Preparing a copy of /work/Book. Ctrl-C cancels.` while
   Lever copies. Ctrl-C then leaves no task and no copy, and the same `--key`

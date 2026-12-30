@@ -4893,6 +4893,7 @@ edits and builds reach nobody else. For example, an assignment can hold
 | --- | --- |
 | `{"type":"root"}` | In the parent's folder, also where Lever would choose a copy |
 | `{"type":"copy"}` | In a new copy of the project folder that holds the parent's folder, with its files as they are now, uncommitted and untracked ones included. `start`, `base_ref`, `start_from_origin`, `branch` and `exclude` mean what they do for a [launch](#launch-thread). `compare_with` adds [a commit to compare with](#create-project-copy-project-copies-cancel-project-copy) |
+| `{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":3}}}` | In a new copy of the files saved before turn 3 of `t-book`. The point must belong to the folder the parent would copy. The child receives the saved files only if the harness settings and the files that enforce its limits still match. |
 | Left out | In the parent's folder, or in a copy that Lever chooses |
 
 **When Lever chooses.** A fresh delegate that can write, and for which nobody
@@ -8390,6 +8391,32 @@ folder if the source or copy has moved or been replaced.
 | `{"revision":"HEAD"}` | A clean copy of the current commit. A full local SHA-1 in place of `HEAD` selects an earlier commit. |
 | `{"branch":"main"}` | A clean copy of the named local branch tip. |
 | `"remote-default"` | A clean copy of the last locally fetched tip named by `origin/HEAD`. Lever never fetches. Update that reference first if freshness matters. |
+| `{"recovery-point":{"thread":"t-book","turn":3}}` | The files Lever saved in this folder just before turn 3 of `t-book`, including uncommitted and untracked work. |
+
+For a [recovery point](#preview-recovery-point-and-restore-recovery-point),
+choose a `point` from [`check-work-folder`](#check-work-folder). Give it as
+`start.recovery-point` here or in the `workspace` of a [launch](#launch-thread)
+or [assignment](#where-a-delegate-works).
+
+```json
+{"op":"create-project-copy","project":"p-book","key":"ending-2","start":{"recovery-point":{"thread":"t-book","turn":3}},"exclude":["notes/private"]}
+```
+
+Only the chosen root comes along. A file deleted since then reappears
+in the copy. A later edit or addition stays in the original. Lever checks
+the project, folder identities and access to the source thread again
+before publishing. A point in another project, another copy or an
+archived thread is unavailable. If the point expired, the scan stopped
+early or a needed file is missing or damaged, choose another start.
+Lever never fills gaps from the live folder or restores anything there.
+
+Recovery points leave out sensitive and generated names even when Git
+tracks them, as well as links, special files and nested projects. Lever
+also checks current ignore rules and `exclude`. The reply counts
+omissions without retaining sensitive names. `not-kept` counts other
+items outside the saved point. A Git copy has one new commit containing
+only the recovered working files. The original history, index and branch
+stay in the source. Omit `compare_with` for this start.
 
 Only a Git working root offers revision and branch choices. Set the
 top-level `branch` to name the **new** branch, or let Lever choose
@@ -8449,8 +8476,9 @@ counted but never shown, and a refusal then says `A committed file` or similar
 instead of the name. Lever
 skips Git metadata, submodules, links, special files, other devices,
 common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
-paths such as `build`, `target` and `node_modules`. What is committed comes
-along whatever its name. A generated name leaves out only files that Git
+paths such as `build`, `target` and `node_modules`. For current work and
+Git revisions, what is committed comes along whatever its name.
+A generated name leaves out only files that Git
 doesn't track. A committed file with a sensitive name, or in a folder with
 one, comes as it was committed. An edit to it stays out of the working
 file, the index and every Git object of the copy, staged or not. So does a
@@ -8556,9 +8584,7 @@ than what it holds is damaged, so Lever refuses the copy before it reads that
 file. If preparation fails, reduce the scope or choose another starting point.
 A disk without room for the copy says so and Lever removes what it had copied.
 If Lever itself ends while it copies, its next start removes that folder. No
-operation falls back to working in the original. A copy can't start from an
-earlier [recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
-yet, since Lever keeps none.
+operation falls back to working in the original.
 
 #### `versions`
 
@@ -8928,6 +8954,11 @@ its folders. A folder that is missing or was replaced gives `project-error`.
   It lists what a
   [copy](#create-project-copy-project-copies-cancel-project-copy) can start
   from, with up to 256 local branches. Lever doesn't fetch.
+- `recovery_points` lists saved starts for this folder, newest first.
+  Each holds the thread's `title` and a `point` such as
+  `{"thread":"t-book","turn":3}`. An empty list is omitted. The drawer
+  and `crowbar-agent copies PROJECT` show these choices. A point may
+  expire between listing it and asking for a copy.
 - `writers` lists the threads at work now that can change files here. They
   work in the folder, in a subfolder or in a folder that contains it, which
   sets `around` to `true`. Threads in Plan or read-only access are left out.
@@ -9020,6 +9051,9 @@ Use the [copy options](#create-project-copy-project-copies-cancel-project-copy)
 `start`, `branch`, `exclude` and `compare_with` inside `workspace`. For example,
 `{"type":"copy","folder":"/work/Notes","start":{"branch":"edition"},"branch":"proof"}`
 starts a clean copy of a local branch on a new branch named `proof`.
+Use `{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":3}}}`
+to start with the folder as saved before that turn. The receipt names
+the point in `copy_start` and the thread and task name it in `copy_recovery`.
 
 For a clean Git start, `base_ref` also accepts `HEAD`, a full local SHA-1
 or a local branch name. `"start_from_origin":true` selects the last
@@ -10139,6 +10173,9 @@ restart. It covers what a [comparison](#read-changes) looks at, with the same
 limits, for every thread in a project. That includes a thread the person
 started in a managed copy. From a [terminal](client/README.md) it is
 `crowbar-agent files-before THREAD TURN`.
+To try earlier work in a [separate copy](#create-project-copy-project-copies-cancel-project-copy),
+use `crowbar-agent launch PROJECT --copy before=THREAD:TURN`. The original
+and the turn's recovery point stay as they were.
 
 A preview changes nothing:
 
