@@ -70,12 +70,17 @@ pub(crate) struct Settled {
 }
 
 impl Inspection {
-    pub(in crate::project) fn check_git(&mut self, mut start: impl FnMut(&ProjectCopy) -> Option<GitFiles>) {
+    pub(in crate::project) fn check_git(&mut self) {
         for row in &mut self.review.copies {
-            let Some(inspect::GitReview { files, named_hooks }) = self.git.remove(&row.copy.id) else {
+            let Some(inspect::GitReview {
+                original,
+                files,
+                named_hooks,
+            }) = self.git.remove(&row.copy.id)
+            else {
                 continue;
             };
-            let changed = match start(&row.copy) {
+            let mut changed = match original {
                 Some(original) => files
                     .keys()
                     .chain(original.keys())
@@ -96,14 +101,11 @@ impl Inspection {
                 } => (edits, paths, commits, revisions),
                 _ => Default::default(),
             };
+            let edits = edits + changed.difference(&named_hooks).count() as u64;
+            changed.extend(named_hooks);
             row.work = CopyWork::Unique {
-                edits: edits + changed.difference(&named_hooks).count() as u64,
-                paths: changed
-                    .iter()
-                    .chain(paths.iter().filter(|path| !changed.contains(*path)))
-                    .take(inspect::EXAMPLES)
-                    .cloned()
-                    .collect(),
+                edits,
+                paths: inspect::examples(&changed, &paths),
                 commits,
                 revisions,
             };
@@ -122,8 +124,12 @@ impl Plan {
         self.prepared_only.contains(&row.copy.id) && !seal.starts_with(PREPARED)
     }
 
-    pub(crate) fn inspect(&self) -> Inspection {
-        let mut inspection = inspect(self.review.clone());
+    pub(in crate::project) fn inspect(
+        &self,
+        automatic: bool,
+        start: impl FnMut(&ProjectCopy) -> Option<GitFiles>,
+    ) -> Inspection {
+        let mut inspection = inspect(self.review.clone(), automatic, start);
         for (row, seal) in inspection.review.copies.iter_mut().zip(&inspection.seals) {
             if self.reserved(row, seal) {
                 row.blocked.get_or_insert_with(|| RESERVED.into());
@@ -206,6 +212,7 @@ fn measure(
     until: Instant,
     automatic: bool,
     git: &mut BTreeMap<String, inspect::GitReview>,
+    start: &mut impl FnMut(&ProjectCopy) -> Option<GitFiles>,
 ) -> Result<String> {
     let copy = &row.copy;
     let opened = parent(copy)?;
@@ -242,6 +249,7 @@ fn measure(
         until,
         inventory::Inventory::default(),
         automatic,
+        copy.git.as_ref().and_then(|_| start(copy)),
     )?;
     row.bytes = Some(measured.bytes);
     row.work = measured.work;
@@ -251,22 +259,18 @@ fn measure(
     Ok(format!("{prefix}{}", measured.seal))
 }
 
-pub(crate) fn inspect(review: CopyReview) -> Inspection {
-    inspect_copies(review, false)
-}
-
-pub(crate) fn inspect_for_retention(review: CopyReview) -> Inspection {
-    inspect_copies(review, true)
-}
-
-fn inspect_copies(mut review: CopyReview, automatic: bool) -> Inspection {
+pub(super) fn inspect(
+    mut review: CopyReview,
+    automatic: bool,
+    mut start: impl FnMut(&ProjectCopy) -> Option<GitFiles>,
+) -> Inspection {
     let until = Instant::now() + super::TIME_LIMIT;
     let mut git = BTreeMap::new();
     let seals = review
         .copies
         .iter_mut()
         .map(|row| {
-            measure(row, until, automatic, &mut git).unwrap_or_else(|error| {
+            measure(row, until, automatic, &mut git, &mut start).unwrap_or_else(|error| {
                 let message = match error.message() {
                     REPLACED => REPLACED,
                     CHANGED => CHANGED,

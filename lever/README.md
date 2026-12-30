@@ -9526,8 +9526,10 @@ blocks with the project. Removing one may free less space than it shows.
   Lever also compares the copy’s Git files with the record made before
   publication. A change to Git’s configuration, references or object
   store can require a separate discard decision. This includes local
-  tags, patches and branch notes. Both confirmation steps list changes
-  under `.git` first, alongside other edits and commits. Hooks count once.
+  tags, patches and branch notes. Both confirmation steps share the six
+  file examples between Git changes and edits to your files. The first
+  three places can show Git changes. Unused places go to either kind
+  of work. Hooks count once.
   The object store counts as one entry, and `.git` can stand for additional
   changes. If the starting record is unavailable, including after a review
   update, check the copy’s `.git` folder yourself.

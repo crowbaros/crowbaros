@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
-pub(super) const EXAMPLES: usize = 6;
+const EXAMPLES: usize = 6;
 const GIT_FILE_NAMES: usize = 128;
 const LIBGIT2_HOOK_SAMPLE: &str = "d125ec83f4f222dd5c1f0b2b1c96e974825077be";
 const UPDATE: &str = ".git/lever-update";
@@ -34,6 +34,7 @@ pub(in crate::project) type GitFiles = BTreeMap<String, String>;
 
 #[derive(Clone, Debug)]
 pub(super) struct GitReview {
+    pub(super) original: Option<GitFiles>,
     pub(super) files: GitFiles,
     pub(super) named_hooks: BTreeSet<String>,
 }
@@ -104,6 +105,7 @@ struct Walk {
     paths: Vec<String>,
     seal: Sha256,
     inventory: Inventory,
+    git_start: Option<GitFiles>,
     git_files: BTreeMap<String, Inventory>,
     named_hooks: BTreeSet<String>,
     ignores: Ignores,
@@ -151,6 +153,7 @@ impl Walk {
             paths: Vec::new(),
             seal: Sha256::new(),
             inventory,
+            git_start: None,
             git_files: BTreeMap::new(),
             named_hooks: BTreeSet::new(),
             git: None,
@@ -162,28 +165,40 @@ impl Walk {
         self.edits += 1;
         self.seal.update(b"edit");
         self.seal.update(path.as_os_str().as_bytes());
-        if path.starts_with(".git/hooks") && self.named_hooks.len() < GIT_FILE_NAMES {
-            self.named_hooks.insert(named(path));
-        }
-        if self.paths.len() < EXAMPLES {
+        if self.git.is_some() && path.starts_with(".git/hooks") {
+            let name = named(path);
+            if self.named_hooks.len() < EXAMPLES
+                || self.git_start.as_ref().is_some_and(|start| start.contains_key(&name))
+            {
+                self.named_hooks.insert(name);
+            }
+        } else if self.paths.len() < EXAMPLES {
             self.paths.push(named(path));
         }
     }
 
-    fn charge(&mut self, path: &Path, stat: &Stat) {
-        if path.starts_with(".git")
-            && path != Path::new(".git/index")
-            && FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-        {
-            let name = if path.starts_with(".git/objects") {
-                ".git/objects".to_string()
-            } else if self.git_files.len() >= GIT_FILE_NAMES {
-                ".git".to_string()
-            } else {
-                named(path)
-            };
-            self.git_files.entry(name).or_default().record_file(path, stat);
+    fn record_git(&mut self, path: &Path, stat: &Stat, counted: bool) {
+        if !path.starts_with(".git") || path == Path::new(".git/index") {
+            return;
         }
+        let name = if path.starts_with(".git/objects") {
+            ".git/objects".to_string()
+        } else if counted {
+            return;
+        } else {
+            let name = named(path);
+            if self.git_files.len() < GIT_FILE_NAMES
+                || self.git_start.as_ref().is_some_and(|start| start.contains_key(&name))
+            {
+                name
+            } else {
+                ".git".to_string()
+            }
+        };
+        self.git_files.entry(name).or_default().record_file(path, stat);
+    }
+
+    fn charge(&mut self, path: &Path, stat: &Stat) {
         if stat.st_nlink <= 1 || self.links.insert((stat.st_dev, stat.st_ino)) {
             self.bytes = self.bytes.saturating_add((stat.st_blocks as u64).saturating_mul(512));
         }
@@ -306,8 +321,12 @@ impl Walk {
                 self.folder(&sub, &path, ignored, child)?;
             } else {
                 self.inventory.add(&path, &stat, None)?;
+                let edits = self.edits;
                 if hook || !ignored || self.git.as_ref().is_some_and(|git| git.tracked.contains(&path)) {
                     self.check_file(dir, &name, &stat, &path)?;
+                }
+                if kind == FileType::RegularFile {
+                    self.record_git(&path, &stat, self.edits != edits);
                 }
             }
         }
@@ -339,7 +358,7 @@ impl Walk {
         } else {
             CopyWork::Unique {
                 edits: self.edits,
-                paths: self.paths,
+                paths: examples(&self.named_hooks, &self.paths),
                 commits: ids.len() as u64,
                 revisions: ids.iter().take(EXAMPLES).map(ToString::to_string).collect(),
             }
@@ -350,6 +369,7 @@ impl Walk {
             seal: format!("{:x}.{}", self.seal.finalize(), self.inventory.digest()),
             inventory: self.inventory,
             git: GitReview {
+                original: self.git_start,
                 files: self
                     .git_files
                     .into_iter()
@@ -359,6 +379,16 @@ impl Walk {
             },
         }
     }
+}
+
+pub(super) fn examples(git: &BTreeSet<String>, paths: &[String]) -> Vec<String> {
+    git.iter()
+        .take(EXAMPLES / 2)
+        .chain(paths.iter().filter(|path| !git.contains(*path)))
+        .chain(git.iter().skip(EXAMPLES / 2))
+        .take(EXAMPLES)
+        .cloned()
+        .collect()
 }
 
 pub(in crate::project) fn git_files(folder: &CopyFolder) -> Result<GitFiles> {
@@ -376,6 +406,7 @@ pub(super) fn measure(
     until: Instant,
     inventory: Inventory,
     automatic: bool,
+    git_start: Option<GitFiles>,
 ) -> Result<Measured> {
     match under(dir, Path::new(UPDATE), INSPECT) {
         Ok(_) => return Err(failure(super::REVIEW_BACKUP)),
@@ -383,6 +414,7 @@ pub(super) fn measure(
         Err(_) => return Err(failure(UNCHECKED)),
     }
     let mut walk = Walk::new(verify(&copy.source)?, inventory, until);
+    walk.git_start = git_start;
     walk.git = copy
         .git
         .as_ref()

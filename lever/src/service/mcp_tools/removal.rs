@@ -5,7 +5,7 @@ use super::{Confirmation, ErrorCode, Log, McpCall, RequestOutcome, Service, Wire
 use crate::log::Event;
 use crate::project::ProjectError;
 use crate::project::copies::removal::{self, Approved, CHANGED, Inspection, Outcome, Plan};
-use crate::project::recovery::integration::{Application, check_git_starts};
+use crate::project::recovery::integration::{Application, inspect_copies};
 use crate::service::decode::MainCaller;
 use crate::service::requests::{can_record_scope, public_scope};
 use crate::service::turns::RequestTarget;
@@ -337,8 +337,7 @@ impl Service {
         };
         let keeper = self.recovery_keeper();
         let started = self.mcp.removals.start(Some(peer), bridge, false, move || {
-            let mut inspection = plan.inspect();
-            check_git_starts(keeper.as_ref(), &mut inspection);
+            let inspection = inspect_copies(keeper.as_ref(), &plan, false);
             Done::Review(Box::new(Pending {
                 plan,
                 inspection,

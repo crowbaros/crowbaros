@@ -594,7 +594,8 @@ fn retention_review_names_git_notes_alongside_files_hooks_and_commits_before_dis
         let paths = work["paths"].as_array().unwrap();
         assert_eq!(paths.len(), 6);
         assert_eq!(paths[0], ".git/config");
-        assert_eq!(paths[5], ".git/hooks/draft-4");
+        assert_eq!(paths[3], "scratch");
+        assert_eq!(paths[5], ".git/hooks/draft-3");
     }
     fs::write(path.join("text"), "only on this branch").unwrap();
     git(path, &["commit", "-am", "Save my draft"]);
@@ -612,6 +613,73 @@ fn retention_review_names_git_notes_alongside_files_hooks_and_commits_before_dis
             "{work}"
         );
     }
+    assert_eq!(fs::read(path.join("scratch")).unwrap(), b"untracked");
+}
+
+#[test]
+fn retention_review_shares_examples_between_git_and_the_persons_uncommitted_files() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [draft] = drafts(&mut peer, &project);
+    let path = working(&draft);
+    fs::write(path.join("text"), "first draft").unwrap();
+    git(path, &["commit", "-am", "Draft"]);
+    fs::write(path.join("text"), "more work").unwrap();
+    git(path, &["stash", "push", "-m", "Later"]);
+    fs::write(path.join("notes.md"), "my notes").unwrap();
+    let review = removal::review(&mut peer, &project, &draft["id"]);
+    let discard = removal::confirm(&mut peer, &review);
+    assert_eq!(discard["discard"], true, "{discard}");
+    for step in [&review, &discard] {
+        let work = &step["copies"][0]["work"]["unique"];
+        assert!(work["commits"].as_u64().unwrap() > 0);
+        assert!(work["edits"].as_u64().unwrap() > 6);
+        let paths = work["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 6);
+        assert!(paths[0].as_str().unwrap().starts_with(".git/"));
+        assert!(paths.contains(&json!("notes.md")), "{work}");
+    }
+    assert_eq!(fs::read(path.join("notes.md")).unwrap(), b"my notes");
+}
+
+#[test]
+fn retention_review_counts_every_hook_once_past_the_git_name_limit() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [draft] = drafts(&mut peer, &project);
+    let path = working(&draft);
+    fs::write(path.join("scratch"), "untracked").unwrap();
+    let mut hooks = 0;
+    for count in [120, 127, 128, 129, 130] {
+        for i in hooks..count {
+            fs::write(path.join(format!(".git/hooks/{i:03}")), "hook").unwrap();
+        }
+        hooks = count;
+        let review = removal::review(&mut peer, &project, &draft["id"]);
+        let discard = removal::confirm(&mut peer, &review);
+        assert_eq!(discard["discard"], true, "{discard}");
+        for step in [&review, &discard] {
+            let work = &step["copies"][0]["work"]["unique"];
+            assert_eq!(work["edits"], count + 1, "{work}");
+            assert_eq!(work["paths"][0], ".git/hooks/000", "{work}");
+            assert_eq!(work["paths"][3], "scratch", "{work}");
+            assert_eq!(work["paths"][5], ".git/hooks/004", "{work}");
+        }
+    }
+    fs::write(path.join(".git/hooks/README.sample"), "my script").unwrap();
+    git(path, &["config", "--local", "branch.draft.description", "local notes"]);
+    let review = removal::review(&mut peer, &project, &draft["id"]);
+    let work = &review["copies"][0]["work"]["unique"];
+    assert_eq!(work["edits"], hooks + 3, "{work}");
+    assert_eq!(work["paths"][0], ".git/config", "{work}");
     assert_eq!(fs::read(path.join("scratch")).unwrap(), b"untracked");
 }
 

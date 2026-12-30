@@ -147,7 +147,7 @@ impl<'a> Staged<'a> {
             } else {
                 Inventory::prepare(&self.parent)?
             };
-            let measured = measure(self.copy, &dir, &path, until, inventory, self.removal.automatic)?;
+            let measured = measure(self.copy, &dir, &path, until, inventory, self.removal.automatic, None)?;
             let seal = self.removal.seal.strip_prefix(PREPARED).unwrap_or(&self.removal.seal);
             if measured.seal != seal || self.removal.automatic && measured.work != super::CopyWork::Clean {
                 return Err(failure(CHANGED));

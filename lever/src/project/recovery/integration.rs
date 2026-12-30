@@ -166,9 +166,15 @@ fn git_at_start(book: &Book, copy: &ProjectCopy) -> Option<copies::removal::GitF
     serde_json::from_str(&stored).ok()
 }
 
-pub(crate) fn check_git_starts(keeper: Option<&Keeper>, inspection: &mut copies::removal::Inspection) {
+pub(crate) fn inspect_copies(
+    keeper: Option<&Keeper>,
+    plan: &copies::removal::Plan,
+    automatic: bool,
+) -> copies::removal::Inspection {
     let book = std::cell::LazyCell::new(|| keeper?.open().ok());
-    inspection.check_git(|copy| git_at_start(book.as_ref()?, copy));
+    let mut inspection = plan.inspect(automatic, |copy| git_at_start(book.as_ref()?, copy));
+    inspection.check_git();
+    inspection
 }
 
 fn stale() -> ProjectError {
