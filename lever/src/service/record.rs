@@ -1876,8 +1876,8 @@ impl<'a> Recorded<'a> {
         self.store.side_origin(child)
     }
 
-    pub(super) fn shares_copy(&self, thread: &str) -> Result<bool, String> {
-        self.store.shares_copy(thread)
+    pub(super) fn shared_copy(&self, thread: &str) -> Result<Option<crate::store::SharedCopy>, String> {
+        self.store.shared_copy(thread)
     }
 
     pub(super) fn in_managed_copy(&self, thread: Option<&str>, cwd: &str) -> Result<bool, String> {

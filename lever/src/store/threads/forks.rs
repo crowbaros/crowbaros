@@ -324,7 +324,10 @@ impl Store {
             return Err(invalid("Choose an available, independent thread."));
         }
         let point = resolve(&tx, request)?;
-        let shared = self.shares_copy(&request.thread).map_err(ProjectError::Storage)?;
+        let shared = self
+            .shared_copy(&request.thread)
+            .map_err(ProjectError::Storage)?
+            .is_some();
         let copy = if shared {
             self.copy_for_thread(&request.thread)?.map(|(copy, _)| copy)
         } else {

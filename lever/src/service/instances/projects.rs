@@ -190,7 +190,7 @@ pub(in super::super) struct AutomaticStart {
     pub(in super::super) cwd: String,
     pub(in super::super) queued: Option<String>,
     pub(in super::super) recovery_group: Option<String>,
-    pub(in super::super) private_copy: bool,
+    pub(in super::super) check_copy_access: bool,
 }
 
 pub(in super::super) enum DirectoryRequest {
@@ -449,7 +449,7 @@ impl ProjectCheck {
 
     fn copy_message_cwd(&self, service: &Service) -> Result<Option<&str>, String> {
         let cwd = match self {
-            Self::Automatic { start, .. } if start.private_copy => return Ok(Some(&start.cwd)),
+            Self::Automatic { start, .. } if start.check_copy_access => return Ok(Some(&start.cwd)),
             Self::Destination { cwd, request, .. } if request.send_thread().is_some() => cwd,
             Self::Capture { cwd, .. } => cwd,
             Self::SendDelegate { folders, .. } => &folders.cwd,
@@ -461,7 +461,7 @@ impl ProjectCheck {
         let Some(thread) = self.destination_thread() else {
             return Ok(None);
         };
-        Ok(service.recorded().shares_copy(thread)?.then_some(cwd))
+        Ok((service.recorded().shared_copy(thread)? == Some(crate::store::SharedCopy::Inherited)).then_some(cwd))
     }
 
     fn destination_thread(&self) -> Option<&str> {
@@ -613,7 +613,7 @@ impl FolderCheck {
             return None;
         }
         let current = folders.session.first()?;
-        current.is(&folder.cwd, &folder.identity).then_some(folders)
+        (Path::new(&current.path) == Path::new(&folder.cwd) && current.identity == folder.identity).then_some(folders)
     }
 
     fn launch_folders(
@@ -1588,7 +1588,7 @@ impl Service {
     ) -> RequestOutcome {
         let retry_job = self.retry_job(&check);
         let process_cwd = match &check {
-            ProjectCheck::Automatic { start, .. } if start.private_copy => self
+            ProjectCheck::Automatic { start, .. } if start.check_copy_access => self
                 .thread_harness(&start.thread)
                 .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::LaunchPrompt { thread: child, .. }

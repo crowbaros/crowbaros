@@ -1666,6 +1666,12 @@ impl LaunchProject {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SharedCopy {
+    Direct,
+    Inherited,
+}
+
 pub(crate) struct LaunchFolder {
     pub(crate) saved: FolderFingerprint,
     pub(crate) first: bool,

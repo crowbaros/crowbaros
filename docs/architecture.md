@@ -3150,7 +3150,8 @@ today from the deliveries that establish these guarantees.
   recreate a deleted thread. A fork of a project thread in a managed
   copy starts in the registered source folder. This includes a Side
   made independent. A fork of a thread without a project keeps the
-  same working folder and shares the same copy and limits.
+  same working folder. If that folder is in a managed copy, the fork
+  checks the original folder’s harness limits too.
   Until the first send in a project, the person can choose
   an available copy of that folder. Launches and forks claim copies
   through the same unique `threads.copy_id`. Save the verified folder
@@ -3179,9 +3180,12 @@ today from the deliveries that establish these guarantees.
   working folder in `shared_copy_folders` for Side and threads opened
   directly in the copy. Only the owner claims `threads.copy_id`.
   Recheck the copy, branch, source and applicable folder limits at
-  admission, before each prompt and before steering. Keep the binding
-  through promotion and parent deletion. Count Side among the users
-  that can keep a copy from being claimed or removed.
+  Side admission, before each prompt and before steering, including
+  task notices after promotion. A direct thread keeps the ordinary
+  rules for the person’s messages. A Side or fork that inherits the
+  copy checks the original folder’s limits even on queued messages.
+  Keep the binding through promotion and parent deletion. Check current
+  bindings as well as paths when counting users for claims and removal.
   [One module](../lever/src/service/sides.rs) holds what an attached link
   adds. It caps Side's access at the parent's on each turn and whenever
   either changes, and compares the mode of the live session, not only the

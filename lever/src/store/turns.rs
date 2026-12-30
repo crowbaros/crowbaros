@@ -311,7 +311,6 @@ impl Store {
                 .map_err(|error| error.message().to_owned())?;
         } else if let Some(thread) = &new_thread
             && let Some(folder) = attachments.catalog_folder
-            && thread.cwd.contains("/copies/c-")
             && let Ok(Some((id, _))) = self.copy_id_in_path(thread.cwd)
         {
             self.share_copy_folder(thread_id, thread.cwd, &id, folder)

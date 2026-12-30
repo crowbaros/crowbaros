@@ -582,7 +582,7 @@ impl Service {
                 .iter()
                 .all(|thread| self.callers_unknown(Some(thread), instance).is_none())
         });
-        let in_copy = self.recorded().shares_copy(side).unwrap_or(false);
+        let in_copy = self.recorded().shared_copy(side).is_ok_and(|copy| copy.is_some());
         Some(handoff::side_guide(&link.parent, messages, in_copy))
     }
 

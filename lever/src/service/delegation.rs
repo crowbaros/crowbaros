@@ -552,7 +552,7 @@ impl Service {
             }) || !self.session_matches_folders(&source.thread, &checked.session)
                 || !copy.1
                     && self.session_catalog_folder(&source.thread).is_none()
-                    && !self.recorded().shares_copy(&source.thread).map_err(storage)?
+                    && self.recorded().shared_copy(&source.thread).map_err(storage)?.is_none()
             {
                 return Err(refused("Check the parent’s copy before asking in Side."));
             }

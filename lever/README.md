@@ -4419,6 +4419,9 @@ Lever never redirects that turn to the original folder. `list` and
 optional `copy_branch` for Side and its parent, including a parent
 opened directly in a subfolder. These fields identify the shared copy.
 Opening a thread directly in the folder gives it no claim on the copy.
+In that direct thread, the person can still send and queue their own
+messages when a limit restricts delegation. Side and forks that share
+the copy must meet the limit, including when a queued message goes out.
 
 Lever saves the first turn, draft receipt and relationship together.
 A `sent` reply identifies the saved question. Both `list` and `resumed`
@@ -5824,6 +5827,9 @@ A notice can reach a working parent when its turn and the turn that gave
 the task belong to the same open goal, even after an edit, or when neither
 belongs to a goal. In another turn the parent can still read the result
 as evidence. That reading leaves the report for its original goal or thread.
+In a managed copy Lever checks the working folder, branch, original
+folder and harness limits before sending a notice. If a check fails,
+the task remains available for a report once access permits it.
 
 | The parent | What it gets |
 | --- | --- |
@@ -8342,8 +8348,9 @@ each thread independently. If the source owns a managed copy, it keeps
 that copy. The fork starts in the registered folder the copy came from.
 Forking an independent Side in that project also starts there. When
 the source has no project and works directly in a copy, its fork stays
-in the same folder with the same copy checks and limits. Forking an
-independent Side there uses a text handoff. A removed copy cannot be forked.
+in the same folder and checks the copy and the original folder’s harness
+limits. Forking an independent Side there uses a text handoff. A removed
+copy cannot be forked.
 
 On the first ordinary message, Codex can fork up to 32 plain text turns
 within 64 KiB when both threads share a project choice and working

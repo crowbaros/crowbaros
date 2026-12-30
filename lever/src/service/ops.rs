@@ -65,7 +65,7 @@ enum AutomaticWork<'a> {
     Queued(&'a str),
     Results(Option<&'a str>),
     Wait(Option<FolderFingerprint>),
-    PrivateInput { steering: bool },
+    Delivery { steering: bool },
 }
 
 enum StartFolder {
@@ -777,7 +777,7 @@ impl Service {
         let Ok(Some(meta)) = self.recorded().meta(thread) else {
             return StartFolder::Retry;
         };
-        let private_copy = if let AutomaticWork::PrivateInput { steering } = work {
+        let check_copy_access = if let AutomaticWork::Delivery { steering } = work {
             match self.recorded().in_managed_copy(Some(thread), &meta.cwd) {
                 Ok(false) if steering => return StartFolder::Ready(None),
                 Ok(managed) => managed,
@@ -794,10 +794,11 @@ impl Service {
                 (Some(id), None, folder)
             }
             AutomaticWork::Results(group) => (None, group, None),
-            AutomaticWork::PrivateInput { .. } => (None, None, None),
+            AutomaticWork::Delivery { .. } => (None, None, None),
             AutomaticWork::Wait(folder) => (None, None, folder.map(QueuedFolder::Checked)),
         };
-        let home = !private_copy && expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
+        let home =
+            !check_copy_access && expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
         if home && recovery_group.is_none() {
             return StartFolder::Ready(None);
         }
@@ -807,11 +808,11 @@ impl Service {
             cwd: meta.cwd.clone(),
             queued: queued.map(str::to_owned),
             recovery_group: recovery_group.map(str::to_owned),
-            private_copy,
+            check_copy_access,
         };
         let result = checked.iter().find(|item| item.start == start).map(|item| &item.result);
         if let Some(result) = result {
-            if private_copy
+            if check_copy_access
                 && (result.checked_copy.is_none()
                     || !result
                         .copy_limits(self)
@@ -832,7 +833,7 @@ impl Service {
             let Ok(roots) = self.recorded().reserved_project_folders() else {
                 return StartFolder::Retry;
             };
-            (private_copy
+            (check_copy_access
                 || !roots.is_empty()
                 || self.has_project_capabilities()
                 || matches!(expected, Some(QueuedFolder::Checked(_))))
@@ -846,6 +847,17 @@ impl Service {
             None => StartFolder::Checking,
             Some(ErrorCode::InvalidRequest | ErrorCode::ProjectError) => StartFolder::Changed,
             Some(_) => StartFolder::Retry,
+        }
+    }
+
+    pub(super) fn notice_folder_ready(&mut self, thread: &str, turn: u64, checked: &CheckedStarts) -> bool {
+        match self.automatic_folder(thread, AutomaticWork::Delivery { steering: true }, checked) {
+            StartFolder::Ready(_) => true,
+            StartFolder::Checking | StartFolder::Retry => false,
+            StartFolder::Changed => {
+                self.set_notices(thread, turn, super::notices::Notices::Declined);
+                false
+            }
         }
     }
 
@@ -1449,7 +1461,7 @@ impl Service {
         if let Err(err) = self.record().set_answer_waits(&waits) {
             store_failed(log, &err);
         }
-        self.tell_working_parents(log);
+        self.tell_working_parents(checked, log);
         broadcasts
     }
 
@@ -3282,16 +3294,21 @@ impl Service {
             ));
         }
         let outside_home = meta.cwd != default_cwd();
-        let shares_copy = matches!(origin, SendOrigin::Client(_))
-            && self
-                .recorded()
-                .shares_copy(tid)
-                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
+        let shared_copy = if matches!(origin, SendOrigin::Client(_)) {
+            self.recorded()
+                .shared_copy(tid)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+        } else {
+            None
+        };
         if let Some(folder) = request.catalog_folder {
             self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
-            && (request.conversation.is_some() || !busy || shares_copy || self.recorded().holds_old_session(tid))
+            && (request.conversation.is_some()
+                || !busy
+                || shared_copy.is_some()
+                || self.recorded().holds_old_session(tid))
             && queued_share.is_none()
             && (outside_home || first_queued.is_some() || self.has_project_capabilities())
         {
@@ -3317,7 +3334,7 @@ impl Service {
                 ));
             }
         }
-        if shares_copy {
+        if shared_copy == Some(crate::store::SharedCopy::Inherited) {
             self.check_copy_harness(request.copy_limits.as_ref(), &instance_id)?;
         }
         if retry_move

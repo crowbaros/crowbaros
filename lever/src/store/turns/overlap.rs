@@ -596,7 +596,7 @@ impl Store {
         self.conn
             .prepare_cached(
                 "SELECT NOT EXISTS(SELECT 1 FROM threads WHERE id<>?1 AND created_at<=coalesce(?3,created_at)
-                     AND (cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0')))",
+                     AND (cwd=?2 OR (cwd>=?2||'/' AND cwd<?2||'0')))",
             )
             .and_then(|mut q| q.query_row(params![child, copy, until], |row| row.get(0)))
             .map_err(failed)
