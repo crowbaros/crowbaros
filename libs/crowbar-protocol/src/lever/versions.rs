@@ -2,7 +2,7 @@ use super::copies::{Alternative, ThreadCopy};
 use super::delegate::MAX_ACTIVE_DELEGATES;
 use super::thread::{TaskChanges, TaskChild};
 use super::words::{TaskState, TurnState};
-use super::{ChosenVersion, GoalState, IntegrationGoal};
+use super::{GoalState, IntegrationGoal};
 use serde::{Deserialize, Serialize};
 
 /// Omit both review and selected to inspect. Give both to replace the selection.
