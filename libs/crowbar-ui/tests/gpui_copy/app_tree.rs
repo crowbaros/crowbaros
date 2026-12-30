@@ -62,7 +62,10 @@ impl Dispatch<CrowbarAppTreeV1, ()> for ActClient {
             command,
             node,
             action,
-        } = event;
+        } = event
+        else {
+            panic!("expected a tree act")
+        };
         assert_eq!((surface.id().protocol_id(), serial, stamp), (5, 42, 41));
         this.0.push((command, node, action));
         proxy.finished(serial, 1);
@@ -330,6 +333,9 @@ impl Render for Notes {
                 .track_focus(&self.focus)
                 .role(Role::Button)
                 .aria_label(if self.draft { "Save" } else { "Undo" })
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {
+                    panic!("a tree act injected a pointer press")
+                })
                 .on_click(cx.listener(|notes, _, _, cx| {
                     notes.draft = !notes.draft;
                     cx.notify();

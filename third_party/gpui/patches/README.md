@@ -314,6 +314,8 @@ window. A blocked window, a pending frame and a dirty or removed window
 all refuse. GPUI builds a named command without arguments and checks it
 on the current dispatch path or among the app listeners. A control act
 goes to the original AccessKit node through GPUI's accessibility dispatch.
+For a button with an ordinary click listener, GPUI calls that listener
+directly. Another element covering its center cannot receive the click.
 
 Keep the callback synchronous so the answer goes with the dispatch. The
 [adapter tests](../../../libs/crowbar-ui/tests/gpui_copy/app_tree.rs)
