@@ -144,3 +144,61 @@ fn a_quote_after_a_bare_environment_reference_cannot_hide_more_of_the_argument()
         assert!(!in_definition(text), "{text}");
     }
 }
+
+#[test]
+fn backticked_multiword_references_need_their_own_matching_end() {
+    let blocked: Vec<_> = [
+        "TOKEN: `$(gh auth token)`",
+        "TOKEN: `${{ secrets.GITHUB_TOKEN }}`",
+        "GH_TOKEN=`$(gh auth token)`",
+        "Authorization: Bearer `$(gh auth token)`",
+        "Authorization: Bearer `${{ secrets.GITHUB_TOKEN }}`",
+        "Authorization: Bearer `<your token>`",
+        "Use --password `<your password>`.",
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        "TOKEN: `$(gh auth token) example-private`",
+        "TOKEN: `${{ secrets.KEY }} example-private`",
+        "TOKEN: `$TOKEN example-private`",
+        "TOKEN: `$(gh auth token)\n`",
+        "PASSWORD=`$ummer2026!`",
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn bare_references_cannot_discard_unmatched_markers_or_adjacent_text() {
+    let missed: Vec<_> = [
+        "export PASSWORD=$ummer2026\"",
+        "PASSWORD=$ummer2026'",
+        "PASSWORD=$ummer2026`",
+        "PASSWORD=$TOKEN]example-private",
+        "PASSWORD=$TOKEN[example-private",
+        "PASSWORD=$TOKEN,example-private",
+        "PASSWORD=$TOKEN\"!",
+        "PASSWORD=$TOKEN`.",
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn complete_header_and_url_references_accept_their_outer_syntax() {
+    for text in [
+        r#"curl -d '{"Authorization": "Bearer $TOKEN"}'"#,
+        r#"Use `{"headers": {"Authorization": "Bearer $TOKEN"}}` here."#,
+        r#"Run `curl -H "Authorization: Bearer $TOKEN"`"#,
+        "Run `curl -H 'Authorization: Bearer $TOKEN'`",
+        "postgres://app:${DB_PASS}@db.example.org:5432/app",
+        "https://oauth2:${TOKEN}@git.example.org:8443/org/repo.git",
+    ] {
+        assert!(!in_definition(text), "{text}");
+    }
+}
