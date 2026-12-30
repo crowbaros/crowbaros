@@ -1543,7 +1543,7 @@ fn retention_comparison_keeps_the_rest_of_the_patch_when_git_cannot_read_a_path(
     for name in ["b", "dir"] {
         let file = path.join(name);
         let permissions = file.metadata().unwrap().permissions();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
         let unreadable = fs::File::open(path.join("b")).is_err() || fs::read_dir(path.join("dir")).is_err();
         let (_, said) = show();
         fs::set_permissions(&file, permissions).unwrap();
