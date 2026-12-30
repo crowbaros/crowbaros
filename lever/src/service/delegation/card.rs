@@ -159,6 +159,13 @@ impl Service {
                 .instance_config(&choice.instance)
                 .map_or(choice.instance.as_str(), |instance| instance.name.as_str());
             let _ = writeln!(text, "{name} · {} · {}", choice.model, choice.effort);
+            if let Some(role) = request.role(choice) {
+                let _ = write!(text, "Role {} · {}", role.offer.name, role.offer.source_label());
+                if let Some(revision) = &role.revision {
+                    let _ = write!(text, " · {revision}");
+                }
+                let _ = writeln!(text, "\n{}\n", role.text);
+            }
             let (given, chosen, place) = match member {
                 Proposed::Refused { reason, .. } => {
                     let _ = write!(text, "Won’t start: {reason}");

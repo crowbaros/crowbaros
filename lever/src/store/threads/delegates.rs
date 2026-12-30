@@ -1150,7 +1150,7 @@ impl Store {
                             turn,
                             ended,
                             error,
-                            choice.purpose,
+                            choice.purpose.as_ref().or(choice.role.as_ref()),
                             task_at as i64,
                             task_seq,
                             person_chose,
@@ -1160,6 +1160,18 @@ impl Store {
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
+                if let Some(role) = request.role(choice) {
+                    let saved = crowbar_protocol::lever::TaskRole {
+                        role: role.offer.clone(),
+                        revision: role.revision.clone(),
+                        supplied: None,
+                    };
+                    let data = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
+                    self.conn.execute(
+                        "INSERT INTO meta (key,value) VALUES ('task_role:'||?1,?2)",
+                        params![id, data],
+                    ).map_err(|e| format!("could not save the task’s role: {e}"))?;
+                }
                 if let Some(fleet) = &request.fleet {
                     self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;
                 }
@@ -1169,7 +1181,7 @@ impl Store {
                 }
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
-                    self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
+                    self.save_waiting(&id, &request.expanded(choice), (*allowed, copy.as_deref()), &given)?;
                     if choice.after.is_empty() {
                         self.note_project_wait(&id, project_limit)?;
                     }

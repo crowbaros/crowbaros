@@ -90,6 +90,8 @@ fn is_each_result(report: &TaskReport) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assignment {
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     pub instance: String,
     pub model: String,
     pub effort: String,
@@ -1097,6 +1099,8 @@ pub enum Reply {
         /// target could change files.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         copies: Option<CopyOffer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved: Option<Box<super::SavedDelegates>>,
         targets: Vec<DelegateTarget>,
     },
     Models {

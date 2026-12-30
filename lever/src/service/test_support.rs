@@ -179,6 +179,10 @@ fn replies(typed: Vec<wire::PeerReply>) -> Vec<PeerReply> {
 }
 
 impl Service {
+    pub fn use_agent_home_for_test(&mut self, home: PathBuf) {
+        self.set_person_home(home);
+    }
+
     /// Convenience constructor for in-process tests that supply a single
     /// in-memory `HarnessConfig` and optional fake `SessionDiscoverer`.
     #[expect(

@@ -303,6 +303,14 @@ pub(in super::super) struct RecoveryCheck {
 }
 
 pub(in super::super) enum ProjectCheck {
+    ReadRoles {
+        reads: Vec<crate::agent_home::RoleRead>,
+        request: Box<DelegateGroup>,
+        bridge: Option<(
+            Box<super::super::decode::MainCaller>,
+            Box<super::super::mcp_tools::RoleCall>,
+        )>,
+    },
     Handoff {
         folders: FolderRules,
         caller: Box<MainCaller>,
@@ -535,7 +543,8 @@ impl ProjectCheck {
             Self::Automatic { start, .. } if start.copy == Some(AutomaticCopy::Direct) => {
                 (Some(PathBuf::from(&start.cwd)), Vec::new())
             }
-            Self::Destination { .. }
+            Self::ReadRoles { .. }
+            | Self::Destination { .. }
             | Self::Automatic { .. }
             | Self::ReportFolder { .. }
             | Self::Capture { .. }
@@ -831,6 +840,7 @@ struct CheckedInstance {
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    pub(in super::super) roster: Option<Result<crate::agent_home::Roster, crate::agent_home::Error>>,
     /// The check did not finish in time, or its worker ended without a result.
     pub(in super::super) unanswered: bool,
     instances: Vec<CheckedInstance>,
@@ -1960,6 +1970,12 @@ impl Service {
             },
             _ => None,
         };
+        let role_read = match &mut check {
+            ProjectCheck::Targets { .. } => Some(None),
+            ProjectCheck::ReadRoles { reads, .. } => Some(Some(std::mem::take(reads))),
+            _ => None,
+        }
+        .map(|reads| (self.pending_actions().definition_home(), reads));
         let paired = matches!(
             &check,
             ProjectCheck::Fleet { .. } | ProjectCheck::Assign(AssignmentCheck { incoming: Some(_), .. })
@@ -2056,6 +2072,8 @@ impl Service {
                     .filter(|_| paired)
                     .map_or_default(|(copy, _)| Folder::ancestors(&copy.source.path));
                 let _ = tx.send(ProjectResult {
+                    roster: role_read
+                        .map(|(home, reads)| crate::agent_home::Roster::read(home.as_deref(), reads.as_deref())),
                     unanswered: false,
                     instances,
                     actions,

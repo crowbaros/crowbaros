@@ -1,0 +1,170 @@
+use super::*;
+
+const FULL: &str = "full-access";
+const OTHER: &str = "second";
+const REVIEW: &str = "Check every number against the table. Flag gaps in the evidence.";
+const REVIEWER: &str = "global/roles/reviewer.md";
+
+fn service_request(pair: &mut Pair, request: &Value) -> Value {
+    pair.service
+        .handle_request(PERSON, true, false, request, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON))
+}
+
+fn use_home(pair: &mut Pair) {
+    pair.service.use_agent_home_for_test(pair._dir.0.clone());
+}
+
+fn save(pair: &mut Pair, path: &str, text: &str, expected: Option<&str>) -> String {
+    let mut request = json!({"op":"agent-home","action":"edit","path":path,"text":text});
+    if let Some(revision) = expected {
+        request["expected"] = json!(revision);
+    }
+    let saved = service_request(pair, &request);
+    assert_eq!(saved["result"], "saved", "{saved}");
+    saved["revision"].as_str().unwrap().to_owned()
+}
+
+fn project(pair: &Pair) -> String {
+    pair.db
+        .query_row("SELECT project_id FROM threads WHERE id=?1", [&pair.caller], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+fn targets(pair: &mut Pair) -> Value {
+    let call = tool(pair, "main", "delegate_targets", json!({}));
+    result(&pair.response(&call))
+}
+
+fn two_models(mode: &str) -> Pair {
+    let mut pair = Pair::new(mode);
+    let read = json!({"op":"models","instance":"fake","cwd":pair.project});
+    pair.service.handle_request(3, true, false, &read, &mut pair.log);
+    pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+    pair.selected(HarnessEvent::Initialized);
+    pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }));
+    let mut catalog = assignment_catalog(MODEL, &["ask-first", FULL, "plan"]);
+    let other = assignment_catalog(OTHER, &[]);
+    catalog.models.extend(other.models);
+    catalog.efforts.extend(other.efforts);
+    pair.selected(HarnessEvent::ModelsProbed {
+        cwd: pair.project.to_string_lossy().into_owned(),
+        result: Ok(catalog),
+    });
+    let offered = project_reply(&mut pair.service, &mut pair.log, 3);
+    assert_eq!(offered["reply"], "models", "{offered}");
+    pair.harness.take_calls();
+    use_home(&mut pair);
+    pair
+}
+
+fn assignment(role: &str, model: &str) -> Value {
+    json!({"instance":"fake","model":model,"effort":"high","brief":"Check the total.","role":role})
+}
+
+fn call_for(pair: &Pair, key: &str, assignments: &[Value]) -> Value {
+    tool(pair, "main", "delegate", json!({"key":key,"assignments":assignments}))
+}
+
+fn no_tasks(pair: &Pair) {
+    let count: i64 = pair
+        .db
+        .query_row("SELECT count(*) FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    pair.assert_no_delivery();
+}
+
+#[test]
+fn two_models_get_the_same_project_reviewer_only_when_the_parent_gives_work() {
+    let mut pair = two_models(FULL);
+    save(&mut pair, REVIEWER, "Global fallback.", None);
+    save(&mut pair, "harness/fake/roles/reviewer.md", "Harness fallback.", None);
+    let path = format!("project/{}/roles/reviewer.md", project(&pair));
+    let revision = save(&mut pair, &path, REVIEW, None);
+    let choices = targets(&mut pair);
+    let reviewer = choices["saved"]["roles"]["fake"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "reviewer")
+        .unwrap();
+    assert_eq!(reviewer["source"]["selected"], path);
+    assert_eq!(reviewer["source"]["shadowed"].as_array().unwrap().len(), 2);
+    assert!(!choices.to_string().contains(REVIEW));
+    no_tasks(&pair);
+    let call = call_for(
+        &pair,
+        "check-two",
+        &[assignment("reviewer", MODEL), assignment("reviewer", OTHER)],
+    );
+    let started = result(&pair.response(&call));
+    let tasks = started["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    let children = [0, 1].map(|i| tasks[i]["child"].as_str().unwrap().to_owned());
+    assert_ne!(children[0], children[1]);
+    let mut work = Working {
+        parent: pair.caller.clone(),
+        pair,
+        child: children[0].clone(),
+    };
+    for (child, model) in children.iter().zip([MODEL, OTHER]) {
+        groups::open_on(&mut work, child, model, FULL, model);
+        let prompt = work.prompt_in(child, 1).unwrap();
+        assert!(
+            prompt.contains(REVIEW) && prompt.contains("Check the total."),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("fallback."), "{prompt}");
+        work.end(child, 1);
+    }
+    let found = work.result();
+    assert_eq!(found["role"]["name"], "reviewer", "{found}");
+    assert_eq!(found["role"]["revision"], revision);
+    assert_eq!(found["role"]["supplied"], true);
+    assert_eq!(result(&work.pair.response(&call)), started);
+    let home = service_request(&mut work.pair, &json!({"op":"agent-home","action":"read","path":path}));
+    assert_eq!(home["text"], REVIEW);
+    assert_eq!(home["revision"], revision);
+}
+
+#[test]
+fn missing_roles_models_and_insufficient_access_stop_before_a_child_starts() {
+    let mut pair = parent("plan");
+    for (role, model, reason) in [
+        ("missing", MODEL, "unavailable"),
+        ("reviewer", "missing", "No harness"),
+        ("implementer", MODEL, "edit files"),
+        ("tester", MODEL, "commands"),
+    ] {
+        let mut choice = assignment(role, model);
+        choice["access"] = json!("parent");
+        let ask = json!({"op":"delegate","thread":pair.caller,"turn":1,"key":"try","assignments":[choice]});
+        let reply = service_request(&mut pair, &ask);
+        let reason = if model == "missing" { "Model" } else { reason };
+        assert!(
+            reply["message"].as_str().is_some_and(|text| text.contains(reason)),
+            "{reply}"
+        );
+        no_tasks(&pair);
+    }
+}
+
+#[test]
+fn approval_is_for_the_exact_role_the_person_reviewed() {
+    let mut pair = two_models("ask-first");
+    let revision = save(&mut pair, REVIEWER, REVIEW, None);
+    let call = call_for(&pair, "approval", &[assignment("reviewer", MODEL)]);
+    let card = pair.request(&call);
+    let detail = card["detail"].as_str().unwrap();
+    for expected in [REVIEWER, REVIEW, &revision] {
+        assert!(detail.contains(expected), "{detail}");
+    }
+    save(&mut pair, REVIEWER, "Check a different section.", Some(&revision));
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    refused(&pair.next(), "changed");
+    no_tasks(&pair);
+}

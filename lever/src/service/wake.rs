@@ -446,6 +446,10 @@ impl Service {
                         }
                     }
                 }
+                ProjectCheck::ReadRoles { request, bridge, .. } => {
+                    let Some(peer) = peer_id else { continue };
+                    self.checked_roles(peer, *request, bridge, &result, log)
+                }
                 ProjectCheck::Assign(check) => {
                     let Some(peer) = peer_id else { continue };
                     let Some(outcome) = self.checked_assignment(peer, check, &result, log) else {

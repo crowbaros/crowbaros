@@ -689,6 +689,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             alternatives: false,
             report: crowbar_protocol::lever::TaskReport::Each,
             assignments: vec![crowbar_protocol::lever::Assignment {
+                role: None,
                 instance: "work".into(),
                 model: "chosen".into(),
                 effort: "high".into(),

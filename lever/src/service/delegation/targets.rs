@@ -6,6 +6,7 @@ use super::super::sides;
 use super::super::wire::{ReplyFrame, RequestOutcome, default_cwd, error_outcome};
 use super::ordinary::Giving;
 use super::{CatalogDirectory, LIMITED_ACCESS, Service, ThreadMeta, factory, storage};
+use crate::agent_home::Roster;
 use crate::project::{ProjectError, StartFolders};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateModel, DelegateStatus, DelegateTarget, ErrorCode, HarnessInstanceConfig, InstanceState,
@@ -53,7 +54,7 @@ impl Service {
             None => (None, query.cwd.map_or_else(default_cwd, str::to_owned)),
         };
         if self.delegation_settings().is_none() {
-            return self.targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None);
+            return self.targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None, None);
         }
         if let Err(outcome) = self.instances_for_query(query.instance) {
             return outcome;
@@ -68,18 +69,26 @@ impl Service {
                 return error_outcome(error.code(), error.message());
             }
             Err(_) => {
-                return self.targets(&query, parent.as_ref(), &query_cwd, None, None);
+                return self.targets(&query, parent.as_ref(), &query_cwd, None, None, None);
             }
         };
         let rules = self.project_delegation();
         if copy.is_none()
+            && !self.pending_actions.has_agent_home()
             && rules.is_empty()
             && self
                 .recorded()
                 .reserved_project_folders()
                 .is_ok_and(|roots| !self.catalog_needs_folder(&roots))
         {
-            return self.targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None);
+            return self.targets(
+                &query,
+                parent.as_ref(),
+                &query_cwd,
+                Some(&[]),
+                None,
+                Some(&Roster::default()),
+            );
         }
         self.check_project_folders(
             peer,
@@ -138,6 +147,7 @@ impl Service {
             effective_cwd,
             limits.as_deref(),
             directory.and_then(|dir| dir.folders),
+            result.roster.as_ref().and_then(|read| read.as_ref().ok()),
         )
     }
 
@@ -220,6 +230,7 @@ impl Service {
         cwd: &str,
         limits: Option<&[&ProjectDelegation]>,
         folders: Option<&StartFolders>,
+        roster: Option<&Roster>,
     ) -> RequestOutcome {
         let directory = CatalogDirectory {
             cwd: Some(cwd),
@@ -270,7 +281,31 @@ impl Service {
             },
             None => None,
         };
+        let saved = roster.zip(giving).and_then(|(roster, giving)| {
+            if giving.limited.is_some() {
+                return None;
+            }
+            let project = match query.thread {
+                Some(thread) => self.recorded().delegation_project(thread).ok()?,
+                None => self
+                    .recorded()
+                    .launch_project(None, Some(cwd))
+                    .ok()
+                    .map(|project| project.id),
+            };
+            let mut saved = crowbar_protocol::lever::SavedDelegates {
+                revision: roster.revision.clone(),
+                ..Default::default()
+            };
+            for target in &targets {
+                let context = self.definition_context(&target.instance, project.clone());
+                let roles = roster.offers(&context).ok()?;
+                saved.roles.insert(target.instance.clone(), roles);
+            }
+            Some(Box::new(saved))
+        });
         reply(Reply::DelegateTargets {
+            saved,
             thread,
             parent_mode: giving.map_or(parent_mode, |giving| giving.mode.clone()),
             delegation,

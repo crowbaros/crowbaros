@@ -2578,6 +2578,7 @@ fn delegates(name: &str) -> Scene {
         });
         let waits = retry.as_ref().is_some_and(|retry| retry.state == RetryState::Waiting);
         let mut task = TaskSummary {
+            role: None,
             fleet: parent.fleet.clone(),
             access,
             mode: row.mode.clone().unwrap_or_default(),
@@ -3092,6 +3093,7 @@ fn waiting_delegates(name: &str) -> Scene {
             threads.push(row.clone());
         }
         TaskSummary {
+            role: None,
             fleet: None,
             access,
             mode: row.mode.unwrap_or_default(),

@@ -2199,6 +2199,7 @@ fn listed_projects_show_a_whole_page_of_copies_whatever_delegates_are_given() {
 
 fn group(key: &str) -> DelegateGroup {
     DelegateGroup {
+        roles: Vec::new(),
         goal: None,
         inherited_goal: false,
         allow_unreviewed: None,

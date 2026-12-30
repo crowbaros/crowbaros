@@ -572,7 +572,7 @@ const MAX_EXPECTED_FILES: usize = 32;
 const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
 const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
-     Access, after, continue_child, context, files, workspace, done_when and stop_when belong to one assignment. \
+     Role, access, after, continue_child, context, files, workspace, done_when and stop_when belong to one assignment. \
      Messages, earlier_turns, alternatives and report belong to the whole request.";
 
 pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
@@ -689,6 +689,11 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
         return invalid(&reason);
     }
     for choice in &group.assignments {
+        if let Some(role) = &choice.role
+            && crowbar_protocol::lever::DefinitionPath::try_from(format!("global/roles/{role}.md")).is_err()
+        {
+            return invalid("Choose a role by name from the available roles.");
+        }
         check_workspace(choice)?;
     }
     let mut continued = std::collections::HashSet::new();
@@ -3189,6 +3194,7 @@ mod tests {
                 alternatives: false,
                 report: crowbar_protocol::lever::TaskReport::Group,
                 assignments: vec![crowbar_protocol::lever::Assignment {
+                    role: None,
                     instance: "work".into(),
                     model: "chosen".into(),
                     effort: "high".into(),

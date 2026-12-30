@@ -303,6 +303,22 @@ impl Service {
                 Given::Parent(mode)
             }
         };
+        if choice.role.is_some() {
+            let role = request
+                .role(choice)
+                .ok_or_else(|| denied("Check the saved role and try again."))?;
+            let project = self.recorded().delegation_project(&request.thread).map_err(storage)?;
+            if self.definition_context(&choice.instance, project) != role.context {
+                return Err(denied("The project or role scope changed. Choose the role again."));
+            }
+            let mode = match &given {
+                Given::Parent(mode) => mode.as_str(),
+                Given::Limited(..) => "",
+            };
+            if let Some(reason) = role.offer.requires.refusal(given.access(), mode) {
+                return Err(denied(format!("{}. {reason}", role.offer.name)));
+            }
+        }
         let writes = given.writes();
         let copied = || {
             let copied = self.copied_folder(&request.thread, parent, &giving.mode, None)?;

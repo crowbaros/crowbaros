@@ -784,3 +784,71 @@ fn roles_are_separate_from_instructions_and_skills_and_keep_local_edits() {
     assert_eq!(fs::read_to_string(home.root().join(role)).unwrap(), "In progress.");
     assert_eq!(home.read(SKILL, None), CHECK);
 }
+
+#[test]
+fn a_role_follows_its_receiving_harness_and_project_without_loading_other_instructions() {
+    let home = Home::new();
+    for scope in ["global", "machine/desk", "harness/one", "project/p-a", "project/p-b"] {
+        home.save(&format!("{scope}/roles/reviewer.md"), None, scope);
+    }
+    home.save("global/instructions/reviewer.md", None, "Separate guidance.");
+    let mut context = everywhere();
+    for expected in ["project/p-a", "harness/one", "machine/desk", "global"] {
+        let role = RoleRead {
+            context: context.clone(),
+            name: "reviewer".into(),
+        };
+        let discovery = Roster::read(Some(&home.0), None).unwrap();
+        assert!(discovery.resolve(&role).is_err());
+        let roster = Roster::read(Some(&home.0), Some(std::slice::from_ref(&role))).unwrap();
+        let (offer, text) = roster.resolve(&role).unwrap();
+        assert_eq!(text, expected);
+        assert_eq!(offer.source_label(), format!("{expected}/roles/reviewer.md"));
+        let source = offer.source.unwrap();
+        assert!(
+            source
+                .shadowed
+                .iter()
+                .all(|other| other.conflict && other.path.kind() == DefinitionKind::Role)
+        );
+        match expected {
+            "project/p-a" => context.project = None,
+            "harness/one" => context.harness = None,
+            _ => context.machine = None,
+        }
+    }
+}
+
+#[test]
+fn selected_roles_use_one_revision_and_a_bad_override_does_not_reveal_the_example() {
+    let home = Home::new();
+    let path = "global/roles/reviewer.md";
+    let revision = home.save(path, None, "One.");
+    let role = RoleRead {
+        context: everywhere(),
+        name: "reviewer".into(),
+    };
+    let read = || Roster::read(Some(&home.0), Some(std::slice::from_ref(&role))).unwrap();
+    let roster = read();
+    home.save(path, Some(&revision), "Two.");
+    assert_eq!(roster.resolve(&role).unwrap().1, "One.");
+    assert_eq!(read().resolve(&role).unwrap().1, "Two.");
+    let repo = home.repo();
+    fs::write(home.root().join(path), "Requires: unsupported\n\nThree.").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new(path)).unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let author = parent.author();
+    repo.commit(Some("HEAD"), &author, &author, "Manual edit", &tree, &[&parent])
+        .unwrap();
+    let roster = read();
+    assert!(roster.resolve(&role).unwrap_err().message.contains(path));
+    assert!(
+        roster
+            .offers(&role.context)
+            .unwrap()
+            .iter()
+            .any(|item| item.name == "reviewer" && item.problem.is_some())
+    );
+}

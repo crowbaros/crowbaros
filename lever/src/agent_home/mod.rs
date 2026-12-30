@@ -1,6 +1,9 @@
 mod checkout;
 mod history;
 mod instructions;
+mod roster;
+
+pub(crate) use roster::{RoleRead, Roster};
 
 #[cfg(test)]
 mod tests;

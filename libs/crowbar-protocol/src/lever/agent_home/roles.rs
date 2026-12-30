@@ -1,5 +1,6 @@
-use crate::lever::{DelegateAccess, mode_can_write};
+use crate::lever::{DelegateAccess, ResolvedDefinition, mode_can_write};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const ROLE_EXAMPLES: &[(&str, &str)] = &[
     (
@@ -61,6 +62,50 @@ impl RoleRequirement {
             }
             _ => None,
         }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedDelegates {
+    pub revision: Option<String>,
+    pub roles: BTreeMap<String, Vec<RoleOffer>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleOffer {
+    pub name: String,
+    pub source: Option<ResolvedDefinition>,
+    pub requires: RoleRequirement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+impl RoleOffer {
+    pub fn source_label(&self) -> String {
+        self.source
+            .as_ref()
+            .map_or_else(|| "CrowbarOS example".into(), |source| source.selected.to_string())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRole {
+    #[serde(flatten)]
+    pub role: RoleOffer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub supplied: Option<bool>,
+}
+
+impl TaskRole {
+    pub fn description(&self) -> String {
+        let status = match self.supplied {
+            Some(true) => "Supplied · Use unknown",
+            Some(false) => "Not supplied",
+            None => "Delivery unconfirmed · Use unknown",
+        };
+        format!("Role {} · {} · {status}", self.role.name, self.role.source_label())
     }
 }
 

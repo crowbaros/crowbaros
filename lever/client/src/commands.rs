@@ -1607,6 +1607,7 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
         delegation,
         capacity,
         copies,
+        saved,
         targets,
     } = reply
     else {
@@ -1614,6 +1615,18 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
         return Ok(Ended::Failed);
     };
     println!("{} · {}", plain(&thread), mode_name(&parent_mode));
+    if let Some(saved) = saved {
+        for (instance, roles) in saved.roles {
+            for role in roles {
+                println!(
+                    "Role · {} · {} · {}",
+                    plain(&instance),
+                    plain(&role.name),
+                    plain(&role.source_label())
+                );
+            }
+        }
+    }
     if let Some(when) = delegation {
         println!("Delegation · {}", when.label());
     }

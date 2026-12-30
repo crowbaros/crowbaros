@@ -248,6 +248,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              DELETE FROM meta WHERE key='access_source:'||OLD.id;
          END;
+         CREATE TEMP TRIGGER forget_task_role AFTER DELETE ON main.tasks
+         BEGIN
+             DELETE FROM meta WHERE key='task_role:'||OLD.id;
+         END;
          CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
          BEGIN
              DELETE FROM meta WHERE key='task_project:'||OLD.id;

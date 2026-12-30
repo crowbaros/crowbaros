@@ -128,7 +128,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               show who can take a task and the access
                                               each would have
        crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID]
+                     [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID]
                      [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
                      [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
                      [--context TEXT] [--file PATH]... [--done-when TEXT]
@@ -851,7 +851,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
     let usage = if alternatives {
         "Use alternatives THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--copy FROM] [--exclude PATH]... BRIEF BRIEF [BRIEF]."
     } else {
-        "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID] [--copy FROM] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID] [--copy FROM] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
     };
     let [thread, turn, rest @ ..] = args else {
         return Err(usage.into());
@@ -906,7 +906,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
         }
         let allowed = match name.as_str() {
             "--harness" | "--model" | "--effort" | "--key" | "--purpose" | "--child" | "--copy" | "--branch"
-            | "--compare-with" => valid(value),
+            | "--compare-with" | "--role" => valid(value),
             "--context" => text(value, MAX_ASSIGNMENT_BYTES),
             "--done-when" | "--stop-when" => text(value, MAX_CONDITION_BYTES),
             _ => false,
@@ -949,6 +949,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
         return Err("This asks for a copy and for read-only access. Leave out --copy or --access.".into());
     }
     let mut assignment = Assignment {
+        role: values.remove("--role"),
         instance: values.remove("--harness").ok_or(usage)?,
         model: values.remove("--model").ok_or(usage)?,
         effort: values.remove("--effort").ok_or(usage)?,
@@ -2308,6 +2309,16 @@ mod tests {
     }
 
     #[test]
+    fn a_role_leaves_the_access_and_brief_alone() {
+        let request = delegate(&["--role", "reviewer"]).unwrap();
+        let choice = &request.assignments[0];
+        assert_eq!(choice.role.as_deref(), Some("reviewer"));
+        assert_eq!(choice.brief, "Check the count");
+        assert_eq!(choice.access, None);
+        assert!(delegate(&["--role", "one", "--role", "two"]).is_err());
+    }
+
+    #[test]
     fn a_task_asks_only_for_what_was_written() {
         let mut expected = DelegateRequest {
             thread: "parent".into(),
@@ -2319,6 +2330,7 @@ mod tests {
             alternatives: false,
             report: TaskReport::Each,
             assignments: vec![Assignment {
+                role: None,
                 instance: "work".into(),
                 model: "example".into(),
                 effort: "high".into(),

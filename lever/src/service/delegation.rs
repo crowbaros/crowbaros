@@ -12,6 +12,7 @@ mod plan;
 mod project_queue;
 mod recovery;
 mod refusal;
+mod roles;
 mod targets;
 
 use super::Service;
@@ -579,7 +580,17 @@ impl Service {
         })
     }
 
-    pub(super) fn handle_delegate(&mut self, peer: u64, mut request: DelegateGroup) -> RequestOutcome {
+    pub(super) fn handle_delegate(&mut self, peer: u64, request: DelegateGroup) -> RequestOutcome {
+        if request.assignments.iter().any(|choice| choice.role.is_some()) {
+            if let Err(outcome) = self.admit_group(&request, false) {
+                return outcome;
+            }
+            return self.read_roles(peer, request, None);
+        }
+        self.give_persons_work(peer, request)
+    }
+
+    pub(super) fn give_persons_work(&mut self, peer: u64, mut request: DelegateGroup) -> RequestOutcome {
         let checked = self.admit_group(&request, false).and_then(|parent| {
             self.add_earlier_turns(&mut request)?;
             let members = self.propose(&DelegateRequester::Person, &parent, &request, None)?;

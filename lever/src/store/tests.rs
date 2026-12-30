@@ -3582,6 +3582,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = DelegateGroup {
+        roles: Vec::new(),
         goal: None,
         inherited_goal: false,
         allow_unreviewed: None,
@@ -3598,6 +3599,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         assignments: ["one", "two", "three"]
             .into_iter()
             .map(|instance| crowbar_protocol::lever::Assignment {
+                role: None,
                 access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
                 purpose: None,
                 continue_child: None,

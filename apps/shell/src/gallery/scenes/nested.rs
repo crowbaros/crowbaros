@@ -65,6 +65,7 @@ impl Given {
 
     fn task(&self, position: u64) -> TaskSummary {
         TaskSummary {
+            role: None,
             fleet: None,
             access: DelegateAccess::Parent,
             mode: "full-access".into(),

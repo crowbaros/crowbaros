@@ -43,7 +43,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-pub(super) use tasks::{stale_caller, task_reply};
+pub(super) use tasks::{RoleCall, stale_caller, task_reply};
 
 const ELSEWHERE: &str = "elsewhere";
 
@@ -726,6 +726,17 @@ impl Service {
         approval: Option<Approval>,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.process_bridge_call(peer_id, call, approval, None, log)
+    }
+
+    fn process_bridge_call(
+        &mut self,
+        peer_id: u64,
+        call: McpCall<'_>,
+        approval: Option<Approval>,
+        resumed: Option<(&super::decode::MainCaller, &crate::agent_home::Roster)>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let confirmed = approval.as_ref().map(|approval| approval.turn);
         let McpCall {
             auth,
@@ -807,7 +818,7 @@ impl Service {
             return self.thread_action(peer_id, &owner_tid, &call);
         }
         let task = if mcp::is_task_tool(tool) {
-            match self.task_call(&owner_tid, &call, approval) {
+            match self.task_call(&owner_tid, &call, approval, resumed) {
                 Ok(task) => Some(task),
                 Err(err) => return self.receipt_reply(peer_id, err),
             }

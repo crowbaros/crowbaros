@@ -98,7 +98,7 @@ crowbar-agent targets THREAD [--harness ID]
                                        # show who can take a task and the access each
                                        # would have
 crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
-              [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID]
+              [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID]
               [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
               [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
               [--context TEXT] [--file PATH]... [--done-when TEXT]
@@ -692,6 +692,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **[Give a task](../README.md#delegate).** The brief says what the work is: a
   question, a review, a change or a check. Choose an existing turn and a
   harness, Model and effort from `targets`. Use the exact IDs from your list.
+  Add `--role reviewer` to supply saved instructions for this assignment.
+  `targets` lists applicable roles and their sources for each harness. The
+  role cannot change the Model or grant access. `tasks` shows where it came
+  from and whether Lever can confirm delivery. Actual use stays unknown.
   For example, to have a retry count saved and tested on turn 2,
 
   ```sh

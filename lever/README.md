@@ -4872,6 +4872,7 @@ belongs to one assignment:
 
 | Field | What it asks for | Without it |
 | --- | --- | --- |
+| `role` | A role name from `saved.roles[instance]` in the target list | The brief needs no saved instructions |
 | `access` | `files-only`, `commands` or `commands-with-scratch` for [less access](#access-of-a-delegate), or `parent` when nothing less will do | The parent's access, or read-only with a reason where Lever can't match the two harnesses |
 | `continue_child` | The next step in an idle child of this parent | A fresh child |
 | `context` | Text to go with the brief | The brief alone |
@@ -4940,6 +4941,24 @@ uses no notes. Other assignments in the group can still start.
 Lever checks the notes before making a copy or starting a child, including
 when work has waited to start. It checks again before retrying a start and
 before sending the brief to the harness.
+
+**Saved roles.** Ask the Agent to give the work to a reviewer, or use
+`"role":"reviewer"` in one assignment. The person and the Agent can
+both ask for targets. The Agent calls `delegate_targets` before `delegate`.
+It gets names, source paths and requirements. A read-only assignment
+cannot discover or give out personal roles. The receiving harness instance
+and the originating project determine which version applies. Project wins
+over harness, then machine, then global. Personal files take precedence
+over the four examples, including when a file needs repair.
+
+Lever reads the selected instructions at one saved revision. It checks
+access, project rules, Model and effort as for any brief. A role can rule
+out a choice, never grant permission. Its text counts towards the same
+64 KiB limit. Approving a request after the role changes requires another
+review. A waiting task keeps its approved instructions. The task reports
+the selected source, shadowed sources and revision. Delivery can remain
+unconfirmed after interruption. Even when Lever supplied instructions,
+whether a Model followed them is unknown.
 
 The receipt confirms that Lever saved the assignments together with the
 first turn of each child starting right away. Follow [tasks](#tasks) to see how they end. A failed launch ends
