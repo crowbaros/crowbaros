@@ -4,7 +4,18 @@ mod undo;
 use super::super::selection::SelectionRenderCtx;
 use super::*;
 use agent::controller::{ChangeRead, OpenChanges};
-use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangeSummary};
+use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangeSummary, RecoveryEffect, TaskSummary};
+
+pub(super) fn effect_label<'a>(mut tasks: impl Iterator<Item = &'a TaskSummary>, effect: &RecoveryEffect) -> String {
+    let source = tasks
+        .find(|task| {
+            task.child
+                .as_ref()
+                .is_some_and(|child| child.thread == effect.thread && child.turn == effect.turn)
+        })
+        .map_or_else(|| format!("Turn {}", effect.turn), tasks::task_title);
+    format!("{source} · {}", effect.title)
+}
 
 pub(super) fn label(summary: ChangeSummary) -> String {
     let count = match summary.files {

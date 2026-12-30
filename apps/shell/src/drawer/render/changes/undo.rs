@@ -385,11 +385,7 @@ impl AgentSurface {
             p,
         ));
         for effect in &preview.effects {
-            let source = state
-                .tasks()
-                .find(|task| task.child.as_ref().is_some_and(|child| child.thread == effect.thread))
-                .map_or_else(|| format!("Turn {}", effect.turn), tasks::task_title);
-            page = page.child(note(format!("{source} · {}", effect.title), p));
+            page = page.child(note(effect_label(state.tasks(), effect), p));
         }
         if preview.other_acts as usize > preview.effects.len() {
             let more = preview.other_acts as usize - preview.effects.len();

@@ -444,6 +444,28 @@ fn unavailable_and_partial_histories_are_distinct_from_complete_counts() {
     assert_eq!(shared(3, false, 1), "3 files changed · 1 may be another thread’s");
 }
 
+#[test]
+fn selective_undo_names_the_assignment_that_used_a_tool_when_a_child_was_reused() {
+    use super::super::changes::effect_label;
+    use crowbar_protocol::lever::{RecoveryEffect, TaskSummary};
+
+    let tasks = [("Crossing", 1), ("Key", 2)].map(|(purpose, turn)| {
+        serde_json::from_value::<TaskSummary>(json!({
+            "id":purpose, "purpose":purpose, "group":purpose, "turn":turn, "position":0,
+            "state":"done", "access":"parent", "mode":"full-access", "started":2, "ended":3,
+            "child":{"thread":"guide","turn":turn}, "instance":"work", "model":"example"
+        }))
+        .unwrap()
+    });
+    let effect = RecoveryEffect {
+        thread: "guide".into(),
+        turn: 2,
+        title: "Send proof".into(),
+    };
+    assert_eq!(effect_label(tasks.iter(), &effect), "Key · Send proof");
+    assert_eq!(effect_label(tasks[..1].iter(), &effect), "Turn 2 · Send proof");
+}
+
 #[gpui::test]
 fn selective_undo_by_keyboard_shows_conflicts_disables_apply_and_leaves_the_draft_intact(cx: &mut TestAppContext) {
     use crate::agent::controller::UndoView;
@@ -512,12 +534,8 @@ fn selective_undo_by_keyboard_shows_conflicts_disables_apply_and_leaves_the_draf
                 win.run_until_parked();
             }
             let tree = crowbar_ui::capture_window_tree(win).unwrap();
-            assert!(
-                tree.nodes
-                    .iter()
-                    .any(|(id, node)| *id == tree.focus && node.label() == Some(*label)),
-                "{label}"
-            );
+            let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+            assert_eq!(focused.and_then(|(_, node)| node.label()), Some(*label), "{stops:?}");
         }
         win.simulate_keystrokes("enter");
         win.run_until_parked();
@@ -564,7 +582,7 @@ fn selective_undo_by_keyboard_shows_conflicts_disables_apply_and_leaves_the_draf
             assert!(area.left() >= px(0.) && area.right() <= px(360.), "{id} {area:?}");
         }
     });
-    key(win, "Cancel");
+    confirm(win, &["Cancel"]);
     check_button(win, "Modified chapter.txt", false);
     win.simulate_keystrokes("escape");
     win.run_until_parked();
