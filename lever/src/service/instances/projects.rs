@@ -68,6 +68,18 @@ impl ProjectScope {
         self.copies.iter().any(Option::is_some)
     }
 
+    pub(in super::super) fn queued_copies_match(&self, service: &Service, side: &str, parent: &str) -> bool {
+        let record = service.recorded();
+        !self.in_copy()
+            || [(side, &self.source), (parent, &self.destination)]
+                .into_iter()
+                .zip(&self.copies)
+                .all(|((thread, cwd), saved)| {
+                    matches!(record.meta(thread), Ok(Some(meta)) if meta.cwd == *cwd)
+                        && record.copy_for_thread(thread).is_ok_and(|current| &current == saved)
+                })
+    }
+
     fn resolve(&self, processes: [Option<PathBuf>; 2], home: &Path, roots: &[Folder]) -> Option<VerifiedScope> {
         let mut restrictions = Vec::new();
         let paths: Vec<_> = self.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect();

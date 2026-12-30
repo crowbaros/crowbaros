@@ -289,9 +289,15 @@ impl ThreadPermit {
     }
 
     pub(super) fn can_report(&self, service: &Service) -> bool {
-        self.caller_current(service)
-            && (self.waits_for_parent() && !self.scope.in_copy()
-                || service.project_scope(&self.owner, &self.target).as_ref() == Some(&self.scope))
+        if !self.caller_current(service) {
+            return false;
+        }
+        let current = if self.waits_for_parent() {
+            self.scope.queued_copies_match(service, &self.owner, &self.target)
+        } else {
+            service.project_scope(&self.owner, &self.target).as_ref() == Some(&self.scope)
+        };
+        current
             && self
                 .verified
                 .as_ref()

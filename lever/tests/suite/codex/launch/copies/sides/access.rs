@@ -50,6 +50,72 @@ fn a_side_in_a_managed_copy_cannot_message_its_parent_after_source_access_change
 }
 
 #[test]
+fn a_queued_message_to_the_parent_in_a_managed_copy_keeps_its_destination_through_promotion() {
+    let mut delivered = Vec::new();
+    for change in ["unchanged", "limits", "branch", "promote", "archive"] {
+        let dir = TempDir::new();
+        let root = dir.0.join("Book");
+        repo(&root);
+        let desk = dir.0.join("Desk");
+        fs::create_dir(&desk).unwrap();
+        let manager = manager_with_groups(&dir.0);
+        let lever = start_with_manager(&dir.0, &manager.socket, vec![codex_instance("desk", "Desk", &desk)]);
+        let mut person = handshake(&lever.person);
+        let mut drawer = handshake(&lever.surface);
+        let project = open(&mut person, &root);
+        let (parent, path) = launch_in_copy(&mut person, &project);
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        assert_eq!(follow(&mut person, &parent, "until released")["turn"], 2);
+        wait_until("the parent prompt", || !prompts(&dir.0).is_empty());
+        let tell = json!({"name":"send_thread","arguments":{
+            "thread_id":parent,"message":"Check the dates.","delivery":"queue"
+        }});
+        fs::write(dir.0.join("tool-calls"), json!([tell]).to_string()).unwrap();
+        fs::write(dir.0.join("bridge-apart"), "").unwrap();
+        let side = beside(
+            &mut drawer,
+            ask(&project, &resume(&mut person, &parent), 1, "Use the review tools"),
+        );
+        wait_until("the bridge to start", || dir.0.join("bridge-up").exists());
+        real_client::place_in_group(&thread_groups(&dir.0), &side);
+        fs::write(dir.0.join("placed"), "").unwrap();
+        let replies = &tool_results(&mut drawer, &side, 1)["replies"];
+        assert_eq!(replies[0]["delivered"], "queued", "{change}: {replies}");
+        match change {
+            "limits" => set_limits(&mut person, &json!([]), &json!([{"folder":root,"allowed":["desk"]}])),
+            "branch" => {
+                git(&path, &["switch", "-c", "other"]);
+            }
+            "promote" => {
+                let reply = call(&mut drawer, json!({"op":"promote-side","thread":side,"parent":parent}));
+                assert_eq!(reply["reply"], "ok", "{reply}");
+            }
+            "archive" => {
+                let reply = call(&mut drawer, json!({"op":"archive","thread":side,"archived":true}));
+                assert_eq!(reply["reply"], "archived", "{reply}");
+            }
+            _ => {}
+        }
+        fs::write(dir.0.join(format!("release-{parent}")), "").unwrap();
+        let delivery = read_until(&mut person, |frame| {
+            frame["event"] == "queued" && frame["thread"] == parent && frame["state"] != "queued"
+        });
+        if delivery["state"] == "dropped" {
+            assert_eq!(turn_count(&mut person, &parent), 2);
+        } else {
+            assert_eq!(delivery["state"], "sent", "{change}: {delivery}");
+            assert_eq!(turn_done(&mut person, &parent, 3)["state"], "done");
+            let message = format!(
+                "Message from [Side](crowbar-thread://{side}), opened alongside this thread:\n\nCheck the dates."
+            );
+            assert_eq!(resume(&mut person, &parent)["turns"][2]["message"], message);
+            delivered.push(change);
+        }
+    }
+    assert_eq!(delivered, ["unchanged", "promote", "archive"]);
+}
+
+#[test]
 fn deferred_private_input_stays_out_of_a_side_when_the_managed_copy_or_source_limits_change() {
     use std::os::unix::fs::DirBuilderExt;
 
