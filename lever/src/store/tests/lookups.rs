@@ -166,6 +166,35 @@ fn finding_the_thread_of_a_session_takes_the_same_steps_among_many_threads() {
 }
 
 #[test]
+fn looking_up_a_goal_alternative_does_not_read_unrelated_assignment_groups() {
+    let measured = |acts| {
+        let store = long_thread(acts);
+        assert_eq!(
+            store
+                .conn
+                .execute(
+                    "UPDATE tasks SET copy=json_object('copy_id','draft','alternative',json_object())
+                 WHERE id='task-10-0'",
+                    [],
+                )
+                .unwrap(),
+            1
+        );
+        let find = |copy| {
+            let (count, origin) = steps(&store, || store.goal_alternative(copy).unwrap());
+            assert!(origin.is_none());
+            count
+        };
+        let counts = [find("draft"), find("missing")];
+        discard(store);
+        counts
+    };
+    let (short, long) = (measured(10), measured(500));
+    bounded("alternative outside a goal", short[0], long[0]);
+    bounded("missing copy", short[1], long[1]);
+}
+
+#[test]
 fn a_database_made_without_the_lookups_keeps_its_name_and_history_and_gains_them() {
     let store = store_in_temp("lookups-gained");
     begin_thread(&store, "book", "Book");

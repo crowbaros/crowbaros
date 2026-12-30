@@ -664,6 +664,7 @@ CREATE INDEX IF NOT EXISTS subagents_by_seq ON subagents(thread_id, seq) WHERE s
 CREATE INDEX IF NOT EXISTS steers_by_seq ON steers(thread_id, seq) WHERE seq > 0;
 CREATE INDEX IF NOT EXISTS notes_by_seq ON notes(thread_id, activity_seq) WHERE activity_seq > 0;
 CREATE INDEX IF NOT EXISTS threads_by_session ON threads(harness_session_id);
+CREATE INDEX IF NOT EXISTS tasks_by_copy ON tasks(copy->>'$.copy_id') WHERE copy IS NOT NULL;
 ";
 
 pub(super) const SCHEMA: &str = "

@@ -21,8 +21,8 @@ impl Store {
             .conn
             .prepare_cached(
                 "SELECT g.parent_thread,g.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
-             JOIN goal_group_origins w ON w.group_id=g.id
-             WHERE t.copy->>'$.copy_id'=?1 AND t.copy->'$.alternative' IS NOT NULL",
+                 WHERE t.copy IS NOT NULL AND t.copy->>'$.copy_id'=?1 AND t.copy->'$.alternative' IS NOT NULL
+                 AND EXISTS(SELECT 1 FROM goal_group_origins w WHERE w.group_id=t.group_id)",
             )?
             .query_row([copy], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?)
@@ -46,7 +46,7 @@ impl Store {
             .conn
             .prepare_cached(
                 "SELECT DISTINCT w.goal,w.revision FROM tasks t LEFT JOIN goal_group_origins w ON w.group_id=t.group_id
-                 WHERE t.copy->>'$.copy_id'=?1",
+                 WHERE t.copy IS NOT NULL AND t.copy->>'$.copy_id'=?1",
             )?
             .query_map([copy], |row| {
                 let Some(goal) = row.get::<_, Option<String>>(0)? else {
