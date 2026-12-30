@@ -268,3 +268,45 @@ fn each_written_header_must_be_safe_even_if_a_later_one_has_the_same_name() {
         assert!(in_definition(text), "{text}");
     }
 }
+
+#[test]
+fn quoted_shell_references_must_end_the_assigned_value() {
+    let mut missed = Vec::new();
+    for reference in ["$(gh auth token)", "$TOKEN", "${TOKEN}", "${{ secrets.KEY }}"] {
+        for suffix in [
+            "!",
+            "?",
+            ".",
+            "'! example-private'",
+            "' example-private'",
+            "\" example-private\"",
+            "[]",
+            ",example-private",
+        ] {
+            let text = format!("export PASSWORD=\"{reference}\"{suffix}");
+            if !in_definition(&text) {
+                missed.push(text);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn quoted_authorization_references_are_independent_of_json_spacing_and_wrapping() {
+    let mut blocked = Vec::new();
+    for separator in [":", ": ", " : ", " :", ":\n  "] {
+        for mark in ["", "`", "'"] {
+            for token in ["$TOKEN", "${TOKEN}", "$(gh auth token)", "${{ secrets.KEY }}"] {
+                let text = format!(r#"Send {mark}{{"Authorization"{separator}"Bearer {token}"}}{mark} in the header."#);
+                if in_definition(&text) {
+                    blocked.push(text);
+                }
+            }
+            let text =
+                format!(r#"Send {mark}{{"Authorization"{separator}"Bearer example-private"}}{mark} in the header."#);
+            assert!(in_definition(&text), "{text}");
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}

@@ -391,6 +391,8 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     for text in [
         "Use token=example-private.",
         r#"{"password":"$ummer2026!"}"#,
+        r#"export PASSWORD="$(gh auth token)"!"#,
+        r#"export PASSWORD="$(gh auth token)"'! example-private'"#,
         "postgres://${DB_USER}:example-private@db.example.org/app",
         "https://<user>:example-private@example.org",
         "export PASSWORD='#example-private'",
