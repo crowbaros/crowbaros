@@ -107,7 +107,11 @@ impl<'a> WorksIn<'a> {
                 let source = display_folder_path(&copy.copy_source, home);
                 let path = display_folder_path(&copy.copy_path, home);
                 let mut lines = vec![format!("Works in {whose} of {source}."), path];
-                lines.extend(copy.copy_recovery.as_ref().map(|point| point.describe()));
+                lines.extend(
+                    copy.copy_recovery
+                        .as_deref()
+                        .map(crowbar_protocol::lever::RecoveryStart::describe),
+                );
                 lines.extend(copy.copy_branch.as_ref().map(|branch| format!("Branch {branch}")));
                 lines
             }

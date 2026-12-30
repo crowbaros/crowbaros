@@ -1,5 +1,5 @@
 use super::serde_helpers::is_false;
-use super::words::{TurnState, on_one_line};
+use super::words::{TurnState, on_one_line, valid_thread_id};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,10 +40,7 @@ pub struct RecoveryStart {
 
 impl RecoveryStart {
     pub fn valid(&self) -> bool {
-        self.thread.len() <= 128
-            && super::thread_link::valid_thread_id(&self.thread)
-            && self.turn > 0
-            && i64::try_from(self.turn).is_ok()
+        self.thread.len() <= 128 && valid_thread_id(&self.thread) && self.turn > 0 && i64::try_from(self.turn).is_ok()
     }
 
     pub fn describe(&self) -> String {

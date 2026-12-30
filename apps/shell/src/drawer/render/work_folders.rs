@@ -558,7 +558,7 @@ impl AgentSurface {
                 )
                 .detail(point.thread.clone());
                 if index == SHOWN_POINTS {
-                    choice.focus = Some(self.project_folder_input.recovery_points.clone());
+                    choice.focus = Some(self.more_recovery_points().clone());
                 }
                 earlier = earlier.child(self.choice_row(choice, connected, p, window, cx));
             }

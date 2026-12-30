@@ -522,6 +522,18 @@ pub(super) fn prepare(
         .mkpath(false);
     let repository = Repository::init_opts(pinned(dest), &options)?;
     if matches!(request.start, CopyStart::RecoveryPoint(_)) {
+        let index = git.index(progress)?;
+        if let Some(index) = &index {
+            for item in index.iter() {
+                let path = Path::new(OsStr::from_bytes(&item.path));
+                progress.visit(path)?;
+                if item.mode == 0o160000 {
+                    progress.submodules.insert(path.to_owned());
+                } else {
+                    progress.tracked.insert(path.to_owned(), None);
+                }
+            }
+        }
         saved::write(source, root, dest, Some(&repository), progress)?;
         let info = repository.path().join("info");
         std::fs::create_dir_all(&info)?;
@@ -530,7 +542,10 @@ pub(super) fn prepare(
             "* -text !eol !working-tree-encoding -ident -filter\n",
         )?;
         let commit = saved_commit(&repository, &reference, progress)?;
-        git.recheck(path, &branch, None, progress)?;
+        git.recheck(path, &branch, index.as_ref(), progress)?;
+        if progress.info_exclude != git.exclude()? {
+            return Err(super::super::entries::changed());
+        }
         return Ok(Some(CopyGit {
             branch,
             source_branch: None,

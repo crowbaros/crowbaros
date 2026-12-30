@@ -1,3 +1,4 @@
+use super::words::valid_thread_id;
 use super::{ForkMessage, ForkPoint};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,11 +8,6 @@ pub enum LinkTarget<'a> {
     Goal(&'a str, &'a str),
     InvalidThread,
     Other,
-}
-
-pub(super) fn valid_thread_id(id: &str) -> bool {
-    id.strip_prefix("t-")
-        .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
 }
 
 fn valid_goal_id(id: &str) -> bool {

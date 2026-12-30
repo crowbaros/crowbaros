@@ -15,7 +15,6 @@ pub(crate) mod version;
 
 use super::ProjectError;
 use super::entries::{Ignores, excluded_name};
-use super::recovery::{Keeper, copy::SavedStart};
 use crate::observation::Observation;
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
@@ -27,6 +26,8 @@ pub(super) use git::{head, info_exclude, read_start, starts, tracked};
 use git2::Oid;
 pub use guards::texts_in;
 use rustix::fs::FileType;
+pub(crate) use saved::unavailable;
+pub(super) use saved::{ReadSaved, SavedFile, SavedFiles};
 use seen::Seen;
 pub use settings::{PersonSettings, SettingsAbove, SettingsFiles};
 pub(super) use stage::present;
@@ -64,7 +65,7 @@ type Result<T> = std::result::Result<T, ProjectError>;
 pub(crate) struct CopySource {
     pub(crate) project: CopyFolder,
     pub(crate) managed: Option<Box<ProjectCopy>>,
-    pub(crate) saved: Option<(Keeper, Arc<SavedStart>)>,
+    pub(crate) saved: Option<ReadSaved>,
     pub(crate) task: Option<CopyTask>,
 }
 

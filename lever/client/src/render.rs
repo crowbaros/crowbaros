@@ -199,7 +199,7 @@ pub(crate) fn copy_lines(copy: &TaskCopy) -> impl Iterator<Item = String> {
         .as_ref()
         .filter(|made| !made.copy_removed)
         .and_then(|made| made.copy_recovery.as_deref())
-        .map(|point| point.describe());
+        .map(crowbar_protocol::lever::RecoveryStart::describe);
     folder.into_iter().chain(point).chain(copy.why.clone())
 }
 

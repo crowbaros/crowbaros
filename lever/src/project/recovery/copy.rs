@@ -1,16 +1,14 @@
-use super::keep::{Book, Entry, MAX_POINTS, storage};
+use super::super::copies::{ReadSaved, SavedFile, SavedFiles, relative, unavailable};
+use super::keep::{MAX_POINTS, storage};
 use super::{Keeper, ProjectError, Scope, lost};
 use crowbar_protocol::lever::{CopyExclusion, CopyFolder};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, ProjectError>;
 type Counts = BTreeMap<CopyExclusion, u64>;
-
-pub(crate) fn unavailable() -> ProjectError {
-    lost("That recovery point is unavailable for this folder. Choose another starting point.")
-}
 
 fn incomplete() -> ProjectError {
     lost("Lever didn’t keep all the files for this recovery point. Choose another starting point.")
@@ -21,12 +19,6 @@ pub(crate) struct SavedStart {
     pub(crate) point: String,
     pub(crate) scope: Scope,
     pub(crate) registered: Vec<String>,
-}
-
-pub(in crate::project) struct SavedFiles {
-    book: Book,
-    entries: BTreeMap<PathBuf, Option<Entry>>,
-    pub(in crate::project) omissions: Counts,
 }
 
 fn includes(scope: &Scope, root: &CopyFolder) -> bool {
@@ -63,6 +55,10 @@ pub(in crate::project) fn available(state: &Path, project: &str, root: &CopyFold
 }
 
 impl SavedStart {
+    pub(crate) fn reader(self: Arc<Self>, keeper: Keeper) -> ReadSaved {
+        Arc::new(move |project, root| self.read(&keeper, project, root))
+    }
+
     pub(in crate::project) fn read(&self, keeper: &Keeper, project: &str, root: &CopyFolder) -> Result<SavedFiles> {
         if !keeper.settled() {
             return Err(lost("Lever is still saving recovery points. Try again shortly."));
@@ -111,11 +107,15 @@ impl SavedStart {
         for (name, file) in all {
             let path = Path::new(&name);
             if within(path) {
-                if !super::super::copies::relative(&name) {
+                if !relative(&name) {
                     return Err(incomplete());
                 }
                 let relative = path.strip_prefix(prefix).map_err(|_| incomplete())?;
-                entries.insert(relative.to_owned(), file);
+                let entry = file.map(|file| SavedFile {
+                    digest: file.digest,
+                    executable: file.mode & 0o100 != 0,
+                });
+                entries.insert(relative.to_owned(), entry);
             }
         }
         let omissions = if let Some(counts) = counts {
@@ -126,25 +126,19 @@ impl SavedStart {
             Counts::from([(CopyExclusion::NotKept, skipped)])
         };
         Ok(SavedFiles {
-            book,
             entries,
             omissions,
+            outside: self
+                .registered
+                .iter()
+                .chain(&self.scope.excluded_identities)
+                .cloned()
+                .collect(),
+            contents: Box::new(move |digest| {
+                book.contents(digest)
+                    .map_err(|error| storage(&error))?
+                    .ok_or_else(incomplete)
+            }),
         })
-    }
-}
-
-impl SavedFiles {
-    pub(in crate::project) fn paths(&self) -> impl Iterator<Item = (&Path, bool)> {
-        self.entries.iter().map(|(path, file)| (path.as_path(), file.is_none()))
-    }
-
-    pub(in crate::project) fn file(&self, path: &Path) -> Result<(Vec<u8>, bool)> {
-        let entry = self.entries.get(path).copied().flatten().ok_or_else(incomplete)?;
-        let bytes = self
-            .book
-            .contents(&entry.digest)
-            .map_err(|error| storage(&error))?
-            .ok_or_else(incomplete)?;
-        Ok((bytes, entry.mode & 0o100 != 0))
     }
 }

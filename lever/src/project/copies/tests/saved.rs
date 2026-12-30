@@ -2,7 +2,7 @@ use super::repository::{delegate, put};
 use super::*;
 use crate::project::Folder;
 use crate::project::history::{Scope, TimeLimits, capture};
-use crate::project::recovery::Start;
+use crate::project::recovery::{Keeper, Start, copy::SavedStart};
 use crowbar_protocol::lever::RecoveryStart;
 use proptest::prelude::*;
 
@@ -17,6 +17,10 @@ fn earlier() -> CreateProjectCopy {
 }
 
 fn recorded(fixture: &Fixture, task: bool) -> CopySource {
+    recorded_in(fixture, task, Vec::new())
+}
+
+fn recorded_in(fixture: &Fixture, task: bool, registered: Vec<String>) -> CopySource {
     let mut source = if task {
         delegate(&fixture.source)
     } else {
@@ -41,14 +45,14 @@ fn recorded(fixture: &Fixture, task: bool) -> CopySource {
         large: snapshot.take_large(),
         snapshot: Arc::new(snapshot),
     }));
-    source.saved = Some((
-        keeper,
+    source.saved = Some(
         Arc::new(SavedStart {
             point: "point".into(),
             scope,
-            registered: Vec::new(),
-        }),
-    ));
+            registered,
+        })
+        .reader(keeper),
+    );
     source
 }
 
@@ -144,8 +148,13 @@ fn a_recovery_point_does_not_cross_a_link_a_new_repository_or_another_registered
     for kind in ["link", "git", "registered"] {
         let fixture = Fixture::new();
         put(&fixture.source, "pages/text", "draft");
-        let mut source = recorded(&fixture, false);
         let pages = fixture.source.join("pages");
+        let registered = if kind == "registered" {
+            vec![folder(&pages).identity]
+        } else {
+            Vec::new()
+        };
+        let source = recorded_in(&fixture, false, registered);
         match kind {
             "link" => {
                 let moved = fixture.root.join("moved");
@@ -153,10 +162,7 @@ fn a_recovery_point_does_not_cross_a_link_a_new_repository_or_another_registered
                 symlink(moved, pages).unwrap();
             }
             "git" => fs::create_dir(pages.join(".git")).unwrap(),
-            _ => {
-                let (_, start) = source.saved.as_mut().unwrap();
-                Arc::get_mut(start).unwrap().registered.push(folder(&pages).identity);
-            }
+            _ => {}
         }
         assert!(fixture.copy(&earlier(), source, |_| panic!("published")).is_err());
         fixture.empty();

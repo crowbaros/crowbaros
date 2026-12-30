@@ -272,20 +272,6 @@ impl<'a> Recorded<'a> {
         self.store.recovery_point(target)
     }
 
-    pub(super) fn copy_choices(
-        &self,
-        project: &str,
-        points: &[String],
-    ) -> Result<Vec<crowbar_protocol::lever::RecoveryChoice>, ProjectError> {
-        let mut choices = self.store.copy_choices(project, points)?;
-        choices.retain(|choice| choice.point.valid() && self.ordinary_thread(&choice.point.thread));
-        for choice in &mut choices {
-            let title = crate::fulcrum::strip_share_fences(&choice.title);
-            choice.title = crowbar_protocol::lever::MessageSender::title_line(&title);
-        }
-        Ok(choices)
-    }
-
     pub(super) fn turn_reports(&self, turn: i64) -> crate::project::recovery::ReadReports {
         self.store.turn_reports(turn)
     }

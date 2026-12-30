@@ -360,7 +360,7 @@ impl GitSource {
                 "This repository uses an external Git object store. Choose a self-contained repository.",
             ));
         }
-        let index = if *start == CopyStart::Current {
+        let index = if matches!(start, CopyStart::Current | CopyStart::RecoveryPoint(_)) {
             wait_for_lock(&admin, progress)?;
             file_at(&admin.join("index"), MAX_INDEX)?
                 .map(|file| file.metadata())

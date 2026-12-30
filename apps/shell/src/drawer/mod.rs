@@ -2105,6 +2105,10 @@ impl AgentSurface {
         &self.project_folder_input.branches
     }
 
+    fn more_recovery_points(&self) -> &FocusHandle {
+        &self.project_folder_input.recovery_points
+    }
+
     fn work_place_focus(&self) -> &FocusHandle {
         &self.project_folder_input.work_place
     }
