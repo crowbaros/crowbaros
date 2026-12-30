@@ -60,6 +60,14 @@ fn curl_accepts_complete_references_after_a_continuation_or_attached_option() {
 #[test]
 fn form_separators_belong_to_the_data_argument_only() {
     let missed: Vec<_> = [
+        "psql -U http -d 'password=$TOKEN&mode=example-private'",
+        "psql -U curl -d 'password=$TOKEN&mode=example-private'",
+        "psql -U POST -d 'password=$TOKEN&mode=example-private'",
+        "psql -h https -d 'password=$TOKEN&mode=example-private'",
+        "tool --data 'password=$TOKEN&mode=example-private'",
+        "tool --data-raw='client_secret=$TOKEN&mode=example-private'",
+        "tool -d 'client_secret=$TOKEN&mode=example-private'",
+        "curl --version && psql -U curl -d 'password=$TOKEN&mode=example-private'",
         r#"tool -d "password=$TOKEN&mode=example-private""#,
         r#"curl --data=payload "client_secret=$TOKEN&mode=example-private""#,
         r#"curl --data-raw=payload "client_secret=$TOKEN&mode=example-private""#,
@@ -71,6 +79,150 @@ fn form_separators_belong_to_the_data_argument_only() {
     .filter(|text| !in_definition(text))
     .collect();
     assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn a_login_form_can_precede_or_follow_the_url() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"curl -d "token=$T&channel=general" https://example.org/api"#,
+        r#"curl -s "$URL/oauth/token" -d "password=$P&grant_type=password""#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text.to_owned());
+        }
+    }
+    for command in ["curl", "/usr/bin/curl", "curl -sS"] {
+        for data in ["-d ", "--data ", "--data-raw="] {
+            let body = format!(r#"{data}"password=$PASSWORD&username=$USER""#);
+            for text in [
+                format!("{command} {body} https://example.org/login"),
+                format!("{command} https://example.org/login {body}"),
+            ] {
+                if in_definition(&text) {
+                    blocked.push(text.clone());
+                }
+                assert!(in_definition(&text.replace("$PASSWORD", "example-private")), "{text}");
+            }
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn parentheses_allow_sentence_endings_after_a_complete_reference() {
+    let blocked: Vec<_> = [
+        "Pass a token (`--token <token>`, or set GH_TOKEN).",
+        "- **Auth** (`Authorization: Bearer <token>`, required)",
+        "Sign in first (`GH_TOKEN=$GITHUB_TOKEN`, then `gh pr list`).",
+        "(Set GH_TOKEN=$GITHUB_TOKEN.)",
+        "(Set GH_TOKEN=$GITHUB_TOKEN, then try again.)",
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"(export PASSWORD="$TOKEN"example-private)"#,
+        "(export PASSWORD=$TOKEN,example-private)",
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn shell_punctuation_cannot_consume_the_following_example() {
+    let mut missed = Vec::new();
+    let mut blocked = Vec::new();
+    for command in [
+        r#"VERSION=$(curl -s https://example.org/latest | grep tag_name | cut -d\" -f4)"#,
+        r#"VALUE=$(tool | tr -d \")"#,
+        r#"VALUE=$(awk -F'"' '{print $4}' f)"#,
+        "Start the command with `$(`.",
+    ] {
+        for text in [format!("```sh\n{command}\n```\n\n"), format!("{command}\n")] {
+            let public = format!("{text}Then set `GH_TOKEN=$GITHUB_TOKEN`.");
+            if in_definition(&public) {
+                blocked.push(public);
+            }
+            let private = format!("{text}password: ${{TOKEN}})example-private");
+            if !in_definition(&private) {
+                missed.push(private);
+            }
+        }
+    }
+    assert!(missed.is_empty() && blocked.is_empty(), "{missed:?} {blocked:?}");
+}
+
+#[test]
+fn the_first_command_in_a_function_is_not_a_table_entry() {
+    let mut missed = Vec::new();
+    for start in ["deploy() {\n  ", "deploy() { ", "function deploy { ", "{ "] {
+        for assignment in [
+            r#"PASSWORD="$TOKEN","example-private""#,
+            "DB_PASSWORD=$PREFIX,mode=example-private",
+        ] {
+            let text = format!("{start}{assignment}\n}}");
+            if !in_definition(&text) {
+                missed.push(text);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn a_shell_flag_can_take_an_option_name_before_its_command() {
+    for options in ["-euo pipefail", "-eu -o pipefail", "-o errexit -o pipefail"] {
+        let text = format!("bash {options} -c 'GH_TOKEN=$GITHUB_TOKEN gh pr list'");
+        assert!(!in_definition(&text), "{text}");
+        assert!(in_definition(&text.replace("$GITHUB_TOKEN", "example-private")));
+    }
+    assert!(in_definition("bash path -c 'GH_TOKEN=$GITHUB_TOKEN example-private'"));
+}
+
+#[test]
+fn a_header_assignment_must_have_a_reference_in_every_field() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"requests.get(url, headers={"Authorization": "Bearer <token>"})"#,
+        r#"const headers = { Authorization: `Bearer ${TOKEN}` };"#,
+        r#"headers = {"Authorization": "Bearer $TOKEN", "X-Custom": "$OTHER"}"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+    }
+    for text in [
+        r#"requests.get(url, headers={"Authorization": "Bearer example-private"})"#,
+        r#"const headers = { Authorization: `Bearer ${TOKEN}`, "X-Custom": "example-private" };"#,
+        r#"headers = {"X-Custom":"example-private","X-Custom":"$TOKEN"}"#,
+        r#"headers={"X-Custom":"$TOKEN","X-Custom":"example-private"}"#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn hyphens_are_part_of_a_bare_mapping_key_but_end_an_environment_variable() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"env = { api-key = "$API_KEY", mode = "read" }"#,
+        r#"env = { mode = "read", api-key = "$API_KEY"}"#,
+        r#"env = {api-key="$API_KEY",read-only=true}"#,
+        r#"env: {api-key: "$API_KEY",read-only: true}"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$API_KEY", "example-private")), "{text}");
+        assert!(
+            in_definition(&text.replace("$API_KEY", "$API_KEY-example-private")),
+            "{text}"
+        );
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
 }
 
 #[test]
