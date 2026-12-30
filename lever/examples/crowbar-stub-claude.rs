@@ -179,6 +179,10 @@ enum Step {
         #[serde(default)]
         fails: bool,
         #[serde(default)]
+        notification_only: bool,
+        #[serde(default)]
+        begins_ms: u64,
+        #[serde(default)]
         steps: Vec<Step>,
     },
     #[serde(rename = "emit")]
@@ -1459,6 +1463,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 movable,
                 output,
                 fails,
+                notification_only,
+                begins_ms,
                 steps,
             } => {
                 message(&json!({"type":"assistant","message":{"content":[
@@ -1470,6 +1476,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     until: until.clone(),
                     output: output.clone(),
                     fails: *fails,
+                    notification_only: *notification_only,
+                    begins_ms: *begins_ms,
                     steps: steps.clone(),
                 };
                 let ended = |status: &str, output_file: Option<&Path>| {
@@ -1582,6 +1590,8 @@ struct RunningCommand {
     until: Option<PathBuf>,
     output: String,
     fails: bool,
+    notification_only: bool,
+    begins_ms: u64,
     steps: Vec<Step>,
 }
 
@@ -1625,7 +1635,7 @@ impl RunningCommand {
                 "tool_use_id":self.call,"status":status,"output_file":file,"summary":summary}),
             );
             emit(&out, &guard.background_tasks());
-            if stopped {
+            if stopped || self.notification_only {
                 return;
             }
             while guard.turn_running {
@@ -1640,6 +1650,7 @@ impl RunningCommand {
                 next_req_id: &next_req_id,
             };
             let init = json!({"type":"system","subtype":"init","session_id":session});
+            thread::sleep(Duration::from_millis(self.begins_ms));
             run_unprompted(&ctx, &init, &self.steps, &json!({"kind":"task-notification"}));
             lock.lock().unwrap().turn_running = false;
             cv.notify_all();
