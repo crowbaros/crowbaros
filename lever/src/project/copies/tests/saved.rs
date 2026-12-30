@@ -23,16 +23,20 @@ fn recorded(fixture: &Fixture, task: bool) -> CopySource {
 }
 
 fn recorded_in(fixture: &Fixture, task: bool, registered: Vec<String>) -> CopySource {
-    let mut source = if task {
+    let source = if task {
         delegate(&fixture.source)
     } else {
         folder(&fixture.source).into()
     };
+    saved_at(fixture, source, registered)
+}
+
+fn saved_at(fixture: &Fixture, mut source: CopySource, registered: Vec<String>) -> CopySource {
     let scope = Scope {
-        cwd: source.project.path.clone(),
+        cwd: source.read().path.clone(),
         folders: vec![Folder {
-            path: source.project.path.clone(),
-            identity: source.project.identity.clone(),
+            path: source.read().path.clone(),
+            identity: source.read().identity.clone(),
         }],
         excluded: BTreeSet::new(),
         excluded_identities: BTreeSet::new(),
@@ -704,6 +708,110 @@ fn a_saved_delegate_watches_limits_in_its_working_folder_and_outside_the_project
 }
 
 #[test]
+fn a_saved_delegate_inside_a_managed_copy_rechecks_its_projects_repository_boundary() {
+    let fixture = Fixture::repository();
+    git(&fixture.root, &["init", "-q", "-b", "main"]);
+    put(&fixture.root, ".codex/config.toml", r#"sandbox_mode = "read-only""#);
+    let first = fixture.made(&request(), folder(&fixture.source)).unwrap();
+    let mut source = super::repository::below(&first);
+    source.task.as_mut().unwrap().settings =
+        crate::factory::describe(crowbar_protocol::lever::HarnessKind::Codex).settings_files;
+    let source = saved_at(&fixture, source, Vec::new());
+    let result = change_during_permission(&fixture, source, || {
+        fs::rename(fixture.source.join(".git"), fixture.root.join("moved")).unwrap();
+    });
+    assert!(result.is_err(), "published after losing the original project boundary");
+}
+
+#[test]
+fn a_saved_delegate_cannot_lose_a_guard_that_appears_above_the_project_during_permission() {
+    let fixture = Fixture::repository();
+    put(
+        &fixture.source,
+        ".claude/settings.json",
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"sh $CLAUDE_PROJECT_DIR/../guard.sh"}]}]}}"#,
+    );
+    let source = claude(&fixture, true);
+    let result = change_during_permission(&fixture, source, || {
+        put(&fixture.root, "guard.sh", "exit 1");
+    });
+    assert!(result.is_err(), "published without the guard above the project");
+}
+
+#[test]
+fn a_saved_delegate_rechecks_a_personal_settings_link_during_permission() {
+    for (exists, change) in [(false, false), (false, true), (true, true)] {
+        let fixture = Fixture::repository();
+        let personal = fixture.root.join("person");
+        let dotfiles = fixture.root.join("dotfiles");
+        fs::create_dir(&personal).unwrap();
+        fs::create_dir(&dotfiles).unwrap();
+        let link = personal.join("settings.json");
+        let target = dotfiles.join("limits.json");
+        symlink("../dotfiles/limits.json", &link).unwrap();
+        if exists {
+            fs::write(&target, "{}").unwrap();
+        }
+        let mut source = claude(&fixture, true);
+        source.task.as_mut().unwrap().person.files.push(link);
+        let result = change_during_permission(&fixture, source, || {
+            if !change {
+                return;
+            }
+            let body = format!(
+                r#"{{"permissions":{{"deny":["Read({}/**)"]}}}}"#,
+                fixture.source.display()
+            );
+            put(&dotfiles, "new", body);
+            fs::rename(dotfiles.join("new"), target).unwrap();
+        });
+        assert_eq!(result.is_err(), change, "target existed: {exists}, changed: {change}");
+    }
+}
+
+#[test]
+fn a_saved_delegate_rechecks_the_empty_folder_its_parent_works_in() {
+    for empty in [true, false] {
+        let fixture = Fixture::repository();
+        let sub = fixture.source.join("chapter");
+        fs::create_dir(&sub).unwrap();
+        if !empty {
+            put(&sub, "page", "original");
+        }
+        let mut source = claude(&fixture, true);
+        source.task.as_mut().unwrap().from = folder(&sub);
+        let result = change_during_permission(&fixture, source, || {
+            put(&sub, "new", "later");
+        });
+        assert_eq!(result.is_err(), empty, "empty at approval: {empty}");
+    }
+}
+
+#[test]
+fn a_saved_worktree_needs_its_main_checkout_to_stay_in_place_during_permission() {
+    for replace in [false, true] {
+        let mut fixture = Fixture::repository();
+        fixture.commit("first");
+        let main = fixture.source.clone();
+        fixture.source = fixture.root.join("linked");
+        git(
+            &main,
+            &["worktree", "add", "-q", "--detach", fixture.source.to_str().unwrap()],
+        );
+        put(&fixture.source, ".gitignore", "page\n");
+        let source = recorded(&fixture, false);
+        let result = change_during_permission(&fixture, source, || {
+            fs::rename(&main, fixture.root.join("moved")).unwrap();
+            if replace {
+                fs::create_dir(&main).unwrap();
+                git(&main, &["init", "-q", "-b", "main"]);
+            }
+        });
+        assert!(result.is_err(), "published using the detached index");
+    }
+}
+
+#[test]
 fn a_saved_delegate_allows_unrelated_writes_while_waiting_for_permission() {
     for free in [true, false] {
         let fixture = Fixture::repository();
@@ -725,6 +833,23 @@ fn a_saved_delegate_allows_unrelated_writes_while_waiting_for_permission() {
         assert_eq!(fs::read(at(&copy).join("page")).unwrap(), b"original");
         assert_eq!(fs::read(root.join("page")).unwrap(), b"later");
         assert!(!at(&copy).join("server.log").exists());
+    }
+}
+
+#[test]
+fn a_saved_copy_checks_rules_after_a_burst_of_unrelated_writes() {
+    for restricted in [false, true] {
+        let fixture = Fixture::new();
+        let source = recorded(&fixture, false);
+        let result = change_during_permission(&fixture, source, || {
+            for i in 0..1152 {
+                fs::write(fixture.source.join(format!("output-{i}")), "new").unwrap();
+            }
+            if restricted {
+                put(&fixture.source, ".gitignore", "page\n");
+            }
+        });
+        assert_eq!(result.is_err(), restricted, "restriction added: {restricted}");
     }
 }
 

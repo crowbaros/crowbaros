@@ -211,6 +211,15 @@ fn check_around(source: &CopySource, task: &CopyTask, copy: &Path, mut watch: Op
     let project = Path::new(&source.project.path);
     let read = Path::new(&source.read().path);
     let copy_has_git = has_git(read);
+    if project != read
+        && matches!(
+            settings.above,
+            SettingsAbove::Repository | SettingsAbove::RepositoryOrRoot
+        )
+        && let Some(watch) = watch.as_deref_mut()
+    {
+        watch.named(&super::open_folder(project)?, OsStr::new(".git"))?;
+    }
     let mut only_above =
         |(folder, folder_has_git): (&Path, bool), (other, other_has_git): (&Path, bool), name, reads| {
             let others: BTreeSet<_> = above(other, reads, other_has_git, watch.as_deref_mut())?.collect();
@@ -220,7 +229,7 @@ fn check_around(source: &CopySource, task: &CopyTask, copy: &Path, mut watch: Op
                     continue;
                 }
                 if let Some(watch) = watch.as_deref_mut() {
-                    watch.external(&path)?;
+                    watch.target(&path)?;
                 }
                 if !is_missing(&path) {
                     return Ok(Some(path));
@@ -360,7 +369,12 @@ fn find_guards(root: &File, task: &CopyTask, settings: &mut Settings, progress: 
                 watched(root, &path, progress.watch.as_mut())?;
             }
             let real = match climbing(&folder, &path) {
-                Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => continue,
+                Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                    if let Some(watch) = &mut progress.watch {
+                        watch.missing(&folder.canonicalize()?.join(&path))?;
+                    }
+                    continue;
+                }
                 real => real.ok(),
             };
             let here = folder.canonicalize()?;

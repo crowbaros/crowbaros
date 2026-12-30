@@ -66,7 +66,7 @@ impl PathRules {
 
     fn check_within(&self, path: &Path, folders: usize, mut watch: Option<&mut RuleWatch>) -> Result<()> {
         if let Some(watch) = watch.as_deref_mut() {
-            watch.external(path)?;
+            watch.target(path)?;
         }
         let failed = |_| unreadable(path);
         let opened = OpenOptions::new()

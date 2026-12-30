@@ -1,10 +1,12 @@
 use super::super::entries::changed;
-use super::{File, Path, ProjectError, Result, failure, open_folder, stage::pinned};
-use crowbar_fs::inotify::Inotify;
+use super::{File, Path, PathBuf, ProjectError, Result, failure, identity, open_folder, seen::Stamp, stage::pinned};
+use crowbar_fs::inotify::{Event, Inotify};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind};
 
+const BATCH_BYTES: usize = 64 * 1024;
+const MAX_BATCHES: usize = 16;
 const MASK: u32 = libc::IN_CREATE
     | libc::IN_DELETE
     | libc::IN_MOVED_FROM
@@ -33,9 +35,41 @@ impl Inputs {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum Resolution {
+    Missing,
+    Target(Option<Stamp>),
+    Directory(String),
+}
+
+fn absent(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+impl Resolution {
+    fn target(path: &Path) -> io::Result<Self> {
+        match path.metadata() {
+            Ok(meta) => Ok(Self::Target(Some(Stamp::from(&meta)))),
+            Err(error) if absent(&error) => Ok(Self::Target(None)),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        match self {
+            Self::Missing => path.symlink_metadata().is_err_and(|error| absent(&error)),
+            Self::Target(_) => Self::target(path).is_ok_and(|now| now == *self),
+            Self::Directory(id) => open_folder(path)
+                .and_then(|dir| identity(&dir))
+                .is_ok_and(|now| now == *id),
+        }
+    }
+}
+
 pub(super) struct RuleWatch {
     changes: Inotify,
     inputs: BTreeMap<i32, Inputs>,
+    paths: BTreeMap<PathBuf, Resolution>,
 }
 
 fn failed(_: io::Error) -> ProjectError {
@@ -47,6 +81,7 @@ impl RuleWatch {
         let mut watch = Self {
             changes: Inotify::new().map_err(failed)?,
             inputs: BTreeMap::new(),
+            paths: BTreeMap::new(),
         };
         watch.ignores(root)?;
         Ok(watch)
@@ -75,12 +110,33 @@ impl RuleWatch {
         Ok(())
     }
 
-    pub(super) fn external(&mut self, path: &Path) -> Result<()> {
+    fn remember(&mut self, path: &Path, resolution: Resolution) -> Result<()> {
+        if let Some(known) = self.paths.get(path) {
+            if *known != resolution {
+                return Err(changed());
+            }
+        } else {
+            self.paths.insert(path.to_owned(), resolution);
+        }
+        Ok(())
+    }
+
+    pub(super) fn missing(&mut self, path: &Path) -> Result<()> {
+        self.remember(path, Resolution::Missing)?;
+        self.watch_path(path)
+    }
+
+    pub(super) fn target(&mut self, path: &Path) -> Result<()> {
+        self.remember(path, Resolution::target(path)?)?;
+        self.watch_path(path)
+    }
+
+    fn watch_path(&mut self, path: &Path) -> Result<()> {
         let mut parent = Path::new("/").to_owned();
         for name in path.strip_prefix("/").map_err(|_| changed())? {
             let wd = match self.changes.add_watch(&parent, MASK | libc::IN_ONLYDIR) {
                 Ok(wd) => wd,
-                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(()),
+                Err(e) if absent(&e) => return Ok(()),
                 Err(e) => return Err(failed(e)),
             };
             self.inputs.entry(wd).or_default().names.insert(name.to_owned());
@@ -88,17 +144,23 @@ impl RuleWatch {
         }
         match self.changes.add_watch(path, MASK) {
             Ok(wd) => self.inputs.entry(wd).or_default().all = true,
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(e) if absent(&e) => {}
             Err(e) => return Err(failed(e)),
         }
         Ok(())
     }
 
+    fn directory(&mut self, path: &Path) -> Result<&mut Inputs> {
+        let dir = open_folder(path)?;
+        self.remember(path, Resolution::Directory(identity(&dir)?))?;
+        self.folder(&dir)
+    }
+
     pub(super) fn repository(&mut self, admin: &Path, common: &Path) -> Result<()> {
-        self.folder(&open_folder(admin)?)?
+        self.directory(admin)?
             .names
             .extend(["index", "index.lock", "commondir", "gitdir"].map(OsString::from));
-        self.named(&open_folder(common)?, OsStr::new("info"))?;
+        self.directory(common)?.names.insert("info".into());
         match open_folder(&common.join("info")) {
             Ok(info) => self.named(&info, OsStr::new("exclude"))?,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -110,22 +172,31 @@ impl RuleWatch {
         Ok(())
     }
 
-    pub(super) fn confirm(&self) -> Result<()> {
-        let batch = self.changes.read(64 * 1024);
-        if batch.more
-            || batch.overflowed
-            || batch.events.iter().any(|event| {
-                event.watch_lost()
-                    || event.name.as_ref().is_none_or(|name| {
-                        self.inputs
-                            .get(&event.wd)
-                            .is_none_or(|inputs| inputs.changed(name, event.mask))
-                    })
-            })
-        {
-            return Err(changed());
+    fn changed(&self, event: &Event) -> bool {
+        match (&event.name, self.inputs.get(&event.wd)) {
+            (Some(name), Some(inputs)) => event.watch_lost() || inputs.changed(name, event.mask),
+            _ => true,
         }
-        Ok(())
+    }
+
+    pub(super) fn confirm(&self, check: impl Fn() -> Result<()>) -> Result<()> {
+        for (path, resolution) in &self.paths {
+            check()?;
+            if !resolution.matches(path) {
+                return Err(changed());
+            }
+        }
+        for _ in 0..MAX_BATCHES {
+            check()?;
+            let batch = self.changes.read(BATCH_BYTES);
+            if batch.overflowed || batch.events.iter().any(|event| self.changed(event)) {
+                return Err(changed());
+            }
+            if !batch.more {
+                return Ok(());
+            }
+        }
+        Err(changed())
     }
 }
 

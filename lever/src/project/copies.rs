@@ -374,10 +374,14 @@ fn confirm_saved(copy: &ProjectCopy, stage: &File, read: Option<&ReadSaved>, dea
     progress.watch.ok_or_else(unavailable)
 }
 
-fn confirm_rules<T>(guard: &Option<(T, RuleWatch)>, source: impl FnOnce() -> Result<File>) -> Result<()> {
+fn confirm_rules<T>(
+    guard: &Option<(T, RuleWatch)>,
+    source: impl FnOnce() -> Result<File>,
+    check: impl Fn() -> Result<()>,
+) -> Result<()> {
     if let Some((_, rules)) = guard {
         source()?;
-        rules.confirm()?;
+        rules.confirm(check)?;
     }
     Ok(())
 }
@@ -415,7 +419,7 @@ fn publish_recorded<T>(
             verify(&copy.source)?;
             watch.map(|rules| Ok((permit()?, rules))).transpose()
         },
-        |guard| confirm_rules(guard, || verify(&copy.source)),
+        |guard| confirm_rules(guard, || verify(&copy.source), check_deadline),
     )
 }
 
@@ -582,7 +586,7 @@ fn make<P: FnOnce() -> Result<T>, T>(
                 progress.kept = settings.kept().cloned().collect();
                 settings::confirm(&settings, &root, source, &copies, directory, &mut progress)?;
                 giver::check_repository(source)?;
-                giver::check_folder(&root, source, directory, &progress)?;
+                giver::check_folder(&root, source, directory, &mut progress)?;
             }
             let watch = progress.watch.take().ok_or_else(unavailable)?;
             drop(progress);
@@ -590,7 +594,7 @@ fn make<P: FnOnce() -> Result<T>, T>(
             check(cancel, deadline)?;
             Ok(Some((permit()?, watch)))
         },
-        |guard| confirm_rules(guard, || source.verify()),
+        |guard| confirm_rules(guard, || source.verify(), || check(cancel, deadline)),
     )?;
     Ok(read)
 }

@@ -23,7 +23,7 @@ pub(super) fn check_repository(source: &CopySource) -> Result<()> {
     )))
 }
 
-pub(super) fn check_folder(root: &File, source: &CopySource, dest: &File, progress: &Progress<'_>) -> Result<()> {
+pub(super) fn check_folder(root: &File, source: &CopySource, dest: &File, progress: &mut Progress<'_>) -> Result<()> {
     let Some(task) = &source.task else {
         return Ok(());
     };
@@ -37,6 +37,11 @@ pub(super) fn check_folder(root: &File, source: &CopySource, dest: &File, progre
         })
     };
     let copied = is_empty(dest)?;
+    if copied == Some(true)
+        && let Some(watch) = &mut progress.watch
+    {
+        watch.target(Path::new(&task.from.path))?;
+    }
     if copied == Some(false) || copied.is_some() && is_empty(root)? == Some(true) {
         return Ok(());
     }
