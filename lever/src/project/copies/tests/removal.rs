@@ -9,7 +9,7 @@ pub(in crate::project::copies) fn made(fixture: &Fixture) -> ProjectCopy {
     fixture.made(&request(), folder(&fixture.source)).unwrap()
 }
 
-fn plan(copies: &[&ProjectCopy]) -> Plan {
+pub(super) fn plan(copies: &[&ProjectCopy]) -> Plan {
     let rows = copies
         .iter()
         .map(|copy| ReviewedCopy {

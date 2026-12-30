@@ -1060,6 +1060,46 @@ fn interrupted_start(fixture: &Fixture, source: &CopySource, deadline: Instant) 
 }
 
 #[test]
+fn retention_leaves_a_saved_copy_for_review_and_retry_until_publication_finishes() {
+    use crate::project::recovery::integration::inspect_copies;
+
+    for repository in [false, true] {
+        let fixture = if repository {
+            let fixture = Fixture::repository();
+            fixture.commit("first");
+            fixture
+        } else {
+            Fixture::new()
+        };
+        let source = recorded(&fixture, false);
+        let deadline = Instant::now() + TIME_LIMIT;
+        let copy = interrupted_start(&fixture, &source, deadline);
+        let (keeper, _) = Keeper::start(&fixture.state).unwrap();
+        let mut plan = super::removal::plan(&[&copy]);
+        plan.review.target = crowbar_protocol::lever::ReviewCopies::Copy {
+            project: copy.project.clone(),
+            id: copy.id.clone(),
+        };
+        plan.prepared_only.insert(copy.id.clone());
+        let automatic = inspect_copies(Some(&keeper), &plan, true);
+        assert!(!automatic.clean(), "{automatic:?}");
+        assert!(plan.approved(&automatic.seals).is_err());
+        let manual = inspect_copies(Some(&keeper), &plan, false);
+        assert!(manual.clean(), "{manual:?}");
+        assert!(plan.approved(&manual.seals).is_ok());
+        recover(&copy, deadline, source.saved.as_ref(), || Ok(())).unwrap();
+        let reserved = inspect_copies(Some(&keeper), &plan, true);
+        assert!(!reserved.clean(), "{reserved:?}");
+        assert!(plan.approved(&reserved.seals).is_err());
+        plan.prepared_only.clear();
+        let published = inspect_copies(Some(&keeper), &plan, true);
+        assert!(published.clean(), "{published:?}");
+        assert_ne!(manual.seals, published.seals);
+        assert_eq!(fs::read(at(&copy).join("page")).unwrap(), b"original");
+    }
+}
+
+#[test]
 fn a_saved_copy_rechecks_rules_at_the_last_deadline_check_before_rename() {
     let fixture = Fixture::new();
     let source = recorded(&fixture, false);
