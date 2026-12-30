@@ -69,8 +69,11 @@ goal and choose **Send to machine** (**L**). Choose the linked machine.
 Enter the address and press **Enter**. Check the machine, project folder,
 copy if any, thread and available places. Choose a harness, Model, effort
 and read-only access together. Write just the brief the other machine
-needs. **Enter** inserts a new line. **Ctrl+Enter** sends. **Back to goals**
-puts an unfinished brief aside. Resume it from the same conversation.
+needs. Keep it within 24 KiB. The complete assignment, including its
+identifiers, paths and JSON escaping, must fit in 40 KiB. Shorten the
+brief if Lever says the whole assignment is too large. **Enter** inserts
+a new line. **Ctrl+Enter** sends. **Back to goals** puts an unfinished
+brief aside. Resume it from the same conversation.
 
 In the terminal on the originating machine use the local project ID for
 `LOCAL` and the other machine's full ID for `ID`.
@@ -83,9 +86,13 @@ In the terminal on the originating machine use the local project ID for
    `crowbar-agent fleet assign-goal LOCAL ID IP:PORT TARGET GOAL REV KEY INSTANCE MODEL EFFORT ACCESS BRIEF`.
    Use the reviewed target, current goal revision and one offered combination.
    Use a fresh key for new work and quote the brief as one argument.
-   Keep the printed parent, group and task IDs.
+   Keep the printed parent, group and task IDs. If the reply is lost,
+   repeat the same command and key. If the work already started, this
+   recovers its task ID even when the destination has no places left.
 
 Lever saves the assignment on the originating machine before sending it.
+The selected goal owns this assignment even if another goal owns the
+message you used to create it. Stopping one leaves the other alone.
 The other machine receives the brief, choices and identifying information.
 The goal text, conversation history, Side questions, files, secrets,
 shares and root allowances stay where they are. Keep private information
@@ -104,13 +111,15 @@ the result meets the goal.
 Choose **Reconnect** and enter the current address from `fleet accept`,
 or run `crowbar-agent fleet sync PARENT TASK IP:PORT`. After a lost
 acknowledgment this may deliver the saved assignment for the first time.
-It keeps the original identity. If the goal changed before the first
-contact, that brief cannot start. Use **Stop group** in the conversation or
-`crowbar-agent stop-group PARENT GROUP` to cancel just this assignment.
-If a previous attempt may have arrived, reconnect to check its outcome.
-After a change to the goal, answer an earlier request on the assigned
-machine. A protected request always needs the person on the machine that
-issued it.
+It keeps the original identity. After an edit to the goal or removal of
+the link, the saved brief cannot start. If a previous attempt may have
+arrived, **Check assignment** asks the assigned machine for its receipt.
+Without a receipt, delivery stays unconfirmed. Use **Stop group** in the
+conversation or `crowbar-agent stop-group PARENT GROUP` to cancel just
+this assignment. After any contact attempt, reconnect to confirm Stop.
+Answer earlier requests on the assigned machine after changing the goal
+or link. A protected request always needs the person on the machine
+that issued it.
 
 To stop this goal, press **S** on the selected goal or run
 `crowbar-agent project LOCAL --stop-goal GOAL --expect REV`. Unsent work
@@ -207,10 +216,12 @@ selects one step.
   The receipt must match the immutable member including its goal binding.
 
 The project goal's task has a `paired` entry with its origin, assigned
-revision, target, access and last confirmed view. The remote child is
-inside that view. It cannot be opened as a local thread. A returned
-`check` belongs to the assigned child alone. Withheld or deleted answers
-carry no check. Older members without a goal binding keep their identity.
+revision, target, access and last confirmed view. The `unlinked` flag
+indicates that the original project and pairing no longer match a saved
+link on this machine. The remote child is inside that view. It cannot
+be opened as a local thread. A returned `check` belongs to the assigned
+child alone. Withheld or deleted answers carry no check. Older members
+without a goal binding keep their identity.
 
 ## Person socket
 
