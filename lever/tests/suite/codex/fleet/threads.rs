@@ -675,3 +675,78 @@ fn a_peer_sees_the_status_but_not_the_text_until_the_last_subagent_finishes() {
     assert!(!done.withheld);
     assert_eq!(done.turns[0].message, "Choose a heading");
 }
+
+#[test]
+fn a_handoff_and_a_thread_route_share_only_the_pairing_and_revocation() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let (source, _, parent) = super::super::delegate_parent(&a.0);
+    let (owner, _, thread) = super::super::delegate_parent(&b.0);
+    let pair = pair_machines(&source, &owner);
+    let (_threads, route) = share(&owner, &pair.reversed(), true);
+    let mut tasks = handshake(&owner.person);
+    let FleetReply::AcceptingTasks { address, .. } = request(
+        &mut tasks,
+        FleetRequest::AcceptTasks {
+            pair: pair.reversed(),
+            thread: thread.clone(),
+            listen: loopback(),
+        },
+    ) else {
+        panic!("missing assignment route")
+    };
+    write(&mut tasks, FleetRequest::Wait {});
+    let handoff = |destination| FleetRequest::Handoffs {
+        parent: parent.clone(),
+        thread: thread.clone(),
+        destination,
+    };
+    let mut control = handshake(&source.person);
+    rejected(&mut control, handoff(route.clone()));
+    let destination = FleetDestination {
+        pair: pair.clone(),
+        address,
+    };
+    assert!(
+        ask(
+            &source,
+            Request::Refresh {
+                destination: destination.clone(),
+                after: None
+            }
+        )
+        .is_err()
+    );
+    assert!(ask(&source, review_at(&destination, &parent)).is_err());
+    let offered = request(&mut control, handoff(destination));
+    assert!(matches!(
+        offered,
+        FleetReply::Received {
+            response: FleetReport::Task(_),
+            ..
+        }
+    ));
+    write(&mut control, FleetRequest::Wait {});
+    assert_eq!(refresh(&source, &route, None).threads[0].thread, thread);
+    assert_eq!(list_threads(&source, Some(&pair), None).0.threads[0].thread, thread);
+    let review = proposed(&source, &route, &parent);
+    assert_eq!(review.transfer.thread, parent);
+    revoke(&source, &pair);
+    assert!(read(&mut control).is_err());
+    assert!(ask(&source, Request::Move { review }).is_err());
+    let (local, departures) = list_threads(&source, None, None);
+    assert!(departures.is_empty());
+    assert_eq!(local.threads.len(), 1);
+    assert_eq!(local.threads[0].thread, parent);
+    assert!(!local.threads[0].archived);
+    assert_eq!(list_threads(&owner, None, None).0.threads.len(), 1);
+    let db = rusqlite::Connection::open(source.database()).unwrap();
+    let cached: i64 = db
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key GLOB 'thread_route:*' OR key GLOB 'thread_rows:*'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cached, 0);
+}
