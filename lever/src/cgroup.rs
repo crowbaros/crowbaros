@@ -217,15 +217,16 @@ impl CgroupManager {
     /// live processes remaining, avoiding stale PID references after idle stops.
     pub fn prune_fallback_groups(&mut self, thread_id: &str, keep_pids: &[u32]) {
         if let Some(groups) = self.fallback_groups.get_mut(thread_id) {
-            groups.retain(|&(pgid, started)| sys::has_live_in_process_group(pgid, started, keep_pids));
+            groups.retain(|&(pgid, started)| sys::original_group_remains(pgid, started, keep_pids));
             if groups.is_empty() {
                 self.fallback_groups.remove(thread_id);
             }
         }
-        if self.retired(thread_id)
-            && !self.fallback_groups.contains_key(thread_id)
-            && self.thread_dir(thread_id).is_none_or(|dir| cgroup_is_empty(&dir))
+        if self.fallback_groups.contains_key(thread_id)
+            || self.thread_dir(thread_id).is_some_and(|dir| !cgroup_is_empty(&dir))
         {
+            self.retire(thread_id);
+        } else {
             self.retired_groups.remove(thread_id);
         }
     }
@@ -717,7 +718,12 @@ mod tests {
         assert!(tdir.is_dir());
 
         fs::write(tdir.join("cgroup.kill"), "").unwrap();
+        fs::write(tdir.join("cgroup.events"), "populated 1\n").unwrap();
+        mgr.prune_fallback_groups("t-1234567890ab", &[]);
+        assert!(mgr.retired("t-1234567890ab"));
         fs::write(tdir.join("cgroup.events"), "populated 0\n").unwrap();
+        mgr.prune_fallback_groups("t-1234567890ab", &[]);
+        assert!(!mgr.retired("t-1234567890ab"));
         mgr.kill_thread_group("t-1234567890ab", &[]);
         assert_eq!(fs::read_to_string(tdir.join("cgroup.kill")).unwrap(), "1\n");
 

@@ -1005,7 +1005,9 @@ them. Without those lists, Lever checks which recorded descendants it
 can reap. If a fallback process group still exists after a forced stop,
 Lever keeps its group ID and original start time and checks again on a
 later wake. That catches a child forked after the scan and leaves a
-new harness on the same thread alone. The
+new harness on the same thread alone. When an idle harness exits,
+Lever keeps track of any processes left in its group so Stop or
+archive can still end them. The
 [cleanup measurements](../docs/development/lever-harness-cleanup-2026-12-30.md)
 and [checks of late forks and shutdown](../docs/development/lever-cleanup-late-forks-2026-12-30.md)
 cover control groups and the process-group fallback.

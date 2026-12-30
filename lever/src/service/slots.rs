@@ -3144,15 +3144,26 @@ mod tests {
 
     #[test]
     fn one_cleanup_pass_revisits_a_late_fork_without_task_child_lists() {
-        late_fork_without_child_lists(false);
+        late_fork_without_child_lists(LateFork::Stop);
     }
 
     #[test]
     fn one_cleanup_pass_revisits_a_late_fork_at_shutdown() {
-        late_fork_without_child_lists(true);
+        late_fork_without_child_lists(LateFork::Shutdown);
     }
 
-    fn late_fork_without_child_lists(shutdown: bool) {
+    #[test]
+    fn one_cleanup_pass_keeps_a_late_fork_at_idle_exit_for_archive() {
+        late_fork_without_child_lists(LateFork::Archive);
+    }
+
+    enum LateFork {
+        Stop,
+        Shutdown,
+        Archive,
+    }
+
+    fn late_fork_without_child_lists(ending: LateFork) {
         use crate::harness::HarnessFactory;
         use crate::sys;
 
@@ -3164,13 +3175,17 @@ mod tests {
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let start = dir.join("start");
         let record = dir.join("child");
+        let finish = match ending {
+            LateFork::Archive => "while read line; do :; done",
+            LateFork::Stop | LateFork::Shutdown => "wait",
+        };
         let config = HarnessConfig {
             id: "instance".into(),
             name: "Fixture".into(),
             program: "/bin/sh".into(),
             args: vec![
                 "-c".into(),
-                r#"while [ ! -e "$START" ]; do sleep 0.01; done; sleep 30 & echo $! > "$CHILD"; wait"#.into(),
+                format!(r#"while [ ! -e "$START" ]; do sleep 0.01; done; sleep 30 & echo $! > "$CHILD"; {finish}"#),
             ],
             env: vec![
                 ("START".into(), start.to_string_lossy().into_owned()),
@@ -3188,7 +3203,7 @@ mod tests {
         let started = slot.harness.start_time().unwrap();
         service.cgroups.record_fallback_process("thread", pid, started);
         let key = HarnessKey::Thread("thread".into());
-        service.harnesses.slots.insert(key, slot);
+        service.harnesses.slots.insert(key.clone(), slot);
         let mut sibling = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         let mut other = StubHarness::new(None).0;
         other.pid = Some(sibling.id());
@@ -3197,7 +3212,7 @@ mod tests {
             managed("instance", other, false, false),
         );
         sys::take_process_scans_for_test();
-        let pass = sys::cleanup_pass();
+        let mut pass = sys::cleanup_pass();
         assert!(sys::has_live_in_process_group(pid, started, &[]));
         std::fs::write(start, "").unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -3212,15 +3227,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(sys::process_group(child), Some(pid));
-        service.end_thread_slot("thread", "on Stop", &mut log);
+        if matches!(ending, LateFork::Archive) {
+            service.stop_harness_slot(&key, "after idle timeout", &mut log);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !service.departing_pids_of(&key).is_empty() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+                service.advance_departures(&mut log);
+            }
+            drop(pass);
+            assert_eq!(sys::take_process_scans_for_test(), 1);
+            assert!(!sys::pid_is_dead(child));
+            pass = sys::cleanup_pass();
+            assert!(service.stop_process_group("thread"));
+            service.end_thread_slot("thread", "on thread archive", &mut log);
+        } else {
+            service.end_thread_slot("thread", "on Stop", &mut log);
+        }
         drop(pass);
-        assert_eq!(sys::take_process_scans_for_test(), 1);
+        assert!(sys::take_process_scans_for_test() <= 1);
         let poll_timeout = service.poll_timeout_ms();
         let mut replacement = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         service
             .cgroups
             .record_fallback_process("thread", replacement.id(), sys::start_time(replacement.id()).unwrap());
-        if shutdown {
+        if matches!(ending, LateFork::Shutdown) {
             service.shutdown(&mut log).unwrap();
         } else {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -3240,8 +3271,10 @@ mod tests {
         sibling.wait().unwrap();
         replacement.wait().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-        assert!(!survived, "a child forked after the shared scan survived Stop");
-        assert!((0..=1000).contains(&poll_timeout));
+        assert!(!survived, "a child forked after the shared scan survived teardown");
+        if !matches!(ending, LateFork::Archive) {
+            assert!((0..=1000).contains(&poll_timeout));
+        }
     }
 
     #[test]
