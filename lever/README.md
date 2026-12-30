@@ -6169,11 +6169,14 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    ```
 
    The person reviews every handoff in the parent. Lever checks the
-   caller, live offer, folder and limits again after approval. A new
-   group is saved before contact. Its `delegated` receipt has one task
-   with `access` and `fleet`. Read the machine, destination thread, state
-   and any child from `fleet`. When `unconfirmed` is true the last known
-   state may be stale. Keep the task ID. Do not create a second task.
+   caller, live offer, folder and limits before review and again after
+   approval. Lever saves the group before contact. Its `delegated`
+   receipt has one task with `access` and `fleet`. Read the machine,
+   destination thread, state and any child from `fleet`. When
+   `unconfirmed` is true the last known state may be stale.
+   Keep the task ID. Do not create a second task.
+   If no child is confirmed, check with the owner before asking the
+   person to use `fleet sync`. It can send the brief and start work.
    If the reply gets lost, repeat the identical call on the same turn
    with the original key and offer. Even after the offer closes this
    returns the saved receipt without resending the brief.

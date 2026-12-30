@@ -45,12 +45,20 @@ and destination thread. The address can change. Even if there are no
 new targets, the route can still follow existing work. Reopen it to
 refresh the target list after changing settings.
 Lever checks previously contacted handoffs and sends outstanding Stops.
-If a check times out, Lever marks that task unconfirmed and tries again.
+If a check times out or either machine is busy, Lever marks that task
+unconfirmed and tries again. A missed connection also hides the offer
+and pauses new handoffs until this route reaches the destination again.
+If there are no more tasks to check, reopen the route to refresh the offer.
 If the owner has no record of it, Lever waits for you to sync that task
 or request Stop. Other tasks and pending approvals stay on the route.
 Lever never resends a brief on its own. Check the owner first. An explicit
 `fleet sync` can start the saved task if the owner never received it.
-If verification fails or you remove the pairing, the route closes.
+If verification fails or you remove the pairing on the parent machine,
+the route closes. Removing the pairing on the destination closes its
+listener. The parent learns that it cannot reach the destination on
+its next contact, just as if the destination went offline. It keeps
+trying to check outstanding work. Close the route with Ctrl+C. A new
+pairing cannot take over the old assignments.
 
 ## Give one assignment from the terminal
 
@@ -79,7 +87,8 @@ If verification fails or you remove the pairing, the route closes.
 Read-only access can mean files only (`files-only`), offline read-only
 commands (`commands`) or offline commands with private temporary files
 (`commands-with-scratch`). A target must support the exact choice. The
-source checks the parent’s access, branch and project limits. A source
+source checks the parent’s access, branch and project limits before
+showing a handoff for approval and again before sending it. A source
 folder restricted to named local harnesses cannot send paired assignments.
 The destination checks its own delegation settings, folder, capacity,
 harness, Model, effort and access. It creates a separate child with no

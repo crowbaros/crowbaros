@@ -99,7 +99,7 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn plan_outgoing(
+    pub(in crate::service) fn plan_outgoing(
         &self,
         request: &DelegateGroup,
         parent: &ThreadMeta,

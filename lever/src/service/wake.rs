@@ -384,6 +384,10 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_request(group));
                     outcome
                 }
+                ProjectCheck::Handoff { folders, review } => {
+                    let Some(peer) = peer_id else { continue };
+                    self.checked_handoff_review(peer, *review, &folders, &result, log)
+                }
                 ProjectCheck::Fleet { folders, check, .. } => {
                     let Some(peer) = peer_id else { continue };
                     match *check {

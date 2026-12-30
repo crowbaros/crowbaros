@@ -60,6 +60,20 @@ impl Machine {
         tool_results(&mut self.person, &self.thread, turn)["replies"].take()
     }
 
+    fn without_review(&mut self, calls: Value) -> Value {
+        send_calls(&self.directory.0, &mut self.person, &self.thread, calls);
+        let mut answer = String::new();
+        let event = read_until(&mut self.person, |frame| {
+            if frame["event"] == "text" {
+                answer.push_str(frame["text"].as_str().unwrap());
+            }
+            frame["event"] == "request" && frame["state"] == "waiting"
+                || matches!(frame["event"].as_str(), Some("failed" | "done"))
+        });
+        assert_eq!(event["event"], "done", "{event}");
+        serde_json::from_str::<Value>(&answer).unwrap()["replies"].take()
+    }
+
     fn offer(&mut self, owner: &Machine, pair: &FleetPair) -> String {
         let reply = self.ask_agent(json!([targets()]));
         let offers = reply[0]["paired"].as_array().unwrap_or_else(|| panic!("{reply}"));
@@ -320,6 +334,7 @@ fn a_missed_status_keeps_an_unrelated_card_open_and_retries_without_a_second_sta
     assert_eq!(delivered[0]["id"], replies[0]["tasks"][0]["task"]);
     assert_eq!(delivered[0]["answer"], "Finding 1");
     assert_eq!(owner.tasks().len(), 1);
+    assert_eq!(origin.offer(&owner, &pair), offer);
     assert_eq!(
         std::fs::read_to_string(owner.directory.0.join("reviews")).unwrap(),
         "part 1\n"
@@ -643,6 +658,30 @@ fn the_selected_machine_gets_the_work_and_the_parents_stop_even_if_its_namesake_
 }
 
 #[test]
+fn losing_the_destination_pairing_stops_advertising_the_unreachable_offer() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (mut accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "wait")]));
+    let reply = origin.respond(turn, &card, "once");
+    assert_eq!(reply[0]["tasks"][0]["fleet"]["state"], "working");
+    revoke(&owner.lever, &pair.reversed());
+    assert!(read(&mut accepted).is_err());
+    wait_until("the next status check to miss the owner", || {
+        origin.tasks()[0]["fleet"]["unconfirmed"] == true
+    });
+    let choices = origin.ask_agent(json!([targets()]));
+    assert!(choices[0].get("paired").is_none(), "{choices}");
+    let blocked = origin.without_review(json!([give(&offer, "part 1")]));
+    assert!(blocked[0]["error"].is_string(), "{blocked}");
+    assert_eq!(origin.tasks().len(), 1);
+    assert_eq!(owner.tasks().len(), 1);
+}
+
+#[test]
 fn a_new_pairing_with_the_same_machine_cannot_take_over_an_accepted_handoff() {
     let mut origin = Machine::new();
     let mut owner = Machine::new();
@@ -698,7 +737,15 @@ fn both_machines_recheck_delegation_after_the_card_opens() {
     assert!(origin.tasks().is_empty());
     assert!(owner.tasks().is_empty());
     assert!(origin.ask_agent(json!([targets()]))[0].get("paired").is_none());
-    let restore = json!({"op":"set-project-delegation","expected":rules,"projects":[]});
+    let blocked = origin.without_review(json!([give(&offered, "part 1")]));
+    assert!(
+        blocked[0]["error"].as_str().unwrap().contains("local harnesses"),
+        "{blocked}"
+    );
+    assert!(origin.tasks().is_empty());
+    assert!(owner.tasks().is_empty());
+    let unrelated = json!([{"folder":origin.directory.0,"allowed":[]}]);
+    let restore = json!({"op":"set-project-delegation","expected":rules,"projects":unrelated});
     assert_eq!(call(&mut person, restore)["reply"], "ok");
     let work = give(&offered, "wait");
     let (turn, card) = origin.propose(json!([work, work, bridge_assignment("local", "wait")]));

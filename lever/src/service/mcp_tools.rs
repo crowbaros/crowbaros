@@ -20,9 +20,9 @@ mod tasks;
 mod thread_request;
 mod thread_search;
 
-use super::decode::McpCall;
+use super::decode::{MainCaller, McpCall};
 use super::delegation::Card;
-use super::instances::ProjectCaller;
+use super::instances::{FolderRules, ProjectCaller, ProjectCheck, ProjectResult};
 use super::proposed::Proposed;
 use super::record::ReadScope;
 use super::secrets::boottime;
@@ -116,6 +116,26 @@ struct ConfirmedAction {
     meta: Option<String>,
     tool: String,
     arguments: Value,
+}
+
+struct ActionReview {
+    action: Box<ConfirmedAction>,
+    title: String,
+    detail: String,
+    answers: Vec<(String, String)>,
+}
+
+pub(super) struct HandoffReview {
+    caller: Box<MainCaller>,
+    pub(super) request: crate::store::DelegateGroup,
+    review: ActionReview,
+}
+
+fn mcp_error(text: &str) -> RequestOutcome {
+    RequestOutcome {
+        reply: Some(mcp_result(false, text.to_string(), None)),
+        ..Default::default()
+    }
 }
 
 pub(super) struct McpTools {
@@ -630,6 +650,75 @@ impl Service {
         Some(result.broadcasts)
     }
 
+    pub(super) fn checked_handoff_review(
+        &mut self,
+        peer: u64,
+        pending: HandoffReview,
+        folders: &FolderRules,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let HandoffReview {
+            caller,
+            request,
+            review,
+        } = pending;
+        if !caller.valid(self, &request.thread) {
+            return task_reply(stale_caller());
+        }
+        let checked = self.admit_group(&request, false).and_then(|parent| {
+            self.check_handoff(&request)?;
+            self.plan_outgoing(&request, &parent, folders, result)
+        });
+        if let Err(outcome) = checked {
+            return self.receipt_reply(peer, outcome);
+        }
+        if !super::requests::public_scope(self.secret_files(), &request.thread, &review.action.arguments) {
+            return mcp_error("The action cannot be shown for confirmation.");
+        }
+        self.ask_action_review(peer, &request.thread, None, review, log)
+    }
+
+    fn ask_action_review(
+        &mut self,
+        peer: u64,
+        thread: &str,
+        subagent: Option<&str>,
+        review: ActionReview,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        if !super::requests::can_record_scope(&review.detail)
+            || self.mcp.confirmations.contains_key(&peer)
+            || self.pending_thread_calls().any(|other| other == peer)
+        {
+            return mcp_error("The action cannot be shown for confirmation.");
+        }
+        let request = crate::store::NewRequest {
+            thread_id: thread,
+            turn_number: review.action.approval.turn,
+            act: None,
+            subagent,
+            kind: "other",
+            title: &review.title,
+            detail: Some(&review.detail),
+            path: None,
+            answers: &review.answers,
+            questions: &[],
+        };
+        let event = match self
+            .record()
+            .request_waits(&request, super::turns::RequestTarget::Bridge(peer), log)
+        {
+            Ok(event) => event,
+            Err((_, message)) => return mcp_error(message),
+        };
+        self.mcp.confirmations.insert(peer, Confirmation::Action(review.action));
+        RequestOutcome {
+            broadcasts: vec![event],
+            ..Default::default()
+        }
+    }
+
     fn dispatch_bridge_call(
         &mut self,
         peer_id: u64,
@@ -638,11 +727,6 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let confirmed = approval.as_ref().map(|approval| approval.turn);
-        let mcp_error = |text: &str| RequestOutcome {
-            reply: Some(mcp_result(false, text.to_string(), None)),
-            subscribe: None,
-            broadcasts: Vec::new(),
-        };
         let McpCall {
             auth,
             session,
@@ -881,35 +965,11 @@ impl Service {
                         "Shorten the request. The complete arguments must fit in 16 KiB of JSON for confirmation."
                     });
                 }
-                if !super::requests::can_record_scope(&detail)
-                    || self.mcp.confirmations.contains_key(&peer_id)
-                    || self.pending_thread_calls().any(|other| other == peer_id)
-                {
-                    return mcp_error("The action cannot be shown for confirmation.");
-                }
-                let request = crate::store::NewRequest {
-                    thread_id: &thread_id,
-                    turn_number: turn,
-                    act: None,
-                    subagent: subagent.as_deref(),
-                    kind: "other",
-                    title: &title,
-                    detail: Some(&detail),
-                    path: None,
-                    answers: &answers,
-                    questions: &[],
-                };
-                let event =
-                    match self
-                        .record()
-                        .request_waits(&request, super::turns::RequestTarget::Bridge(peer_id), log)
-                    {
-                        Ok(event) => event,
-                        Err((_, message)) => return mcp_error(message),
-                    };
-                self.mcp.confirmations.insert(
-                    peer_id,
-                    Confirmation::Action(Box::new(ConfirmedAction {
+                let review = ActionReview {
+                    title,
+                    detail,
+                    answers,
+                    action: Box::new(ConfirmedAction {
                         approval: Approval {
                             turn,
                             arrived,
@@ -922,13 +982,23 @@ impl Service {
                         meta: meta_session.map(str::to_string),
                         tool: tool.into(),
                         arguments: arguments.clone(),
-                    })),
-                );
-                return RequestOutcome {
-                    reply: None,
-                    subscribe: None,
-                    broadcasts: vec![event],
+                    }),
                 };
+                if let Some((caller, tasks::TaskTool::Give(proposal))) = task
+                    && proposal.request.is_outgoing()
+                {
+                    let check = ProjectCheck::Handoff {
+                        folders: self.folder_rules(proposal.parent.cwd),
+                        review: Box::new(HandoffReview {
+                            caller,
+                            request: proposal.request,
+                            review,
+                        }),
+                    };
+                    let outcome = self.check_project_folders(peer_id, check);
+                    return self.receipt_reply(peer_id, outcome);
+                }
+                return self.ask_action_review(peer_id, &thread_id, subagent.as_deref(), review, log);
             }
         }
 

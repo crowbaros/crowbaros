@@ -274,6 +274,10 @@ pub(in super::super) struct RecoveryCheck {
 }
 
 pub(in super::super) enum ProjectCheck {
+    Handoff {
+        folders: FolderRules,
+        review: Box<super::super::mcp_tools::HandoffReview>,
+    },
     Fleet {
         thread: String,
         folders: FolderRules,
@@ -467,6 +471,7 @@ impl ProjectCheck {
             | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Targets { thread, .. } => thread.as_deref(),
             Self::Fleet { thread, .. } => Some(thread),
+            Self::Handoff { review, .. } => Some(&review.request.thread),
             Self::Recover(check) => Some(&check.request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
@@ -493,6 +498,7 @@ impl ProjectCheck {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
             Self::Fleet { folders, .. }
+            | Self::Handoff { folders, .. }
             | Self::Launch { folders, .. }
             | Self::LaunchPrompt { folders, .. }
             | Self::Side { folders, .. }
@@ -1671,6 +1677,10 @@ impl Service {
                 }
             }
             ProjectCheck::Targets { cwd, .. }
+            | ProjectCheck::Handoff {
+                folders: FolderRules { cwd, .. },
+                ..
+            }
             | ProjectCheck::Fleet {
                 folders: FolderRules { cwd, .. },
                 ..
@@ -1798,6 +1808,7 @@ impl Service {
                 | ProjectCheck::Recover(_)
                 | ProjectCheck::Assign(_)
                 | ProjectCheck::Fleet { .. }
+                | ProjectCheck::Handoff { .. }
                 | ProjectCheck::StartTask(_)
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Discussion { .. }

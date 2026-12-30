@@ -321,7 +321,7 @@ impl Service {
         let invalid = || refused("Lever could not match this receipt. Check the assignment again.");
         let FleetReply::Received {
             response: FleetReport::Task(report),
-            ..
+            destination,
         } = answer
         else {
             return Err(invalid());
@@ -333,7 +333,7 @@ impl Service {
             return Err(invalid());
         }
         let event = self.record().reconcile_fleet(contact, receipt).map_err(|_| invalid())?;
-        self.peers.handoffs.received(receipt);
+        self.peers.handoffs.received(destination, receipt);
         Ok(event)
     }
 

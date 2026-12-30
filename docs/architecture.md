@@ -2436,15 +2436,19 @@ Lever to inspect or settle a request on its service loop.
 - The person can offer one verified assignment route to a named parent
   with [handoffs](../lever/fleet-tasks.md#let-the-agent-hand-off-a-task).
   Only its verified ordinary main session can select the temporary offer.
-  It chooses one read-only target and supplies the brief. The person's
-  local approval binds that work to the offer. Lever rechecks the caller,
-  route and source limits, saves the member, then contacts the destination
-  through the same assignment protocol. The destination owns the child
-  and checks its current limits. The open route follows that parent's
+  It chooses one read-only target and supplies the brief. Lever checks
+  the caller, route and source limits before asking the person. Local
+  approval binds that work to the offer. Lever checks those limits again,
+  saves the member, then contacts the destination through the same
+  assignment protocol. The destination owns the child and checks its
+  current limits. The open route follows that parent's
   contacted handoffs for this pairing and thread. After reconnect it sends
   only status checks and pending Stops. An explicit sync can retry a start.
-  Closing or revoking a route invalidates outstanding offers. No address,
-  ticket or right to answer requests goes to the Agent.
+  A busy destination can defer a status check without interrupting
+  another task's Stop. If the destination becomes unreachable, Lever
+  hides the offer until the route receives a valid receipt. Closing the
+  route, revoking the local pairing or failing verification invalidates
+  the offer. No address, ticket or right to answer requests goes to the Agent.
 - Stop ends unsent members locally. Once contacted, a member's Stop stays
   unconfirmed until the destination responds. The person can close an
   unconfirmed member locally with an unknown outcome. This releases its

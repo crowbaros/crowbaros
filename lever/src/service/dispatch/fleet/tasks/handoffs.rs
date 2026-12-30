@@ -23,6 +23,7 @@ struct Route {
     destination: FleetDestination,
     offer: Offer,
     active: bool,
+    reachable: bool,
     following: BTreeMap<String, Follow>,
 }
 
@@ -51,13 +52,16 @@ pub(in crate::service) struct Offer {
 }
 
 impl Handoffs {
-    pub(super) fn received(&mut self, receipt: &FleetTaskReceipt) {
+    pub(super) fn received(&mut self, destination: &FleetDestination, receipt: &FleetTaskReceipt) {
         for route in self.routes.values_mut() {
             if route.following.contains_key(&receipt.id.task)
                 && receipt.id.parent == route.parent
                 && receipt.id.thread == route.offer.thread
                 && receipt.id.goes_to(&route.destination.pair)
             {
+                if route.destination == *destination {
+                    route.reachable = true;
+                }
                 route.offer.capacity = receipt.limits.capacity;
                 if receipt.state.ended() {
                     route.following.remove(&receipt.id.task);
@@ -110,6 +114,7 @@ impl Handoffs {
                 destination: destination.clone(),
                 offer,
                 active: false,
+                reachable: true,
                 following: BTreeMap::new(),
             },
         );
@@ -210,6 +215,7 @@ impl Service {
             .values()
             .filter(|route| {
                 route.active
+                    && route.reachable
                     && route.parent == parent
                     && route.offer.capacity.is_some()
                     && !route.offer.targets.is_empty()
@@ -269,6 +275,7 @@ impl Service {
             .offered(&group.thread, offer)
             .ok_or_else(|| refused(CLOSED))?;
         if !self.offers_main_tools(&group.thread)
+            || !route.reachable
             || route.destination.pair != assignment.pair
             || route.offer.thread != assignment.thread
             || route.offer.capacity.is_none()
@@ -502,6 +509,11 @@ impl Service {
             return;
         }
         if matches!(result, Err(Failure::Unavailable | Failure::Busy)) {
+            if matches!(result, Err(Failure::Unavailable))
+                && let Some(route) = self.peers.handoffs.routes.get_mut(&peer)
+            {
+                route.reachable = false;
+            }
             self.missed_handoff(peer, &saved, false, effects);
             return;
         }
@@ -529,13 +541,16 @@ impl Service {
             }
         };
         if receipt.state == FleetTaskState::Unconfirmed {
+            if let Some(route) = self.peers.handoffs.routes.get_mut(&peer) {
+                route.reachable = true;
+            }
             self.missed_handoff(peer, &saved, true, effects);
             return;
         }
         match self.record().observe_handoff(contact, receipt) {
             Ok(event) => {
                 effects.broadcasts.extend(event);
-                self.peers.handoffs.received(receipt);
+                self.peers.handoffs.received(destination, receipt);
             }
             Err(_) => {
                 self.close_handoff_route(peer);
