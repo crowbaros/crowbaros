@@ -1672,26 +1672,14 @@ fn a_ready_new_thread_is_blank_above_the_composer_at_large_text() {
 fn an_empty_thread_keeps_model_setup_and_reconnection_help(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentEvent, wire::parse_agent_event};
     use gpui::{Role, px, size};
-    let model = new_thread_before_inventory(cx);
-    model.update(cx, |m, _| {
-        m.agent.handle_event(
-            parse_agent_event(&serde_json::json!({
-                "event":"threads","threads":[{"thread":"saved","title":"Other work","turns":1}]
-            }))
-            .unwrap(),
-        );
-    });
-    let (_, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
-    win.simulate_resize(size(px(360.), px(480.)));
-    for (event, title, settings) in [
+    for (event, title, reason) in [
         (
             parse_agent_event(&serde_json::json!({
                 "reply":"models","instance":"opencode","supported":true,"models":[]
             }))
             .unwrap(),
             "No Model available",
-            true,
+            Some("No Model is available. Check the harness in Lever Settings."),
         ),
         (
             parse_agent_event(&serde_json::json!({
@@ -1699,12 +1687,23 @@ fn an_empty_thread_keeps_model_setup_and_reconnection_help(cx: &mut gpui::TestAp
             }))
             .unwrap(),
             "No Model available",
-            true,
+            Some("The selected Model is unavailable."),
         ),
-        (AgentEvent::Disconnected, "Agent is not reachable", false),
+        (AgentEvent::Disconnected, "Agent is not reachable", None),
     ] {
-        model.update(win, |m, _| m.agent.handle_event(event));
-        win.update(|w, _| w.refresh());
+        let model = new_thread_before_inventory(cx);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&serde_json::json!({
+                    "event":"threads","threads":[{"thread":"saved","title":"Other work","turns":1}]
+                }))
+                .unwrap(),
+            );
+            m.agent.handle_event(event);
+        });
+        let (_, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(480.)));
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         let shows = |role, label| {
@@ -1714,7 +1713,15 @@ fn an_empty_thread_keeps_model_setup_and_reconnection_help(cx: &mut gpui::TestAp
         };
         let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
         assert!(shows(Role::Heading, title), "{title} in {labels:?}");
-        assert_eq!(shows(Role::Button, "Open Lever Settings"), settings);
+        assert_eq!(shows(Role::Button, "Open Lever Settings"), reason.is_some());
+        if let Some(reason) = reason {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.value() == Some(reason) || n.label() == Some(reason)),
+                "{reason}"
+            );
+        }
     }
 }
 
