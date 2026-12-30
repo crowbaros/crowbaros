@@ -254,7 +254,8 @@ impl Service {
         };
         let capacity = match query.thread.filter(|thread| {
             targets.iter().any(takes_work)
-                || query.instance.is_none()
+                || giving.is_some()
+                    && query.instance.is_none()
                     && limits.is_some_and(<[_]>::is_empty)
                     && !self.paired_targets(thread).is_empty()
         }) {

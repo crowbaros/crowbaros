@@ -18,7 +18,10 @@ working folder and local limits for new children. Its history stays there.
 3. In the parent, ask the Agent to give that machine a specific check.
    On **Send this work to another machine?**, review the destination ID,
    thread, harness, Model, effort, access and complete brief. Review any
-   conditions too. **Allow once** sends this assignment. **Decline**
+   conditions too. The card quotes each line of the brief and conditions.
+   Only the labels outside the quotes identify fields. The group purpose
+   and project goal marked **on this machine** stay here.
+   **Allow once** sends this assignment. **Decline**
    leaves it here. Each new handoff needs a separate decision on the
    parent machine, even in Auto or Full access.
 4. Follow the assignment in the parent drawer or with
@@ -41,9 +44,12 @@ and destination thread. The address can change. Even if there are no
 new targets, the route can still follow existing work. Reopen it to
 refresh the target list after changing settings.
 Lever checks previously contacted handoffs and sends outstanding Stops.
-It never resends a brief on its own. If delivery is still unconfirmed,
-check the owner first. An explicit `fleet sync` can start the saved task
-if the owner never received it.
+If a check times out, Lever marks that task unconfirmed and tries again.
+If the owner has no record of it, Lever waits for you to sync that task
+or request Stop. Other tasks and pending approvals stay on the route.
+Lever never resends a brief on its own. Check the owner first. An explicit
+`fleet sync` can start the saved task if the owner never received it.
+If verification fails or you remove the pairing, the route closes.
 
 ## Give one assignment from the terminal
 
@@ -121,7 +127,8 @@ answer has no receipt, check the request again before trying to answer.
 
 Use `crowbar-agent fleet stop PARENT TASK IP:PORT` for just that assignment.
 For an Agent handoff, the parent can use `cancel_task` with the task or
-group ID. This stops the one-member group and suppresses its report.
+group ID. This stops the one-member group and suppresses its pending
+report, even if the answer is already here. You can still read the answer.
 For a terminal assignment, the Agent can stop its group. Only the
 person can stop just one member of a terminal group.
 Stop a whole group in the drawer or with
@@ -137,8 +144,9 @@ keeps working. Control that thread there.
 If a local delegate has paired work of its own, the outer task shows when
 a confirmed question or decision needs you. Stop can end that delegate
 before its paired work ends. Check `crowbar-agent tasks` for the parent
-thread named in the Stop message, then run `fleet sync` for each pending
-assignment there. **Stopping group** means a Stop still needs confirmation.
+thread named in the Stop message. Keep handoffs open for the Agent’s tasks.
+Otherwise run `fleet sync` for each pending assignment there.
+**Stopping group** means a Stop still needs confirmation.
 **Stop unconfirmed** means a local wait ended without it. That warning
 survives deletion of the local delegate. Stopping the whole thread can
 also reach paired work on an attached child's follow-up after the

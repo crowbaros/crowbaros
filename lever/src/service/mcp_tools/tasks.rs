@@ -365,7 +365,7 @@ impl Service {
                             "Give one offered read-only assignment, with no history, files, workspace or other tasks.",
                         )
                     })?;
-                    let fleet = self.handoff_assignment(thread, paired, work)?;
+                    let fleet = self.handoff_assignment(thread, &key, paired, work)?;
                     DelegateGroup::for_fleet(thread.into(), turn, key, purpose, fleet)
                 } else {
                     if let Some(fields) = args.as_object_mut() {
@@ -441,7 +441,7 @@ impl Service {
                     if result.task.independent {
                         return Err(bad_request("This thread is independent. Only the person can stop it."));
                     }
-                    if result.task.ended.is_none()
+                    if (result.task.ended.is_none() || result.task.can_stop_group())
                         && matches!(
                             result.task.fleet.as_deref(),
                             Some(FleetTaskView::Outgoing {

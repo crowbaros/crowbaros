@@ -191,6 +191,20 @@ fn lose_receipt(origin: &mut Machine, task: &str, address: SocketAddr, stop: boo
 }
 
 fn relay(proxy: &TcpListener, address: SocketAddr, deliver: bool) {
+    forward(contact_at(proxy), address, deliver);
+}
+
+fn contact_at(proxy: &TcpListener) -> TcpStream {
+    proxy.set_nonblocking(true).unwrap();
+    let mut client = None;
+    wait_until("paired contact at the loopback relay", || {
+        client = proxy.accept().ok();
+        client.is_some()
+    });
+    client.unwrap().0
+}
+
+fn forward(mut sender: TcpStream, address: SocketAddr, deliver: bool) {
     fn packet(stream: &mut TcpStream) -> Vec<u8> {
         let mut size = [0; 2];
         stream.read_exact(&mut size).unwrap();
@@ -199,13 +213,6 @@ fn relay(proxy: &TcpListener, address: SocketAddr, deliver: bool) {
         stream.read_exact(&mut bytes[2..]).unwrap();
         bytes
     }
-    proxy.set_nonblocking(true).unwrap();
-    let mut client = None;
-    wait_until("paired contact at the loopback relay", || {
-        client = proxy.accept().ok();
-        client.is_some()
-    });
-    let (mut sender, _) = client.unwrap();
     let mut receiver = TcpStream::connect(address).unwrap();
     for socket in [&sender, &receiver] {
         socket.set_read_timeout(Some(Duration::from_secs(15))).unwrap();

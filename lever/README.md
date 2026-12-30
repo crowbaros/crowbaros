@@ -4070,7 +4070,8 @@ gives the limit. The child has already started and keeps its link.
 A local task can end while Stop still needs confirmation on another
 machine. Its `delegates.pending_stops` lists the local threads with
 paired assignments to sync. Use `crowbar-agent tasks THREAD` on each
-one to find the assignment and its `fleet sync` command. A confirmed
+one to find the assignment. Open handoff routes carry Stop automatically.
+For other pending tasks use the listed `fleet sync` command. A confirmed
 Stop or an independent child drops out of that list. If the local wait
 ends without an answer, `delegates.stop_unconfirmed` is true on the
 stopped branch. Work may still be running on the other machine. Deleting
@@ -6173,6 +6174,9 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    with `access` and `fleet`. Read the machine, destination thread, state
    and any child from `fleet`. When `unconfirmed` is true the last known
    state may be stale. Keep the task ID. Do not create a second task.
+   If the reply gets lost, repeat the identical call on the same turn
+   with the original key and offer. Even after the offer closes this
+   returns the saved receipt without resending the brief.
    The open route collects the assigned answer for one group report.
    For a question ask the person to use `fleet decide`. A protected
    decision stays on the machine that requires it.
@@ -7981,8 +7985,9 @@ omit live counts.
 
 A paired assignment can keep running until the other machine gets
 Stop. A current listing includes `pending_stops` on each affected goal.
-The field names the local threads where a person can send or confirm
-Stop with `fleet sync`. A change receipt gives the same current list
+The field names the local threads where a person can check each Stop.
+An open handoff route sends Stop automatically. Otherwise use
+`fleet sync`. A change receipt gives the same current list
 outside the saved revision, including on replay. The list survives
 Resume and is omitted when no Stop needs confirmation. Use the task
 record to check the outcome, including any lost contact.

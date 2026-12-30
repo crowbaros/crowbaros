@@ -1,5 +1,5 @@
 use super::{Failure, Service, TaskContact, refused, reply, request, wire};
-use crate::store::{DelegateGroup, FleetGroup};
+use crate::store::{DelegateGroup, FleetGroup, OutgoingTask};
 use crowbar_protocol::lever::{
     DelegateCapacity, ErrorCode, FleetAssignment, FleetDestination, FleetMachine, FleetPair, FleetReply, FleetReport,
     FleetRequest, FleetTarget, FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView,
@@ -23,7 +23,21 @@ struct Route {
     destination: FleetDestination,
     offer: Offer,
     active: bool,
-    following: BTreeMap<String, Instant>,
+    following: BTreeMap<String, Follow>,
+}
+
+struct Follow {
+    next: Instant,
+    awaiting_sync: Option<i64>,
+}
+
+impl Follow {
+    fn at(next: Instant) -> Self {
+        Self {
+            next,
+            awaiting_sync: None,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -120,7 +134,10 @@ impl Service {
             };
             if let Some(route) = self.peers.handoffs.routes.get_mut(&peer) {
                 route.active = true;
-                route.following = tasks.into_iter().map(|task| (task, Instant::now())).collect();
+                route.following = tasks
+                    .into_iter()
+                    .map(|task| (task, Follow::at(Instant::now())))
+                    .collect();
             }
             return Some(wire::RequestOutcome::default());
         }
@@ -212,6 +229,7 @@ impl Service {
     pub(in crate::service) fn handoff_assignment(
         &mut self,
         parent: &str,
+        key: &str,
         offer: String,
         work: FleetWork,
     ) -> Result<FleetGroup, wire::RequestOutcome> {
@@ -223,18 +241,21 @@ impl Service {
         if !self.can_send_to_peer(&work) {
             return Err(refused("Keep private or oversized assignments on this machine."));
         }
-        let route = self
-            .peers
-            .handoffs
-            .offered(parent, &offer)
-            .ok_or_else(|| refused(CLOSED))?;
+        let (pair, thread) = if let Some(route) = self.peers.handoffs.offered(parent, &offer) {
+            (route.destination.pair.clone(), route.offer.thread.clone())
+        } else {
+            let (_, task) = self
+                .turns
+                .working_turn(parent)
+                .and_then(|turn| turn.handoff_receipts.get(key))
+                .filter(|(original, _)| original == &offer)
+                .ok_or_else(|| refused(CLOSED))?;
+            let saved = self.saved_member(parent, task)?;
+            (saved.pair, saved.id.thread)
+        };
         Ok(FleetGroup::Handoff {
             offer,
-            assignment: Box::new(FleetAssignment {
-                pair: route.destination.pair.clone(),
-                thread: route.offer.thread.clone(),
-                work,
-            }),
+            assignment: Box::new(FleetAssignment { pair, thread, work }),
         })
     }
 
@@ -266,6 +287,15 @@ impl Service {
         };
         let [member] = receipt.tasks.as_slice() else { return };
         let (task, thread) = (&member.task, &receipt.thread);
+        let Some(turn) = self
+            .turns
+            .working_turn_mut(thread)
+            .filter(|turn| turn.turn == receipt.turn)
+        else {
+            return;
+        };
+        turn.handoff_receipts
+            .insert(receipt.key.clone(), (offer.to_string(), task.clone()));
         let Ok(saved) = self.saved_member(thread, task) else {
             return;
         };
@@ -282,7 +312,9 @@ impl Service {
             return;
         }
         let address = route.destination.address;
-        route.following.insert(task.clone(), Instant::now() + CHECK_AFTER);
+        route
+            .following
+            .insert(task.clone(), Follow::at(Instant::now() + CHECK_AFTER));
         let call = FleetTaskCall::Start {
             id: saved.id.clone(),
             work: saved.work.clone(),
@@ -315,21 +347,52 @@ impl Service {
             return;
         };
         for task in route.following.keys() {
-            if let Ok(saved) = self.saved_member(&route.parent, task)
-                && !saved.ended
-                && saved.contact > 0
-                && matches!(
-                    saved.summary,
-                    FleetTaskView::Outgoing {
-                        handoff: true,
-                        unconfirmed: false,
-                        ..
-                    }
-                )
-                && let Ok((_, event)) = self.record().fleet_contact(&saved, false)
-            {
-                self.peers.keep_broadcasts(event);
+            if let Ok(saved) = self.saved_member(&route.parent, task) {
+                let _ = self.unconfirm_handoff(&saved);
             }
+        }
+    }
+
+    fn unconfirm_handoff(&mut self, saved: &OutgoingTask) -> Result<i64, String> {
+        if !saved.ended
+            && saved.contact > 0
+            && matches!(
+                saved.summary,
+                FleetTaskView::Outgoing {
+                    handoff: true,
+                    unconfirmed: false,
+                    ..
+                }
+            )
+        {
+            let (contact, event) = self.record().fleet_contact(saved, false)?;
+            self.peers.keep_broadcasts(event);
+            return Ok(contact);
+        }
+        Ok(saved.contact)
+    }
+
+    fn missed_handoff(&mut self, peer: u64, saved: &OutgoingTask, unknown: bool, effects: &mut wire::Effects) {
+        let Ok(contact) = self.unconfirm_handoff(saved) else {
+            self.close_handoff_route(peer);
+            effects.push_outcome(
+                Some(peer),
+                wire::error_outcome(
+                    ErrorCode::StorageError,
+                    "Lever could not save the handoff’s status. Check the assignment with fleet sync.",
+                ),
+            );
+            return;
+        };
+        if let Some(follow) = self
+            .peers
+            .handoffs
+            .routes
+            .get_mut(&peer)
+            .and_then(|route| route.following.get_mut(&saved.id.task))
+        {
+            follow.next = Instant::now() + CHECK_AFTER;
+            follow.awaiting_sync = unknown.then_some(contact);
         }
     }
 
@@ -340,6 +403,7 @@ impl Service {
             .iter()
             .filter(|(peer, _)| !self.peers.task_contacts.contains_key(peer))
             .flat_map(|(_, route)| route.following.values())
+            .map(|follow| follow.next)
             .min()
             .map(|when| when.saturating_duration_since(Instant::now()))
     }
@@ -353,11 +417,11 @@ impl Service {
             .iter_mut()
             .filter(|(peer, _)| !self.peers.task_contacts.contains_key(peer))
             .filter_map(|(&peer, route)| {
-                let (task, when) = route.following.iter_mut().min_by_key(|(_, when)| **when)?;
-                if *when > now {
+                let (task, follow) = route.following.iter_mut().min_by_key(|(_, follow)| follow.next)?;
+                if follow.next > now {
                     return None;
                 }
-                *when = now + CHECK_AFTER;
+                follow.next = now + CHECK_AFTER;
                 Some((peer, task.clone(), route.parent.clone(), route.destination.clone()))
             })
             .collect();
@@ -392,13 +456,20 @@ impl Service {
                 }
                 continue;
             }
+            if !saved.stopped
+                && route.following.get(&task).and_then(|follow| follow.awaiting_sync) == Some(saved.contact)
+            {
+                continue;
+            }
             let call = if saved.stopped && !matches!(saved.summary, FleetTaskView::Outgoing { independent: true, .. }) {
-                FleetTaskCall::Stop { id: saved.id }
+                FleetTaskCall::Stop { id: saved.id.clone() }
             } else {
-                FleetTaskCall::Status { id: saved.id }
+                FleetTaskCall::Status { id: saved.id.clone() }
             };
             let outcome = self.submit_fleet(peer, request(destination, call));
-            if outcome.reply.is_some() {
+            if outcome.reply.as_ref().and_then(wire::ReplyFrame::refusal_code) == Some(&ErrorCode::Working) {
+                self.missed_handoff(peer, &saved, false, effects);
+            } else if outcome.reply.is_some() {
                 self.close_handoff_route(peer);
                 effects.push_outcome(Some(peer), outcome);
             } else {
@@ -430,6 +501,10 @@ impl Service {
         if saved.contact != contact || saved.ended {
             return;
         }
+        if matches!(result, Err(Failure::Unavailable | Failure::Busy)) {
+            self.missed_handoff(peer, &saved, false, effects);
+            return;
+        }
         let Ok(FleetReply::Received {
             destination,
             response: FleetReport::Task(report),
@@ -454,13 +529,7 @@ impl Service {
             }
         };
         if receipt.state == FleetTaskState::Unconfirmed {
-            self.close_handoff_route(peer);
-            effects.push_outcome(
-                Some(peer),
-                refused(
-                    "The destination could not confirm the task. Check it with fleet sync before reopening handoffs.",
-                ),
-            );
+            self.missed_handoff(peer, &saved, true, effects);
             return;
         }
         match self.record().observe_handoff(contact, receipt) {

@@ -5442,6 +5442,7 @@ impl Service {
                 unsaved: false,
                 stop_asked: None,
                 heard_before_prompt: false,
+                handoff_receipts: BTreeMap::new(),
                 reads: Vec::new(),
                 search: None,
                 notices: Default::default(),

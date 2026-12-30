@@ -86,6 +86,7 @@ impl Service {
     ) -> Result<Proposal, super::RequestOutcome> {
         if let Some(FleetGroup::Handoff { assignment, .. }) = &request.fleet {
             self.check_handoff(&request)?;
+            self.check_paired_parent(&parent, &request.thread, request.turn, assignment.work.access)?;
             return Ok(Proposal {
                 work: describe_handoff(&request, assignment),
                 members: Vec::new(),

@@ -83,14 +83,18 @@ impl Machine {
 
     fn propose(&mut self, calls: Value) -> (u64, Value) {
         let turn = send_calls(&self.directory.0, &mut self.person, &self.thread, calls);
+        (turn, self.handoff_card())
+    }
+
+    fn handoff_card(&mut self) -> Value {
         let card = read_until(&mut self.person, |v| {
-            matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+            v["event"] == "request" && v["state"] == "waiting" || matches!(v["event"].as_str(), Some("failed" | "done"))
         });
         assert_eq!(card["state"], "waiting", "{card}");
         assert_eq!(card["title"], HANDOFF_TITLE, "{card}");
         assert!(card.to_string().contains("Allow once"), "{card}");
         assert!(!card.to_string().contains("Allow for this thread"));
-        (turn, card)
+        card
     }
 
     fn answer_card(&self, card: &Value, choice: &str) {
@@ -111,6 +115,245 @@ impl Machine {
         let answer = json!({"op":"answer","thread":self.thread,"request":card["request"],"answer":"once"});
         assert_eq!(call(&mut self.person, answer)["reply"], "error");
     }
+}
+
+#[test]
+fn a_brief_cannot_disguise_sent_text_as_a_local_group_purpose() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let mut local = give(&offer, "Review");
+    local["arguments"]["purpose"] = json!("Draft");
+    let (turn, kept) = origin.propose(json!([local]));
+    origin.respond(turn, &kept, "no");
+    let sent = give(&offer, "Review\n\nGroup on this machine\nDraft");
+    let (turn, shared) = origin.propose(json!([sent]));
+    origin.respond(turn, &shared, "no");
+    assert!(owner.tasks().is_empty());
+    assert_ne!(kept["detail"], shared["detail"]);
+}
+
+#[test]
+fn cancelling_by_task_id_suppresses_a_finished_handoffs_pending_report() {
+    let mut origin = Machine::new();
+    let owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let mut another = give(&offer, "wait");
+    another["arguments"]["key"] = json!("another");
+    let cancel = json!({"name":"cancel_task","arguments":{"task":"receipt"}});
+    let lookup = json!({"name":"task_result","arguments":{"task":"receipt"}});
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1"), another, cancel, lookup]));
+    origin.answer_card(&card, "once");
+    let next = origin.handoff_card();
+    owner.release(1);
+    origin.wait_for("done", 1);
+    let db = origin.db();
+    let delivery = || {
+        db.query_row("SELECT delivery FROM task_groups", [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    assert_eq!(delivery(), "ready");
+    let replies = origin.respond(turn, &next, "no");
+    assert_eq!(replies[2]["reply"], "ok", "{}", replies[2]);
+    assert_eq!(delivery(), "suppressed");
+    assert_eq!(replies[3]["answer"], "Finding 1");
+    assert_eq!(
+        resume(&mut origin.person, &origin.thread)["turns"]
+            .as_array()
+            .unwrap()
+            .len() as u64,
+        turn
+    );
+}
+
+fn sibling_after_missing_start(stop: bool) {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (_control, proxy) = relayed(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let mut sibling = give(&offer, "part 1");
+    sibling["arguments"]["key"] = json!("sibling");
+    let (turn, card) = origin.propose(json!([give(&offer, "wait"), sibling]));
+    origin.answer_card(&card, "once");
+    drop(contact_at(&proxy));
+    let next = origin.handoff_card();
+    let status = contact_at(&proxy);
+    origin.answer_card(&next, "once");
+    relay(&proxy, address, true);
+    let result = tool_results(&mut origin.person, &origin.thread, turn);
+    let missing = &result["replies"][0]["tasks"][0];
+    let active = &result["replies"][1]["tasks"][0];
+    assert_eq!(missing["fleet"]["unconfirmed"], true, "{result}");
+    assert_eq!(active["fleet"]["state"], "working", "{result}");
+    let mut watcher = handshake(&origin.lever.person);
+    let expected = if stop {
+        let request = json!({"op":"stop-group","thread":origin.thread,"group":result["replies"][1]["group"]});
+        assert_eq!(call(&mut watcher, request)["reply"], "ok");
+        "stopped"
+    } else {
+        owner.release(1);
+        "done"
+    };
+    forward(status, address, true);
+    wait_until("the sibling to finish on its original route", || {
+        if let Ok((client, _)) = proxy.accept() {
+            forward(client, address, true);
+        }
+        let reply = call(&mut watcher, json!({"op":"tasks","thread":origin.thread}));
+        let tasks = reply["tasks"].as_array().unwrap();
+        let first = tasks.iter().find(|t| t["id"] == missing["task"]).unwrap();
+        let second = tasks.iter().find(|t| t["id"] == active["task"]).unwrap();
+        assert_eq!(first["fleet"]["unconfirmed"], true);
+        assert_eq!(second["fleet"]["unconfirmed"], false, "{}", second["fleet"]);
+        second["fleet"]["state"] == expected
+    });
+    assert_eq!(owner.tasks().len(), 1);
+    assert_eq!(owner.tasks()[0]["state"], expected);
+    if !stop {
+        let delivered = groups::report(&mut origin.person, &origin.thread, turn);
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0]["id"], active["task"]);
+        assert_eq!(delivered[0]["answer"], "Finding 1");
+    }
+}
+
+#[test]
+fn an_unconfirmed_start_keeps_the_siblings_pending_stop_on_the_same_route() {
+    sibling_after_missing_start(true);
+}
+
+#[test]
+fn an_unconfirmed_start_keeps_the_siblings_answer_on_the_same_route() {
+    sibling_after_missing_start(false);
+}
+
+#[test]
+fn replay_after_losing_the_receipt_and_the_offer_finds_only_the_approved_work() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (control, proxy) = relayed(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let mut first = give(&offer, "wait");
+    first["arguments"]["purpose"] = json!("Check the text");
+    let mut another = give(&offer, "part 1");
+    another["arguments"]["key"] = json!("another");
+    let mut changed = first.clone();
+    changed["arguments"]["assignments"][0]["brief"] = json!("different");
+    let mut wrong = first.clone();
+    wrong["arguments"]["paired"] = json!("never-offered");
+    let (turn, card) = origin.propose(json!([
+        first,
+        another,
+        first,
+        changed,
+        give(&offer, "wait"),
+        wrong,
+        another
+    ]));
+    origin.answer_card(&card, "once");
+    relay(&proxy, address, false);
+    origin.handoff_card();
+    drop(control);
+    let replies = tool_results(&mut origin.person, &origin.thread, turn)["replies"].take();
+    assert_eq!(replies[0]["tasks"][0]["fleet"]["unconfirmed"], true);
+    assert_eq!(replies[2], replies[0]);
+    for index in [1, 3, 4, 5, 6] {
+        assert!(replies[index]["error"].is_string(), "{replies}");
+    }
+    assert_eq!(owner.tasks().len(), 1);
+    assert_eq!(origin.tasks().len(), 1);
+}
+
+#[test]
+fn a_missed_status_keeps_an_unrelated_card_open_and_retries_without_a_second_start() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (_control, proxy) = relayed(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let mut another = give(&offer, "wait");
+    another["arguments"]["key"] = json!("another");
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1"), another]));
+    origin.answer_card(&card, "once");
+    relay(&proxy, address, true);
+    let next = origin.handoff_card();
+    drop(contact_at(&proxy));
+    let mut watcher = handshake(&origin.lever.person);
+    wait_until("the disconnected task to be marked unconfirmed", || {
+        call(&mut watcher, json!({"op":"tasks","thread":origin.thread}))["tasks"][0]["fleet"]["unconfirmed"] == true
+    });
+    let replies = origin.respond(turn, &next, "no");
+    assert!(replies[1]["error"].is_string(), "{replies}");
+    owner.release(1);
+    owner.wait_for("done", 1);
+    relay(&proxy, address, true);
+    let delivered = groups::report(&mut origin.person, &origin.thread, turn);
+    assert_eq!(delivered[0]["id"], replies[0]["tasks"][0]["task"]);
+    assert_eq!(delivered[0]["answer"], "Finding 1");
+    assert_eq!(owner.tasks().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(owner.directory.0.join("reviews")).unwrap(),
+        "part 1\n"
+    );
+}
+
+#[test]
+fn unconfirmed_parent_access_hides_paired_targets_and_refuses_a_known_offer_before_review() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let mut another = give(&offer, "part 1");
+    another["arguments"]["key"] = json!("another");
+    let (turn, card) = origin.propose(json!([give(&offer, "wait"), targets(), another]));
+    assert_eq!(
+        origin
+            .db()
+            .execute(
+                "UPDATE threads SET access_session_id=NULL WHERE id=?1",
+                [&origin.thread]
+            )
+            .unwrap(),
+        1
+    );
+    origin.answer_card(&card, "no");
+    let mut answer = String::new();
+    let next = read_until(&mut origin.person, |frame| {
+        if frame["event"] == "text" {
+            answer.push_str(frame["text"].as_str().unwrap());
+        }
+        frame["event"] == "request" && frame["state"] == "waiting"
+            || matches!(frame["event"].as_str(), Some("failed" | "done"))
+    });
+    let replies = if next["event"] == "request" {
+        origin.respond(turn, &next, "no")
+    } else {
+        assert_eq!(next["event"], "done", "{next}");
+        serde_json::from_str::<Value>(&answer).unwrap()["replies"].take()
+    };
+    assert_eq!(
+        next["event"], "done",
+        "found a second card after discovery returned {}",
+        replies[1]
+    );
+    assert!(replies[1].get("paired").is_none(), "{replies}");
+    assert!(replies[1]["message"].as_str().unwrap().contains("access"), "{replies}");
+    assert!(replies[2]["error"].is_string());
+    assert!(origin.tasks().is_empty());
+    assert!(owner.tasks().is_empty());
 }
 
 #[test]
@@ -604,16 +847,16 @@ fn reopening_after_an_undelivered_start_checks_status_and_only_an_explicit_sync_
     let mut owner = Machine::new();
     let pair = pair_machines(&origin.lever, &owner.lever);
     let (_accepted, address) = owner.route(&pair);
-    let (mut route, proxy) = relayed(&origin, &owner, &pair, address);
+    let (route, proxy) = relayed(&origin, &owner, &pair, address);
     let offer = origin.offer(&owner, &pair);
     let (turn, card) = origin.propose(json!([give(&offer, "part 1")]));
     drop(proxy);
     let replies = origin.respond(turn, &card, "once");
     let saved = &replies[0]["tasks"][0];
     assert_eq!(saved["fleet"]["unconfirmed"], true, "{replies}");
-    assert!(read(&mut route).is_err());
-    let mut back = open(&origin, &owner, &pair, address);
-    assert!(read(&mut back).unwrap_err().contains("fleet sync"));
+    drop(route);
+    let (_back, proxy) = relayed(&origin, &owner, &pair, address);
+    relay(&proxy, address, true);
     assert!(owner.tasks().is_empty());
     assert!(!owner.directory.0.join("reviews").exists());
     assert_eq!(origin.tasks()[0]["fleet"]["unconfirmed"], true);
@@ -623,7 +866,7 @@ fn reopening_after_an_undelivered_start_checks_status_and_only_an_explicit_sync_
     wait_until("the explicit retry", || owner.directory.0.join("ready-1").exists());
     owner.release(1);
     owner.wait_for("done", 1);
-    let _back = open(&origin, &owner, &pair, address);
+    relay(&proxy, address, true);
     let delivered = groups::report(&mut origin.person, &origin.thread, turn);
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0]["id"], task);
