@@ -66,6 +66,11 @@ a brief on its own. Check the owner first. An explicit `fleet sync` can
 send the brief and start the saved task, including when the destination
 was too busy to check it. Use the same task ID.
 
+If a handoff for a goal is unconfirmed and no child is known,
+`crowbar-agent tasks PARENT` and `crowbar-agent project LOCAL --status`
+warn you before offering a retry. Only [assignments you send to a linked
+project](#send-part-of-a-project-goal) support `fleet receipt`.
+
 If verification fails, the listener no longer accepts work for this
 thread or you remove the pairing on the parent machine, the route
 closes. A failed `fleet sync` to a different address leaves the open
@@ -362,7 +367,8 @@ assignment ended.
 
 See the [scripted checks](../docs/development/lever-linked-goals-2026-12-30.md)
 for the drawer and terminal paths through an uncertain delivery, a retry
-and an offline Stop.
+and an offline Stop. The [report and handoff checks](../docs/development/lever-linked-goal-reports-2026-12-30.md)
+cover held answers, late decisions and a Stop on a shared route.
 
 ## Person socket
 
