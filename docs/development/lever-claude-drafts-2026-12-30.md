@@ -33,6 +33,18 @@ volunteers” and included Saturday at 10 am and three paragraphs. All
 1,147 bytes of the 213 words matched the text in the terminal's question.
 Its choices were **Keep the draft** and **Make it shorter**.
 
+## Reading the question in the drawer
+
+A separate GPUI check replayed the second question, including the
+option descriptions, on the drawer code at `1aa97f880b` based on
+`42a5ca662f`. It used a simulated 360 × 720 window with 20px text in
+both light and dark themes. The accessible label contained the full
+1,242-byte question. With focus on **Request details**, Home showed the
+beginning. Each Page Down moved by at most the height of the reading
+area, all the way through the last line. End showed both choices.
+Neither was selected. This checked layout and keyboard access. The
+live sessions ran through the terminal, with no live drawer observation.
+
 ## What this establishes
 
 These are two observations of a hosted Model. The second run changed
