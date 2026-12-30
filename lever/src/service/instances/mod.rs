@@ -676,6 +676,10 @@ impl Service {
         self.instances.settings.watcher_fd()
     }
 
+    pub(super) fn settings_reload_pending(&self) -> bool {
+        self.instances.settings.reload_pending()
+    }
+
     /// Pollable self-pipe descriptor woken when a background instance probe finishes.
     pub fn probe_fd(&self) -> Option<RawFd> {
         self.instances.probe_runner.as_ref().map(ProbeRunner::fd)

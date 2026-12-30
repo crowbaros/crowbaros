@@ -305,6 +305,9 @@ impl Service {
         for (peer, outcome) in self.advance_removals(log) {
             effects.push_outcome(peer, outcome);
         }
+        if self.settings_reload_pending() {
+            effects.extend(self.settings_changed(log));
+        }
         effects.broadcasts.extend(self.advance_changes(log));
         let mut starts = Vec::new();
         let mut delegate_drains = Vec::new();

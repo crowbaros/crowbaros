@@ -826,6 +826,7 @@ pub struct SettingsManager {
     revisions: HashMap<String, String>,
     project_revision: u64,
     retention_current: Arc<Mutex<bool>>,
+    reload_pending: bool,
 }
 
 pub(crate) struct CopyRemovalCheck {
@@ -873,6 +874,7 @@ impl SettingsManager {
             revisions: HashMap::new(),
             project_revision: 0,
             retention_current: Arc::new(Mutex::new(true)),
+            reload_pending: false,
         }
     }
 
@@ -889,6 +891,7 @@ impl SettingsManager {
             revisions: HashMap::new(),
             project_revision: 0,
             retention_current: Arc::new(Mutex::new(true)),
+            reload_pending: false,
         }
     }
 
@@ -912,11 +915,15 @@ impl SettingsManager {
         self.error.as_deref()
     }
 
+    pub(crate) fn reload_pending(&self) -> bool {
+        self.reload_pending
+    }
+
     /// Drains the file watcher and reloads the settings file if it changed.
     /// A bad file leaves `self.settings` (the last good settings) untouched.
     pub fn on_watcher_readable(&mut self) -> ReloadOutcome {
         let changed = self.watcher.as_mut().is_some_and(|watcher| watcher.drain().changed);
-        if !changed {
+        if !changed && !self.reload_pending {
             return ReloadOutcome::Unchanged;
         }
         self.reload_now()
@@ -924,6 +931,25 @@ impl SettingsManager {
 
     /// Re-reads the backing settings file unconditionally.
     pub fn reload_now(&mut self) -> ReloadOutcome {
+        let current = self.retention_current.clone();
+        let mut active = match current.try_lock() {
+            Ok(active) => active,
+            Err(std::sync::TryLockError::Poisoned(lock)) => lock.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.reload_pending = true;
+                return ReloadOutcome::Unchanged;
+            }
+        };
+        self.reload_pending = false;
+        let outcome = self.reload_file();
+        if outcome != ReloadOutcome::Unchanged {
+            *active = false;
+            self.retention_current = Arc::new(Mutex::new(true));
+        }
+        outcome
+    }
+
+    fn reload_file(&mut self) -> ReloadOutcome {
         let Some(path) = self.path.as_ref() else {
             return ReloadOutcome::Unchanged;
         };
@@ -1028,6 +1054,9 @@ impl SettingsManager {
 
     /// Validates, atomically persists (when file-backed), and activates `next`.
     pub fn save(&mut self, mut next: LeverSettings) -> Result<(), String> {
+        if self.reload_pending {
+            return Err("Lever is reading a change to the settings file. Try again in a moment.".into());
+        }
         next.version = next.file_version();
         next.instances = next.instances.into_iter().map(normalize_instance).collect();
         ensure_builtins_present(&mut next.instances);
@@ -1908,6 +1937,51 @@ mod tests {
         manager.save(next).unwrap();
         assert_eq!(manager.settings().copy_retention, CopyRetention::Forever);
         assert!(queued.hold().is_none());
+    }
+
+    #[test]
+    fn retention_reloads_wait_for_a_removal_and_retire_outstanding_permission_checks() {
+        for replace in ["forever", "missing", "invalid"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("lever.json");
+            let mut manager = SettingsManager::from_file(path.clone());
+            let mut finite = manager.settings().clone();
+            finite.copy_retention = CopyRetention::OneDay;
+            manager.save(finite).unwrap();
+            let saved = std::fs::read(&path).unwrap();
+            let current = manager.copy_removal_check();
+            let queued = manager.copy_removal_check();
+            let held = current.hold().unwrap();
+            match replace {
+                "forever" => {
+                    write_settings_file(&path, &LeverSettings::default()).unwrap();
+                }
+                "missing" => std::fs::remove_file(&path).unwrap(),
+                _ => std::fs::write(&path, b"{").unwrap(),
+            }
+            assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Unchanged, "{replace}");
+            assert_eq!(manager.reload_now(), ReloadOutcome::Unchanged, "{replace}");
+            assert_eq!(manager.settings().copy_retention, CopyRetention::OneDay);
+            assert!(manager.error().is_none());
+            assert!(!manager.backing_file_unchanged());
+            assert!(manager.save(manager.settings().clone()).is_err());
+            drop(held);
+            let outcome = manager.on_watcher_readable();
+            if replace == "forever" {
+                assert_eq!(outcome, ReloadOutcome::Updated);
+                assert_eq!(manager.settings().copy_retention, CopyRetention::Forever);
+            } else {
+                assert!(matches!(outcome, ReloadOutcome::Error(_)), "{replace}");
+                assert!(manager.error().is_some());
+                assert_eq!(manager.settings().copy_retention, CopyRetention::OneDay);
+                assert!(manager.copy_removal_check().hold().is_none());
+            }
+            assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Unchanged);
+            std::fs::write(&path, saved).unwrap();
+            assert!(queued.hold().is_none());
+            assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Updated);
+            assert!(manager.copy_removal_check().hold().is_some());
+        }
     }
 
     #[test]
