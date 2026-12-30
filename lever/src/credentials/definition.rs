@@ -93,7 +93,7 @@ fn header_argument(argument: Word<'_>) -> bool {
 
 fn attached_header(option: Word<'_>, value: Word<'_>) -> bool {
     let body = option.quoted().and_then(|text| text.strip_prefix("--header="));
-    header_argument(body.map(Word::parameter).unwrap_or(value))
+    header_argument(body.map_or(value, Word::parameter))
 }
 
 struct HeaderReference;
