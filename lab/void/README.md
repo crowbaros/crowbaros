@@ -1665,15 +1665,17 @@ the session bus, in the apps' environment that tells Qt and Chromium to offer
 a tree; starts `tree_apps.py`'s GTK 4 and Qt 6 apps, the person's Chromium,
 and a probe window whose app is not on the bus, each as the launcher starts
 an app; and starts `crowbar-tree-driver`, which only an image built with the
-lab account holds, as Lever's connection. It
-checks that a read is refused before the person shares a window; that GTK 4's
-and Qt 6's trees come with AccessKit's roles, states, text, and acts; that of
-one process's two windows titled alike, each read is that window's tree; that
-the person's Chromium gives its window and no controls; that the probe's
-window is refused as having no tree, with the reason; that a click through
-QEMU at the place a tree gives presses the control; that the bridge gives the
-change it makes; and that a read is refused once its share ends and while the
-desktop is locked.
+lab account holds, as Lever's connection. The check verifies that Fulcrum
+refuses a read before the person shares a window. GTK 4 and Qt 6 supply
+trees with AccessKit's roles, states, text and acts. When one process has
+two windows with the same title, each read must give the right window's tree.
+The larger GTK window has a view share. The thread cannot click **Save big**.
+The smaller has a use share. Taking its **Save small** click through the
+bridge changes that label alone to **Saved small**. The person's Chromium
+gives its window and no controls. The probe's window has no tree, and the
+refusal says why. A click through QEMU at the place a tree gives must
+press the control, and the bridge must report the change. Fulcrum refuses
+a read once the share ends and while the desktop is locked.
 
 Calculator exercises the app protocol (#544). The check verifies the
 Calculator and tree driver binaries against the build. It reads one

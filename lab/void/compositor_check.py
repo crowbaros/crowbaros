@@ -928,6 +928,13 @@ def check_calculator_acts(ev, tree, window, qmp=None):
         tree(f"key-read {target} Alt+1")
 
 
+def click_tree_button(tree, window, reply, button):
+    if (not reply.get("ok") or not reply.get("revision") or not button
+            or "click" not in button["actions"] or "disabled" in button["states"]):
+        return {"ok": False, "error": "No click offered", "button": button}
+    return tree(f"act {TREE_THREAD} {window} {reply['revision']} {button['id']} click")
+
+
 def run_tree_checks(ev, qmp):
     """Read the trees of real GTK 4, Qt 6, and Chromium windows through
     Lever's bridge from the accessibility bus Base starts, on a thread's
@@ -1053,12 +1060,12 @@ def run_tree_checks(ev, qmp):
             qmp.key("x", True)
             qmp.key("x", False)
             time.sleep(0.2)
-            kind = "use_window" if target == calc else "window"
+            kind = "use_window" if target in (calc, small) else "window"
             granted.append(ask_shell_control({"op": "grant_share", "thread": TREE_THREAD, "kind": kind,
                                               "target": target, "scope": "allowance"}))
         ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
-        ev.check("the person shares Calculator for use and each other window to be seen", all(g.get("reply") == "ok" for g in granted),
-                 json.dumps(granted))
+        ev.check("the person shares Calculator and the smaller GTK window for use and the others for viewing",
+                 all(g.get("reply") == "ok" for g in granted), json.dumps(granted))
 
         big_tree = tree(f"read {TREE_THREAD} {big}")
         ev.log(f"GTK 4, big window: {brief(big_tree)}")
@@ -1080,6 +1087,16 @@ def run_tree_checks(ev, qmp):
         ev.check("GTK 4's places are in the window's own coordinates, inside the window",
                  bool(save) and bool(big_rect) and 0 <= save["rect"][0] < big_rect["width"]
                  and 0 <= save["rect"][1] < big_rect["height"] and save["rect"][2] > 0, json.dumps([save, big_rect]))
+        denied = click_tree_button(tree, big, big_tree, save)
+        ev.check("the view share refuses Save big even though its button offers a click",
+                 denied.get("reason") == "not_shared", json.dumps(denied))
+        save_small = find(small_tree, "button", "Save small")
+        clicked = click_tree_button(tree, small, small_tree, save_small)
+        saved = wait_for(ev, "the small GTK button's new label", lambda: find(
+            tree(f"read {TREE_THREAD} {small}"), "button", "Saved small"), timeout=15) if clicked.get("ok") else None
+        untouched = find(tree(f"read {TREE_THREAD} {big}"), "button", "Save big")
+        ev.check("clicking Save small through the bridge changes only the smaller of the two GTK windows",
+                 bool(saved and untouched), json.dumps([save_small, clicked, saved, untouched]))
 
         qt_tree = tree(f"read {TREE_THREAD} {qt}")
         ev.log(f"Qt 6: {brief(qt_tree)}")
@@ -1122,7 +1139,7 @@ def run_tree_checks(ev, qmp):
         ev.check("the bridge gives the change: the pressed button's new name, in the renamed window's tree",
                  bool(changed), brief(tree(f"read {TREE_THREAD} {big}")))
 
-        ask_shell_control({"op": "revoke_share", "thread": TREE_THREAD, "kind": "window", "target": small})
+        ask_shell_control({"op": "revoke_share", "thread": TREE_THREAD, "kind": "use_window", "target": small})
         revoked = tree(f"read {TREE_THREAD} {small}")
         ev.check("once its share ends, a window's tree is refused as not shared",
                  revoked.get("reason") == "not_shared", json.dumps(revoked))
@@ -1284,7 +1301,7 @@ def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brie
                  and bool(reply.get("revision")), json.dumps(button))
         if button and "click" in button["actions"] and reply.get("revision"):
             target = f"{TREE_THREAD} {agent['id']}"
-            clicked = tree(f"act {target} {reply['revision']} {button['id']} click")
+            clicked = click_tree_button(tree, agent["id"], reply, button)
             changed = wait_for(ev, "the new page button label", lambda: find(
                 tree(f"read {target}"), "button", "Accepted"), timeout=15) if clicked.get("ok") else None
             ev.check("the offered page button in the thread's Chromium changes its label after a click",

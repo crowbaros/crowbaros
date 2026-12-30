@@ -47,7 +47,7 @@ def gtk():
 
     def activate(app):
         window("Tree Notes", (400, 300), "Save big", pressed)
-        window("Tree Notes", (300, 220), "Save small")
+        window("Tree Notes", (300, 220), "Save small", lambda win, button: button.set_label("Saved small"))
         window("Tree Other", (420, 320), "Other")
 
     app.connect("activate", activate)

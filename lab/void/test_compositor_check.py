@@ -193,6 +193,19 @@ class CompositorOnBase(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.assertEqual(run(dict(scientific, **fault)), [True, False, True])
 
+    def test_a_bridge_click_uses_the_given_offer_once_even_on_an_uncertain_result(self):
+        button = {"id": 9, "actions": ["click"], "states": []}
+        reply = {"ok": True, "revision": "offer"}
+        tree = Mock(return_value={"ok": False, "reason": "unavailable"})
+        click = compositor_check.click_tree_button
+        for frame, control in [(dict(reply, ok=False), button), (dict(reply, revision=""), button),
+                               (reply, None), (reply, dict(button, actions=["focus"])),
+                               (reply, dict(button, states=["disabled"]))]:
+            self.assertFalse(click(tree, "0x8", frame, control)["ok"])
+        tree.assert_not_called()
+        self.assertEqual(click(tree, "0x8", reply, button), tree.return_value)
+        tree.assert_called_once_with("act t-tree 0x8 offer 9 click")
+
     def test_calculator_acts_use_the_advertised_command_then_the_control_from_the_new_frame(self):
         def frame(revision, mode, expression):
             nodes = [{"role": "button", "name": mode, "states": ["selected"]},
