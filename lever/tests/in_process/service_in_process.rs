@@ -13634,6 +13634,61 @@ fn act_on_tree_uses_one_input_request_and_never_replays_it_or_records_the_apps_w
 }
 
 #[test]
+fn a_tree_act_uses_the_pending_share_or_the_windows_own_thread_once() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_snapshot(tree_snapshot());
+    for id in ["0x3", "0x4"] {
+        fulcrum.set_window_capture(id, json!({"width": 80,"height": 60,"scale": 120}));
+    }
+    let alias = "pending:tree-1";
+    fulcrum.grant_use(alias, "0x3", "once");
+    let mut caps = full_capabilities();
+    caps.supports_prompt_images = true;
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
+    let (sent, _, _) = request_with_capture(
+        &mut svc,
+        1,
+        false,
+        false,
+        &json!({
+            "op":"send", "text":"use Notes",
+            "shares":[{"kind":"use_window","scope":"once","target":"0x3","share_thread":alias}]
+        }),
+        &mut log,
+    );
+    let tid = sent.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-alias", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &tid);
+    fulcrum.set_owner("0x4", &tid);
+    for (id, expected, locked) in [("0x3", alias, false), ("0x4", tid.as_str(), true)] {
+        fulcrum.set_locked(locked);
+        let before = fulcrum.input_requests().len();
+        let (reply, broadcasts, _) = request_with_capture(
+            &mut svc,
+            2,
+            false,
+            true,
+            &json!({
+                "op":"mcp-call","auth":auth,"session":session,"tool":"act_on_tree",
+                "arguments":{"id":id,"revision":"0123456789abcdef0123456789abcdef","node":1,"action":"click","capture":locked}
+            }),
+            &mut log,
+        );
+        assert!(!broadcasts.iter().any(|b| b.message["event"] == "share-request"));
+        let reply = reply.unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        if locked {
+            assert_eq!(reply["image"]["mime_type"], "image/png", "{reply}");
+        }
+        let inputs = fulcrum.input_requests();
+        assert_eq!(inputs.len(), before + 1);
+        assert_eq!(inputs[before]["thread"], expected);
+    }
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn read_tree_gives_nothing_when_the_desktop_locked_as_the_tree_came() {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
