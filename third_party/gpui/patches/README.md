@@ -423,9 +423,11 @@ refuses a new copy until a source is cancelled.
 `App::write_to_clipboard_with_local_data` keeps app state alongside the
 source. Only `App::local_clipboard_data` on that source's own offer can
 retrieve it. Files uses it to track which cuts have been used or dismissed,
-even when two cuts contain the same files. It reads the paths and file
-identities from the offered bytes. `App::refresh_on_clipboard_change`
-keeps the cut marks and an open Paste menu current when the offer changes.
+even when two cuts contain the same files. For its own cuts, Files takes
+the paths and file identities from the current source's local state.
+For cuts from another Files client, it reads them from the offered bytes.
+`App::refresh_on_clipboard_change` keeps the cut marks and an open Paste
+menu current when the offer changes.
 
 For a write that will finish later, call `App::clipboard_writer` during
 the input and use its writer once the bytes are ready. Files uses this

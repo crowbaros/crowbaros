@@ -109,32 +109,25 @@ fn temp_dir() -> tempfile::TempDir {
 }
 
 fn paste_selection(ctrl: &mut FilesController, revision: u64) -> Option<MutationJob> {
-    use crate::transfer::{ClipboardOffer, FILES_CUT, GNOME_FILES, offer};
-    let clips = ctrl
-        .clipboard
-        .as_deref()
-        .unwrap_or_else(|| panic!("no clipboard offer"))
-        .items();
-    let mime = if clips.first().is_some_and(|clip| clip.op == ClipboardOp::Copy) {
-        GNOME_FILES
-    } else {
-        FILES_CUT
-    };
-    let bytes = offer(clips)
+    use crate::transfer::{ClipboardOffer, GNOME_FILES, offer};
+    let selection = ctrl.clipboard.as_ref().unwrap_or_else(|| panic!("no clipboard offer"));
+    if selection.is_cut() {
+        return ctrl.start_local_cut(selection.clone(), revision);
+    }
+    let bytes = offer(selection.items())
         .into_entries()
         .find_map(|entry| match entry {
-            gpui::ClipboardEntry::Mime(kind, data) if kind == mime => Some(data),
+            gpui::ClipboardEntry::Mime(GNOME_FILES, data) => Some(data),
             _ => None,
         })
-        .unwrap_or_else(|| panic!("the selection has no {mime}"));
+        .unwrap_or_else(|| panic!("the selection has no {GNOME_FILES}"));
     ctrl.start_clipboard_read(
         ClipboardOffer {
-            mime,
+            mime: GNOME_FILES,
             data: Box::new(std::io::Cursor::new(bytes)),
             kde_marker: None,
         },
         revision,
-        true,
     )
 }
 
@@ -274,7 +267,6 @@ fn two_files_controllers_transfer_a_cut_and_refuse_a_replacement() {
                     kde_marker: None,
                 },
                 1,
-                false,
             )
             .unwrap();
         let reload = ctrl.apply_mutation_result(job.run()).unwrap();
@@ -287,6 +279,33 @@ fn two_files_controllers_transfer_a_cut_and_refuse_a_replacement() {
     paste(&mut to);
     assert!(to.error.as_ref().unwrap().contains("not what was cut"));
     assert_eq!(fs::read(&source).unwrap(), b"replacement");
+}
+
+#[test]
+fn a_local_cut_needs_every_listed_identity_before_any_file_moves() {
+    let dir = temp_dir();
+    let dest = temp_dir();
+    for name in ["one", "two"] {
+        fs::write(dir.path().join(name), name).unwrap();
+    }
+    let (mut ctrl, init, _) = FilesController::new(
+        dir.path().into(),
+        SavedState::default(),
+        dir.path().into(),
+        MockLauncher::ok(),
+    );
+    ctrl.apply_initial_open(init.run());
+    ctrl.pane_mut().entries[1].identity = None;
+    ctrl.select_entry(0, 0, false, false);
+    ctrl.select_entry(0, 1, false, true);
+    assert!(ctrl.cut_selected());
+    let nav = ctrl.navigate_active(Location::Directory(dest.path().into()), None);
+    ctrl.apply_pane_load(nav.run());
+    let result = paste_selection(&mut ctrl, 1).unwrap().run();
+    assert_eq!(result.error.as_deref(), Some(crate::transfer::MISSING_IDENTITY));
+    assert_eq!(result.spent_selection, None);
+    assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 #[test]

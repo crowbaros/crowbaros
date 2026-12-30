@@ -65,6 +65,60 @@ fn each_offered_cut_moves_its_own_files_in_either_order(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn an_owned_cut_larger_than_the_stream_limit_moves_only_its_own_files(cx: &mut TestAppContext) {
+    use crate::transfer::{ClipboardOffer, FILES_CUT};
+
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join(format!("{}/", "#".repeat(200)).repeat(14));
+    let dest = dir.path().join("dest");
+    fs::create_dir_all(&from).unwrap();
+    fs::create_dir(&dest).unwrap();
+    let count = 1024;
+    for index in 0..count {
+        fs::write(from.join(index.to_string()), index.to_string()).unwrap();
+    }
+    fs::write(dir.path().join("other"), "other").unwrap();
+    let (app, win) = browser(cx, &from);
+    app.update(win, |app, _| {
+        app.controller.select_entry(0, 0, false, false);
+        app.controller.select_entry(0, count - 1, false, true);
+    });
+    win.simulate_keystrokes("ctrl-x");
+    win.run_until_parked();
+    let large = win.clipboard_restore();
+    let (owned, data) = win.update(|_, cx| cx.open_clipboard_mime(FILES_CUT).unwrap());
+    assert!(owned);
+    let stream = ClipboardOffer {
+        mime: FILES_CUT,
+        data,
+        kde_marker: None,
+    };
+    assert_eq!(
+        stream.read().err().as_deref(),
+        Some("The file selection is too large to paste.")
+    );
+    folder(&app, win, dir.path());
+    let other = take(&app, win, "other", "ctrl-x");
+    folder(&app, win, &dest);
+    large();
+    win.simulate_keystrokes("ctrl-v");
+    win.run_until_parked();
+    assert_eq!(app.read_with(win, |app, _| app.controller.error.clone()), None);
+    assert_eq!(fs::read_dir(&from).unwrap().count(), 0);
+    for index in 0..count {
+        assert_eq!(
+            fs::read_to_string(dest.join(index.to_string())).unwrap(),
+            index.to_string()
+        );
+    }
+    assert!(dir.path().join("other").exists());
+    other();
+    win.simulate_keystrokes("ctrl-v");
+    win.run_until_parked();
+    assert_eq!(fs::read(dest.join("other")).unwrap(), b"other");
+}
+
+#[gpui::test]
 fn a_copy_cannot_replace_an_older_cut_or_its_identity(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("dest");

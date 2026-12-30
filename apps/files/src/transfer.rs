@@ -12,6 +12,7 @@ use std::{
 
 // A Files-to-Files cut carries the identity observed when the person selected the source.
 pub(crate) const FILES_CUT: &str = "application/vnd.crowbaros.files.cut+json";
+pub(crate) const MISSING_IDENTITY: &str = "Refresh the source folder and cut the files again.";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(crate) fn offer(clips: &[FileClipboard]) -> ClipboardItem {
@@ -138,7 +139,7 @@ fn read(mime: &str, source: impl Read) -> Result<Transfer, String> {
         let mut seen = HashSet::new();
         for (uri, identity) in records {
             if identity.is_none() {
-                return Err("Refresh the source folder and cut the files again.".into());
+                return Err(MISSING_IDENTITY.into());
             }
             let path = local_path(&uri)?;
             if seen.insert(path.clone()) {

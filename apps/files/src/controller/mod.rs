@@ -683,38 +683,46 @@ impl FilesController {
         )
     }
 
+    fn paste_destination(&mut self) -> Option<PathBuf> {
+        let destination = self.pane().location.directory().map(Path::to_path_buf);
+        if destination.is_none() {
+            self.error = Some("Switch to a folder to paste here.".into());
+        }
+        destination
+    }
+
+    pub(crate) fn start_local_cut(&mut self, cut: Rc<FileSelection>, revision: u64) -> Option<MutationJob> {
+        if !cut.is_cut() || !cut.can_paste() {
+            self.error = Some("These files are no longer cut. Cut them again to move them.".into());
+            return None;
+        }
+        let dst_dir = self.paste_destination()?;
+        let job = self.begin_mutation(
+            "Moving…",
+            MutationKind::MoveCuts {
+                clips: cut.items().clone(),
+                revision,
+                dst_dir,
+            },
+        )?;
+        self.pending_cut = Some(cut);
+        Some(job)
+    }
+
     pub(crate) fn start_clipboard_read(
         &mut self,
         offer: crate::transfer::ClipboardOffer,
         revision: u64,
-        owned: bool,
     ) -> Option<MutationJob> {
-        let local_cut = owned && offer.mime == crate::transfer::FILES_CUT;
-        if local_cut
-            && !self
-                .visible_clipboard()
-                .first()
-                .is_some_and(|clip| clip.op == ClipboardOp::Cut)
-        {
-            self.error = Some("These files are no longer cut. Cut them again to move them.".into());
-            return None;
-        }
-        let Some(dst_dir) = self.pane().location.directory().map(Path::to_path_buf) else {
-            self.error = Some("Switch to a folder to paste here.".into());
-            return None;
-        };
-        let job = self.begin_mutation(
-            if local_cut { "Moving…" } else { "Pasting…" },
+        let dst_dir = self.paste_destination()?;
+        self.begin_mutation(
+            "Pasting…",
             MutationKind::ReadClipboard {
                 offer,
                 revision,
                 dst_dir,
             },
-        )?;
-        if local_cut {
-            self.pending_cut = self.clipboard.clone();
-        }
-        Some(job)
+        )
     }
 
     pub(crate) fn start_archive(&mut self, action: archive::Action, sources: Vec<PathBuf>) -> Option<MutationJob> {

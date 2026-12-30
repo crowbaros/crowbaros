@@ -12,7 +12,7 @@ use std::{
     cell::Cell,
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,20 +134,24 @@ impl FileClipboard {
 }
 
 pub(crate) struct FileSelection {
-    items: Vec<FileClipboard>,
+    items: Arc<[FileClipboard]>,
     dismissed: Cell<bool>,
 }
 
 impl FileSelection {
     pub(crate) fn new(items: Vec<FileClipboard>) -> Self {
         Self {
-            items,
+            items: items.into(),
             dismissed: Cell::new(false),
         }
     }
 
-    pub(crate) fn items(&self) -> &[FileClipboard] {
+    pub(crate) fn items(&self) -> &Arc<[FileClipboard]> {
         &self.items
+    }
+
+    pub(crate) fn is_cut(&self) -> bool {
+        self.items.first().is_some_and(|item| item.op == ClipboardOp::Cut)
     }
 
     pub(crate) fn visible(&self) -> &[FileClipboard] {

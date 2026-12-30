@@ -378,7 +378,7 @@ impl FilesApp {
     }
 
     pub(crate) fn spawn_mutation(&mut self, job: controller::MutationJob, cx: &mut Context<Self>) {
-        let clear = job.reads_clipboard().then(|| cx.clipboard_writer());
+        let clear = job.may_clear_clipboard().then(|| cx.clipboard_writer());
         self.run_bg(
             move || job.run(),
             move |this, result, cx| {
@@ -1111,31 +1111,40 @@ impl FilesApp {
     }
 
     pub(crate) fn paste_into_active(&mut self, cx: &mut Context<Self>) {
-        self.controller.clipboard = cx.local_clipboard_data();
+        let revision = cx.clipboard_revision();
+        let job = if let Some(cut) = cx.local_clipboard_data::<FileSelection>().filter(|s| s.is_cut()) {
+            self.controller.start_local_cut(cut, revision)
+        } else if let Some(offer) = Self::clipboard_offer(cx) {
+            self.controller.start_clipboard_read(offer, revision)
+        } else {
+            self.controller.error = Some("The clipboard contains no files.".into());
+            None
+        };
+        if let Some(job) = job {
+            self.spawn_mutation(job, cx);
+        }
+        cx.notify();
+    }
+
+    fn clipboard_offer(cx: &App) -> Option<transfer::ClipboardOffer> {
         for mime in transfer::PASTED {
             if let Some((owned, reader)) = cx.open_clipboard_mime(mime) {
+                if owned && mime == transfer::FILES_CUT {
+                    return None;
+                }
                 let kde_marker = if mime == transfer::URI_LIST {
                     cx.open_clipboard_mime(transfer::KDE_CUT).map(|(_, reader)| reader)
                 } else {
                     None
                 };
-                let offer = transfer::ClipboardOffer {
+                return Some(transfer::ClipboardOffer {
                     mime,
                     data: reader,
                     kde_marker,
-                };
-                let job = self
-                    .controller
-                    .start_clipboard_read(offer, cx.clipboard_revision(), owned);
-                if let Some(job) = job {
-                    self.spawn_mutation(job, cx);
-                }
-                cx.notify();
-                return;
+                });
             }
         }
-        self.controller.error = Some("The clipboard contains no files.".into());
-        cx.notify();
+        None
     }
 
     pub(crate) fn open_quick_preview(&mut self, cx: &mut Context<Self>) {
