@@ -7511,6 +7511,18 @@ fn usage_limit_in_the_terminal_keeps_delegation_checks_on_an_ordinary_retry() {
             }
         };
         let (mut client, mut lever) = resume_record(&lab, record.clone());
+        if blocked == "parent" {
+            assert_eq!(
+                read_framed(&mut lever),
+                json!({"op":"tasks","thread":"parent","watch":true})
+            );
+            write_framed(
+                &mut lever,
+                &json!({"reply":"tasks","thread":"parent","tasks":[{
+                "id":"job","group":"g","turn":1,"position":0,"access":"parent","state":"failed",
+                "instance":"source","model":"example","started":1,"child":{"thread":"t-1","turn":1}}]}),
+            );
+        }
         client.wait_for_err("Send it again with");
         for switch in ["--at-reset", "--harness target"] {
             writeln!(client.child.stdin.as_mut().unwrap(), "/retry {switch}").unwrap();
