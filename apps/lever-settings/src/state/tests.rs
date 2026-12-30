@@ -191,6 +191,7 @@ impl FakeBackend {
                 connected: true,
                 lever_version: "0.4.2".into(),
                 snapshot: InstancesSnapshot {
+                    copy_retention: Default::default(),
                     project_delegation: vec![],
                     instances: vec![
                         HarnessInstanceStatus {
@@ -654,6 +655,7 @@ impl LeverBackend for FakeBackend {
             });
         }
         inner.copies.retention = change.retention;
+        inner.snapshot.copy_retention = change.retention;
         inner.writes += 1;
         Ok(())
     }

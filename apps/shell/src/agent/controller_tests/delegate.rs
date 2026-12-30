@@ -652,6 +652,7 @@ fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scop
         last_pick: crowbar_protocol::lever::LastPick::default(),
         titles: Default::default(),
         delegation: crowbar_protocol::lever::DelegationSettings::default(),
+        copy_retention: Default::default(),
         project_delegation: Vec::new(),
         settings_path: None,
         settings_error: None,

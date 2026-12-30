@@ -521,11 +521,14 @@ impl LeverBackend for GalleryBackend {
     }
 
     fn instances(&self) -> Result<InstancesSnapshot, BackendError> {
-        Ok(sample_snapshot())
+        Ok(InstancesSnapshot {
+            copy_retention: self.copy_storage()?.retention,
+            ..sample_snapshot()
+        })
     }
 
     fn check_instances(&self, _id: Option<&str>) -> Result<InstancesSnapshot, BackendError> {
-        Ok(sample_snapshot())
+        self.instances()
     }
 
     fn add_instance(
@@ -992,6 +995,7 @@ fn sample_snapshot() -> InstancesSnapshot {
     let mut work_env = BTreeMap::new();
     work_env.insert("OPENAI_BASE_URL".into(), "https://models.example.org/v1".into());
     InstancesSnapshot {
+        copy_retention: Default::default(),
         project_delegation: vec![],
         instances: vec![
             HarnessInstanceStatus {

@@ -642,6 +642,7 @@ fn only_the_open_side_draft_can_stop_its_visible_parent() {
 fn two_harnesses(ctrl: &mut AgentController, default: &str) {
     use crate::agent::tests::harness_instance;
     ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![

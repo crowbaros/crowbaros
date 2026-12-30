@@ -153,6 +153,7 @@ impl Service {
             titles: settings.titles.clone(),
             delegation: settings.delegation.clone(),
             project_delegation: settings.project_delegation.clone(),
+            copy_retention: self.copy_retention(),
             settings_path: self.instances.settings_path(),
             settings_error: self.instances.settings_error().map(str::to_string),
         }

@@ -595,6 +595,7 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
     snapshot.settings_path = None;
     snapshot.delegation = Default::default();
     snapshot.project_delegation.clear();
+    snapshot.copy_retention = Default::default();
     if snapshot.settings_error.is_some() {
         snapshot.settings_error = Some(SURFACE_SETTINGS_ERROR.to_string());
     }

@@ -104,7 +104,7 @@ impl Dropdown {
 pub(crate) struct LeverSettingsView {
     pub(crate) state: LeverSettingsState,
     pub(crate) projects: Projects,
-    copies: copies::Copies,
+    pub(crate) copies: copies::Copies,
     access: Option<harnesses::AccessEditor>,
     project_images: Option<tasks::ImageEditor>,
     instructions: Entity<instructions::Instructions>,
@@ -414,15 +414,13 @@ impl LeverSettingsView {
                                 if this.state.snapshot() != snapshot.as_ref() {
                                     this.projects.invalidate();
                                 }
-                                let changed =
-                                    this.state.snapshot().settings_error.is_some() != snapshot.settings_error.is_some();
-                                let diff = this.state.apply_snapshot(*snapshot);
-                                if changed {
-                                    if this.open_dropdown == Some(Dropdown::CopyRetention) {
-                                        this.open_dropdown = None;
-                                    }
-                                    copies::refresh(this, cx);
+                                if this.open_dropdown == Some(Dropdown::CopyRetention)
+                                    && (snapshot.settings_error.is_some()
+                                        || snapshot.copy_retention != this.state.snapshot().copy_retention)
+                                {
+                                    this.open_dropdown = None;
                                 }
+                                let diff = this.state.apply_snapshot(*snapshot);
                                 if diff.selected_offer_stale && this.state.page != PageId::Projects {
                                     this.spawn_preload_selected_models(cx);
                                 }

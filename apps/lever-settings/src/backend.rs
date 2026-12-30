@@ -78,7 +78,6 @@ pub(crate) enum LiveEvent {
 pub(crate) trait LeverBackend: Send + Sync {
     #[cfg(any(test, feature = "gallery"))]
     fn status(&self) -> Result<StatusInfo, BackendError>;
-    #[cfg(any(test, feature = "gallery"))]
     fn instances(&self) -> Result<InstancesSnapshot, BackendError>;
     fn check_instances(&self, id: Option<&str>) -> Result<InstancesSnapshot, BackendError>;
     fn add_instance(
@@ -507,7 +506,6 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
-    #[cfg(any(test, feature = "gallery"))]
     fn instances(&self) -> Result<InstancesSnapshot, BackendError> {
         match self.request(&ClientRequest::Instances)? {
             Reply::Instances(s) => Ok(s),
@@ -1053,6 +1051,7 @@ mod tests {
 
     fn sample_snapshot() -> InstancesSnapshot {
         InstancesSnapshot {
+            copy_retention: Default::default(),
             project_delegation: vec![],
             instances: vec![HarnessInstanceStatus {
                 config: HarnessInstanceConfig {

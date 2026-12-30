@@ -293,6 +293,42 @@ fn only_an_expired_complete_application_still_matching_both_folders_can_release_
 }
 
 #[test]
+fn the_person_can_read_retention_independently_of_the_storage_walk() {
+    let dir = TempDir::new();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let mut watcher = handshake(&lever.person);
+    let mut drawer = handshake(&lever.surface);
+    for listener in [&mut watcher, &mut drawer] {
+        assert_eq!(ask_lever(listener, json!({"op":"watch"}))["reply"], "activity");
+    }
+    choose(&mut peer, "forever", "one-day");
+    let snapshot = ask_lever(&mut peer, json!({"op":"instances"}));
+    assert_eq!(snapshot["copy_retention"], "one-day");
+    let event = |stream: &mut UnixStream| read_until(stream, |frame| frame["event"] == "instances");
+    assert_eq!(event(&mut watcher)["copy_retention"], "one-day");
+    assert!(event(&mut drawer)["copy_retention"].is_null());
+    assert!(ask_lever(&mut drawer, json!({"op":"instances"}))["copy_retention"].is_null());
+    let settings = dir.0.join("lever-settings.json");
+    let saved = fs::read(&settings).unwrap();
+    let replace = |data: &[u8]| {
+        let temp = settings.with_extension("tmp");
+        fs::write(&temp, data).unwrap();
+        fs::rename(temp, &settings).unwrap();
+    };
+    replace(b"{} invalid");
+    let invalid = read_until(&mut watcher, |frame| {
+        frame["event"] == "instances" && frame["settings_error"].is_string()
+    });
+    assert!(invalid["copy_retention"].is_null());
+    replace(&saved);
+    let repaired = read_until(&mut watcher, |frame| {
+        frame["event"] == "instances" && frame["settings_error"].is_null()
+    });
+    assert_eq!(repaired["copy_retention"], "one-day");
+}
+
+#[test]
 fn an_application_never_discards_local_git_history_or_edits_inside_or_outside_the_index() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");

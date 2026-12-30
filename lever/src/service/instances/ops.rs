@@ -576,10 +576,13 @@ impl Service {
             return error;
         }
         if self.instances.settings().copy_retention != request.expected || !self.settings_file_unchanged() {
-            return error_outcome(
-                ErrorCode::Refused,
-                "Copy settings changed. Refresh the storage total and choose again.",
-            );
+            return error_outcome(ErrorCode::Refused, "Copy settings changed. Refresh and choose again.");
+        }
+        if request.expected == request.retention {
+            return RequestOutcome {
+                reply: Some(ok_reply()),
+                ..Default::default()
+            };
         }
         let mut next = self.instances.settings().clone();
         next.copy_retention = request.retention;

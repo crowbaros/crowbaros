@@ -815,6 +815,7 @@ fn harness_instance_requests_replies_and_events_roundtrip() {
     );
 
     let snap = InstancesSnapshot {
+        copy_retention: CopyRetention::SevenDays,
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![HarnessInstanceStatus {
