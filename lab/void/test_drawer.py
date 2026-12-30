@@ -422,6 +422,21 @@ class ProjectGallery(unittest.TestCase):
             before[140:148] = [background * 40 + ink * 40 + background * (width - 80)] * 8
             self.assertFalse(render({1, 2}, all_rows, scroll=20))
 
+    def test_a_team_menu_can_cover_the_canvas_below_the_header_at_large_text(self):
+        for theme in ('dark', 'light'):
+            canvas = bytes(CANVAS[theme]) * 100
+            ink = bytes([232 if theme == 'dark' else 28]) * 300
+            panel = bytes([72]) * 300
+            image = b'P6\n100 100\n255\n'
+
+            def frame(rows):
+                return project_gallery.changed_frame(image + rows, 100, 100, theme, None, team_menu=True)
+
+            self.assertIsNone(frame(bytes(30000)))
+            self.assertIsNone(frame(canvas * 100))
+            self.assertIsNone(frame(panel * 90 + ink * 10))
+            self.assertIsNotNone(frame(canvas * 10 + panel * 80 + ink * 10))
+
     def test_a_blink_or_a_blank_display_does_not_stand_in_for_a_new_state(self):
         def frame(pixels, previous=None):
             return project_gallery.changed_frame(b'P6\n100 100\n255\n' + pixels, 100, 100, 'dark', previous)

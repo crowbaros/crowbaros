@@ -56,7 +56,7 @@ pub(super) fn scene(name: &str) -> Scene {
             use crowbar_protocol::lever::{
                 DelegateAccess, DelegateCapacity, DelegateModel, DelegateStatus, DelegateTarget,
             };
-            let thread = resumed(
+            let mut thread = resumed(
                 "t-review",
                 "Check the retry limit",
                 "/home/crowbar/checkouts/tide",
@@ -68,6 +68,11 @@ pub(super) fn scene(name: &str) -> Scene {
                     (90, 80),
                 )],
             );
+            if name == "role-picker" {
+                thread.instance = Some("codex".into());
+                thread.session_instance.clone_from(&thread.instance);
+                thread.mode = Some("auto".into());
+            }
             let key = crate::agent::types::DelegateTargetsKey {
                 project: None,
                 thread: Some(thread.thread.clone()),
@@ -123,6 +128,11 @@ pub(super) fn scene(name: &str) -> Scene {
             } else {
                 Vec::new()
             };
+            if name == "role-picker" {
+                targets[0].mode = Some("full-access".into());
+                targets[0].why =
+                    Some("This harness has no Auto mode. Nothing will review this delegate’s work.".into());
+            }
             if !name.starts_with("delegate-") {
                 teams::readers(&mut targets);
             }
@@ -136,7 +146,7 @@ pub(super) fn scene(name: &str) -> Scene {
             let saved = (!name.starts_with("delegate-")).then(|| teams::saved(&targets));
             then.push(Then::Event(Box::new(AgentEvent::DelegateTargets {
                 saved,
-                parent_mode: "ask-first".into(),
+                parent_mode: thread.mode.clone().unwrap_or_default(),
                 key,
                 targets,
                 capacity: available.then_some(DelegateCapacity {

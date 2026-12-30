@@ -674,14 +674,15 @@ fifteen captures in order, at 360 px with default and large text in Dark
 and Light.
 
 - A file called `reviewer` stays in the draft as you select a role with the
-  same name. Check that the role, Model, effort and access are legible.
+  same name. Check the role, Model, effort and access. OpenCode offers
+  Full access with a warning that it cannot match Auto.
 - Enter chooses a team and its first member. Escape from the second member
   returns to the first. Choose a different target for the reviewer and
   type in the draft. The team should show both roles and mixed access.
 - In the current team list, change the reviewer, go Back, then remove the
   team. Check focus and the draft after each step.
 - A returning reviewer should be distinct from a new role, both in the
-  list and on the draft.
+  list and on the draft. Check that it keeps messages on.
 
 ### Review delegated work
 

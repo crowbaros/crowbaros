@@ -120,13 +120,17 @@ def older_threads_visible(before, after, width):
     return True
 
 
-def changed_frame(ppm, width, height, theme, previous, *, channels=8000, older=False):
+def changed_frame(ppm, width, height, theme, previous, *, channels=8000, older=False, team_menu=False):
     stride = width * 3
     header = f'P6\n{width} {height}\n255\n'.encode()
     if not ppm.startswith(header) or len(ppm) != len(header) + stride * height:
         raise ValueError('Expected a complete RGB image from grim')
     rows = [ppm[i:i + stride] for i in range(len(header), len(ppm), stride)]
     if previous is None:
+        if team_menu:
+            band = height // 10
+            header, composer = rows[:band], rows[-band:]
+            return rows if canvas_fraction(header, theme) > 0.2 and frames_differ(header, composer) else None
         return rows if canvas_fraction(rows, theme) > 0.2 else None
     if older:
         return rows if older_threads_visible(previous, rows, width) else None
@@ -158,7 +162,7 @@ def gallery_scene(scene, binary, theme, place, width, text, env, log, directory,
             def settled():
                 nonlocal candidate
                 pixels = changed_frame(run(*grab, '-t', 'ppm', '-'), width, height, theme, previous,
-                                       channels=channels, older=name == 'older')
+                                       channels=channels, older=name == 'older', team_menu=scene == 'team-manage')
                 ready = pixels is not None and candidate == pixels
                 candidate = pixels
                 return pixels if ready else None
