@@ -9206,6 +9206,10 @@ or a declined final approval. Repeat the launch to finish publication
 and reuse the same copy, including any edits. To change the choices,
 the same caller can select that `existing_copy` with a new request ID.
 Once that launch succeeds, the original request ID is retired.
+If Lever stopped before publishing a recovery copy, the person can
+[review and remove it](#review-copies-remove-copies) while no launch
+or setup is using it. Removing it retires the request ID and releases
+the branch name.
 Deleting the calling thread also retires its pending launch keys and
 releases its reservations. A published copy keeps its branch and files
 and can be selected with a fresh request.

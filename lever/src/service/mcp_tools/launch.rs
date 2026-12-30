@@ -268,20 +268,27 @@ impl Service {
         respond(result.unwrap_or_else(|err| err), bridge)
     }
 
-    fn sync_pending_copy(&self, launch: &mut PendingLaunch) -> Result<(), RequestOutcome> {
-        let Some(key) = launch.args.request_id.as_deref() else {
-            return Ok(());
-        };
-        let caller = launch.source.as_ref().map(|s| s.thread.as_str());
-        let pending = self
-            .mcp
+    fn pending_launches(&self) -> impl Iterator<Item = &PendingLaunch> {
+        self.mcp
             .launches
             .values()
             .chain(self.mcp.confirmations.values().filter_map(|held| match held {
                 Confirmation::Launch(other) => Some(other.as_ref()),
                 _ => None,
-            }));
-        for other in pending {
+            }))
+    }
+
+    pub(super) fn launching_copy(&self, id: &str) -> bool {
+        self.pending_launches()
+            .any(|launch| launch.workspace.copy().is_some_and(|copy| copy.id == id))
+    }
+
+    fn sync_pending_copy(&self, launch: &mut PendingLaunch) -> Result<(), RequestOutcome> {
+        let Some(key) = launch.args.request_id.as_deref() else {
+            return Ok(());
+        };
+        let caller = launch.source.as_ref().map(|s| s.thread.as_str());
+        for other in self.pending_launches() {
             if other.source.as_ref().map(|s| s.thread.as_str()) != caller
                 || other.args.request_id.as_deref() != Some(key)
             {

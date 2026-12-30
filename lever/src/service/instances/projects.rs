@@ -1969,6 +1969,12 @@ impl Service {
         self.instances.projects.iter().map(|p| p.wake.as_raw_fd())
     }
 
+    pub(in super::super) fn reopening_copy(&self, id: &str) -> bool {
+        self.instances.projects.iter().any(|job| {
+            matches!(&job.request, Some((_, ProjectCheck::Folders(FolderJob::ReopenCopy(copy, _)))) if copy.id == id)
+        })
+    }
+
     pub(in super::super) fn next_project_check(&self) -> Option<Duration> {
         self.instances
             .projects

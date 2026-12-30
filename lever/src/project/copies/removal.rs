@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 pub(crate) const REMOVING: &str = "Lever is removing this copy. Start a new thread in the project to continue.";
+pub(crate) const RESERVED: &str = "A launch or its setup is using this copy. Finish it first.";
 pub(crate) const CHANGED: &str = "The copy or its work changed. Review it again before removing it.";
 const REPLACED: &str = "The copy’s folder was replaced or is a link. Lever left it alone. Check its location.";
 const UNCHECKED: &str = "Lever couldn’t check every file. Check access to both folders and try again.";
@@ -27,6 +28,7 @@ pub(crate) struct Plan {
     pub(crate) users: Vec<Vec<String>>,
     pub(crate) parents: Vec<String>,
     pub(crate) used: Vec<bool>,
+    pub(crate) prepared_only: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +63,20 @@ pub(crate) struct Settled {
 }
 
 impl Plan {
+    fn reserved(&self, row: &ReviewedCopy, seal: &str) -> bool {
+        self.prepared_only.contains(&row.copy.id) && !seal.starts_with(PREPARED)
+    }
+
+    pub(crate) fn inspect(&self) -> Inspection {
+        let mut inspection = inspect(self.review.clone());
+        for (row, seal) in inspection.review.copies.iter_mut().zip(&inspection.seals) {
+            if self.reserved(row, seal) {
+                row.blocked.get_or_insert_with(|| RESERVED.into());
+            }
+        }
+        inspection
+    }
+
     pub(crate) fn approved(&self, seals: &[String]) -> Result<Vec<Approved>> {
         if matches!(
             self.review.target,
@@ -78,7 +94,7 @@ impl Plan {
             .zip(&self.used)
             .zip(seals)
             .map(|((row, used), seal)| {
-                if row.blocked.is_some() || seal.is_empty() {
+                if row.blocked.is_some() || seal.is_empty() || self.reserved(row, seal) {
                     return Err(failure(CHANGED));
                 }
                 Ok(Approved {
@@ -164,7 +180,7 @@ fn measure(row: &mut ReviewedCopy, until: Instant) -> Result<String> {
     Ok(format!("{prefix}{}", measured.seal))
 }
 
-pub(crate) fn inspect(mut review: CopyReview) -> Inspection {
+pub(super) fn inspect(mut review: CopyReview) -> Inspection {
     let until = Instant::now() + super::TIME_LIMIT;
     let seals = review
         .copies

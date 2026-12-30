@@ -1,6 +1,6 @@
 use super::{CopySetup, PAGE_SIZE, ProjectCopy, ProjectError, Store, encode, invalid, read_copy};
-use crate::project::copies::removal::{Approved, CHANGED, Outcome, Plan, REMOVING, Recovery, Settled};
-use crowbar_protocol::lever::{COPY_REMOVED, CopyReview, CopyWork, ReviewCopies, ReviewedCopy};
+use crate::project::copies::removal::{Approved, CHANGED, Outcome, Plan, REMOVING, RESERVED, Recovery, Settled};
+use crowbar_protocol::lever::{COPY_REMOVED, CopyReview, CopyStart, CopyWork, ReviewCopies, ReviewedCopy};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -9,7 +9,6 @@ const UNAVAILABLE: &str = "Choose a remaining copy or a task group with copies i
 const WAIT: &str = "A task is waiting to start. Finish or stop it before removing the copy.";
 const TURN: &str = "A turn is using this copy. Wait for it to finish or stop it first.";
 const COMMAND: &str = "A command is still using this copy. Wait for it to finish or stop it first.";
-const RESERVED: &str = "A launch or its setup is using this copy. Finish it first.";
 
 type Result<T> = std::result::Result<T, ProjectError>;
 
@@ -156,7 +155,7 @@ impl Store {
         let reason: Option<i64> = self.conn.query_row(
             "WITH users AS (SELECT value AS id FROM json_each(?1))
              SELECT CASE
-               WHEN EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?2) THEN 1
+               WHEN EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?2 AND thread IS NOT NULL) THEN 1
                WHEN EXISTS(SELECT 1 FROM turns WHERE state='working' AND thread_id IN users)
                  OR EXISTS(SELECT 1 FROM subagents WHERE state='working' AND thread_id IN users)
                  OR EXISTS(SELECT 1 FROM requests WHERE state='waiting' AND thread_id IN users) THEN 2
@@ -210,6 +209,7 @@ impl Store {
         let mut rows = Vec::new();
         let mut users = Vec::new();
         let mut used = Vec::new();
+        let mut prepared_only = BTreeSet::new();
         for copy in copies {
             if let Some(caller) = caller {
                 self.check_giver(caller, &target, &copy)?;
@@ -237,7 +237,7 @@ impl Store {
             }
             let setup = self.copy_setup(&copy)?;
             used.push(setup == Some(CopySetup::Used));
-            let blocked = match setup {
+            let mut blocked = match setup {
                 None | Some(CopySetup::Used) => self.uses_copy(
                     &copy,
                     &ids,
@@ -251,6 +251,25 @@ impl Store {
                 Some(CopySetup::Removing(_)) => Some(REMOVING.into()),
                 _ => Some(RESERVED.into()),
             };
+            if blocked.is_none()
+                && self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1)",
+                    [&copy.id],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                if caller.is_none()
+                    && matches!(target, ReviewCopies::Copy { .. } | ReviewCopies::Project { .. })
+                    && setup.is_none()
+                    && ids.is_empty()
+                    && group.is_none()
+                    && matches!(copy.start, CopyStart::RecoveryPoint(_))
+                {
+                    prepared_only.insert(copy.id.clone());
+                } else {
+                    blocked = Some(RESERVED.into());
+                }
+            }
             rows.push(ReviewedCopy {
                 copy,
                 chosen,
@@ -274,6 +293,7 @@ impl Store {
             users,
             parents: parents.into_iter().collect(),
             used,
+            prepared_only,
         })
     }
 
@@ -365,6 +385,10 @@ impl Store {
                 return Err(invalid(CHANGED));
             }
             if removed {
+                tx.execute(
+                    "UPDATE launch_requests SET preparing_copy=NULL WHERE preparing_copy=?1 AND thread IS NULL",
+                    [&copy.id],
+                )?;
                 affected
                     .threads
                     .extend(self.copy_threads(copy)?.into_iter().map(|user| user.thread));
