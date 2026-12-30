@@ -2420,6 +2420,8 @@ Lever to inspect or settle a request on its service loop.
   same transfer can recover the receipt after interruption. A received
   thread starts with no project or granted access. Protected decisions,
   local authority and harness sessions stay on the original machine.
+  The saved departure changes the meaning of an archived thread. A
+  build without that rule must open a [different database](../lever/README.md#which-databases-lever-opens).
 - A [project route](../lever/linked-projects.md) serves the chosen
   project's primary folder. A person using the terminal or drawer can
   inspect it, explicitly associate it with a local project and visit it

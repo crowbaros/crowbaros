@@ -3569,8 +3569,9 @@ The person socket also carries [fleet requests](fleet.md). A person can
 pair two machines and open a direct route for questions from one local
 thread or [share one project](linked-projects.md) with a selected peer.
 A person using the surface or person socket can inspect and visit a
-linked project, [browse paired threads or move one](paired-threads.md). Peers use a separate authenticated protocol with a narrow
-set of operations. They never receive a connection to either local socket.
+linked project, [browse paired threads or move one](paired-threads.md).
+Peers use a separate authenticated protocol with a narrow set of operations.
+They never receive a connection to either local socket.
 
 Every message on both sockets is framed with a 4-byte unsigned big-endian
 length prefix followed by that many bytes of UTF-8 JSON. Lever takes messages
@@ -11247,7 +11248,12 @@ The first start with a new name therefore lists no earlier threads, projects,
 copies or waits. The folders beside the database and each thread's own files
 stay, with any work in them that is saved nowhere else.
 
-Two unfinished steps are forgotten as well:
+An unfinished step can also belong to the earlier database.
+
+- **A [move between paired machines](paired-threads.md#when-a-move-stops-partway)**
+  keeps the pending delivery and receipt in the databases that began it.
+  Finish the move with those builds on both machines before changing
+  versions. A new database cannot check that receipt or retry delivery.
 
 - **A Provider's key that was waiting for removal** stays in the keyring, and
   Lever no longer reports it. With the keyring unlocked, the person can remove

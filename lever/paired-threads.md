@@ -89,6 +89,13 @@ owner. Lever refuses a transfer larger than 8 MiB of encoded history or
 
 ## When a move stops partway
 
+Finish any pending move before changing Lever versions on either machine.
+Each end needs the [database it used for the move](README.md#which-databases-lever-opens).
+A build that first supports paired moves starts with a fresh database.
+Earlier thread and project lists stay in their original database. Lever
+leaves that file and all work folders untouched. A session a harness
+still lists can return as a new thread without its earlier project or access.
+
 Check **Paired threads** on the original machine. A thread still open
 there can be reviewed again. If the row says **Move not confirmed**,
 the source has retired the thread. The destination may already have
