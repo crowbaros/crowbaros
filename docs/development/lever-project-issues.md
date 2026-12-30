@@ -1,11 +1,9 @@
 # Delivering projects in Lever
 
 These are the deliveries for the [projects plan](lever-projects.md).
-[Tracker #1318](https://github.com/crowbaros/crowbaros/issues/1318) holds
-most of them, as stage 4 of the [Lever tracker](https://github.com/crowbaros/crowbaros/issues/1046).
-Copies are in [stage 2](https://github.com/crowbaros/crowbaros/issues/1670) and paired
-machines in [stage 7](https://github.com/crowbaros/crowbaros/issues/1674), beside the
-delegated work that uses them.
+The [Lever tracker](https://github.com/crowbaros/crowbaros/issues/1046)
+gives the work order across projects, copies and paired machines.
+Check each issue’s **Blocked by** links before starting.
 Each row gives a change a person can use, what it needs and the evidence
 that would close it. The seven stages group related outcomes. Follow the
 dependencies for each row. P numbers refer to project decisions. L numbers
@@ -16,10 +14,10 @@ refer to the [delegation deliveries](lever-issues.md).
 [5. Copies](#5-concurrent-work) · [6. Desktop](#6-desktop-integration) ·
 [7. Fleet](#7-the-fleet) · [Evidence](#evidence-for-each-delivery)
 
-Start with **1a** and **1b**. They let someone open an existing folder and
-start another independent thread there. Finish [the first milestone](#first-milestone-walkthrough)
-before treating the experience as ready. A project picker alone would
-still leave the person searching for work after switching projects.
+Repeat the [first milestone walkthrough](#first-milestone-walkthrough)
+when checking a project change. Start with **1a** and **1b** to open an
+existing folder and start another independent thread there. Check that
+the person can return to each draft after switching projects.
 
 ## How this fits existing work
 
