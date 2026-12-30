@@ -388,7 +388,7 @@ impl<'a> Activity<'a> {
                AND (f.binding->'$.goal' IS NOT NULL OR NOT coalesce(f.summary->>'$.independent',0))
              ORDER BY f.task IS NOT NULL AND t.ended_at IS NULL AND NOT (f.summary->>'$.independent')
                       AND (t.stop_scope IS NOT NULL OR f.summary->>'$.state' IN ('local-decision','question')) DESC,
-                      w.revision>?4 AND t.ended_at IS NULL AND NOT coalesce(f.summary->>'$.independent',0) DESC,
+                      w.revision>?4 AND t.ended_at IS NULL DESC,
                       g.seq DESC,t.position LIMIT ?5"
             ))?
             .query_map(
