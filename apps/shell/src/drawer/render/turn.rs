@@ -1635,10 +1635,16 @@ impl AgentSurface {
         let caption = div()
             .min_w_0()
             .flex()
-            .flex_wrap()
+            .when(detail.is_none(), gpui::Styled::flex_wrap)
             .items_center()
             .gap_x(px(5.))
-            .child(div().min_w_0().text_ellipsis().child(phase))
+            .child(
+                div()
+                    .min_w_0()
+                    .when(detail.is_some(), gpui::Styled::flex_none)
+                    .text_ellipsis()
+                    .child(phase),
+            )
             .when_some(clock, |row, time| {
                 header_label.push_str(" · ");
                 header_label.push_str(&time);
