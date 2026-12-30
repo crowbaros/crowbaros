@@ -4939,6 +4939,8 @@ even after a restart. Adding a subfolder to the project leaves the source
 and the paths you excluded unchanged. If a place fills while Lever is making
 or checking the copy, Lever releases the unused copy and its branch name.
 It makes a fresh copy even if the place reopens before that work ends.
+If a task waiting for a project place needs a branch still held by a
+copy Lever is removing, Lever checks again after the removal.
 A copy of current work includes the files in the source folder at that
 time. You can still
 [withdraw the task](#withdraw-task) while Lever makes its copy. Lever removes
