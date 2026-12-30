@@ -199,7 +199,11 @@ def exercise(stub, project, parent, guide):
     session.wait('Back keeps the decision and the unsent message',
                  lambda: kept() and task_workspace.at(session.snapshot(), home, None, windows))
     session.check('The observed start and the reviewed work survive the visit', inspect() == saved)
-    task_workspace.replies(stub, tasks[1]['child'], dict(name='windows_close', arguments=dict(window=windows[1][0])))
+    time.sleep(5.1)
+    closed, = task_workspace.replies(stub, tasks[1]['child'],
+                                     dict(name='windows_close', arguments=dict(window=windows[1][0])))
+    session.check('The second thread closed its own Editor',
+                  closed.get('window') == windows[1][0] and closed.get('closed') is True)
     session.wait('The second Editor closes', lambda: all(w['address'] != windows[1][0]
                                                          for w in session.snapshot()['clients']))
     after_close = inspect()
