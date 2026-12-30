@@ -156,7 +156,8 @@ pub(super) fn render(
     );
     let trigger = Dropdown::CopyRetention;
     let focused = view.focus_for(trigger.trigger(), cx);
-    let editable = enabled && total.is_some() && view.state.snapshot().settings_error.is_none();
+    let paused = view.state.snapshot().settings_error.is_some();
+    let editable = enabled && total.is_some() && !paused;
     let open = view.open_dropdown == Some(trigger) && editable;
     let selected = total.map(|item| item.retention);
     let menu = open.then(|| {
@@ -177,7 +178,9 @@ pub(super) fn render(
         }
         menu
     });
-    let value = if copies.saving.is_some() {
+    let value = if paused {
+        "Paused"
+    } else if copies.saving.is_some() {
         "Saving…"
     } else {
         selected.map_or("Unavailable", label)

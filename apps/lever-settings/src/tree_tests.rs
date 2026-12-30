@@ -1385,6 +1385,18 @@ fn copy_retention_is_a_keyboard_choice_and_refresh_reads_the_current_period(cx: 
 }
 
 #[gpui::test]
+fn invalid_settings_pause_removal_but_leave_the_disk_measurement_available(cx: &mut TestAppContext) {
+    let (_, window) = open("settings-error", cx);
+    click(window, Role::Tab, "General");
+    let tree = assert_window_tree(window);
+    tree.assert_visible(Role::Status, "2.5 GiB on disk");
+    assert!(!tree.assert_visible(Role::Button, "Refresh").disabled);
+    let period = tree.assert_visible(Role::ComboBox, "Keep copies after integration");
+    assert!(period.disabled);
+    assert_eq!(period.value.as_deref(), Some("Paused"));
+}
+
+#[gpui::test]
 fn incomplete_storage_explains_how_to_recover_preparations_and_review_backups(cx: &mut TestAppContext) {
     let (_, window) = open("copy-recovery", cx);
     let tree = assert_window_tree(window);

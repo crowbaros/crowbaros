@@ -2,7 +2,7 @@
 
 Lever Settings (`crowbaros-lever-settings`, `app_id = "com.crowbaros.LeverSettings"`)
 is the Rust/GPUI window where the person sets up Lever's harness instances, new
-threads, image generation and the Agent's surface.
+threads, project copy retention, image generation and the Agent's surface.
 
 ## Build and run on Void
 
@@ -29,6 +29,7 @@ These commands open a specific page.
 ```sh
 crowbaros-lever-settings --page harnesses
 crowbaros-lever-settings --page projects
+crowbaros-lever-settings --page general
 crowbaros-lever-settings --page providers
 crowbaros-lever-settings --page capabilities
 crowbaros-lever-settings crowbar-lever-settings://projects/p-book
@@ -358,8 +359,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   **Keep after integration** defaults to **Forever**. A period of 1, 7,
   30 or 90 days runs from the integration, so older copies can qualify
   right away. Lever needs a complete application, a current project result
-  and an unchanged copy with no unique work. Deleting a thread leaves its
-  work alone. To [review a copy](../../lever/README.md#review-copies-remove-copies)
+  and an unchanged copy with no unique work. **Paused** means Lever
+  couldn’t read the settings file. Repair the file to resume the saved
+  choice. Deleting a thread leaves its work alone.
+  To [review a copy](../../lever/README.md#review-copies-remove-copies)
   yourself, choose **Change → Manage copies** from a draft in the drawer.
   Discarding unique work always needs a separate confirmation.
 

@@ -414,7 +414,15 @@ impl LeverSettingsView {
                                 if this.state.snapshot() != snapshot.as_ref() {
                                     this.projects.invalidate();
                                 }
+                                let changed =
+                                    this.state.snapshot().settings_error.is_some() != snapshot.settings_error.is_some();
                                 let diff = this.state.apply_snapshot(*snapshot);
+                                if changed {
+                                    if this.open_dropdown == Some(Dropdown::CopyRetention) {
+                                        this.open_dropdown = None;
+                                    }
+                                    copies::refresh(this, cx);
+                                }
                                 if diff.selected_offer_stale && this.state.page != PageId::Projects {
                                     this.spawn_preload_selected_models(cx);
                                 }
