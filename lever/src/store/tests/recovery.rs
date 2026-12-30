@@ -48,7 +48,7 @@ impl Edited {
     }
 
     fn reported(&self, thread: &str) -> Reported {
-        (self.store.reported_edits(&self.target(thread)))().unwrap()
+        (self.store.turn_reports(self.target(thread).id))(&BTreeSet::new()).unwrap()
     }
 
     fn full(&self, path: &str) -> String {

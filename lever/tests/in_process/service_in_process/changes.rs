@@ -959,3 +959,129 @@ fn the_files_kept_for_a_thread_go_when_it_is_deleted() {
     }
     h.svc.shutdown(&mut h.log).unwrap();
 }
+
+fn apply_choice(mut request: Value, seen: &Value) -> Value {
+    request["op"] = json!("restore-recovery-point");
+    request["digest"] = seen["digest"].clone();
+    request
+}
+
+#[test]
+fn selective_undo_only_reverses_the_reviewed_change_and_never_a_different_path_or_line() {
+    let root = TempDir::new();
+    let text = root.0.join("two edits");
+    fs::write(&text, "first\na\nb\nc\nlast\n").unwrap();
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(&text, "opening\na\nb\nc\nclosing\n").unwrap();
+    fs::write(h.root.0.join("chapter"), "revised\n").unwrap();
+    h.reports("two edits");
+    h.reports("chapter");
+    h.finish(1, TurnOutcome::Done);
+    fs::write(&text, "opening\na\nmine\nc\nclosing\n").unwrap();
+    let mut request = json!({"op":"preview-recovery-point","thread":h.thread,"turn":1,
+         "scope":{"kind":"change","path":"two edits"}});
+    let file = h.person(request.clone());
+    assert_eq!(outcomes(&file), [("two edits", "keeps-later-edits")]);
+    assert_eq!(file["files"][0]["lines"], json!([1, 5]));
+    for scope in [
+        json!({"kind":"change","path":"../chapter"}),
+        json!({"kind":"change","path":"two edits","line":3}),
+        json!({"kind":"thread"}),
+        json!({"kind":"task","task":"foreign"}),
+    ] {
+        let mut invalid = request.clone();
+        invalid["scope"] = scope;
+        assert_eq!(h.person(invalid)["reply"], "error");
+    }
+    request["scope"]["line"] = json!(1);
+    let seen = h.person(apply_choice(request.clone(), &file));
+    assert_eq!(seen["stale"], true, "{seen}");
+    let done = h.person(apply_choice(request.clone(), &seen));
+    assert_eq!(done["restored"], json!(["two edits"]), "{done}");
+    assert_eq!(fs::read_to_string(&text).unwrap(), "first\na\nmine\nc\nclosing\n");
+    assert_eq!(fs::read(h.root.0.join("chapter")).unwrap(), b"revised\n");
+    let mut h = h.restart();
+    request["restore"] = done["restore"].clone();
+    let mut other = request.clone();
+    other["scope"]["line"] = json!(5);
+    assert_eq!(h.person(other)["reply"], "error");
+    let seen = h.person(request.clone());
+    assert_eq!(h.person(apply_choice(request, &seen))["restored"], json!(["two edits"]));
+    assert_eq!(fs::read_to_string(text).unwrap(), "opening\na\nmine\nc\nclosing\n");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn selective_undo_replays_a_threads_turns_backwards_and_keeps_a_persons_lines_on_restart() {
+    let root = TempDir::new();
+    let text = root.0.join("outline");
+    fs::write(&text, "north\na\nb\nc\nsouth\n").unwrap();
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(&text, "east\na\nb\nc\nsouth\n").unwrap();
+    h.reports("outline");
+    h.finish(1, TurnOutcome::Done);
+    let request = json!({"op":"preview-recovery-point","thread":h.thread,"scope":{"kind":"thread"}});
+    let earlier = h.person(request.clone());
+    fs::write(&text, "east\na\nperson\nc\nsouth\n").unwrap();
+    h.person(json!({"op":"send","thread":h.thread,"text":"Update the ending"}));
+    h.wait_for_prompt(2);
+    fs::write(&text, "east\na\nperson\nc\nwest\n").unwrap();
+    h.reports("outline");
+    h.finish(2, TurnOutcome::Done);
+    let seen = h.person(apply_choice(request.clone(), &earlier));
+    assert_eq!((&seen["stale"], &seen["turns"]), (&json!(true), &json!(2)), "{seen}");
+    assert_eq!(outcomes(&seen), [("outline", "keeps-later-edits")]);
+    let mut h = h.restart();
+    let done = h.person(apply_choice(request.clone(), &seen));
+    assert_eq!(done["restored"], json!(["outline"]), "{done}");
+    assert_eq!(fs::read_to_string(&text).unwrap(), "north\na\nperson\nc\nsouth\n");
+    assert_eq!(outcomes(&h.person(request)), [("outline", "unchanged")]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn selective_undo_recovers_the_written_part_of_an_interrupted_thread_undo() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    for path in ["chapter", "notes"] {
+        fs::write(h.root.0.join(path), "revised\n").unwrap();
+        h.reports(path);
+    }
+    h.finish(1, TurnOutcome::Done);
+    let mut request = json!({"op":"preview-recovery-point","thread":h.thread,"scope":{"kind":"thread"}});
+    let seen = h.person(request.clone());
+    assert_eq!(seen["reply"], "recovery-preview", "{seen}");
+    let db = Connection::open(h.state.0.join("recovery.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE UPDATE OF written ON restore_steps WHEN NEW.written
+             BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+    )
+    .unwrap();
+    let failed = h.person(apply_choice(request.clone(), &seen));
+    assert_eq!(failed["reply"], "error", "{failed}");
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    drop(db);
+    let mut h = h.restart();
+    let settled = h.person(request.clone());
+    let receipt = &settled["restores"][0];
+    assert_eq!(receipt["interrupted"], true, "{settled}");
+    assert_eq!(receipt["files"], 1);
+    assert_eq!(fs::read(h.root.0.join("chapter")).unwrap(), b"first draft\n");
+    assert_eq!(fs::read(h.root.0.join("notes")).unwrap(), b"revised\n");
+    assert!(h.before(1).get("restores").is_none());
+    request["restore"] = receipt["id"].clone();
+    let undo = h.person(request.clone());
+    assert_eq!(outcomes(&undo), [("chapter", "restores")]);
+    assert_eq!(h.person(apply_choice(request, &undo))["restored"], json!(["chapter"]));
+    assert_eq!(fs::read(h.root.0.join("chapter")).unwrap(), b"revised\n");
+    assert!(fs::read_dir(&h.root.0).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".crowbar-restore")
+    }));
+    h.svc.shutdown(&mut h.log).unwrap();
+}

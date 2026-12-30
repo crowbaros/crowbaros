@@ -159,14 +159,20 @@ impl Kit {
             thread: "t".into(),
             turn: 1,
             project: "p".into(),
-            point: "point".into(),
+            selection: RecoveryScope::Turn,
+            members: vec![Member {
+                point: "point".into(),
+                scope: self.scope.clone(),
+                thread: "t".into(),
+                turn: 1,
+                reports: {
+                    let reported = self.reported.clone();
+                    Arc::new(move |_| Ok(reported.clone()))
+                },
+            }],
+            incomplete: false,
             restore: restore.map(str::to_owned),
-            scope: self.scope.clone(),
             registered: self.registered.clone(),
-            reports: {
-                let reported = self.reported.clone();
-                Arc::new(move || Ok(reported.clone()))
-            },
             act,
             now: 2,
         }
@@ -285,6 +291,28 @@ fn a_document_an_image_and_uncommitted_work_come_back_after_a_restart() {
         assert_eq!(kit.text("extra/new.txt"), "new\n");
         assert_eq!(kit.read("run.sh"), None);
     }
+}
+
+#[test]
+fn the_digest_includes_changed_files_beyond_the_first_page() {
+    let mut kit = Kit::new();
+    let names: Vec<_> = (0..=MAX_FILES).map(|i| format!("{i:05}")).collect();
+    let edits: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), Some(b"added".as_slice())))
+        .collect();
+    kit.turn(&edits);
+    let first = kit.preview();
+    assert_eq!(first.more, 1);
+    kit.write(names.last().unwrap(), "by someone else");
+    let next = kit.preview();
+    assert_eq!(first.files, next.files);
+    assert_ne!(first.digest, next.digest);
+    let Recovery::Preview(stale) = kit.try_restore(&first, &[]).unwrap() else {
+        panic!("stale preview applied");
+    };
+    assert!(stale.stale);
+    assert_eq!(kit.text(&names[0]), "added");
 }
 
 #[test]
@@ -1111,7 +1139,7 @@ fn a_file_whose_folder_moves_away_before_the_swap_is_left_alone() {
     };
     let mut staged = Vec::new();
     let mut book = kit.book();
-    restore.record(&mut book).unwrap();
+    restore.record(&mut book, None).unwrap();
     assert!(restore.stage(&book, &places, &mut Vec::new(), &mut staged).is_ok());
     let outside = kit.outer.join("outside");
     fs::rename(kit.root.join("part"), &outside).unwrap();
@@ -1143,7 +1171,7 @@ fn a_folder_swapped_for_a_link_does_not_pass_its_permissions_on() {
     kit.begin("point");
     assert!(kit.keeper.settled());
     let mut book = kit.book();
-    restore.record(&mut book).unwrap();
+    restore.record(&mut book, None).unwrap();
     assert!(restore.stage(&book, &places, &mut made, &mut Vec::new()).is_ok());
     let private = kit.outer.join("private");
     fs::write(&private, "mine").unwrap();
@@ -1233,9 +1261,10 @@ fn permissions_that_the_turn_changed_go_back_also_when_later_edits_stay() {
         if let Some(since) = since {
             mode(&kit.root.join(path), since);
         }
-        let job = |act| RecoveryJob {
-            point: path.into(),
-            ..kit.job(None, act)
+        let job = |act| {
+            let mut job = kit.job(None, act);
+            job.members[0].point = path.into();
+            job
         };
         let Recovery::Preview(seen) = job(Act::Preview).run().unwrap() else {
             panic!("a preview changed files");
@@ -1295,7 +1324,7 @@ fn an_edit_made_while_a_file_is_swapped_in_is_put_straight_back() {
             },
         ],
     }
-    .run(&mut book, &places)
+    .run(&mut book, &places, None)
     .unwrap();
     assert_eq!((done.restored.len(), done.left), (0, vec!["a".into(), "b".into()]));
     assert_eq!(kit.text("a"), "typed just now\n");

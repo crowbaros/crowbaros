@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const MAX_POINTS: i64 = 32;
+pub(crate) const MAX_POINTS: i64 = 32;
 const MAX_KEPT: i64 = 1 << 30;
 const MIN_FREE: u64 = 512 << 20;
 const BUSY_TIME: Duration = Duration::from_secs(4);
@@ -30,6 +30,14 @@ CREATE TABLE IF NOT EXISTS points (
     interrupted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS points_by_parent ON points(parent);
+CREATE TABLE IF NOT EXISTS turn_ends (
+    point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
+    through INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS restore_selections (
+    point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
+    selection TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS contents (
     digest BLOB PRIMARY KEY NOT NULL,
     data BLOB NOT NULL
@@ -383,6 +391,10 @@ impl Book {
             if known == 0 {
                 return Ok(());
             }
+            tx.execute(
+                "INSERT INTO turn_ends(point,through) SELECT ?1,max(number) FROM points",
+                [point],
+            )?;
             for (path, left) in &ending.changes {
                 insert_file(&tx, point, true, path, left.as_ref().map(|left| left.entry), None)?;
                 if let Some(Left {
@@ -556,6 +568,16 @@ impl Book {
             .collect()
     }
 
+    pub(super) fn later_points(&self, point: &str) -> rusqlite::Result<BTreeSet<String>> {
+        self.conn
+            .prepare_cached(
+                "SELECT p.id FROM turn_ends e JOIN points p ON p.number>e.through
+             JOIN points first ON first.id=e.point WHERE e.point=?1 AND p.parent IS NULL AND p.project=first.project",
+            )?
+            .query_map([point], |row| row.get(0))?
+            .collect()
+    }
+
     /// The permissions of the folders there were before a turn.
     pub(super) fn folders(&self, point: &str) -> rusqlite::Result<BTreeMap<String, u32>> {
         self.conn
@@ -582,13 +604,20 @@ impl Book {
             .collect()
     }
 
-    pub(super) fn restores(&self, point: &str) -> rusqlite::Result<Vec<(String, i64, u32, bool)>> {
+    pub(super) fn restores(
+        &self,
+        points: &[&str],
+        selection: Option<&str>,
+    ) -> rusqlite::Result<Vec<(String, i64, u32, bool)>> {
         self.conn
             .prepare_cached(
                 "SELECT id,at,(SELECT count(*) FROM files WHERE point=points.id AND after=1),interrupted OR NOT ended
-                 FROM points WHERE parent=?1 ORDER BY number DESC LIMIT 32",
+                 FROM points LEFT JOIN restore_selections s ON s.point=points.id
+                 WHERE parent IN (SELECT value FROM json_each(?1)) AND s.selection IS ?2 ORDER BY number DESC LIMIT 32",
             )?
-            .query_map([point], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+            .query_map(params![serde_json::json!(points).to_string(), selection], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
             .collect()
     }
 }

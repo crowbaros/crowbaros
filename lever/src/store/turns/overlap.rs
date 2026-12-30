@@ -5,7 +5,7 @@
 use super::super::Store;
 use super::super::records::{TaskFiles, shown_path};
 use crate::project::ThreadAtWork;
-use crowbar_protocol::lever::{ChangedFile, OverlapEvidence, TaskChanges, TaskOverlap, TaskSummary};
+use crowbar_protocol::lever::{ChangedFile, OverlapEvidence, RecoveryScope, TaskChanges, TaskOverlap, TaskSummary};
 use rusqlite::{OptionalExtension, Row, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -423,6 +423,48 @@ impl Store {
             &format!("{ASSIGNMENT} ORDER BY w.turn_number"),
             params![child, turn as i64],
         )
+    }
+
+    pub(crate) fn recovery_turns(
+        &self,
+        thread: &str,
+        turn: u64,
+        scope: &RecoveryScope,
+    ) -> Result<Vec<(String, u64)>, crate::project::ProjectError> {
+        let limit = crate::project::recovery::MAX_POINTS + 1;
+        let (selection, key) =
+            match scope {
+                RecoveryScope::Turn | RecoveryScope::Change { .. } => return Ok(vec![(thread.to_owned(), turn)]),
+                RecoveryScope::Thread => {
+                    return Ok(self
+                    .conn
+                    .prepare_cached(
+                        "SELECT thread_id,turn_number FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT ?2",
+                    )?
+                    .query_map(params![thread, limit], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
+                    .collect::<rusqlite::Result<_>>()?);
+                }
+                RecoveryScope::Task { task } => ("t.id", task),
+                RecoveryScope::Group { group } => ("g.id", group),
+            };
+        let first = began("w.thread_id", "w.turn_number");
+        let query = format!(
+            "SELECT w.thread_id,w.turn_number FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             JOIN threads owner ON owner.id=g.parent_thread JOIN threads child ON child.id=t.child_thread
+             JOIN turns c ON c.thread_id=child.id AND c.turn_number=t.child_turn
+             JOIN turns w ON w.thread_id=c.thread_id AND w.turn_number>=coalesce(c.continues,c.turn_number)
+             WHERE g.parent_thread=?1 AND {selection}=?2 AND NOT owner.archived AND owner.project_id=child.project_id
+             AND owner.project_choices IS NULL AND owner.project_state IN ('chosen','matched')
+             AND {first}=coalesce(c.continues,c.turn_number)
+             ORDER BY w.id DESC LIMIT ?3"
+        );
+        Ok(self
+            .conn
+            .prepare_cached(&query)?
+            .query_map(params![thread, key, limit], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     fn task_comparisons(&self, child: &str, turn: u64) -> Result<Vec<Compared>, String> {

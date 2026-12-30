@@ -20,6 +20,7 @@ mod overlaps;
 mod places;
 mod removal;
 mod starts;
+mod undo;
 mod versions;
 
 const PERSON: u64 = 5;

@@ -9,13 +9,49 @@ const fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+const fn no_turn(value: &u64) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum RecoveryScope {
+    #[default]
+    Turn,
+    Change {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+    },
+    Task {
+        task: String,
+    },
+    Group {
+        group: String,
+    },
+    Thread,
+}
+
+impl RecoveryScope {
+    const fn is_turn(&self) -> bool {
+        matches!(self, Self::Turn)
+    }
+
+    pub const fn needs_turn(&self) -> bool {
+        matches!(self, Self::Turn | Self::Change { .. })
+    }
+}
+
 /// Asks which files can go back to how they were before a turn, or before an
 /// earlier restore. It changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewRecoveryPoint {
     pub thread: String,
+    #[serde(default, skip_serializing_if = "no_turn")]
     pub turn: u64,
+    #[serde(default, skip_serializing_if = "RecoveryScope::is_turn")]
+    pub scope: RecoveryScope,
     /// An earlier restore of this turn to take back, or none for the turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<String>,
@@ -27,7 +63,10 @@ pub struct PreviewRecoveryPoint {
 #[serde(deny_unknown_fields)]
 pub struct RestoreRecoveryPoint {
     pub thread: String,
+    #[serde(default, skip_serializing_if = "no_turn")]
     pub turn: u64,
+    #[serde(default, skip_serializing_if = "RecoveryScope::is_turn")]
+    pub scope: RecoveryScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<String>,
     /// The `digest` of the preview the person saw.
@@ -88,6 +127,15 @@ pub struct RecoveryFile {
     /// Other threads that reported an edit to it during the turn or since.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryEffect {
+    pub thread: String,
+    pub turn: u64,
+    pub title: String,
 }
 
 /// An earlier restore, which can be taken back.
@@ -104,7 +152,12 @@ pub struct RecoveryRecord {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryPreview {
     pub thread: String,
+    #[serde(default, skip_serializing_if = "no_turn")]
     pub turn: u64,
+    #[serde(default, skip_serializing_if = "RecoveryScope::is_turn")]
+    pub scope: RecoveryScope,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turns: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<String>,
     /// When the files were kept.
@@ -134,13 +187,18 @@ pub struct RecoveryPreview {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub other_acts: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<RecoveryEffect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restores: Vec<RecoveryRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveredFiles {
     pub thread: String,
+    #[serde(default, skip_serializing_if = "no_turn")]
     pub turn: u64,
+    #[serde(default, skip_serializing_if = "RecoveryScope::is_turn")]
+    pub scope: RecoveryScope,
     /// The restore, to take it back with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<String>,
@@ -149,4 +207,30 @@ pub struct RecoveredFiles {
     /// replaced. They stay as they are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
+}
+
+impl RecoveryPreview {
+    pub fn restore_count(&self) -> usize {
+        self.files.iter().filter(|file| {
+            matches!(
+                file.outcome,
+                RecoveryOutcome::Restores | RecoveryOutcome::KeepsLaterEdits
+            )
+        }).count()
+    }
+
+    pub fn can_restore(&self) -> bool {
+        self.restore_count() > 0
+    }
+
+    pub fn confirm(&self) -> RestoreRecoveryPoint {
+        RestoreRecoveryPoint {
+            thread: self.thread.clone(),
+            turn: self.turn,
+            scope: self.scope.clone(),
+            restore: self.restore.clone(),
+            digest: self.digest.clone(),
+            include: Vec::new(),
+        }
+    }
 }

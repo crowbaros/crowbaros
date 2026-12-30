@@ -10140,7 +10140,41 @@ limits, for every thread in a project. That includes a thread the person
 started in a managed copy. From a [terminal](client/README.md) it is
 `crowbar-agent files-before THREAD TURN`.
 
-A preview changes nothing:
+The drawer offers **Preview undo** under **Changes**. Both clients name
+the same selection in the preview and the restore. Leave out `scope` to
+review the whole turn, as in the example below.
+
+| Selection | `thread` | `turn` | `scope` |
+| --- | --- | --- | --- |
+| A file | Thread that worked | Required | `{"kind":"change","path":"chapter.txt"}` |
+| One text edit | Thread that worked | Required | `{"kind":"change","path":"chapter.txt","line":5}` |
+| A turn | Thread that worked | Required | Omit |
+| A task | Parent that assigned it | Omit | `{"kind":"task","task":"task-a"}` |
+| A group | Parent that assigned it | Omit | `{"kind":"group","group":"group-b"}` |
+| A thread | Thread that worked | Omit | `{"kind":"thread"}` |
+
+Use the path in the turn's preview. For text up to 512 KiB on each
+side, the file preview gives `lines` when there are separate edits.
+Each number is the first line of a change in the saved result, counted
+from 1. Adjacent lines form one edit. A deletion starts at the place to
+put the text back. Lever lists up to 64 starting lines.
+
+A task includes its assigned turn and continuations. A new assignment to
+the same child stays separate. A group collects its child assignments.
+A thread covers its own retained turns. Each preview names the actual
+`folders`, including any separate copies. Putting a copy back leaves the
+destination of an earlier [integration](#integrate-copies) alone. Use that
+integration's receipt to recover the destination.
+
+The preview processes each file once, undoing selected edits newest first.
+It uses the turns that reported the file. A concurrent turn that merely
+observed a change cannot claim it. If any selected edit in the file cannot
+be separated, the whole file stays. A later assignment whose recovery point
+began after the first comparison counts as later even in the same second.
+Without that ordering, overlapping reports remain uncertain. `turns` counts
+the points reviewed. Missing history sets `incomplete`.
+
+To cancel, leave the preview without sending a restore.
 
 ```json
 {"op":"preview-recovery-point","thread":"t-01a2b3c4d5e6","turn":40}
@@ -10159,7 +10193,7 @@ A preview changes nothing:
 | `unchanged` | It already is as it was. |
 | `conflict` | It stays as it is, for the reason in `conflict`. |
 
-| Conflict | Meaning | The person can include it |
+| Conflict | Meaning | Can include in a whole-turn restore |
 | --- | --- | --- |
 | `unattributed` | The turn's harness didn't say it changed the file. A command, the person or another program did. | Yes |
 | `shared` | Another thread reported an edit to it during the turn. | Yes |
@@ -10172,17 +10206,23 @@ A preview changes nothing:
 turn or since. An edit counts for the file that the reported path led to at the
 time, through any link. When the path is a link itself, the harness can have
 moved the link and left its file alone, so the file is `unattributed` if nothing
-else says the turn changed it. An edit that the person made in a file while the turn's harness
-edited the same file can't be told apart. `incomplete` says that some files
+else says the turn changed it. When one batch reports a folder link
+and a path through it, the path cannot prove ownership at the new target.
+A person's edit made while the harness edits the same file in the same
+turn can be indistinguishable from the harness's work. `incomplete` says that some files
 were not looked at. `not_covered` names up to 64 paths that recovery leaves
 out, such as ignored files, and `not_covered_count` counts them all. It doesn't
 name generated and sensitive files. `other_acts` counts the commands and other
-tools of the turn. Recovery can't reverse what those did elsewhere, such as a
-message sent. It lists up to 1,000 files, those that can go back first, and
-`more` counts the rest.
+tools recorded for the selection. `effects` names up to eight by thread,
+turn and short title. Sending a message, publishing or changing an outside
+service cannot be undone by restoring files. The preview lists up to 1,000
+files with those that can go back first. `more` counts the rest. Only files
+shown can go back. Review again for the next ones.
 
-To restore, send the `digest` of the preview the person saw, and in `include`
-the conflicts they chose:
+To restore, send the `digest` of the preview the person saw. It covers
+the selection, the effects, the earlier restores and every candidate,
+including files beyond the first 1,000. Only a whole-turn restore accepts
+`include` for the specific uncertain files the person chose.
 
 ```json
 {"op":"restore-recovery-point","thread":"t-01a2b3c4d5e6","turn":40,"digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","include":["map.png"]}
@@ -10199,9 +10239,10 @@ at a time. A file that someone changes at that very moment is put straight back
 and named in `left`. If it changes twice, the newest version is in its place
 and `left` also names the hidden file beside it that has the other. Permissions
 that someone changed since the turn stay. After an unfinished turn Lever can't
-tell who changed them, so a file keeps the ones it has now. The person can take a restore back: give its ID as
-`restore` in both requests. A preview lists earlier ones as `restores`. If a
-restore stopped partway, the next preview of that turn removes only verified
+tell who changed them, so a file keeps the ones it has now. To take a restore
+back, keep the same selection and give its ID as `restore` in both requests.
+A preview lists up to 32 earlier restores for that selection as `restores`.
+If a restore stopped partway, the next preview removes only verified
 temporary files, keeps what was already put back and marks it `interrupted`.
 The preview then shows the rest. A folder that is missing or was replaced is refused.
 

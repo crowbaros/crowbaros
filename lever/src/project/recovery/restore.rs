@@ -685,7 +685,7 @@ impl Restore<'_> {
 
     /// Keeps what is about to be replaced, so that an interrupted restore can
     /// be cleaned up and a finished one taken back.
-    pub(super) fn record(&self, book: &mut Book) -> rusqlite::Result<()> {
+    pub(super) fn record(&self, book: &mut Book, selection: Option<&str>) -> rusqlite::Result<()> {
         let tx = book.conn.transaction()?;
         NewPoint {
             id: &self.id,
@@ -698,6 +698,12 @@ impl Restore<'_> {
             stopped: false,
         }
         .insert(&tx)?;
+        if let Some(selection) = selection {
+            tx.execute(
+                "INSERT INTO restore_selections(point,selection) VALUES (?1,?2)",
+                rusqlite::params![self.id, selection],
+            )?;
+        }
         for (index, file) in self.wanted.iter().enumerate() {
             Progress::begin(&tx, &self.id, &file.path)?;
             for (after, found) in [(false, &file.now), (true, &file.then)] {
@@ -821,17 +827,23 @@ impl Restore<'_> {
 
     /// Writes every file beside its place first, so that running out of space
     /// changes nothing, then swaps each in.
-    pub(super) fn run(&self, book: &mut Book, places: &Places<'_>) -> Result<Done, ProjectError> {
-        self.run_checked(book, places, |_, _| true)
+    pub(super) fn run(
+        &self,
+        book: &mut Book,
+        places: &Places<'_>,
+        selection: Option<&str>,
+    ) -> Result<Done, ProjectError> {
+        self.run_checked(book, places, selection, |_, _| true)
     }
 
     pub(super) fn run_checked(
         &self,
         book: &mut Book,
         places: &Places<'_>,
+        selection: Option<&str>,
         mut current: impl FnMut(&str, bool) -> bool,
     ) -> Result<Done, ProjectError> {
-        self.record(book).map_err(|error| storage(&error))?;
+        self.record(book, selection).map_err(|error| storage(&error))?;
         let (mut made, mut staged) = (Vec::new(), Vec::new());
         let ready = self.stage(book, places, &mut made, &mut staged).and_then(|()| {
             book.conn

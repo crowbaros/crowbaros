@@ -7,19 +7,22 @@ mod keep;
 mod keeper;
 mod merge;
 mod restore;
+mod selection;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use keep::{Ending, Start};
+pub(crate) use keep::{Ending, MAX_POINTS, Start};
 pub(crate) use keeper::{Keeper, KeeperNotice};
 
 use super::ProjectError;
 use super::history::{self, Scope, TimeLimits};
 use crowbar_protocol::lever::{
-    ChangeKind, RecoveredFiles, RecoveryConflict, RecoveryFile, RecoveryOutcome, RecoveryPreview, RecoveryRecord,
+    ChangeKind, RecoveredFiles, RecoveryConflict, RecoveryEffect, RecoveryFile, RecoveryOutcome, RecoveryPreview,
+    RecoveryRecord, RecoveryScope,
 };
 use keep::{Book, Digest, Entry, Point, lost, storage};
 use restore::{Found, Now, Places, Restore, Wanted};
+use selection::Selection;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -40,10 +43,11 @@ pub(crate) struct Reported {
     pub(crate) during: BTreeMap<String, BTreeSet<String>>,
     pub(crate) since: BTreeMap<String, BTreeSet<String>>,
     pub(crate) other_acts: u32,
+    pub(crate) effects: Vec<RecoveryEffect>,
 }
 
 /// Reads who reported edits, away from the thread that serves requests.
-pub(crate) type ReadReports = Arc<dyn Fn() -> Result<Reported, ProjectError> + Send + Sync>;
+pub(crate) type ReadReports = Arc<dyn Fn(&BTreeSet<String>) -> Result<Reported, ProjectError> + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) enum Act {
@@ -76,17 +80,26 @@ impl Settlement {
 }
 
 #[derive(Clone)]
+pub(crate) struct Member {
+    pub(crate) thread: String,
+    pub(crate) turn: u64,
+    pub(crate) point: String,
+    pub(crate) scope: Scope,
+    pub(crate) reports: ReadReports,
+}
+
+#[derive(Clone)]
 pub(crate) struct RecoveryJob {
     pub(crate) keeper: Keeper,
     pub(crate) settlement: Arc<Settlement>,
     pub(crate) thread: String,
     pub(crate) turn: u64,
     pub(crate) project: String,
-    pub(crate) point: String,
+    pub(crate) selection: RecoveryScope,
+    pub(crate) members: Vec<Member>,
+    pub(crate) incomplete: bool,
     pub(crate) restore: Option<String>,
-    pub(crate) scope: Scope,
     pub(crate) registered: Vec<String>,
-    pub(crate) reports: ReadReports,
     pub(crate) act: Act,
     pub(crate) now: i64,
 }
@@ -99,6 +112,7 @@ pub(crate) enum Recovery {
 enum Then {
     Kept(Option<Entry>),
     Joined(String, u32),
+    Prepared(Found),
 }
 
 struct Planned {
@@ -119,18 +133,56 @@ struct Candidate {
     after: Option<Option<Entry>>,
 }
 
-fn joined(book: &Book, now: &Found, before: Entry, after: Entry) -> rusqlite::Result<Option<String>> {
-    let text = |bytes: Vec<u8>| {
-        String::from_utf8(bytes)
-            .ok()
-            .filter(|text| text.len() <= MAX_MERGED && !text.contains('\0'))
-    };
-    let (Some(before), Some(after)) = (book.contents(&before.digest)?, book.contents(&after.digest)?) else {
-        return Ok(None);
-    };
-    Ok((|| {
-        merge::merge(&text(after)?, &text(now.bytes.clone())?, &text(before)?)
-    })())
+fn text(bytes: Vec<u8>) -> Option<String> {
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|text| text.len() <= MAX_MERGED && !text.contains('\0'))
+}
+
+impl Then {
+    fn entry(&self) -> Option<Entry> {
+        match self {
+            Self::Kept(entry) => *entry,
+            Self::Prepared(found) => Some(found.entry),
+            Self::Joined(text, mode) => Some(Entry {
+                digest: Sha256::digest(text).into(),
+                mode: *mode,
+            }),
+        }
+    }
+
+    fn materialize(self, book: &Book) -> Result<Option<Found>, ProjectError> {
+        let Some(entry) = self.entry() else {
+            return Ok(None);
+        };
+        let bytes = match self {
+            Self::Kept(_) => book
+                .contents(&entry.digest)
+                .map_err(|error| storage(&error))?
+                .ok_or_else(|| lost("The earlier contents could not be read. Nothing was changed."))?,
+            Self::Joined(text, _) => text.into_bytes(),
+            Self::Prepared(found) => return Ok(Some(found)),
+        };
+        Ok(Some(Found {
+            bytes,
+            entry,
+            group: None,
+        }))
+    }
+}
+
+impl Candidate {
+    fn texts(&self, book: &Book) -> Result<Option<(String, String)>, ProjectError> {
+        let (Some(before), Some(after)) = (self.before, self.after.flatten()) else {
+            return Ok(None);
+        };
+        let read = |entry: Entry| {
+            book.contents(&entry.digest)
+                .map(|bytes| bytes.and_then(text))
+                .map_err(|error| storage(&error))
+        };
+        Ok(read(after)?.zip(read(before)?))
+    }
 }
 
 impl RecoveryJob {
@@ -138,7 +190,12 @@ impl RecoveryJob {
         matches!(self.act, Act::Restore { .. })
     }
 
-    fn candidates(&self, book: &Book, point: &Point) -> Result<(Vec<Candidate>, bool, BTreeSet<String>), ProjectError> {
+    fn candidates(
+        &self,
+        book: &Book,
+        point: &Point,
+        current: &Scope,
+    ) -> Result<(Vec<Candidate>, bool, BTreeSet<String>), ProjectError> {
         let mut missing: BTreeSet<_> = point
             .missing
             .iter()
@@ -160,7 +217,7 @@ impl RecoveryJob {
         let scope = Scope {
             cwd: main.map_or_default(|folder| folder.path.clone()),
             folders: point.scope.folders.clone(),
-            ..self.scope.clone()
+            ..current.clone()
         };
         let now = history::capture(&scope, &self.registered, LOOK_LIMITS);
         let before = book.starting(&point.id).map_err(|error| storage(&error))?;
@@ -207,29 +264,61 @@ impl RecoveryJob {
         ))
     }
 
-    fn planned(
+    fn step(
         &self,
         book: &Book,
-        (places, base, rules): (&Places<'_>, &Path, &mut restore::PreviewRules),
-        reported: &Reported,
+        places: &Places<'_>,
+        part: &selection::Part<'_>,
+        full: &str,
+        now: &Now,
         file: Candidate,
-    ) -> rusqlite::Result<Planned> {
-        let now = places.preview(&file.path, rules);
-        let full = base.join(&file.path).to_string_lossy().into_owned();
-        let named = |by: &BTreeMap<String, BTreeSet<String>>| by.get(&full).cloned().unwrap_or_default();
+    ) -> Result<Planned, ProjectError> {
+        let reported = &part.reported;
+        let named = |by: &BTreeMap<String, BTreeSet<String>>| by.get(full).cloned().unwrap_or_default();
         let (during, since) = (named(&reported.during), named(&reported.since));
-        let kept = file.before.map_or(Ok(true), |before| book.has(&before.digest))?;
+        let kept = file
+            .before
+            .map_or(Ok(true), |before| book.has(&before.digest))
+            .map_err(|error| storage(&error))?;
         let who = if file.after.is_none() {
             Some(RecoveryConflict::Interrupted)
         } else if !during.is_empty() {
             Some(RecoveryConflict::Shared)
-        } else if self.restore.is_none() && !reported.own.contains(&full) {
+        } else if self.restore.is_none() && !reported.own.contains(full) {
             Some(RecoveryConflict::Unattributed)
         } else {
             None
         };
+        let mut lines = Vec::new();
+        let mut selected = None;
+        if self.restore.is_none()
+            && let RecoveryScope::Change { line, .. } = self.selection
+        {
+            if let Some((after, before)) = file.texts(book)?
+                && let Some(hunks) = merge::split(&after, &before)
+            {
+                if hunks.len() > 1 {
+                    lines.extend(hunks.iter().take(64).map(|hunk| hunk.line));
+                }
+                if let Some(line) = line
+                    && let Some(hunk) = hunks.into_iter().find(|hunk| hunk.line == line)
+                {
+                    let mut desired = after.clone();
+                    desired.replace_range(hunk.bytes, &hunk.replacement);
+                    selected = Some((after, desired));
+                }
+            }
+            if line.is_some() && selected.is_none() {
+                return Err(ProjectError::Invalid(
+                    "Choose the first line of a change in this file’s preview.".into(),
+                ));
+            }
+        }
         let left = file.after.flatten().map(|after| after.mode);
-        let mode = now.entry().map(|now| now.mode).filter(|mode| Some(*mode) != left);
+        let mode = now
+            .entry()
+            .map(|now| now.mode)
+            .filter(|mode| selected.is_some() || Some(*mode) != left);
         let before = file.before.map(|before| Entry {
             mode: mode.unwrap_or(before.mode),
             ..before
@@ -254,14 +343,20 @@ impl RecoveryJob {
                 Some(conflict) => (RecoveryOutcome::Conflict, Some(conflict)),
                 None => (outcome, None),
             };
-            if as_left {
+            if as_left && selected.is_none() {
                 settled(RecoveryOutcome::Restores)
             } else {
-                let text = match (&now, file.before, file.after.flatten()) {
-                    (Now::File(now), Some(before), Some(after)) => joined(book, now, before, after)?,
+                let texts = match selected {
+                    Some(pair) => Some(pair),
+                    None => file.texts(book)?,
+                };
+                let result = match (now, texts) {
+                    (Now::File(found), Some((after, desired))) => {
+                        text(found.bytes.clone()).and_then(|current| merge::merge(&after, &current, &desired))
+                    }
                     _ => None,
                 };
-                match text {
+                match result {
                     Some(text)
                         if now
                             .entry()
@@ -271,7 +366,11 @@ impl RecoveryJob {
                     }
                     Some(text) => {
                         then = Then::Joined(text, before.map_or(0o600, |before| before.mode));
-                        settled(RecoveryOutcome::KeepsLaterEdits)
+                        settled(if as_left {
+                            RecoveryOutcome::Restores
+                        } else {
+                            RecoveryOutcome::KeepsLaterEdits
+                        })
                     }
                     None => (RecoveryOutcome::Conflict, Some(RecoveryConflict::ChangedSince)),
                 }
@@ -289,9 +388,10 @@ impl RecoveryJob {
                 kind,
                 outcome,
                 conflict,
+                lines,
                 threads: during
                     .union(&since)
-                    .filter(|thread| !thread.is_empty() && **thread != self.thread)
+                    .filter(|thread| !thread.is_empty() && **thread != part.member.thread)
                     .cloned()
                     .collect(),
             },
@@ -301,21 +401,107 @@ impl RecoveryJob {
         })
     }
 
-    fn plan(&self, book: &Book, point: &Point, places: &Places<'_>) -> Result<Plan, ProjectError> {
-        let base = point.base()?;
-        let (candidates, incomplete, mut missing) = self.candidates(book, point)?;
-        missing.extend(book.kept_beside(&self.point).map_err(|error| storage(&error))?);
-        let reported = if self.restore.is_some() {
-            Reported::default()
-        } else {
-            (self.reports)()?
-        };
+    fn planned(
+        &self,
+        book: &Book,
+        places: &Places<'_>,
+        rules: &mut restore::PreviewRules,
+        path: &str,
+        full: &str,
+        mut steps: Vec<(&selection::Part<'_>, Candidate)>,
+    ) -> Result<Planned, ProjectError> {
+        if steps.iter().any(|(part, _)| part.reported.own.contains(full)) {
+            steps.retain(|(part, _)| part.reported.own.contains(full));
+        }
+        let mut now = places.preview(path, rules);
+        let original = now.entry();
+        let group = now.group();
+        let mut threads = BTreeSet::new();
+        let mut keeps = false;
+        let mut changed = false;
+        let mut steps = steps.into_iter().peekable();
+        while let Some((part, file)) = steps.next() {
+            let mut plan = self.step(book, places, part, full, &now, file)?;
+            threads.extend(plan.shown.threads);
+            keeps |= plan.shown.outcome == RecoveryOutcome::KeepsLaterEdits;
+            changed |= plan.shown.outcome != RecoveryOutcome::Unchanged;
+            if plan.shown.conflict.is_some() || steps.peek().is_none() {
+                plan.shown.threads = threads.into_iter().collect();
+                if plan.shown.conflict.is_none() && changed {
+                    if plan.shown.outcome == RecoveryOutcome::Unchanged {
+                        plan.then = match now {
+                            Now::File(found) => Then::Prepared(found),
+                            _ => Then::Kept(None),
+                        };
+                    }
+                    plan.shown.outcome = if original == plan.then.entry() {
+                        RecoveryOutcome::Unchanged
+                    } else if keeps {
+                        RecoveryOutcome::KeepsLaterEdits
+                    } else {
+                        RecoveryOutcome::Restores
+                    };
+                }
+                plan.now = original;
+                plan.group = group;
+                return Ok(plan);
+            }
+            if plan.shown.outcome != RecoveryOutcome::Unchanged {
+                now = plan.then.materialize(book)?.map_or(Now::Absent, Now::File);
+            }
+        }
+        Err(lost("No file changes were kept for this selection."))
+    }
+
+    fn plan(&self, book: &Book, selection: &Selection<'_>, places: &Places<'_>) -> Result<Plan, ProjectError> {
+        let base = selection.base()?;
+        let mut candidates = BTreeMap::<String, Vec<_>>::new();
+        let mut incomplete = selection.incomplete;
+        let mut missing = BTreeSet::new();
+        let mut other_acts = 0u32;
+        let mut effects = Vec::new();
+        let mut hash = Sha256::new();
+        hash.update(format!(
+            "{:?}",
+            (&self.thread, self.turn, &self.selection, &self.project, &self.restore)
+        ));
+        for part in &selection.parts {
+            let point = &part.point;
+            hash.update(format!(
+                "{:?}",
+                (&part.member.thread, part.member.turn, &point.id, &point.scope.folders)
+            ));
+            let prefix = selection.prefix(point)?;
+            let (files, partial, mut skipped) = self.candidates(book, point, &part.member.scope)?;
+            incomplete |= partial;
+            skipped.extend(book.kept_beside(&part.member.point).map_err(|error| storage(&error))?);
+            let relative = |path: &str| prefix.join(path).to_string_lossy().into_owned();
+            missing.extend(skipped.iter().map(|path| relative(path)));
+            for mut file in files {
+                file.path = relative(&file.path);
+                if let RecoveryScope::Change { path, .. } = &self.selection
+                    && *path != file.path
+                {
+                    continue;
+                }
+                candidates.entry(file.path.clone()).or_default().push((part, file));
+            }
+            other_acts = other_acts.saturating_add(part.reported.other_acts);
+            effects.extend(part.reported.effects.iter().take(8 - effects.len()).cloned());
+        }
+        if candidates.is_empty() && matches!(self.selection, RecoveryScope::Change { .. }) {
+            return Err(ProjectError::Invalid(
+                "Choose a file listed in this turn’s preview.".into(),
+            ));
+        }
         let mut rules = restore::PreviewRules::default();
-        let mut files = candidates
-            .into_iter()
-            .map(|file| self.planned(book, (places, base, &mut rules), &reported, file))
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|error| storage(&error))?;
+        let mut files = Vec::with_capacity(candidates.len());
+        for (path, steps) in candidates {
+            let full = base.join(&path);
+            let file = self.planned(book, places, &mut rules, &path, &full.to_string_lossy(), steps)?;
+            hash.update(format!("{:?}", (&file.shown, file.now, file.group, file.then.entry())));
+            files.push(file);
+        }
         files.sort_by_key(|file| match (file.shown.outcome, file.shown.conflict) {
             (RecoveryOutcome::Restores | RecoveryOutcome::KeepsLaterEdits, _) => 0,
             (_, Some(conflict)) if conflict.can_be_included() => 1,
@@ -324,23 +510,28 @@ impl RecoveryJob {
         });
         let more = files.len().saturating_sub(MAX_FILES) as u32;
         files.truncate(MAX_FILES);
-        let restores = book.restores(&self.point).map_err(|error| storage(&error))?;
-        let mut hash = Sha256::new();
-        hash.update(&point.id);
-        hash.update(format!("{:?}", (incomplete, &missing, more, &restores)));
-        for file in &files {
-            let then = match &file.then {
-                Then::Kept(entry) => entry.map(|entry| entry.digest),
-                Then::Joined(text, _) => Some(Sha256::digest(text).into()),
-            };
-            hash.update(format!("{:?}", (&file.shown, file.now, file.group, then)));
-        }
+        hash.update(format!(
+            "{:?}",
+            (incomplete, &missing, more, &selection.restores, other_acts, &effects)
+        ));
         let preview = RecoveryPreview {
             thread: self.thread.clone(),
             turn: self.turn,
+            scope: self.selection.clone(),
+            turns: selection.parts.len() as u32,
             restore: self.restore.clone(),
-            at: point.at,
-            folders: point.scope.folders.iter().map(|folder| folder.path.clone()).collect(),
+            at: selection
+                .parts
+                .iter()
+                .map(|part| part.point.at)
+                .min()
+                .unwrap_or_default(),
+            folders: selection
+                .saved
+                .folders
+                .iter()
+                .map(|folder| folder.path.clone())
+                .collect(),
             base: base.to_string_lossy().into_owned(),
             digest: hash.finalize()[..16].iter().map(|byte| format!("{byte:02x}")).collect(),
             stale: false,
@@ -349,16 +540,9 @@ impl RecoveryJob {
             incomplete,
             not_covered_count: missing.len() as u32,
             not_covered: missing.into_iter().take(MAX_NOT_COVERED).collect(),
-            other_acts: reported.other_acts,
-            restores: restores
-                .into_iter()
-                .map(|(id, at, files, interrupted)| RecoveryRecord {
-                    id,
-                    at,
-                    files,
-                    interrupted,
-                })
-                .collect(),
+            other_acts,
+            effects,
+            restores: selection.restores.clone(),
         };
         Ok(Plan { files, preview })
     }
@@ -395,28 +579,7 @@ impl RecoveryJob {
                     Now::Absent if file.now.is_none() => None,
                     _ => return Err(changed()),
                 };
-                let then = match file.then {
-                    Then::Kept(None) => None,
-                    Then::Kept(Some(entry)) => {
-                        let bytes = book
-                            .contents(&entry.digest)
-                            .map_err(|error| storage(&error))?
-                            .ok_or_else(|| lost("The earlier contents could not be read. Nothing was changed."))?;
-                        Some(Found {
-                            bytes,
-                            entry,
-                            group: None,
-                        })
-                    }
-                    Then::Joined(text, mode) => Some(Found {
-                        group: None,
-                        entry: Entry {
-                            digest: Sha256::digest(&text).into(),
-                            mode,
-                        },
-                        bytes: text.into_bytes(),
-                    }),
-                };
+                let then = file.then.materialize(book)?;
                 Ok(Wanted {
                     path: file.shown.path,
                     now,
@@ -433,22 +596,14 @@ impl RecoveryJob {
         let restoring = self.keeper.restoring.clone();
         let _restoring = restoring.lock();
         let mut book = self.keeper.open()?;
-        restore::settle(
-            &mut book,
-            &self.point,
-            &self.scope,
+        let selection = Selection::open(&mut book, &self)?;
+        let places = Places::open(
+            selection.base()?,
+            &selection.saved,
+            &selection.current,
             &self.registered,
-            None,
-            &self.settlement,
         )?;
-        let missing = || lost("The files from before this turn were not kept, or are no longer kept.");
-        let wanted_point = self.restore.as_deref().unwrap_or(&self.point);
-        let point = book.point(wanted_point)?.ok_or_else(missing)?;
-        if self.restore.is_some() && point.parent.as_deref() != Some(&self.point) {
-            return Err(missing());
-        }
-        let places = Places::open(point.base()?, &point.scope, &self.scope, &self.registered)?;
-        let plan = self.plan(&book, &point, &places)?;
+        let plan = self.plan(&book, &selection, &places)?;
         let Act::Restore { digest, .. } = &self.act else {
             return Ok(Recovery::Preview(Box::new(plan.preview)));
         };
@@ -465,17 +620,18 @@ impl RecoveryJob {
             let restore = Restore {
                 id: id.clone(),
                 project: &self.project,
-                parent: &self.point,
+                parent: &selection.parent,
                 at: self.now,
-                scope: &point.scope,
-                folders: book.folders(&self.point).map_err(|error| storage(&error))?,
+                scope: &selection.saved,
+                folders: selection.folders(&book)?,
                 wanted,
             };
-            done = restore.run(&mut book, &places)?;
+            done = restore.run(&mut book, &places, selection.key.as_deref())?;
         }
         Ok(Recovery::Done(Box::new(RecoveredFiles {
             thread: self.thread,
             turn: self.turn,
+            scope: self.selection,
             restore: (!done.restored.is_empty()).then_some(id),
             restored: done.restored,
             left: done.left,

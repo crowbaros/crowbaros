@@ -377,7 +377,7 @@ impl Job {
             folders: BTreeMap::new(),
             wanted: std::mem::take(&mut selection.wanted),
         };
-        let result = restore.run_checked(book, &places, |path, clear| {
+        let result = restore.run_checked(book, &places, None, |path, clear| {
             clear
                 && permit(None)
                 && self.reports_current()
@@ -558,7 +558,7 @@ impl Job {
             wanted,
         };
         let places = places.reviewed(std::mem::take(&mut remaining.targets));
-        let done = restore.run_checked(book, &places, |path, clear| {
+        let done = restore.run_checked(book, &places, None, |path, clear| {
             clear
                 && permit()
                 && compare::head(&receipt.destination).is_ok_and(|current| current == head)

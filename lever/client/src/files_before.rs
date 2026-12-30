@@ -3,7 +3,7 @@ use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
     ChangeKind, ClientRequest, PreviewRecoveryPoint, RecoveredFiles, RecoveryConflict, RecoveryFile, RecoveryOutcome,
-    RecoveryPreview, Reply, RestoreRecoveryPoint,
+    RecoveryPreview, RecoveryScope, Reply, RestoreRecoveryPoint,
 };
 use std::fmt::Write;
 use std::io::Result;
@@ -38,18 +38,70 @@ fn line(file: &RecoveryFile) -> String {
     line
 }
 
+fn argument(value: &str) -> String {
+    let value = plain(value);
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b)) {
+        return value.into_owned();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn choice(thread: &str, turn: u64, scope: &RecoveryScope) -> String {
+    let selection = match scope {
+        RecoveryScope::Turn => turn.to_string(),
+        RecoveryScope::Change { path, line } => {
+            let line = line.map_or_default(|number| format!(" --line {number}"));
+            format!("{turn} --file {}{line}", argument(path))
+        }
+        RecoveryScope::Group { group } => format!("--group {}", argument(group)),
+        RecoveryScope::Task { task } => format!("--task {}", argument(task)),
+        RecoveryScope::Thread => "--all-turns".to_owned(),
+    };
+    format!("crowbar-agent files-before {} {selection}", argument(thread))
+}
+
+fn label(scope: &RecoveryScope, turn: u64) -> String {
+    match scope {
+        RecoveryScope::Turn => format!("Turn {turn}"),
+        RecoveryScope::Change { path, line } => {
+            let line = line.map_or_default(|number| format!(" · line {number}"));
+            format!("Turn {turn} · {}{line}", plain(path))
+        }
+        RecoveryScope::Task { task } => format!("Task {}", plain(task)),
+        RecoveryScope::Group { group } => format!("Group {}", plain(group)),
+        RecoveryScope::Thread => "Whole thread".to_owned(),
+    }
+}
+
 fn describe(preview: &RecoveryPreview) -> String {
     let mut text = String::new();
     if preview.stale {
         text.push_str("The files changed since that preview. Nothing was changed. This is how it is now.\n");
     }
-    let _ = writeln!(text, "Files in {}", plain(&preview.folders.join(", ")));
+    let command = choice(&preview.thread, preview.turn, &preview.scope);
+    let title = label(&preview.scope, preview.turn);
+    let _ = write!(text, "{title} · {}", plain(&preview.thread));
+    if !preview.scope.needs_turn() && preview.restore.is_none() {
+        let unit = if preview.turns == 1 { "turn" } else { "turns" };
+        let _ = write!(text, " · {} {unit} reviewed", preview.turns);
+    }
+    if let Some(restore) = &preview.restore {
+        let _ = write!(text, " · take back restore {}", plain(restore));
+    }
+    let _ = writeln!(text, "\nFiles in {}", plain(&preview.folders.join(", ")));
+    if preview.folders.len() > 1 {
+        let _ = writeln!(text, "Paths start in {}", plain(&preview.base));
+    }
     if preview.files.is_empty() {
         text.push_str("  No changed files to put back.\n");
     }
     for file in &preview.files {
         text.push_str(&line(file));
         text.push('\n');
+        if !file.lines.is_empty() && matches!(preview.scope, RecoveryScope::Change { line: None, .. }) {
+            let lines = file.lines.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(text, "  To review one change, add --line followed by one of {lines}");
+        }
     }
     if preview.more > 0 {
         let _ = writeln!(
@@ -69,13 +121,31 @@ fn describe(preview: &RecoveryPreview) -> String {
         }
         text.push('\n');
     }
+    text.push_str(
+        "Only the listed changes can go back. Other files, messages already sent and external effects stay.\n",
+    );
     text.push_str("Ignored, generated and sensitive files, links and Git history are never covered.\n");
+    if matches!(preview.scope, RecoveryScope::Turn) && preview.restore.is_none() && !preview.files.is_empty() {
+        text.push_str("To review just one file, add --file PATH to the preview command.\n");
+    }
     if preview.other_acts > 0 {
         let _ = writeln!(
             text,
-            "This turn also ran {} commands or other tools. What they did outside these files stays, such as anything sent.",
+            "The Agent ran {} commands or other tools. File recovery cannot reverse their outside effects.",
             preview.other_acts
         );
+    }
+    for effect in &preview.effects {
+        let _ = writeln!(
+            text,
+            "  {} · turn {} · {}",
+            plain(&effect.thread),
+            effect.turn,
+            plain(&effect.title)
+        );
+    }
+    if preview.other_acts > preview.effects.len() as u32 && !preview.effects.is_empty() {
+        let _ = writeln!(text, "  and {} more", preview.other_acts - preview.effects.len() as u32);
     }
     for restore in &preview.restores {
         let state = if restore.interrupted { ", stopped partway" } else { "" };
@@ -85,30 +155,31 @@ fn describe(preview: &RecoveryPreview) -> String {
             plain(&restore.id),
             restore.files
         );
+        if restore.files > 0 {
+            let _ = writeln!(text, "  Review with {command} --undo {}", argument(&restore.id));
+        }
     }
     let undo = preview
         .restore
         .as_ref()
-        .map_or_default(|restore| format!(" --undo {}", plain(restore)));
-    let start = format!(
-        "crowbar-agent files-before {} {}{undo}",
-        plain(&preview.thread),
-        preview.turn
-    );
-    let ready = |file: &RecoveryFile| {
-        matches!(
-            file.outcome,
-            RecoveryOutcome::Restores | RecoveryOutcome::KeepsLaterEdits
-        )
-    };
-    let choice = |file: &RecoveryFile| file.conflict.is_some_and(RecoveryConflict::can_be_included);
-    if preview.files.iter().any(ready) {
-        let _ = writeln!(text, "To put these back: {start} --restore {}", plain(&preview.digest));
+        .map_or_default(|restore| format!(" --undo {}", argument(restore)));
+    let start = format!("{command}{undo}");
+    let can_include = matches!(preview.scope, RecoveryScope::Turn)
+        && preview
+            .files
+            .iter()
+            .any(|file| file.conflict.is_some_and(RecoveryConflict::can_be_included));
+    if preview.can_restore() {
+        let _ = writeln!(
+            text,
+            "Put these back with {start} --restore {}",
+            argument(&preview.digest)
+        );
     }
-    if preview.files.iter().any(choice) {
+    if can_include {
         text.push_str("To put back a file that stays because of who may have changed it, add --include FILE");
-        if !preview.files.iter().any(ready) {
-            let _ = write!(text, " to: {start} --restore {}", plain(&preview.digest));
+        if !preview.can_restore() {
+            let _ = write!(text, " to: {start} --restore {}", argument(&preview.digest));
         }
         text.push('\n');
     }
@@ -131,12 +202,11 @@ fn finished(done: &RecoveredFiles) -> String {
         );
     }
     if let Some(restore) = &done.restore {
+        let command = choice(&done.thread, done.turn, &done.scope);
         let _ = writeln!(
             text,
-            "To take this back: crowbar-agent files-before {} {} --undo {}",
-            plain(&done.thread),
-            done.turn,
-            plain(restore)
+            "Review how to take this back with {command} --undo {}",
+            argument(restore)
         );
     }
     text
@@ -185,6 +255,46 @@ mod tests {
             "thread":"t-1","turn":3,"at":1,"folders":["/work/Book"],"base":"/work/Book","digest":"ab12","files":files
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn selective_undo_shows_the_same_selection_in_the_confirmation_and_the_receipt() {
+        let mut seen = preview(json!([
+            {"path":"chapter","kind":"modified","outcome":"keeps-later-edits"},
+            {"path":"notes","kind":"added","outcome":"conflict","conflict":"unattributed"}
+        ]));
+        seen.turn = 0;
+        seen.scope = RecoveryScope::Group { group: "g".into() };
+        seen.turns = 2;
+        seen.other_acts = 1;
+        seen.effects = serde_json::from_value(json!([{"thread":"child","turn":1,"title":"Submit proof"}])).unwrap();
+        let review = describe(&seen);
+        for expected in [
+            "Group g · t-1 · 2 turns",
+            "files-before t-1 --group g --restore ab12",
+            "keeping later edits",
+            "notes  stays",
+            "messages already sent",
+            "child · turn 1 · Submit proof",
+        ] {
+            assert!(review.contains(expected), "{review}");
+        }
+        assert!(!review.contains("--include"), "{review}");
+        let done: RecoveredFiles = serde_json::from_value(json!({
+            "thread":"t-1","scope":seen.scope,"restore":"r","restored":["chapter"]
+        }))
+        .unwrap();
+        assert!(finished(&done).contains("files-before t-1 --group g --undo r"));
+        seen.scope = RecoveryScope::Change {
+            path: "a '$(bad)".into(),
+            line: Some(4),
+        };
+        seen.turn = 3;
+        let line = describe(&seen);
+        assert!(
+            line.contains(r"files-before t-1 3 --file 'a '\''$(bad)' --line 4 --restore ab12"),
+            "{line}"
+        );
     }
 
     #[test]
