@@ -10,9 +10,9 @@ use super::{Keeper, LOOK_LIMITS, MAX_MERGED, ProjectError, Scope, Settlement, St
 use crate::project::actions::ActionProject;
 use crate::project::{Folder, copies};
 use crowbar_protocol::lever::{
-    ChangeKind, CopyChange, CopyComparison, CopyFolder, INTEGRATION_STALE, IntegrationAction, IntegrationFile,
-    IntegrationGoal, IntegrationPreview, IntegrationReceipt, IntegrationResult, IntegrationSource, IntegrationState,
-    ProjectCopy, ProjectScriptRun, UpdateProject,
+    ChangeKind, CopyChange, CopyComparison, CopyFolder, CopyStart, INTEGRATION_STALE, IntegrationAction,
+    IntegrationFile, IntegrationGoal, IntegrationPreview, IntegrationReceipt, IntegrationResult, IntegrationSource,
+    IntegrationState, ProjectCopy, ProjectScriptRun, UpdateProject,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -118,7 +118,11 @@ pub(crate) fn remember(state: &Path, copy: &ProjectCopy, folder: &CopyFolder) ->
         return Ok(());
     }
     copies::verify(folder)?;
-    let mut snapshot = history::capture(&scope(folder), &[], LOOK_LIMITS);
+    let mut snapshot = if matches!(copy.start, CopyStart::RecoveryPoint(_)) && folder.path != copy.working.path {
+        history::capture_prepared(&scope(folder), LOOK_LIMITS)
+    } else {
+        history::capture(&scope(folder), &[], LOOK_LIMITS)
+    };
     copies::verify(folder)?;
     let large = snapshot.take_large();
     book.save_start(&Start {

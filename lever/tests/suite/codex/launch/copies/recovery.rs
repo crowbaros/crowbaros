@@ -197,6 +197,53 @@ fn an_unpublished_saved_copy_checks_project_boundaries_after_waiting_for_the_ind
     }
 }
 
+#[test]
+fn an_unchanged_retry_keeps_an_ignored_folder_when_its_tracked_file_was_excluded() {
+    retry_with_saved_ignores(true);
+}
+
+#[test]
+fn an_unchanged_retry_keeps_a_file_ignored_only_in_the_saved_copy() {
+    retry_with_saved_ignores(false);
+}
+
+fn retry_with_saved_ignores(exclude: bool) {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    repo(&root);
+    fs::create_dir(root.join("docs")).unwrap();
+    fs::write(root.join("docs/text"), "saved").unwrap();
+    fs::write(root.join(".gitignore"), "docs/\n").unwrap();
+    git(&root, &["add", "-f", "docs/text"]);
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let point = record(&mut peer, &project, &root);
+    let mut work = json!({"op":"create-project-copy","project":project,"key":"prepare",
+        "start":{"recovery-point":point}});
+    if exclude {
+        work["exclude"] = json!(["docs/text"]);
+    } else {
+        fs::remove_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".gitignore"), "").unwrap();
+    }
+    let ready = call(&mut peer, work.clone());
+    assert_eq!(ready["reply"], "project-copy", "{ready}");
+    let copy = &ready["copy"];
+    let path = copy_path(copy);
+    assert!(path.join("docs").is_dir());
+    assert_eq!(path.join("docs/text").is_file(), !exclude);
+    lever.kill_and_wait();
+    let staged = path.with_file_name(format!(".preparing-{}", copy["id"].as_str().unwrap()));
+    fs::rename(path, &staged).unwrap();
+    let restarted = start(&dir.0);
+    let retry = call(&mut handshake(&restarted.person), work);
+    assert_eq!(retry["copy"]["id"], copy["id"], "{retry}");
+    assert!(path.join("docs").is_dir());
+    assert_eq!(path.join("docs/text").is_file(), !exclude);
+    assert_eq!(fs::read(path.join(".gitignore")).unwrap(), b"docs/\n");
+}
+
 enum Retry {
     Restore,
     Separate,

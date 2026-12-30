@@ -323,6 +323,10 @@ pub(crate) fn capture_project(scope: &Scope, registered: &[String], limits: Time
     capture_holding(scope, registered, limits, ALL)
 }
 
+pub(super) fn capture_prepared(scope: &Scope, limits: TimeLimits) -> Snapshot {
+    scan(scope, &[], limits, ALL, false)
+}
+
 pub(crate) fn capture_holding(
     scope: &Scope,
     registered: &[String],
@@ -494,13 +498,17 @@ impl<'a> Scan<'a> {
         } else {
             BTreeSet::new()
         };
-        let excludes = copies::info_exclude(root)?;
+        let excludes = self
+            .track_project
+            .then(|| copies::info_exclude(root))
+            .transpose()?
+            .flatten();
         if let Some(rules) = &excludes {
             self.ignores.add(root, rules)?;
         }
         self.visit(&dir, root, 0, false)?;
         copies::verify(&source)?;
-        if copies::info_exclude(root)? != excludes {
+        if self.track_project && copies::info_exclude(root)? != excludes {
             return Err(unavailable());
         }
         if let Some(heads) = &mut self.snapshot.git_heads {
@@ -514,7 +522,9 @@ impl<'a> Scan<'a> {
 
     fn visit(&mut self, dir: &File, path: &Path, depth: usize, ignored: bool) -> Result<(), ProjectError> {
         let before = dir.metadata()?;
-        self.ignores.read(dir, path)?;
+        if self.track_project {
+            self.ignores.read(dir, path)?;
+        }
         self.snapshot.record_entry(&self.relative(path), &before);
         for entry in Dir::read_from(dir)? {
             let entry = entry?;
