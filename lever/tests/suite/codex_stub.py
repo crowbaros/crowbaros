@@ -173,12 +173,16 @@ def emit(method, **params):
     send(method=method, params={"threadId": sid, **params})
 
 
+def start_bridge(bridge, *, folder=None, apart=False):
+    return subprocess.Popen([bridge["command"], *bridge["args"]], env={**os.environ, **bridge["env"]},
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=folder,
+                            process_group=0 if apart else None)
+
+
 @contextmanager
 def tool_server(bridge):
     apart = (home / "bridge-apart").exists()
-    proc = subprocess.Popen([bridge["command"], *bridge["args"]], env={**os.environ, **bridge["env"]},
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                            process_group=0 if apart else None)
+    proc = start_bridge(bridge, apart=apart)
     if apart:
         (home / "bridge-up").touch()
         while not (home / "placed").exists():
@@ -1014,6 +1018,10 @@ for line in sys.stdin:
                     "questions": [{"id": "part", "question": entry}]})
         elif text in ("Provider unavailable for this handoff", "/failed-handoff"):
             done("", status="failed")
+        elif text == "Keep the bridge open":
+            idle_bridge = start_bridge(bridge, folder=cwd)
+            (home / "idle-bridge").write_text(str(idle_bridge.pid))
+            done("Ready.")
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
         elif text == "Wait for an example field":

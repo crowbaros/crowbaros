@@ -177,6 +177,65 @@ while Path("probe.py").exists() and not Path("finish").exists() and time.monoton
 }
 
 #[test]
+fn copy_review_allows_the_idle_harness_bridge_in_the_copy() {
+    remove_with_idle_bridge(false);
+}
+
+#[test]
+fn retention_allows_the_idle_harness_bridge_in_the_copy() {
+    remove_with_idle_bridge(true);
+}
+
+fn remove_with_idle_bridge(automatic: bool) {
+    use crate::projects::copies::retention::{choose, expire, integrate, wait_removed};
+
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("text"), "start").unwrap();
+    let instance = codex_instance("fixture", "Fixture", &dir.0);
+    let lever = quick_idle_in(&dir.0, instance, &dir.0.join("no-cgroups"), 120_000);
+    let mut peer = handshake(&lever.person);
+    let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
+    let launched = call(
+        &mut peer,
+        json!({"op":"launch-thread","project":project,"request_id":"draft","instance":"fixture",
+               "title":"Draft","workspace":{"type":"copy"},"message":"Keep the bridge open"}),
+    );
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let thread = launched["thread_id"].as_str().unwrap();
+    wait_until("the copy's turn to finish", || {
+        resume(&mut peer, thread)["turns"][0]["state"] == "done"
+    });
+    let path = Path::new(launched["copy_path"].as_str().unwrap());
+    let bridge = read_pid_file(&dir.0.join("idle-bridge"));
+    assert_eq!(fs::read_link(format!("/proc/{bridge}/cwd")).unwrap(), path);
+    if automatic {
+        fs::write(path.join("draft"), "ready").unwrap();
+        let point = integrate(&mut peer, &project, &launched["copy_id"], "draft");
+        expire(&lever, &point);
+        assert!(alive(bridge));
+        choose(&mut peer, "forever", "one-day");
+        wait_removed(&lever, &launched["copy_id"]);
+        assert_eq!(fs::read(book.join("draft")).unwrap(), b"ready");
+    } else {
+        let review = call(
+            &mut peer,
+            json!({"op":"review-copies","type":"copy","project":project,"id":launched["copy_id"]}),
+        );
+        assert_eq!(review["reply"], "copy-review", "{review}");
+        assert!(alive(bridge));
+        let removed = call(
+            &mut peer,
+            json!({"op":"remove-copies","confirmation":review["confirmation"]}),
+        );
+        assert_eq!(removed["reply"], "copies-removed", "{removed}");
+    }
+    assert!(!path.exists());
+    assert_eq!(fs::read(book.join("text")).unwrap(), b"start");
+}
+
+#[test]
 fn retention_and_manual_removal_wait_for_a_command_that_outlived_its_harness() {
     command_in_expired_copy(None, None);
 }

@@ -47,26 +47,61 @@ pub fn descendants(pid: u32) -> Vec<u32> {
     ProcessTree::current(|tree| tree.descendants(pid))
 }
 
+fn unavailable_working_folder(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotConnected
+    )
+}
+
+fn idle_harness_processes(harnesses: &[(u32, u64)]) -> HashMap<u32, u64> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut idle: HashMap<_, _> = harnesses.iter().copied().collect();
+    if idle.is_empty() {
+        return idle;
+    }
+    let Ok(lever) = std::fs::metadata("/proc/self/exe") else {
+        return idle;
+    };
+    ProcessTree::current(|tree| {
+        for &(root, began) in harnesses {
+            if start_time(root) != Some(began) {
+                continue;
+            }
+            for pid in tree.descendants(root) {
+                if let Some(started) = start_time(pid)
+                    && started >= began
+                    && is_mcp_bridge_process(pid, None)
+                    && std::fs::metadata(format!("/proc/{pid}/exe"))
+                        .is_ok_and(|exe| (exe.dev(), exe.ino()) == (lever.dev(), lever.ino()))
+                {
+                    idle.insert(pid, started);
+                }
+            }
+        }
+    });
+    idle
+}
+
 pub(crate) fn working_folders_except(harnesses: &[(u32, u64)]) -> io::Result<HashSet<(u64, u64)>> {
     use std::os::unix::fs::MetadataExt;
 
+    let idle = idle_harness_processes(harnesses);
     let mut folders = HashSet::new();
     for entry in std::fs::read_dir("/proc")? {
         let entry = entry?;
         let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
             continue;
         };
-        if harnesses
-            .iter()
-            .any(|&(id, began)| id == pid && start_time(pid) == Some(began))
-        {
+        if idle.get(&pid).is_some_and(|&began| start_time(pid) == Some(began)) {
             continue;
         }
         match std::fs::metadata(entry.path().join("cwd")) {
             Ok(dir) => {
                 folders.insert((dir.dev(), dir.ino()));
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {}
+            Err(e) if unavailable_working_folder(&e) => {}
             Err(e) => return Err(e),
         }
     }
@@ -1370,6 +1405,40 @@ pub(crate) fn in_reaper_test() -> bool {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_disconnected_working_folder_does_not_block_unrelated_copy_reviews() {
+        assert!(unavailable_working_folder(&io::Error::from_raw_os_error(
+            libc::ENOTCONN
+        )));
+        assert!(!unavailable_working_folder(&io::Error::from_raw_os_error(libc::EIO)));
+    }
+
+    #[test]
+    fn an_ordinary_child_still_occupies_its_working_folder_when_the_harness_is_idle() {
+        use std::os::unix::fs::MetadataExt;
+        if !in_reaper_test() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let meta = dir.path().metadata().unwrap();
+        let mut command = std::process::Command::new("cat")
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = std::process::id();
+        let idle = [(pid, start_time(pid).unwrap())];
+        let folders = working_folders_except(&idle).unwrap();
+        assert!(command.try_wait().unwrap().is_none());
+        command.wait().unwrap();
+        assert!(folders.contains(&(meta.dev(), meta.ino())));
+        assert!(
+            !working_folders_except(&idle)
+                .unwrap()
+                .contains(&(meta.dev(), meta.ino()))
+        );
+    }
 
     #[cfg(target_env = "gnu")]
     #[test]
