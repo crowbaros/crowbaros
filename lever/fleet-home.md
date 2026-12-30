@@ -45,7 +45,9 @@ instructions lead to the same settings. Choose **Review…** beside
 and choose **Inspect**. Choose **Review** or **Review removal** on one row.
 
 Read both versions and check the local path. Quotes, tabs and backslashes
-appear as written. Hidden control characters appear as escapes.
+appear as written. A carriage return appears as `⟦CR⟧`. Other hidden
+characters show their Unicode code point, such as `⟦U+200B⟧`. A literal
+`⟦` appears twice so a label in the text stays distinct from a control.
 **Save here** creates a file.
 **Replace here** keeps the earlier version in local history. **Remove here**
 records a local removal. **Skip** or Escape leaves that file alone. Tab and

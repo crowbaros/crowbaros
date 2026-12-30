@@ -202,12 +202,13 @@ fn a_terminal_review_keeps_printable_quotes_tabs_and_backslashes() {
     owner.start_lever(uid(), None);
     visitor.start_lever(uid(), None);
     let (id, peer) = pair(&owner, &visitor);
-    let text = "Don't use \"force\".\tUse a\\b.";
-    edit(&owner, STYLE, text);
-    let (mut sharing, address) = Review::share(&owner, &["fleet", "share-home", &peer, "127.0.0.1:0", STYLE], text);
+    let text = "Don't use \"force\".\tUse a\\b and \\r.";
+    edit(&owner, STYLE, &format!("{text}\r\n"));
+    let shown = format!("{text}⟦CR⟧");
+    let (mut sharing, address) = Review::share(&owner, &["fleet", "share-home", &peer, "127.0.0.1:0", STYLE], &shown);
     assert_eq!(sharing.command("sync-home"), format!("fleet sync-home {id} {address}"));
     let mut review = Review::open(&visitor, &["fleet", "sync-home", &id, &address]);
-    assert!(review.until(CHOICE).contains(text));
+    assert!(review.until(CHOICE).contains(&shown));
     review.answer("skip\n");
     assert!(review.child.wait().unwrap().success());
 }

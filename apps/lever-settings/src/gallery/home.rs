@@ -77,7 +77,10 @@ impl GalleryBackend {
                         Some(r#"{"name":"Book","icon":"pencil","pinned":true}"#.into())
                     }
                     "project" => Some("List the fixes first. Include a link to each issue.".into()),
-                    "check" => Some("Check the release notes before publishing.".into()),
+                    "check" => Some(
+                        "Check the release notes before publishing.\r\nUse the literal text \"\\r\" in examples."
+                            .into(),
+                    ),
                     "style" => Some("Keep each paragraph short.".into()),
                     _ => None,
                 };

@@ -38,6 +38,10 @@ fn settings_compares_the_exact_printable_text_and_project_choices(cx: &mut TestA
             .find(Role::Label, r#"{"name":"Book","icon":"pencil","pinned":true}"#)
             .is_some()
     );
+    press(window, "Skip");
+    press(window, "Review project/tide/instructions/check.md");
+    let comparison = "Check the release notes before publishing.⟦CR⟧\nUse the literal text \"\\r\" in examples.";
+    assert!(assert_window_tree(window).find(Role::Label, comparison).is_some());
 }
 
 fn escape(window: &mut VisualTestContext, focus: &str) {

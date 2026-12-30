@@ -2,6 +2,7 @@ use super::super::{DefinitionPath, DefinitionScope, MAX_DEFINITION_BYTES, Update
 use super::{FleetDestination, FleetPair, LinkedProject};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::fmt::Write;
 
 pub const MAX_SHARED_DEFINITIONS: usize = 16;
 pub const DEFINITION_CHUNK_BYTES: usize = 16 * 1024;
@@ -9,10 +10,14 @@ pub const DEFINITION_CHUNK_BYTES: usize = 16 * 1024;
 pub fn definition_preview(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for ch in text.chars() {
-        if UpdateProject::unsafe_character(ch) && !matches!(ch, '\n' | '\t')
+        if ch == '⟦' {
+            shown.push_str("⟦⟦");
+        } else if ch == '\r' {
+            shown.push_str("⟦CR⟧");
+        } else if UpdateProject::unsafe_character(ch) && !matches!(ch, '\n' | '\t')
             || matches!(ch, '\u{00ad}' | '\u{200b}' | '\u{2060}' | '\u{feff}')
         {
-            shown.extend(ch.escape_debug());
+            let _ = write!(shown, "⟦U+{:04X}⟧", u32::from(ch));
         } else {
             shown.push(ch);
         }

@@ -10,7 +10,7 @@ fn both_clients_can_show_printable_text_verbatim_without_activating_hidden_contr
     for hidden in ['\r', '\0', '\x1b', '\u{202e}', '\u{2066}', '\u{200b}', '\u{feff}'] {
         let preview = definition_preview(&format!("a{hidden}b"));
         assert!(!preview.contains(hidden));
-        assert!(preview.starts_with("a\\") && preview.ends_with('b'));
+        assert!(preview.starts_with("a⟦") && preview.ends_with("⟧b"));
     }
 }
 
@@ -20,6 +20,8 @@ fn a_literal_escape_cannot_be_mistaken_for_a_hidden_character_in_a_comparison() 
     let right = "a\\r\nb\r\n";
     assert_eq!(left.len(), right.len());
     assert_ne!(definition_preview(left), definition_preview(right));
+    assert_eq!(definition_preview(left), "a⟦CR⟧\nb\\r\n");
+    assert_eq!(definition_preview("⟦CR⟧\r⟦"), "⟦⟦CR⟧⟦CR⟧⟦⟦");
     for hidden in ['\r', '\0', '\x1b', '\u{202e}', '\u{2066}', '\u{200b}', '\u{feff}'] {
         let shown = definition_preview(&hidden.to_string());
         assert_ne!(definition_preview(&shown), shown);
@@ -187,6 +189,13 @@ fn the_wire_carries_only_the_selected_definitions_and_no_place_or_authority() {
 }
 
 proptest! {
+    #[test]
+    fn visible_escape_labels_cannot_alias_their_hidden_character(prefix in ".{0,32}", suffix in ".{0,32}", hidden in prop::sample::select(vec!['\r', '\0', '\u{202e}', '\u{200b}', '\u{feff}'])) {
+        let actual = format!("{prefix}{hidden}{suffix}");
+        let label = format!("{prefix}{}{suffix}", definition_preview(&hidden.to_string()));
+        prop_assert_ne!(definition_preview(&actual), definition_preview(&label));
+    }
+
     #[test]
     fn a_selection_is_bounded_and_each_path_has_one_meaning(ids in prop::collection::vec(0u8..32, 0..24)) {
         let selection = HomeSelection {
