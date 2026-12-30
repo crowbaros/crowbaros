@@ -25,9 +25,8 @@ fn public_turn() -> String {
 fn rows(remote: bool) -> String {
     let title = if remote {
         format!(
-            "CASE WHEN ({PRIVATE}) OR EXISTS(SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number=1
-                AND NOT ({})) THEN '' ELSE t.title END",
-            public_turn()
+            "CASE WHEN ({PRIVATE}) OR {} THEN '' ELSE t.title END",
+            history::private_title(&public_turn())
         )
     } else {
         "t.title".to_owned()

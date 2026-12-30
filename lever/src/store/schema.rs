@@ -718,6 +718,7 @@ CREATE TABLE threads (
     pre_move_named INTEGER NOT NULL DEFAULT 0,
     pending_mode_tightened INTEGER NOT NULL DEFAULT 0,
     title_by TEXT,
+    title_through_turn INTEGER NOT NULL DEFAULT 1,
     unread INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -824,6 +825,12 @@ CREATE TABLE turns (
     resume_after INTEGER CHECK(resume_after>turn_number),
     UNIQUE(thread_id, turn_number)
 );
+CREATE TRIGGER title_source_turns AFTER UPDATE OF title,title_by ON threads
+BEGIN
+    UPDATE threads SET title_through_turn=CASE WHEN NEW.title_by='person' THEN 1
+        ELSE coalesce((SELECT max(turn_number) FROM turns WHERE thread_id=NEW.id),1) END
+    WHERE id=NEW.id;
+END;
 CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';
 CREATE INDEX goal_project_turns ON turns(goal_project) WHERE goal_project IS NOT NULL;
 CREATE INDEX child_note_turns ON turns(thread_id,turn_number) WHERE child_session_notes;

@@ -7,7 +7,9 @@ use std::path::Path;
 use unicase::UniCase;
 
 pub(in crate::store::threads) const PUBLIC_TURNS: &str = "r.from_person AND r.origin IS NULL AND NOT r.import_pending
-    AND NOT r.private_activity
+    AND r.state IN ('done','failed','interrupted','stopped') AND NOT r.private_activity
+    AND NOT EXISTS (SELECT 1 FROM subagents sub WHERE sub.thread_id=r.thread_id
+        AND sub.turn_number=r.turn_number AND sub.state='working')
     AND r.images IS NULL AND r.documents IS NULL AND r.shares IS NULL
     AND r.sent_by IS NULL AND r.sender IS NULL AND r.delegate IS NULL
     AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=r.thread_id AND q.turn_number=r.turn_number)
@@ -15,11 +17,15 @@ pub(in crate::store::threads) const PUBLIC_TURNS: &str = "r.from_person AND r.or
 
 const FIELDS: &str = "r.turn_number, substr(r.message,1,8193), substr(r.reply,1,8193), r.state";
 
-pub(super) fn shared_title() -> String {
+pub(in crate::store::threads) fn private_title(public: &str) -> String {
     format!(
-        "CASE WHEN EXISTS (SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number=1
-            AND NOT ({PUBLIC_TURNS})) THEN '' ELSE t.title END"
+        "EXISTS (SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number<=t.title_through_turn
+            AND NOT ({public}))"
     )
+}
+
+pub(super) fn shared_title() -> String {
+    format!("CASE WHEN {} THEN '' ELSE t.title END", private_title(PUBLIC_TURNS))
 }
 
 pub(in crate::store::threads) fn projected(row: &Row<'_>) -> rusqlite::Result<LinkedTurn> {
