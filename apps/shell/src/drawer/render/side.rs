@@ -123,10 +123,7 @@ impl AgentSurface {
         }
         let enabled = state.connected() && !state.is_busy() && !controller.project.saving;
         let origin = state.threads().iter().find(|t| t.thread == parent && !t.archived);
-        let copy = state
-            .open_thread_summary()
-            .or(origin)
-            .and_then(|row| row.copy.as_deref());
+        let copy = state.working_copy();
         let shared_copy = copy.is_some_and(|copy| !copy.copy_removed)
             && origin.is_some_and(|row| state.cwd() == Some(row.cwd.as_str()));
         let mut panel = div()

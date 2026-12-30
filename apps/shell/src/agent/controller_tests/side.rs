@@ -576,6 +576,31 @@ fn a_side_in_a_managed_copy_stages_the_quote_or_slash_text_in_the_parents_folder
 }
 
 #[test]
+fn removing_a_copy_while_a_side_is_unsent_keeps_the_draft_and_quote() {
+    let mut ctrl = in_copy(false);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Parent draft".into()));
+    no_turn(&start(&mut ctrl, Some(quote())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Which week?".into()));
+    receive(
+        &mut ctrl,
+        json!({"event":"threads","threads":[
+            {"thread":"source","title":"Check dates","project":"book","cwd":"/work/site","turns":2,
+             "instance":"opencode","model":"example","effort":"high","copy_id":"copy-a","copy_removed":true,
+             "copy_path":"/work/site","copy_source":"/work/book"}
+        ]}),
+    );
+    assert_eq!(
+        ctrl.render_snapshot().send_blocker(),
+        Some(crowbar_protocol::lever::COPY_REMOVED)
+    );
+    no_turn(&ctrl.handle_intent(AgentIntent::Enter));
+    assert_eq!(ctrl.state().error(), Some(crowbar_protocol::lever::COPY_REMOVED));
+    assert_eq!(ctrl.current_draft(), "Which week?");
+    assert_eq!(ctrl.render_snapshot().staged_quotes[0].markdown, "**Monday**");
+    assert_eq!(ctrl.draft_for("source"), Some("Parent draft"));
+}
+
+#[test]
 fn a_removed_copy_keeps_history_and_refuses_side_without_disturbing_the_parent() {
     let mut ctrl = in_copy(true);
     assert!(ctrl.state().side_source().is_none());

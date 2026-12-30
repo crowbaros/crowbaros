@@ -1737,10 +1737,19 @@ impl AgentState {
         self.threads().iter().find(|thread| thread.thread == id)
     }
 
+    pub(crate) fn working_copy(&self) -> Option<&crowbar_protocol::lever::ThreadCopy> {
+        let row = if let Some(source) = self.side_draft().filter(|_| !self.list_view()) {
+            self.threads()
+                .iter()
+                .find(|row| row.thread == source.thread && row.cwd == source.cwd)?
+        } else {
+            self.open_thread_summary()?
+        };
+        row.copy.as_deref()
+    }
+
     pub(crate) fn copy_removed(&self) -> bool {
-        self.open_thread_summary()
-            .and_then(|row| row.copy.as_deref())
-            .is_some_and(|copy| copy.copy_removed)
+        self.working_copy().is_some_and(|copy| copy.copy_removed)
     }
 
     pub(crate) fn movable_thread(&self) -> Option<&ThreadSummary> {
