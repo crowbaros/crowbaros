@@ -17,22 +17,37 @@ pub(super) const CITATION_REQUEST: &str = "Verify a reference and cite it in a n
 pub(super) const NOTES_TEXT: &str = "The atlas belongs to the library.";
 pub(super) const ENDING_TEXT: &str = "They crossed the river at dusk.";
 
-const REQUESTS: [(u64, Topic, &str); 7] = [
-    (DRAWER, Notes, "Inspect the independent notes"),
-    (TERMINAL, References, "Check the references"),
-    (DRAWER, Ending, "Prepare the ending"),
-    (TERMINAL, References, "Check the references again"),
-    (TERMINAL, Citation, CITATION_REQUEST),
-    (TERMINAL, Ending, "Prepare the appendix"),
-    (TERMINAL, Manuscript, "Independent manuscript notes"),
+#[derive(Clone, Copy)]
+enum Expected {
+    Done(&'static str, &'static str),
+    Interrupted,
+    Stopped,
+    Withdrawn,
+}
+
+use Expected::*;
+
+const REQUESTS: [(u64, Topic, &str, Expected); 7] = [
+    (
+        DRAWER,
+        Notes,
+        "Inspect the independent notes",
+        Done("notes.md", NOTES_TEXT),
+    ),
+    (TERMINAL, References, "Check the references", Stopped),
+    (DRAWER, Ending, "Prepare the ending", Done("ending.md", ENDING_TEXT)),
+    (TERMINAL, References, "Check the references again", Withdrawn),
+    (TERMINAL, Citation, CITATION_REQUEST, Interrupted),
+    (TERMINAL, Ending, "Prepare the appendix", Withdrawn),
+    (TERMINAL, Manuscript, "Independent manuscript notes", Interrupted),
 ];
 
-pub(super) struct Send {
+pub(super) struct Sent {
     pub(super) request: Value,
     pub(super) receipt: Value,
 }
 
-impl Send {
+impl Sent {
     pub(super) fn thread(&self) -> &str {
         self.receipt["thread"].as_str().unwrap()
     }
@@ -49,7 +64,7 @@ pub(super) struct Goals {
     pub(super) thread: String,
     pub(super) references: Value,
     pub(super) ending: Value,
-    citation: Value,
+    pub(super) citation: Value,
 }
 
 impl Goals {
@@ -78,14 +93,16 @@ impl Goals {
     }
 }
 
-pub(super) fn send_seven(book: &mut Book, goals: Option<&Goals>, manuscript: &Value) -> [Send; 7] {
+pub(super) fn send_seven(book: &mut Book, goals: Option<&Goals>, manuscript: &Value) -> [Sent; 7] {
     let mut threads = HashMap::<Topic, String>::new();
-    let mut number = 0;
-    book.harness.set_decline_steer(true);
-    let sent = REQUESTS.map(|(peer, topic, text)| {
-        number += 1;
+    book.harness.set_decline_steer(goals.is_none());
+    let sent = std::array::from_fn(|index| {
+        let (peer, topic, text, _) = REQUESTS[index];
+        let number = index + 1;
         let key = format!("g9-{number}");
-        let request = if let Some((goals, goal)) = goals.and_then(|g| g.target(topic).map(|goal| (g, goal))) {
+        let request = if let Some(goals) = goals
+            && let Some(goal) = goals.target(topic)
+        {
             book.goal_work(&goals.thread, goal, &key, text)
         } else if let Some(thread) = threads.get(&topic) {
             json!({"op":"send","thread":thread,"text":text})
@@ -96,7 +113,7 @@ pub(super) fn send_seven(book: &mut Book, goals: Option<&Goals>, manuscript: &Va
                 json!({"op":"send","project":book.project,"cwd":book.folder,"text":text})
             };
             if topic == Manuscript && goals.is_some() {
-                start["conversation"] = manuscript.clone();
+                start["conversation"] = json!(manuscript);
                 start["draft_key"] = json!(key);
             } else if peer == DRAWER {
                 start["draft_key"] = json!(format!("{:032x}", 100 + number));
@@ -114,7 +131,7 @@ pub(super) fn send_seven(book: &mut Book, goals: Option<&Goals>, manuscript: &Va
             drive_init_and_session(&mut book.svc, &book.harness, &mut book.log, thread, thread, "ask-first");
             wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, 1);
         } else if receipt["reply"] == "sent" {
-            assert_eq!(number, 2, "{receipt}");
+            assert_eq!(topic, References, "{receipt}");
             assert_eq!(receipt["turn"], 2);
             wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, 2);
         } else {
@@ -125,7 +142,7 @@ pub(super) fn send_seven(book: &mut Book, goals: Option<&Goals>, manuscript: &Va
             );
             assert_ne!(receipt["state"], "steering", "{receipt}");
         }
-        Send { request, receipt }
+        Sent { request, receipt }
     });
     book.harness.set_decline_steer(false);
     sent
@@ -139,7 +156,7 @@ pub(super) struct Counts {
     pub(super) unverified: usize,
 }
 
-pub(super) fn measure(book: &mut Book, sent: &[Send; 7], goals: Option<&Goals>, manuscript: &Value) -> Counts {
+pub(super) fn measure(book: &mut Book, sent: &[Sent; 7], goals: Option<&Goals>, manuscript: &Value) -> Counts {
     let mut counts = Counts::default();
     let mut last = HashMap::new();
     let rows = book.rows();
@@ -150,9 +167,21 @@ pub(super) fn measure(book: &mut Book, sent: &[Send; 7], goals: Option<&Goals>, 
             .entry(thread)
             .or_insert_with(|| book.call(json!({"op":"resume","thread":thread})));
     }
+    assert_eq!(histories.len(), if goals.is_some() { 3 } else { 5 });
+    for (thread, history) in &histories {
+        assert_eq!(history["reply"], "resumed", "{history}");
+        assert_eq!(history["thread"], *thread);
+        assert_eq!(history["instance"], "fake");
+        assert!(history.get("moves").is_none());
+        let expected_turns = if goals.is_some_and(|g| g.thread == *thread) {
+            4
+        } else {
+            1
+        };
+        assert_eq!(history["turns"].as_array().unwrap().len(), expected_turns, "{history}");
+    }
     let [notes, references, ending, _, citation, _, draft] = sent;
-    let mut completed = 0;
-    for (index, ((peer, topic, text), send)) in REQUESTS.into_iter().zip(sent).enumerate() {
+    for ((peer, topic, text, outcome), send) in REQUESTS.into_iter().zip(sent) {
         let thread = send.thread();
         if last.insert(peer, thread).is_some_and(|prior| prior != thread) {
             counts.manual_switches += 1;
@@ -164,7 +193,6 @@ pub(super) fn measure(book: &mut Book, sent: &[Send; 7], goals: Option<&Goals>, 
             Citation => citation.thread(),
             Manuscript => draft.thread(),
         };
-        let history = &histories[thread];
         let (project, folder) = if topic == Manuscript {
             (manuscript.clone(), book.dir.0.join("Manuscript"))
         } else {
@@ -172,9 +200,9 @@ pub(super) fn measure(book: &mut Book, sent: &[Send; 7], goals: Option<&Goals>, 
         };
         let row = rows.iter().find(|row| row["thread"] == thread).unwrap();
         assert_eq!(row["conversation"] == true, goals.is_some() && topic != Notes);
-        assert_eq!(history["instance"], "fake");
-        assert!(history.get("moves").is_none());
-        let mut misplaced = thread != expected || history["cwd"] != json!(folder) || row["project"] != project;
+        assert_ne!(row["queued"], true, "{row}");
+        let mut misplaced =
+            thread != expected || histories[thread]["cwd"] != json!(folder) || row["project"] != project;
         if let Some(goals) = goals
             && goals.target(topic).is_some()
         {
@@ -190,33 +218,21 @@ pub(super) fn measure(book: &mut Book, sent: &[Send; 7], goals: Option<&Goals>, 
             }
         }
         counts.misplaced += usize::from(misplaced);
-        if matches!(index, 3 | 5) {
-            assert!(matches.is_empty(), "{text}");
-            continue;
-        }
-        assert_eq!(matches.len(), 1, "{text}");
-        let turn = matches[0];
-        let expected_state = match topic {
-            Notes | Ending => "done",
-            References => "stopped",
-            Citation | Manuscript => "interrupted",
-        };
-        assert_eq!(turn["state"], expected_state, "{text}");
-        counts.interruptions += usize::from(turn["state"] == "interrupted");
-        if turn["state"] == "done" {
-            completed += 1;
-            let evidence = match topic {
-                Notes => Some(("notes.md", NOTES_TEXT)),
-                Ending => Some(("ending.md", ENDING_TEXT)),
-                _ => None,
-            };
-            if !evidence.is_some_and(|(file, answer)| {
-                turn["answer"] == answer && std::fs::read_to_string(folder.join(file)).as_deref().ok() == Some(answer)
-            }) {
-                counts.unverified += 1;
+        counts.interruptions += matches.iter().filter(|turn| turn["state"] == "interrupted").count();
+        match (outcome, matches.as_slice()) {
+            (Withdrawn, []) => {}
+            (Interrupted, [turn]) => assert_eq!(turn["state"], "interrupted", "{text}"),
+            (Stopped, [turn]) => assert_eq!(turn["state"], "stopped", "{text}"),
+            (Done(file, answer), [turn]) => {
+                assert_eq!(turn["state"], "done", "{text}");
+                if turn["answer"] != answer
+                    || std::fs::read_to_string(folder.join(file)).as_deref().ok() != Some(answer)
+                {
+                    counts.unverified += 1;
+                }
             }
+            _ => panic!("unexpected turns for {text}: {matches:?}"),
         }
     }
-    assert_eq!(completed, 2);
     counts
 }

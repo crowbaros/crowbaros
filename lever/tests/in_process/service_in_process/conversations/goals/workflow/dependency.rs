@@ -29,7 +29,7 @@ fn prompt(book: &mut Book, child: &str) -> String {
     });
     book.svc.on_harness_readable(&mut book.log);
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, child, 1);
-    let [(1, text)]: [_; 1] = send_prompts(book, child).try_into().unwrap() else {
+    let [(1, text)]: [(u64, String); 1] = send_prompts(book, child).try_into().unwrap() else {
         panic!("expected a first turn")
     };
     text
@@ -103,7 +103,7 @@ pub(super) fn complete(book: &mut Book, thread: &str, turn: u64) -> Value {
     given
 }
 
-pub(super) fn held(book: &mut Book, thread: &str, given: &Value) {
+pub(super) fn held(book: &mut Book, thread: &str, given: &Value) -> Vec<Value> {
     let page = book.call_as(TERMINAL, &json!({"op":"tasks","thread":thread}));
     let saved = page["tasks"].as_array().unwrap();
     assert_eq!(saved.len(), 2);
@@ -111,10 +111,12 @@ pub(super) fn held(book: &mut Book, thread: &str, given: &Value) {
         let id = &given["tasks"][index]["task"];
         let task = saved.iter().find(|row| row["id"] == *id).unwrap();
         assert_eq!(task["group"], given["group"]);
+        assert_eq!(task["child"]["turn"], 1, "{task}");
         assert_eq!(task["state"], "done", "{task}");
         assert_eq!(task["excerpt"], expected);
         assert_eq!(task["recovery"]["state"], "held", "{task}");
     }
+    saved.clone()
 }
 
 #[test]

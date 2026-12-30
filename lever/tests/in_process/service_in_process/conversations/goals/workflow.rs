@@ -1,7 +1,7 @@
 mod dependency;
 mod requests;
 
-use requests::{CORRECTION, Counts, ENDING_TEXT, Goals, NOTES_TEXT, Send};
+use requests::{CORRECTION, Counts, ENDING_TEXT, Goals, NOTES_TEXT, Sent};
 
 use super::*;
 
@@ -64,7 +64,7 @@ fn run_seven(project: bool) -> Counts {
     std::fs::write(manuscript.join("draft.md"), "manuscript\n").unwrap();
     let goals = project.then(|| Goals::open(&mut book));
     let sent = requests::send_seven(&mut book, goals.as_ref(), &second_project);
-    let [notes, first, second, overlap, citation, appendix, manuscript_send] = &sent;
+    let [notes, references, ending, overlap, citation, appendix, manuscript_send] = &sent;
     let (reference_turn, ending_turn, citation_turn, hold) =
         if project { (2, 3, 4, "goal") } else { (1, 1, 1, "stop") };
     let thread = citation.thread();
@@ -82,12 +82,12 @@ fn run_seven(project: bool) -> Counts {
         assert_eq!(book.call_as(TERMINAL, &overlap.request)["reply"], "error");
         Some(correction)
     } else {
-        correct_thread(&mut book, first.thread(), overlap);
+        correct_thread(&mut book, references.thread(), overlap);
         None
     };
     end_turn(
         &mut book,
-        first.thread(),
+        references.thread(),
         reference_turn,
         "Partial references",
         TurnOutcome::Stopped,
@@ -96,15 +96,15 @@ fn run_seven(project: bool) -> Counts {
         &mut book.svc,
         &book.harness,
         &mut book.log,
-        second.thread(),
+        ending.thread(),
         ending_turn,
     );
-    assert_eq!(repeat_wait(&mut book, second.thread())["ok"], true);
+    assert_eq!(repeat_wait(&mut book, ending.thread())["ok"], true);
     if !project {
         take_back(&mut book, appendix);
     }
     std::fs::write(book.folder.join("ending.md"), ENDING_TEXT).unwrap();
-    end_turn(&mut book, second.thread(), ending_turn, ENDING_TEXT, TurnOutcome::Done);
+    end_turn(&mut book, ending.thread(), ending_turn, ENDING_TEXT, TurnOutcome::Done);
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, citation_turn);
     let calls_before_stop = book.harness.calls().len();
     let stop = if let Some(goals) = &goals {
@@ -118,7 +118,7 @@ fn run_seven(project: bool) -> Counts {
         assert_eq!(change_and_drop(&mut book, &stop, appendix)["state"], "stopped");
         Some(stop)
     } else {
-        assert_eq!(book.call(json!({"op":"stop","thread":second.thread()}))["reply"], "ok");
+        assert_eq!(book.call(json!({"op":"stop","thread":ending.thread()}))["reply"], "ok");
         None
     };
     assert!(
@@ -126,7 +126,7 @@ fn run_seven(project: bool) -> Counts {
             .iter()
             .all(|call| !matches!(call, RecordedCall::CancelSession { .. }))
     );
-    check_held_wait(&mut book, second.thread(), hold);
+    check_held_wait(&mut book, ending.thread(), hold);
     let prompted = book
         .harness
         .calls()
@@ -141,8 +141,8 @@ fn run_seven(project: bool) -> Counts {
     assert_eq!(prompted.len(), 5, "{prompted:?}");
     for (item, turn) in [
         (notes, 1),
-        (first, reference_turn),
-        (second, ending_turn),
+        (references, reference_turn),
+        (ending, ending_turn),
         (citation, citation_turn),
         (manuscript_send, 1),
     ] {
@@ -163,8 +163,8 @@ fn run_seven(project: bool) -> Counts {
     book.harness = harness;
     book.log = log;
 
-    dependency::held(&mut book, thread, &group);
-    check_held_wait(&mut book, second.thread(), hold);
+    let held = dependency::held(&mut book, thread, &group);
+    check_held_wait(&mut book, ending.thread(), hold);
     book.assert_no_work();
     assert_eq!(book.harness.spawns(), 0);
     std::fs::write(&chapter, "after\n").unwrap();
@@ -174,8 +174,8 @@ fn run_seven(project: bool) -> Counts {
     if let (Some(correction), Some(stop)) = (&correction, &stop) {
         assert_eq!(book.call_as(TERMINAL, correction)["replayed"], true);
         assert_eq!(book.call_as(DRAWER, stop)["replayed"], true);
-        first.replay(&mut book, TERMINAL);
-        second.replay(&mut book, DRAWER);
+        references.replay(&mut book, TERMINAL);
+        ending.replay(&mut book, DRAWER);
         citation.replay(&mut book, TERMINAL);
         manuscript_send.replay(&mut book, DRAWER);
         for (item, peer) in [(overlap, TERMINAL), (appendix, DRAWER)] {
@@ -191,8 +191,8 @@ fn run_seven(project: bool) -> Counts {
             assert!(withdrawn, "{}", item.request["draft_key"]);
         }
     } else {
-        check_draft(&mut book, second);
-        let saved = book.call(json!({"op":"resume","thread":first.thread()}));
+        check_draft(&mut book, ending);
+        let saved = book.call(json!({"op":"resume","thread":references.thread()}));
         assert_eq!(saved["turns"][0]["steered"][0]["text"], CORRECTION, "{saved}");
     }
     let resumed = book.call_as(TERMINAL, &json!({"op":"resume","thread":thread}));
@@ -208,12 +208,12 @@ fn run_seven(project: bool) -> Counts {
     assert_eq!(book.harness.spawns(), spawns_before_receipts);
     check_file_change(&mut book, thread, citation_turn + 1, project);
     if let Some(goals) = &goals {
-        check_goals(&mut book, goals);
+        check_goals(&mut book, goals, &held);
     }
     counts
 }
 
-fn change_and_drop(book: &mut Book, change: &Value, item: &Send) -> Value {
+fn change_and_drop(book: &mut Book, change: &Value, item: &Sent) -> Value {
     let changed = book.svc.handle_request(DRAWER, false, false, change, &mut book.log);
     let receipt = changed.reply.unwrap();
     assert_eq!(receipt["reply"], "goal-changed", "{receipt}");
@@ -227,12 +227,12 @@ fn change_and_drop(book: &mut Book, change: &Value, item: &Send) -> Value {
     receipt["goal"].clone()
 }
 
-fn take_back(book: &mut Book, item: &Send) {
+fn take_back(book: &mut Book, item: &Sent) {
     let withdrawal = json!({"op":"unqueue","thread":item.thread(),"queued":item.receipt["queued"]});
     assert_eq!(book.call(withdrawal)["reply"], "ok");
 }
 
-fn correct_thread(book: &mut Book, thread: &str, overlap: &Send) {
+fn correct_thread(book: &mut Book, thread: &str, overlap: &Sent) {
     take_back(book, overlap);
     let sent = book.call(json!({"op":"send","thread":thread,"text":CORRECTION}));
     assert_eq!(sent["state"], "steering", "{sent}");
@@ -324,7 +324,7 @@ fn answer_while_notes_progress(book: &mut Book, thread: &str, notes: &str) -> St
     request_id
 }
 
-fn check_draft(book: &mut Book, item: &Send) {
+fn check_draft(book: &mut Book, item: &Sent) {
     assert_eq!(book.call_as(DRAWER, &item.request)["code"], "refused");
     let resolved = book.call(json!({"op":"resolve-draft","key":item.request["draft_key"]}));
     assert_eq!(resolved["thread"], item.thread(), "{resolved}");
@@ -395,25 +395,45 @@ fn check_file_change(book: &mut Book, thread: &str, turn: u64, project: bool) {
     assert_eq!(turns.last().unwrap()["changes"]["files"], 1);
 }
 
-fn check_goals(book: &mut Book, expected: &Goals) {
+fn check_goals(book: &mut Book, expected: &Goals, held: &[Value]) {
     let thread = &expected.thread;
-    let goals = book.call(book.goals(thread));
-    assert_eq!(goals["goals"].as_array().unwrap().len(), 3, "{goals}");
-    assert_eq!(goals["goals"][0]["goal"], expected.references["goal"]);
-    assert_eq!(goals["goals"][0]["text"], CORRECTION);
-    assert_eq!(goals["goals"][0]["revision"], 2);
-    assert_eq!(goals["goals"][0]["state"], "open");
-    assert_eq!(goals["goals"][1]["goal"], expected.ending["goal"]);
-    assert_eq!(goals["goals"][1]["state"], "stopped");
-    assert_eq!(goals["goals"][1]["revision"], 2);
-    assert_eq!(goals["goals"][2]["revision"], 1);
-    assert_eq!(goals["goals"][2]["state"], "open");
-    assert_eq!(
-        goals["goals"][2]["routes"][0]["destination"],
-        json!({"thread":thread,"turn":4}),
-        "{goals}"
-    );
-    assert_eq!(goals["goals"][2]["routes"][0]["sent"], true);
+    let page = book.call(book.goals(thread));
+    let [references, ending, citation] = page["goals"].as_array().unwrap().as_slice() else {
+        panic!("{page}")
+    };
+    assert_eq!(references["goal"], expected.references["goal"]);
+    assert_eq!(references["text"], CORRECTION);
+    assert_eq!(references["revision"], 2);
+    assert_eq!(references["state"], "open");
+    assert_eq!(references["routes"][0]["review"], true);
+    assert_eq!(ending["goal"], expected.ending["goal"]);
+    assert_eq!(ending["state"], "stopped");
+    assert_eq!(ending["revision"], 2);
+    assert_eq!(citation["goal"], expected.citation["goal"]);
+    assert_eq!(citation["revision"], 1);
+    assert_eq!(citation["state"], "open");
+    for (goal, turn, state, count) in [
+        (references, 2, "stopped", 1),
+        (ending, 3, "done", 1),
+        (citation, 4, "interrupted", 3),
+    ] {
+        let routes = goal["routes"].as_array().unwrap();
+        assert_eq!(routes.len(), count, "{goal}");
+        let direct = routes.iter().find(|route| route.get("task").is_none()).unwrap();
+        assert_eq!(direct["destination"], json!({"thread":thread,"turn":turn}));
+        assert_eq!(direct["state"], state, "{goal}");
+        for route in routes {
+            assert_eq!(route["source_turn"], turn);
+            assert_eq!(route["revision"], 1);
+            assert_eq!(route["sent"], true, "{goal}");
+        }
+    }
+    let routes = citation["routes"].as_array().unwrap();
+    for task in held {
+        let route = routes.iter().find(|route| route["task"] == task["id"]).unwrap();
+        assert_eq!(route["destination"], task["child"]);
+        assert_eq!(route["state"], "done");
+    }
     assert_eq!(
         book.db
             .query_row("SELECT count(*) FROM goal_revisions", [], |row| row.get::<_, i64>(0))
