@@ -2775,13 +2775,9 @@ impl AgentSurface {
         }
         let available = state.picker_modes();
         let mode = if state.task_parent().is_some() {
-            let current = state.shown_mode();
-            current
-                .as_deref()
-                .filter(|id| available.contains(id))
-                .or_else(|| available.first().copied())
-                .or(current.as_deref())
-                .map(str::to_owned)
+            state
+                .shown_mode()
+                .or_else(|| available.first().map(|id| (*id).to_owned()))
         } else if state.access_problem().is_some() {
             self.picker_harness.show_current_settings = true;
             available.first().map(|id| (*id).to_owned())

@@ -1019,8 +1019,16 @@ impl AgentSurface {
         let available_modes = state.picker_modes();
         let delegate = state.task_parent().filter(|_| controller.picking_retry.is_none());
         let waiting = delegate.is_some() && available_modes.is_empty();
-        if let Some((id, focus)) = &self.picker_harness.mode_focus
-            && (locked || !waiting && !available_modes.contains(&id.as_str()))
+        let mode_focus = self.picker_harness.mode_focus.as_ref().map(|(id, focus)| {
+            let target = if delegate.is_some() && !available_modes.contains(&id.as_str()) {
+                available_modes.first().copied().unwrap_or(id.as_str())
+            } else {
+                id.as_str()
+            };
+            (target, focus)
+        });
+        if let Some((id, focus)) = mode_focus
+            && (locked || !waiting && !available_modes.contains(&id))
             && focus.is_focused(window)
         {
             cx.defer_in(window, |this, w, cx| {
@@ -1184,10 +1192,7 @@ impl AgentSurface {
                 })
                 .child(tracked(&self.frame, control, false))
                 .when(!locked, |button| {
-                    let target = self
-                        .picker_harness
-                        .mode_focus
-                        .as_ref()
+                    let target = mode_focus
                         .and_then(|(id, focus)| matches!(&run, Run::PickMode(mode) if id == mode).then_some(focus));
                     let (button, focus) = track_picker_focus_with(button, target, window, cx);
                     let button = button
@@ -1261,15 +1266,12 @@ impl AgentSurface {
                 panel
                     .p(px(8.))
                     .gap(px(6.))
-                    .when_some(
-                        self.picker_harness.mode_focus.as_ref().filter(|_| waiting),
-                        |panel, (_, focus)| {
-                            panel
-                                .track_focus(focus)
-                                .role(Role::Group)
-                                .aria_label(explanation.to_owned())
-                        },
-                    )
+                    .when_some(mode_focus.filter(|_| waiting), |panel, (_, focus)| {
+                        panel
+                            .track_focus(focus)
+                            .role(Role::Group)
+                            .aria_label(explanation.to_owned())
+                    })
                     .when(!locked, |panel| panel.child(modes.flex_none()))
                     .child(mode_explanation(explanation.to_owned(), p).flex_none()),
             );

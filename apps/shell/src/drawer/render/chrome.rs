@@ -3052,7 +3052,7 @@ impl AgentSurface {
         let list_open = self.picker_open || controller.share_menu.is_some() || menu.is_some();
         let area = div()
             .when_else(
-                list_open || tight,
+                list_open || tight || ask.is_some() && !controller.overlaps().is_empty(),
                 |d| d.flex().flex_col().min_h_0(),
                 gpui::Styled::flex_none,
             )

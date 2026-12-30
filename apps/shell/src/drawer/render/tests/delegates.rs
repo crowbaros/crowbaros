@@ -107,6 +107,63 @@ fn an_open_delegate_tracks_only_its_own_overlap_warnings_without_moving_focus(cx
 }
 
 #[gpui::test]
+fn an_open_delegate_keeps_the_answer_and_stop_in_reach_when_edits_overlap(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 420.);
+    drawer.win.simulate_resize(size(px(420.), px(480.)));
+    drawer.open_child();
+    let options: Vec<_> = (1..=9)
+        .map(|n| {
+            json!({"id":format!("part-{n}"),"label":format!("Scenario {n}"),
+            "description":"Exercise a restart after the second attempt while the network is unavailable."})
+        })
+        .collect();
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"child","working":true,"mode":"ask-first",
+        "parent":{"access":"parent","thread":"parent","turn":1,"group":"retry","task":"fix"},
+        "turns":[{"turn":1,"state":"working","message":"Fix the limit","answer":"Checking the tests. ".repeat(40),
+            "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
+                "questions":[{"id":"which","prompt":"Which scenarios should I check?", "options":options}]}]}]}),
+    );
+    let mut row = task("working");
+    drawer.hear(&json!({"reply":"task-parent","thread":"child","parent":parent(&[row.clone()])}));
+    drawer.type_draft("Include the restart case.");
+    let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
+    assert!(drawer.composer_focused());
+    assert!(shown(drawer.win, Role::Button, "Submit answer")[0].y1 <= 480. * scale);
+    row["overlaps"] = json!([
+        {"thread":"sibling","title":"Add a restart test","evidence":"reported","files":["worker/store.rs"],"count":3},
+        {"thread":"parent","evidence":"unattributed","files":["worker/store.rs"],"count":1},
+        {"thread":"other","title":"Handle a second attempt after a restart","evidence":"expected",
+            "files":["worker/retry.rs"],"count":1}
+    ]);
+    drawer.hear(&json!({"event":"task","thread":"parent","task":row}));
+    for (width, height) in [(420., 480.), (360., 540.), (420., 580.), (420., 640.)] {
+        drawer.win.simulate_resize(size(px(width), px(height)));
+        drawer.win.run_until_parked();
+        let stop = shown(drawer.win, Role::Button, "Stop task")[0];
+        let warnings = shown(drawer.win, Role::Group, "Overlapping edits")[0];
+        let submit = shown(drawer.win, Role::Button, "Submit answer")
+            .first()
+            .copied()
+            .unwrap_or_else(|| panic!("Submit answer missing at {width} × {height}: {:?}", drawer.labels()));
+        let first = shown(drawer.win, Role::RadioButton, "Scenario 1")[0];
+        assert!(
+            stop.y1 <= warnings.y0
+                && warnings.y1 < first.y0
+                && first.y1 <= submit.y0
+                && submit.y1 <= f64::from(height) * scale,
+            "{width} × {height}: {stop:?} {warnings:?} {first:?} {submit:?}"
+        );
+        assert!(drawer.composer_focused());
+    }
+    drawer.win.simulate_keystrokes("enter");
+    drawer.win.run_until_parked();
+    assert!(drawer.commands.try_iter().any(|command| matches!(command,
+        crate::agent::types::AgentCommand::AnswerQuestion { thread, request, .. }
+            if thread == "child" && request == "question")));
+}
+
+#[gpui::test]
 fn an_open_delegate_discards_warnings_when_the_parent_is_unavailable(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     let mut row = task("working");
@@ -251,6 +308,38 @@ fn an_open_delegate_can_choose_a_mode_by_keyboard_when_the_offer_arrives_after_e
         drawer.labels()
     );
     drawer.win.simulate_keystrokes("shift-tab enter");
+    drawer.win.run_until_parked();
+    assert!(drawer.commands.try_iter().any(|command| matches!(command,
+        AgentCommand::SetMode { thread, mode } if thread == "child" && mode == "ask-first")));
+    assert!(drawer.composer_focused());
+}
+
+#[gpui::test]
+fn an_independent_delegate_can_leave_a_mode_missing_from_a_late_offer(cx: &mut TestAppContext) {
+    use crate::agent::types::AgentCommand;
+    let mut drawer = Drawer::open(cx, 360.);
+    drawer.happens(super::picker_instances(true));
+    drawer.open_child();
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"child","instance":"work","model":"example",
+        "parent":{"thread":"parent","turn":1,"group":"retry","task":"fix","access":"parent","independent":true},
+        "mode":"read-only+never","turns":[{"turn":1,"message":"Fix the limit","state":"done"}]}),
+    );
+    drawer.win.simulate_keystrokes("tab enter");
+    drawer.win.run_until_parked();
+    assert!(drawer.win.debug_bounds("picker-panel").is_some());
+    drawer.hear(&json!({"reply":"models","instance":"work","supported":true,
+        "models":[{"id":"example","name":"Example"}],"modes":[
+            {"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"}]}));
+    let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+    assert!(
+        tree.nodes.iter().any(|(id, node)| {
+            *id == tree.focus && node.label() == Some("Ask first") && node.toggled() == Some(gpui::Toggled::False)
+        }),
+        "{:?}",
+        drawer.labels()
+    );
+    drawer.win.simulate_keystrokes("enter");
     drawer.win.run_until_parked();
     assert!(drawer.commands.try_iter().any(|command| matches!(command,
         AgentCommand::SetMode { thread, mode } if thread == "child" && mode == "ask-first")));
