@@ -153,7 +153,7 @@ fn linking_after_recovery_requires_review_of_the_final_folder_even_with_the_same
     let (mut sharing, address) = route(&owner, &peer, &there);
     let args = ["fleet", "link", &here, &id, &address, &there];
     for answer in [b"no\n".as_slice(), b"\x04"] {
-        let declined = review_link(&visitor, &args, b"yes\n", answer);
+        let declined = review_in_terminal(&visitor, &args, b"yes\n", answer);
         assert!(
             declined.contains(&id) && declined.contains(folder.to_str().unwrap()) && declined.contains(&there),
             "{declined}"
@@ -167,7 +167,7 @@ fn linking_after_recovery_requires_review_of_the_final_folder_even_with_the_same
         assert_ne!(identity(&reviewed), identity(&declined));
         assert!(works(&visitor, &["fleet", "links", &here]).contains("No linked projects"));
     }
-    review_link(&visitor, &args, b"no\n", b"yes\n");
+    review_in_terminal(&visitor, &args, b"no\n", b"yes\n");
     assert!(works(&visitor, &["fleet", "links", &here]).contains(&there));
     sharing.child.kill().unwrap();
     sharing.ended();
