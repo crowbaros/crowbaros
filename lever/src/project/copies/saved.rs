@@ -2,7 +2,7 @@ use super::super::entries::{changed, git_metadata};
 use super::settings::{Found, look};
 use super::{
     CopyExclusion, CopyFolder, CopySource, File, Ignores, Path, PathBuf, Progress, ProjectError, Result, below,
-    failure, files, identity,
+    failure, files, git, identity, verify,
 };
 use crowbar_protocol::lever::ProjectCopy;
 use git2::Repository;
@@ -148,32 +148,52 @@ fn fingerprint(entries: &[(&Path, bool)]) -> [u8; 32] {
     hash.finalize().into()
 }
 
-pub(super) fn confirm(
-    copy: &ProjectCopy,
-    stage: &File,
-    saved: &SavedFiles,
-    root: &File,
-    progress: &mut Progress<'_>,
-) -> Result<()> {
-    let changed = || {
-        failure(
-            "The files allowed in this copy changed. Start a new request. Review the unfinished copy before removing it.",
-        )
-    };
-    if git_metadata(root)? {
-        return Err(changed());
-    }
-    let entries = selected(root, saved, progress)?;
-    if saved.book.prepared(copy)? != fingerprint(&entries) {
-        return Err(changed());
-    }
-    for path in progress.excluded.values().flatten().chain(&saved.separate) {
-        progress.check()?;
-        if !matches!(look(stage, path)?, Found::Missing) {
+pub(super) enum Selection<'a> {
+    New { paths: [u8; 32], branch: Option<String> },
+    Recorded(&'a ProjectCopy),
+}
+
+impl Selection<'_> {
+    pub(super) fn confirm(
+        &self,
+        source: &CopyFolder,
+        read: Option<&ReadSaved>,
+        stage: &File,
+        progress: &mut Progress<'_>,
+    ) -> Result<()> {
+        let root = verify(source)?;
+        let saved = read.ok_or_else(unavailable)?(&progress.request.project, source)?;
+        let (paths, branch, message) = match self {
+            Self::New { paths, branch } => (
+                *paths,
+                branch.as_deref(),
+                "The files allowed in this copy changed. Try again.",
+            ),
+            Self::Recorded(copy) => (
+                saved.book.prepared(copy)?,
+                copy.git.as_ref().map(|git| git.branch.as_str()),
+                "The files allowed in this copy changed. Start a new request. Review the unfinished copy before removing it.",
+            ),
+        };
+        if let Some(branch) = branch {
+            git::saved_source(Path::new(&source.path), branch, progress)?;
+        }
+        let changed = || failure(message);
+        if git_metadata(&root)? {
             return Err(changed());
         }
+        let entries = selected(&root, &saved, progress)?;
+        if paths != fingerprint(&entries) {
+            return Err(changed());
+        }
+        for path in progress.excluded.values().flatten().chain(&saved.separate) {
+            progress.check()?;
+            if !matches!(look(stage, path)?, Found::Missing) {
+                return Err(changed());
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 pub(super) fn write(

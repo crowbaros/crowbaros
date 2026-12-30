@@ -333,7 +333,7 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
     })
 }
 
-fn confirm_saved(copy: &ProjectCopy, stage: &File, saved: &SavedFiles, deadline: Instant) -> Result<()> {
+fn confirm_saved(copy: &ProjectCopy, stage: &File, read: Option<&ReadSaved>, deadline: Instant) -> Result<()> {
     let request = CreateProjectCopy {
         project: copy.project.clone(),
         folder: Some(copy.source.path.clone()),
@@ -345,11 +345,7 @@ fn confirm_saved(copy: &ProjectCopy, stage: &File, saved: &SavedFiles, deadline:
     };
     let cancel = AtomicBool::new(false);
     let mut progress = Progress::new(&request, None, &cancel, deadline);
-    let root = verify(&copy.source)?;
-    if let Some(branch) = &request.branch {
-        git::saved_source(Path::new(&copy.source.path), branch, &mut progress)?;
-    }
-    saved::confirm(copy, stage, saved, &root, &mut progress)
+    saved::Selection::Recorded(copy).confirm(&copy.source, read, stage, &mut progress)
 }
 
 fn publish_recorded<T>(
@@ -376,8 +372,7 @@ fn publish_recorded<T>(
     stage.publish(check_deadline, |path, directory| {
         let recovery = matches!(copy.start, CopyStart::RecoveryPoint(_));
         if recovery {
-            let files = saved.ok_or_else(unavailable)?(&copy.project, &copy.source)?;
-            confirm_saved(copy, directory, &files, deadline)?;
+            confirm_saved(copy, directory, saved, deadline)?;
         }
         if let Some(git) = &copy.git {
             git::verify_branch(path, &git.branch)?;
@@ -514,6 +509,14 @@ fn make(
     };
     let database_folder = open_folder(&state)?;
     check(cancel, deadline)?;
+    let selection = if matches!(request.start, CopyStart::RecoveryPoint(_)) {
+        Some(saved::Selection::New {
+            paths: paths.ok_or_else(unavailable)?,
+            branch: copy.git.as_ref().map(|git| git.branch.clone()),
+        })
+    } else {
+        None
+    };
     save(PreparedCopy {
         copy: Box::new(copy),
         paths,
@@ -521,7 +524,16 @@ fn make(
     stage.recorded();
     check(cancel, deadline)?;
     sync_state(database_folder)?;
-    stage.publish(|| check(cancel, deadline), |_, _| source.verify().map(drop))?;
+    stage.publish(
+        || check(cancel, deadline),
+        |_, directory| {
+            if let Some(selection) = selection {
+                let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
+                selection.confirm(source.read(), source.saved.as_ref(), directory, &mut progress)?;
+            }
+            source.verify().map(drop)
+        },
+    )?;
     Ok(read)
 }
 
