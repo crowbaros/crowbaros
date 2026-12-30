@@ -1125,12 +1125,12 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                     {
                         match status {
                             FleetTaskState::Stopping => {
-                                println!("    Keep handoffs open or use fleet sync to check Stop.")
+                                println!("    Keep handoffs open or use fleet sync to check Stop.");
                             }
                             FleetTaskState::Unconfirmed if child.is_none() => {
                                 println!(
                                     "    Check the owner first. If the brief never arrived, fleet sync can send it."
-                                )
+                                );
                             }
                             _ => (),
                         }
