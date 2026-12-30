@@ -189,5 +189,5 @@ pub(in crate::fleet) fn execute(lever: &mut Connection, link: &LinkedProject, ch
     }
     println!("Group {} in {} turn {turn}", plain(&group), plain(&thread));
     println!("Task {} on {}", plain(&tasks[0]), plain(&link.place.owner.0));
-    contact(lever, &parent, &tasks[0], address, Contact::Sync)
+    contact(lever, &parent, &tasks[0], address, Contact::SendGoal)
 }

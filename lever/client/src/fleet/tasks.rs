@@ -25,6 +25,7 @@ pub(crate) enum Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Contact {
+    SendGoal,
     Sync,
     Receipt,
     Stop,
@@ -297,6 +298,35 @@ fn assign(lever: &mut Connection, thread: &str, turn: u64, key: &str, members: &
     Ok(result)
 }
 
+pub(crate) fn goal_delivery_advice(thread: &str, task: &str) -> String {
+    let parent = plain(thread);
+    let task = plain(task);
+    format!(
+        "  crowbar-agent fleet receipt {parent} {task} IP:PORT\n  Retrying delivery may start the saved assignment if it never arrived.\n  crowbar-agent fleet sync {parent} {task} IP:PORT"
+    )
+}
+
+impl Contact {
+    fn unconfirmed(self, thread: &str, task: &str) {
+        match self {
+            Self::SendGoal => {
+                eprintln!("Assignment unconfirmed. Check the receipt on the same machine first.");
+                eprintln!("{}", goal_delivery_advice(thread, task));
+            }
+            Self::Receipt => eprintln!("Could not check the receipt. No assignment or Stop was sent."),
+            Self::Decide => eprintln!("Could not check the question. No assignment or answer was sent."),
+            Self::Stop | Self::Sync => {
+                let action = if self == Self::Stop { "Stop" } else { "Assignment" };
+                eprintln!(
+                    "{action} unconfirmed. For an open assignment use fleet sync {} {} IP:PORT with the same machine.",
+                    thread.escape_debug(),
+                    task.escape_debug()
+                );
+            }
+        }
+    }
+}
+
 fn contact(
     lever: &mut Connection,
     thread: &str,
@@ -305,6 +335,14 @@ fn contact(
     operation: Contact,
 ) -> io::Result<Ended> {
     let reply = match operation {
+        Contact::SendGoal => goals::request(
+            lever,
+            LinkedGoalTask::Sync {
+                thread: thread.into(),
+                task: task.into(),
+                address,
+            },
+        ),
         Contact::Receipt => goals::request(
             lever,
             LinkedGoalTask::Status {
@@ -312,7 +350,7 @@ fn contact(
                 task: task.into(),
                 address,
             },
-        )?,
+        ),
         Contact::Decide => request(
             lever,
             FleetRequest::TaskQuestion {
@@ -320,7 +358,7 @@ fn contact(
                 task: task.into(),
                 address,
             },
-        )?,
+        ),
         Contact::Stop | Contact::Sync => request(
             lever,
             FleetRequest::SyncTask {
@@ -329,8 +367,9 @@ fn contact(
                 address,
                 stop: operation == Contact::Stop,
             },
-        )?,
-    };
+        ),
+    }
+    .inspect_err(|_| operation.unconfirmed(thread, task))?;
     if let Some(FleetReply::StoppedBeforeSending { pair, receipt }) = &reply {
         if operation == Contact::Receipt
             || receipt.id.parent != thread
@@ -349,31 +388,14 @@ fn contact(
         response: FleetReport::Task(report),
     }) = reply
     else {
-        if operation == Contact::Receipt {
-            eprintln!("Could not check the receipt. No assignment or Stop was sent.");
-            return Ok(Ended::Failed);
-        }
-        if operation == Contact::Decide {
-            eprintln!("Could not check the question. No assignment or answer was sent.");
-            return Ok(Ended::Failed);
-        }
-        let action = if operation == Contact::Stop {
-            "Stop"
-        } else {
-            "Assignment"
-        };
-        eprintln!(
-            "{action} unconfirmed. For an open assignment use fleet sync {} {} IP:PORT with the same machine.",
-            thread.escape_debug(),
-            task.escape_debug()
-        );
+        operation.unconfirmed(thread, task);
         return Ok(Ended::Failed);
     };
     let FleetTaskReport::Receipt(receipt) = *report else {
         return Ok(Ended::Failed);
     };
     if destination.address != address
-        || operation == Contact::Receipt && receipt.id.goal.is_none()
+        || matches!(operation, Contact::Receipt | Contact::SendGoal) && receipt.id.goal.is_none()
         || receipt.id.parent != thread
         || receipt.id.task != task
         || !receipt.matches(&receipt.id, &destination.pair)

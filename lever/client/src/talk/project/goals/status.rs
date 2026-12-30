@@ -122,12 +122,16 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
                     }
                 }
                 let linked = paired.can_contact(goal.revision);
+                if linked && state == FleetTaskState::Unconfirmed && !paired.check_only(goal.revision) {
+                    println!("{}", crate::fleet::goal_delivery_advice(&task.thread, &task.id));
+                    continue;
+                }
                 let operation = if !paired.independent()
                     && !paired.start_blocked(goal.revision)
                     && state == FleetTaskState::Question
                 {
                     "decide"
-                } else if linked && (paired.check_only(goal.revision) || state == FleetTaskState::Unconfirmed) {
+                } else if linked && paired.check_only(goal.revision) {
                     "receipt"
                 } else {
                     "sync"
@@ -137,14 +141,6 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
                     plain(&task.thread),
                     plain(&task.id)
                 );
-                if linked && state == FleetTaskState::Unconfirmed && !paired.check_only(goal.revision) {
-                    println!("  Retrying delivery may start the saved assignment if it never arrived.");
-                    println!(
-                        "  crowbar-agent fleet sync {} {} IP:PORT",
-                        plain(&task.thread),
-                        plain(&task.id)
-                    );
-                }
             }
             continue;
         }
