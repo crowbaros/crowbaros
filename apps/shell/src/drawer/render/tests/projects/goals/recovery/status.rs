@@ -637,6 +637,76 @@ fn return_from_result(d: &mut Drawer<'_>, visit: &OpenGoalSource) {
 }
 
 #[gpui::test]
+fn a_result_return_after_a_harness_change_keeps_the_new_target_and_the_unsent_draft(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"thread-updated","thread":"t-1",
+        "instance":"first","harness_name":"First","mode":"ask-first"}),
+    );
+    deliver_event(&d.view, d.win, changed());
+    let refresh = |d: &mut Drawer<'_>| {
+        let AgentCommand::ProjectGoals(query) = command(&d.commands) else {
+            panic!("expected goals")
+        };
+        let mut data = current(&query, false);
+        data["status"]["g-map"]["result"] = json!({"thread":"t-1","turn":3,"revision":1,
+            "state":"done","excerpt":"The map is ready."});
+        data["goals"][0]["stop_when"] = json!("Wait for approval before printing");
+        deliver(&d.view, d.win, data);
+    };
+    refresh(&mut d);
+    d.keys("o");
+    let AgentCommand::OpenGoalSource(visit) = command(&d.commands) else {
+        panic!("expected result")
+    };
+    assert_eq!(visit.goal, "g-map");
+    assert_eq!(visit.link.turn, 3);
+    assert_eq!(visit.link.target, GoalDestination::Result { reply: true });
+    let mut moved = original();
+    moved["project"] = json!("one");
+    moved["instance"] = json!("next");
+    moved["session_instance"] = json!("next");
+    moved["harness_name"] = json!("Next");
+    moved["mode"] = json!("read-only");
+    moved["moves"] = json!([{"turn":3,"from_instance":"first","from_harness_name":"First",
+        "to_instance":"next","to_harness_name":"Next","mode_changed_to":"read-only"}]);
+    moved["turns"].as_array_mut().unwrap().push(json!({
+        "turn":3,"state":"done","message":"Check the result","answer":"The map is ready."}));
+    deliver(&d.view, d.win, history(visit.request, moved.clone()));
+    assert!(has(d.win, Role::Button, "Back to where you left off"));
+    d.keys("alt-left");
+    let AgentCommand::OpenHistory { request, link } = command(&d.commands) else {
+        panic!("expected return")
+    };
+    assert_eq!(link.thread, "t-1");
+    assert_eq!(link.project.as_deref(), Some("one"));
+    deliver(&d.view, d.win, history(request, moved));
+    refresh(&mut d);
+    focus_is(d.win, "Result · Turn 3 · Revision 1");
+    d.keys("escape");
+    d.win.simulate_input(" next");
+    d.win.run_until_parked();
+    d.view.read_with(d.win, |view, cx| {
+        let agent = &view.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("t-1"));
+        assert_eq!(agent.state().thread_instance(), Some("next"));
+        assert_eq!(agent.state().session_instance(), Some("next"));
+        assert_eq!(agent.state().mode(), Some("read-only"));
+        assert_eq!(agent.current_draft(), "Conversation draft next");
+        assert!(!agent.state().harness_started());
+    });
+    assert!(d.commands.try_iter().all(|c| !matches!(
+        c,
+        AgentCommand::Send { .. }
+            | AgentCommand::SetModel { .. }
+            | AgentCommand::SetMode { .. }
+            | AgentCommand::ChangeGoal(_)
+    )));
+}
+
+#[gpui::test]
 fn goal_status_an_unavailable_assignment_keeps_its_receipt_without_a_dead_link(cx: &mut TestAppContext) {
     let d = Drawer::open(cx);
     deliver_event(&d.view, d.win, changed());
