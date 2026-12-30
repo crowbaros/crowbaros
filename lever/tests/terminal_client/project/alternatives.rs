@@ -150,5 +150,12 @@ fn goal_alternatives_the_terminal_follows_the_saved_pair_from_status_to_preview(
         "{earlier}"
     );
     assert!(status().contains("Earlier choice · review again"));
+    run_here(&["project", project, "--stop-goal", goal, "--expect", "2"]);
+    let stopped = run_here(&["versions", &thread, group]);
+    assert!(
+        stopped.contains("Only an open goal") && !stopped.contains("--choose"),
+        "{stopped}"
+    );
+    assert_eq!(query(read)["goals"][0]["state"], "stopped");
     assert_eq!(fs::read_to_string(root.join("chapter")).unwrap(), original);
 }
