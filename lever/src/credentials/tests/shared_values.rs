@@ -1,0 +1,158 @@
+use super::*;
+
+#[test]
+fn quotes_preserve_the_punctuation_in_passwords() {
+    let mut missed = Vec::new();
+    for value in [
+        "$ummer2026!",
+        "$TOKEN.",
+        "$TOKEN?",
+        "$TOKEN;",
+        "$TOKEN*",
+        "$TOKEN)",
+        "$TOKEN#",
+    ] {
+        for text in [
+            serde_json::json!({"password":value}).to_string(),
+            format!("PASSWORD='{value}'"),
+            format!("Use --password \"{value}\""),
+            format!("Authorization: Bearer \"{value}\""),
+        ] {
+            if !in_definition(&text) {
+                missed.push(text);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn url_credentials_are_checked_independently_of_the_user_name() {
+    let missed: Vec<_> = [
+        r#"curl "https://${USER}:example-private@example.org/repo""#,
+        "postgres://${DB_USER}:example-private@db.example.org/app",
+        "https://${GIT_USER}:example-private@git.example.org/repo.git",
+        "https://<user>:example-private@example.org",
+        "https://oauth2:${TOKEN}-example-private@example.org",
+        "https://oauth2:$TOKEN!@example.org",
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn a_url_can_use_a_complete_environment_reference_for_its_password() {
+    for text in [
+        "https://oauth2:${TOKEN}@example.org",
+        "https://oauth2:$TOKEN@example.org",
+    ] {
+        assert!(!in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn a_map_of_header_references_must_have_no_literal_values() {
+    let mut blocked = Vec::new();
+    for headers in [
+        serde_json::json!({"token":"$TOKEN","key":"$KEY"}),
+        serde_json::json!({"Authorization":"Bearer $TOKEN"}),
+        serde_json::json!({"Authorization":"Bearer ${TOKEN}","X-Api-Key":"$KEY"}),
+    ] {
+        let object = serde_json::json!({"headers":headers});
+        for text in [object.to_string(), serde_json::to_string_pretty(&object).unwrap()] {
+            if in_definition(&text) {
+                blocked.push(text);
+            }
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for headers in [
+        serde_json::json!({"token":"$TOKEN","key":"example-private"}),
+        serde_json::json!({"Authorization":"Bearer example-private","key":"$KEY"}),
+        serde_json::json!({"token":"$TOKEN","X-Custom":"example-private"}),
+    ] {
+        let object = serde_json::json!({"headers":headers});
+        for text in [object.to_string(), serde_json::to_string_pretty(&object).unwrap()] {
+            assert!(in_definition(&text), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_placeholder_needs_a_closing_bracket_on_the_same_line() {
+    let blocked: Vec<_> = [
+        "API_KEY=<your API key>",
+        "Use --password <your password>.",
+        "Authorization: Bearer <your token>",
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        "PASSWORD='<example-private'",
+        "PASSWORD=<example-private\n> Continue",
+        "PASSWORD=<your password>example-private",
+        "Authorization: Bearer <your token>example-private",
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn a_form_parameter_reference_requires_another_field_after_the_ampersand() {
+    let blocked: Vec<_> = [
+        r#"curl -d "client_secret=$CLIENT_SECRET&grant_type=client_credentials""#,
+        r#"curl -d "client_secret=${CLIENT_SECRET}&mode=read""#,
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        "PASSWORD=$TOKEN&example-private",
+        "client_secret=example-private&mode=read",
+        "client_secret=$TOKEN&api_key=example-private",
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn redirection_and_header_wildcards_do_not_look_ahead_to_unrelated_values() {
+    let blocked: Vec<_> = [
+        "gpg --export-secret-keys > backup.asc",
+        "Access-Control-Allow-Headers: *\nContent-Type: text/plain",
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    assert!(in_definition("> Password:\n> example-private"));
+    assert!(in_definition("Password:\n```\nexample-private\n```"));
+}
+
+#[test]
+fn complete_references_work_in_authorization_headers_and_wrapped_snippets() {
+    let blocked: Vec<_> = [
+        "Authorization: Bearer $(gh auth token)",
+        "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}",
+        r#"`{"token":"$TOKEN"}`"#,
+        r#"'{"token":"$TOKEN"}'"#,
+        "Run `GH_TOKEN=$(gh auth token)`.",
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        "Authorization: Bearer $(gh auth token)-example-private",
+        "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}-example-private",
+        "Authorization: Bearer $(echo example-private)",
+        "Run `GH_TOKEN=$(gh auth token)-example-private`.",
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}

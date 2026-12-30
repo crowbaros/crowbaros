@@ -1,3 +1,5 @@
+mod shared_values;
+
 use super::*;
 use proptest::prelude::*;
 

@@ -390,6 +390,9 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     let mut latest = None;
     for text in [
         "Use token=example-private.",
+        r#"{"password":"$ummer2026!"}"#,
+        "postgres://${DB_USER}:example-private@db.example.org/app",
+        "https://<user>:example-private@example.org",
         "export PASSWORD='#example-private'",
         r##"{"password":"#example-private"}"##,
         "PASSWORD='&example-private'",
@@ -417,7 +420,7 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
         let revision = save(&m.owner, STYLE, text, latest.as_deref());
         write(&mut peer, m.sharing(selection(&revision, &[PERSONAL, STYLE])));
         let message = read(&mut peer).unwrap_err();
-        assert!(!message.contains("example-private"));
+        assert!(!message.contains("example-private") && !message.contains("ummer2026"));
         latest = Some(revision);
     }
     let secret_name = "global/instructions/sk-example-private.md";
