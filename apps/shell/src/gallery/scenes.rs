@@ -69,8 +69,9 @@ pub(super) fn scene(name: &str) -> Scene {
                 )],
             );
             if name == "role-picker" {
-                thread.instance = Some("codex".into());
+                thread.instance = Some("claude-code".into());
                 thread.session_instance.clone_from(&thread.instance);
+                thread.harness_name = Some("Claude Code".into());
                 thread.mode = Some("auto".into());
             }
             let key = crate::agent::types::DelegateTargetsKey {

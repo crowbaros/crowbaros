@@ -1333,6 +1333,8 @@ mod tests {
                     assert!(!state.turns()[0].has_agent_activity(), "{name}");
                 }
                 "role-picker" | "team-picker" | "team-return" | "team-manage" => {
+                    assert_eq!(state.instance_unusable(), None, "{name}");
+                    assert!(state.can_send(), "{name}");
                     let expected = match name {
                         "role-picker" => "role:reviewer",
                         "team-picker" => "team:second-look",
