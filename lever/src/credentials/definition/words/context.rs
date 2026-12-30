@@ -1,6 +1,6 @@
 mod command;
 
-use super::super::{bare_key_end, starts_assignment};
+use super::super::{bare_key_end, starts_assignment, variable_end};
 use command::{Content, content, continued, form_option};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,6 +115,15 @@ fn member(before: &str, frame: Frame) -> bool {
             Quote::at(key).is_some_and(|mark| key.ends_with(mark.mark()))
                 || bare_key_end(key).is_some_and(str::is_empty)
         })
+}
+
+fn named_argument(before: &str, at: usize) -> bool {
+    before[..at - 1].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+        && before[at..]
+            .rsplit(',')
+            .next()
+            .and_then(|argument| argument.trim_end().strip_suffix('='))
+            .is_some_and(|name| variable_end(name.trim()).is_some_and(str::is_empty))
 }
 
 impl<'a> Context<'a> {
@@ -264,19 +273,23 @@ impl<'a> Context<'a> {
                 Frame::Overflow => return false,
                 Frame::Root => break,
                 Frame::Parentheses(_) | Frame::Substitution(_) => {
+                    if let Frame::Parentheses(at) = frame
+                        && named_argument(&self.text[..start], at)
+                    {
+                        let end = rest.trim_start();
+                        if let Some(tail) = end.strip_prefix(',') {
+                            rest = tail.trim_start();
+                            if !rest.starts_with(')') {
+                                return variable_end(rest).is_some_and(|tail| tail.trim_start().starts_with('='));
+                            }
+                        } else if !end.starts_with(')') {
+                            return false;
+                        }
+                    }
                     if let Some(tail) = rest.trim_start().strip_prefix(')') {
                         rest = tail;
                         structured = true;
                         continue;
-                    }
-                    if let Frame::Parentheses(at) = frame
-                        && self.text[..at - 1].ends_with(char::is_alphanumeric)
-                        && rest
-                            .trim_start()
-                            .strip_prefix(',')
-                            .is_some_and(|tail| starts_assignment(tail.trim_start()))
-                    {
-                        return true;
                     }
                     break;
                 }

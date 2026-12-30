@@ -109,14 +109,17 @@ impl<'a> Word<'a> {
         (!value.contains(['\r', '\n']) && self.context.ends(self.source, rest, Some(quote))).then_some(value)
     }
 
+    pub(super) fn ends_at(self, rest: &str) -> bool {
+        self.context.ends(self.source, rest, None)
+    }
+
     pub(super) fn literal(self) -> bool {
         if self.starts_quoted() {
             return self.quoted().is_none_or(|value| !value.is_empty() && !reference(value));
         }
         if let Some(rest) = reference_end(self.source) {
-            return !self.context.ends(self.source, rest, None);
+            return !self.ends_at(rest);
         }
-        !self.raw.is_empty()
-            && (!emphasized(self.raw) || !self.context.ends(self.source, &self.source[self.raw.len()..], None))
+        !self.raw.is_empty() && (!emphasized(self.raw) || !self.ends_at(&self.source[self.raw.len()..]))
     }
 }

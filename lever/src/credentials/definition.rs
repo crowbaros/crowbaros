@@ -140,7 +140,7 @@ fn header_map(source: &str) -> Option<&str> {
 
 fn assigned_literal(name: &str, value: Word<'_>) -> bool {
     if unwrapped(name).eq_ignore_ascii_case("headers") && value.raw.starts_with('{') {
-        return header_map(value.source).is_none();
+        return header_map(value.source).is_none_or(|rest| !value.ends_at(rest));
     }
     value.literal()
 }
