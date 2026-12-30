@@ -21,6 +21,11 @@ pub(in crate::service) struct TargetsQuery<'a> {
     pub(in crate::service) instance: Option<&'a str>,
 }
 
+struct ScopedRoster<'a> {
+    roster: &'a Roster,
+    project: Option<String>,
+}
+
 pub(super) struct Asking<'a> {
     pub(super) thread: Option<&'a str>,
     pub(super) saved: Option<&'a ThreadMeta>,
@@ -88,7 +93,10 @@ impl Service {
                 &query_cwd,
                 Some(&[]),
                 None,
-                Some(&Roster::default()),
+                Some(ScopedRoster {
+                    roster: &Roster::default(),
+                    project: None,
+                }),
             );
         }
         self.check_project_folders(
@@ -142,13 +150,28 @@ impl Service {
                     .filter_map(|(rule, applies)| applies.then_some(rule))
                     .collect::<Vec<_>>()
             });
+        let saved = limits.as_ref().and_then(|_| {
+            let roster = result.roster.as_ref()?.as_ref().ok()?;
+            let project = match (query.thread, &result.checked_copy, directory?.projects()) {
+                (Some(_), _, _) => None,
+                (_, Some((copy, _)), _) => Some(copy.project.clone()),
+                (_, _, Some(folders)) => self
+                    .recorded()
+                    .starting_project(None, folders)
+                    .ok()?
+                    .single()
+                    .map(str::to_owned),
+                _ => None,
+            };
+            Some(ScopedRoster { roster, project })
+        });
         self.targets(
             query,
             parent.as_ref(),
             effective_cwd,
             limits.as_deref(),
             directory.and_then(|dir| dir.folders),
-            result.roster.as_ref().and_then(|read| read.as_ref().ok()),
+            saved,
         )
     }
 
@@ -231,7 +254,7 @@ impl Service {
         cwd: &str,
         limits: Option<&[&ProjectDelegation]>,
         folders: Option<&StartFolders>,
-        roster: Option<&Roster>,
+        saved: Option<ScopedRoster<'_>>,
     ) -> RequestOutcome {
         let directory = CatalogDirectory {
             cwd: Some(cwd),
@@ -282,9 +305,9 @@ impl Service {
             },
             None => None,
         };
-        let saved = roster
-            .zip(giving)
-            .and_then(|(roster, giving)| self.saved_delegates(query.thread, cwd, roster, giving, &targets));
+        let saved = saved.zip(giving).and_then(|(saved, giving)| {
+            self.saved_delegates(query.thread, saved.project, saved.roster, giving, &targets)
+        });
         reply(Reply::DelegateTargets {
             saved,
             thread,
@@ -299,7 +322,7 @@ impl Service {
     pub(super) fn saved_delegates(
         &self,
         thread: Option<&str>,
-        cwd: &str,
+        project: Option<String>,
         roster: &Roster,
         giving: &Giving<'_>,
         targets: &[DelegateTarget],
@@ -309,11 +332,7 @@ impl Service {
         }
         let project = match thread {
             Some(thread) => self.recorded().delegation_project(thread).ok()?,
-            None => self
-                .recorded()
-                .launch_project(None, Some(cwd))
-                .ok()
-                .map(|project| project.id),
+            None => project,
         };
         let mut saved = crowbar_protocol::lever::SavedDelegates {
             revision: roster.revision.clone(),

@@ -1525,6 +1525,16 @@ pub enum ThreadProject {
     Matched(Vec<String>),
 }
 
+impl ThreadProject {
+    pub(crate) fn single(&self) -> Option<&str> {
+        match self {
+            Self::Chosen(id) => Some(id),
+            Self::Matched(ids) if ids.len() == 1 => Some(&ids[0]),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InheritedAccess(pub(crate) Option<crowbar_protocol::lever::AccessSource>);
 

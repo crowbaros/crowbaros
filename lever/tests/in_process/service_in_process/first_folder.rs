@@ -490,11 +490,26 @@ fn a_first_message_in_a_copy_waits_for_the_models_its_delegate_offers_there() {
 }
 
 #[test]
-fn a_team_in_a_new_copy_checks_effort_for_every_selected_model_on_the_same_harness() {
+fn a_team_in_a_new_copy_uses_the_project_role_and_checks_effort_for_every_selected_model() {
     let mut desk = Desk::new();
     let folder = desk.folder("Book");
     let project = desk.open(&folder);
     desk.add_codex();
+    let home = TempDir::new();
+    desk.svc.use_agent_home_for_test(home.0.clone());
+    let path = format!("project/{project}/roles/reviewer.md");
+    let mut save = |path: &str, text: &str| {
+        let request = json!({"op":"agent-home","action":"edit","path":path,"text":text});
+        let saved = desk
+            .svc
+            .handle_request(1, true, false, &request, &mut desk.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut desk.svc, &mut desk.log, 1));
+        assert_eq!(saved["result"], "saved", "{saved}");
+        saved["revision"].clone()
+    };
+    save("global/roles/reviewer.md", "Review the figures.");
+    let revision = save(&path, "Review the ending.");
     let copy = desk.copy(json!({"project":project,"key":"draft"}));
     let working = copy["working"]["path"].as_str().unwrap();
     let mut request = first(&project, &folder, json!({"type":"existing_copy","id":copy["id"]}));
@@ -506,8 +521,10 @@ fn a_team_in_a_new_copy_checks_effort_for_every_selected_model_on_the_same_harne
             "target":{"instance":"review-codex","model":model,"effort":"high"}
         })
     };
-    request["delegate"] = json!({"kind":"saved","choice":{"team":"second-look",
-        "members":[pick("researcher","first"),pick("reviewer","second")]}});
+    let mut reviewer = pick("reviewer", "second");
+    reviewer["source"] = json!(path);
+    request["delegate"] = json!({"kind":"saved","choice":{"team":"second-look","revision":revision,
+        "members":[pick("researcher","first"),reviewer]}});
     let mut catalog = one_model_catalog("first");
     catalog.models.extend(one_model_catalog("second").models);
     desk.harness.take_calls();
@@ -529,6 +546,21 @@ fn a_team_in_a_new_copy_checks_effort_for_every_selected_model_on_the_same_harne
         .collect::<Vec<_>>();
     probed.sort();
     assert_eq!(probed, ["first", "second"]);
+    let chapter = desk.folder("Book/Chapter");
+    for cwd in [working, folder.to_str().unwrap(), chapter.to_str().unwrap()] {
+        let choices = desk.call(&json!({"op":"delegate-targets","cwd":cwd,"instance":"review-codex",
+            "parent_instance":"review-codex","parent_mode":"unrestricted"}));
+        let saved = &choices["saved"];
+        assert_eq!(saved["revision"], revision, "{choices}");
+        let offer = saved["roles"]["review-codex"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["name"] == "reviewer")
+            .unwrap();
+        assert_eq!(offer["source"]["selected"], path);
+        assert_eq!(offer["source"]["shadowed"][0]["path"], "global/roles/reviewer.md");
+    }
 }
 
 #[test]

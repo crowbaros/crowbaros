@@ -1144,6 +1144,7 @@ impl Service {
             };
             match self.resolve_send_delegate(&DelegateCheck {
                 thread: Some(thread_id),
+                project: None,
                 cwd: &check_cwd,
                 parent_instance: None,
                 parent_mode: None,
@@ -2278,6 +2279,7 @@ impl Service {
                     };
                     match self.resolve_send_delegate(&DelegateCheck {
                         thread: thread.as_deref(),
+                        project: project.as_ref().and_then(|project| project.single()),
                         cwd: &effective_cwd,
                         parent_instance,
                         parent_mode,
