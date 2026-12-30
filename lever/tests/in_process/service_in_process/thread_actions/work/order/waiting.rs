@@ -659,27 +659,6 @@ fn closing_a_group_ends_what_still_waits() {
     plan.never_starts(1, "The group was closed before this task started.");
 }
 
-struct Keyed(std::sync::Arc<MemoryKeyring>);
-
-impl crowbar_lever::probe::InstanceProber for Keyed {
-    fn probe(&self, instance: &crowbar_protocol::lever::HarnessInstanceConfig) -> crowbar_lever::probe::ProbeResult {
-        use crowbar_lever::keyring::{Keyring, KeyringStatus};
-        let status = self.0.status(&instance.id, &instance.sensitive_env);
-        let locked = !instance.sensitive_env.is_empty() && matches!(status, KeyringStatus::Locked(_));
-        crowbar_lever::probe::ProbeResult {
-            state: if locked {
-                InstanceState::Locked
-            } else if instance.name == "Signed out" {
-                InstanceState::NotSignedIn
-            } else {
-                InstanceState::Ready
-            },
-            keyring_locked: locked,
-            ..catalog::Version("9.0.0").probe(instance)
-        }
-    }
-}
-
 fn two_harnesses(dir: &std::path::Path) -> Value {
     json!({"instances":[
         {"id":"fake","name":"Fake","kind":"opencode","program":"fake-harness","config_dir":dir.join("fake")},

@@ -4040,7 +4040,7 @@ impl Service {
                 .instance_config(plan.instance_id())
                 .is_some_and(|inst| !inst.sensitive_env.is_empty())
         {
-            match self.resolve_launch_config(plan.instance_id(), log) {
+            match self.resolve_launch_config(plan.instance_id(), None, log) {
                 Ok(cfg) => {
                     self.note_launch_unlock(plan.instance_id(), log);
                     Some(cfg)

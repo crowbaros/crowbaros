@@ -281,13 +281,18 @@ impl CatalogState {
         })
     }
 
-    fn clear_instance_catalog(&mut self, instance_id: &str) {
+    pub(super) fn forget_version(&mut self, instance_id: &str) {
+        if let Some(cat) = self.by_instance.get_mut(instance_id) {
+            cat.fingerprint = None;
+            cat.suspended = None;
+        }
+    }
+
+    fn clear_instance_offers(&mut self, instance_id: &str) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
             cat.offers.clear();
             cat.unverified.clear();
             cat.forget_lookups();
-            cat.fingerprint = None;
-            cat.suspended = None;
             cat.probed_defaults.clear();
             cat.refreshed.clear();
             cat.commands = None;

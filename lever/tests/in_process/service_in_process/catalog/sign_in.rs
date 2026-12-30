@@ -111,14 +111,18 @@ impl Rig {
         if let Some(reply) = outcome.reply {
             return reply;
         }
+        self.wait_for_reply(5)
+    }
+
+    fn wait_for_reply(&mut self, peer: u64) -> Value {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let mut replies = self.svc.on_probe_ready(&mut self.log).replies;
             replies.extend(self.svc.on_wake(&mut self.log).replies);
-            if let Some(reply) = replies.into_iter().find(|reply| reply.peer_id == 5) {
+            if let Some(reply) = replies.into_iter().find(|reply| reply.peer_id == peer) {
                 return reply.message;
             }
-            assert!(Instant::now() < deadline, "no reply to {request}");
+            assert!(Instant::now() < deadline, "no reply to peer {peer}");
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -942,14 +946,148 @@ fn removing_a_claude_sign_in_key_checks_for_revoked_local_credentials() {
     assert_eq!(rig.check()["state"], "signed-in");
 }
 
+fn assert_claude_offer(rig: &mut Rig, spawns: usize) {
+    let models = json!({"op":"models","instance":"work"});
+    let cached = rig
+        .svc
+        .handle_request(8, true, false, &models, &mut rig.log)
+        .reply
+        .expect("the Model offer should be cached");
+    assert_eq!(cached["default"], "alpha");
+    assert_eq!(rig.handle.spawns(), spawns);
+}
+
+fn answer_commands_probe(rig: &mut Rig, who: Option<&str>) {
+    let commands = rig.ask(&json!({"op":"commands","instance":"work"}));
+    assert_eq!(commands["known"], false, "{commands}");
+    answer_background_probe(rig, who, 1);
+}
+
+fn answer_background_probe(rig: &mut Rig, who: Option<&str>, spawns: usize) {
+    rig.wait_until("the background lookup never started", |rig| {
+        rig.handle.spawns() == spawns
+    });
+    rig.handle.push_events([
+        HarnessEvent::AccountChecked {
+            authenticated: who.is_some(),
+            signed_in_as: who.map(str::to_owned),
+        },
+        HarnessEvent::Initialized,
+    ]);
+    rig.svc.on_harness_readable(&mut rig.log);
+    let cwd = common::home_dir();
+    assert!(
+        rig.handle
+            .calls()
+            .contains(&RecordedCall::ProbeModels { cwd: cwd.clone() })
+    );
+    let mut catalog = one_model_catalog("alpha");
+    catalog.efforts.insert("alpha".into(), levels("high"));
+    rig.handle.push_event(HarnessEvent::ModelsProbed {
+        cwd,
+        result: Ok(catalog),
+    });
+    rig.svc.on_harness_readable(&mut rig.log);
+}
+
+#[test]
+fn a_background_model_lookup_after_external_key_removal_accepts_a_signed_out_answer() {
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
+    assert_eq!(rig.settled()["state"], "signed-in");
+    rig.keyring.remove("work", "ANTHROPIC_API_KEY").unwrap();
+    std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+    answer_commands_probe(&mut rig, None);
+    let result = rig.settled();
+    assert_eq!(result["state"], "not-signed-in");
+    assert!(result["signed_in_as"].is_null());
+    assert!(result.get("sensitive_env_set").is_none());
+}
+
+#[test]
+fn a_background_model_lookup_after_external_key_addition_keeps_its_account_and_offer() {
+    let mut rig = claude_account(Some("PRIVATE_FLAG"));
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    rig.keyring.seed("work", "PRIVATE_FLAG", "example");
+    answer_commands_probe(&mut rig, Some("person@example.org"));
+    assert_eq!(rig.settled()["signed_in_as"], "person@example.org");
+    let checked = &rig.ask(&json!({"op":"check-instances"}))["instances"][0];
+    assert_eq!(checked["signed_in_as"], "person@example.org");
+    assert_eq!(checked["sensitive_env_set"], json!(["PRIVATE_FLAG"]));
+    assert_claude_offer(&mut rig, 1);
+    let mut rig = rig.restarted();
+    rig.settled();
+    assert_claude_offer(&mut rig, 0);
+}
+
+#[test]
+fn an_agent_model_lookup_after_external_key_addition_returns_and_keeps_the_fresh_offer() {
+    let mut rig = claude_account(Some("PRIVATE_FLAG"));
+    let thread = rig.main_thread();
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    let (auth, token) = mcp_credentials(&rig.handle, &thread);
+    let request = json!({
+        "op":"mcp-call", "tool":"list_harnesses", "auth":auth, "session":token, "meta_session":"main",
+        "arguments":{"instance":"work", "refresh":true}
+    });
+    rig.keyring.seed("work", "PRIVATE_FLAG", "example");
+    let outcome = rig.svc.handle_request(7, false, true, &request, &mut rig.log);
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    answer_background_probe(&mut rig, Some("person@example.org"), 2);
+    let reply = rig.wait_for_reply(7);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let result: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["instances"][0]["default_model"], "alpha");
+    let checked = &rig.ask(&json!({"op":"check-instances"}))["instances"][0];
+    assert_eq!(checked["signed_in_as"], "person@example.org");
+    assert_claude_offer(&mut rig, 2);
+}
+
 #[test]
 fn a_model_probe_confirms_the_account_while_the_first_saved_key_is_being_checked() {
-    let mut rig = claude_account(None);
+    for removed in [false, true] {
+        let mut rig = claude_account(None);
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        let calls = rig.dir.0.join("claude.calls");
+        let count = || std::fs::read_to_string(&calls).unwrap().lines().count();
+        let before = count();
+        let wait = rig.dir.0.join("claude.wait");
+        std::fs::write(&wait, "").unwrap();
+        let set = json!({"op":"set-instance-secret","instance":"work","name":"PRIVATE_FLAG","value":"example"});
+        assert_eq!(rig.ask(&set)["reply"], "instance");
+        rig.wait_until("the first secret check never started", |_| count() > before);
+        if removed {
+            rig.keyring.remove("work", "PRIVATE_FLAG").unwrap();
+        }
+        rig.handle.confirm_account("person@example.org");
+        read_catalog(
+            &mut rig.svc,
+            &rig.handle,
+            &mut rig.log,
+            &common::home_dir(),
+            "alpha",
+            "high",
+        );
+        let pending = rig.ask(&json!({"op":"status"}));
+        std::fs::remove_file(wait).unwrap();
+        assert_eq!(pending["harnesses"][0]["state"], "signed-in");
+        let settled = rig.settled();
+        assert_eq!(settled["signed_in_as"], "person@example.org");
+        let expected = if removed { Value::Null } else { json!(["PRIVATE_FLAG"]) };
+        assert_eq!(settled["sensitive_env_set"], expected);
+        assert_claude_offer(&mut rig, 1);
+    }
+}
+
+#[test]
+fn a_model_offer_survives_restart_while_changed_launch_keys_are_being_checked() {
+    let mut rig = claude_account(Some("PRIVATE_FLAG"));
     assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    let calls = rig.dir.0.join("claude.calls");
+    let count = || std::fs::read_to_string(&calls).unwrap().lines().count();
+    let before = count();
     let wait = rig.dir.0.join("claude.wait");
     std::fs::write(&wait, "").unwrap();
-    let set = json!({"op":"set-instance-secret","instance":"work","name":"PRIVATE_FLAG","value":"example"});
-    assert_eq!(rig.ask(&set)["reply"], "instance");
+    rig.keyring.seed("work", "PRIVATE_FLAG", "example");
     rig.handle.confirm_account("person@example.org");
     read_catalog(
         &mut rig.svc,
@@ -959,10 +1097,11 @@ fn a_model_probe_confirms_the_account_while_the_first_saved_key_is_being_checked
         "alpha",
         "high",
     );
-    let pending = rig.ask(&json!({"op":"status"}));
+    rig.wait_until("the replacement check never started", |_| count() > before);
+    let mut rig = rig.restarted();
     std::fs::remove_file(wait).unwrap();
-    assert_eq!(pending["harnesses"][0]["state"], "signed-in");
-    assert_eq!(rig.settled()["signed_in_as"], "person@example.org");
+    rig.settled();
+    assert_claude_offer(&mut rig, 0);
 }
 
 #[test]
@@ -1002,19 +1141,48 @@ fn a_model_probe_that_reads_an_externally_added_key_keeps_its_account_and_offer(
         let checked = &rig.ask(&json!({"op":"check-instances"}))["instances"][0];
         assert_eq!(checked["signed_in_as"], "person@example.org");
         assert_eq!(checked["sensitive_env_set"], json!(["PRIVATE_FLAG"]));
-        let models = json!({"op":"models","instance":"work"});
-        let cached = rig
-            .svc
-            .handle_request(8, true, false, &models, &mut rig.log)
-            .reply
-            .unwrap();
-        assert_eq!(cached["default"], "alpha");
-        assert_eq!(rig.handle.spawns(), 1);
+        assert_claude_offer(&mut rig, 1);
         let mut rig = rig.restarted();
         rig.settled();
-        assert_eq!(rig.ask(&models)["default"], "alpha");
-        assert_eq!(rig.handle.spawns(), 0);
+        assert_claude_offer(&mut rig, 0);
     }
+}
+
+#[test]
+fn instance_requests_wait_for_the_replacement_check_after_a_send_reads_changed_keys() {
+    let mut rig = codex_with_account(MemoryKeyring::unlocked(), true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let calls = rig.dir.0.join("codex.calls");
+    let count = || std::fs::read_to_string(&calls).unwrap().lines().count();
+    let before = count();
+    let wait = rig.dir.0.join("codex.wait");
+    std::fs::write(&wait, "").unwrap();
+    for (peer, op) in [(7, "check-instances"), (8, "instances")] {
+        assert!(
+            rig.svc
+                .handle_request(peer, true, false, &json!({"op":op}), &mut rig.log)
+                .reply
+                .is_none()
+        );
+    }
+    rig.wait_until("the older check never started", |_| count() > before);
+    rig.keyring.seed("work", "API_KEY", "example");
+    let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+    assert_eq!(rig.ask(&send)["reply"], "sent");
+    std::fs::remove_file(wait).unwrap();
+    let mut peers = Vec::new();
+    while peers.len() < 2 {
+        readable(rig.svc.probe_fd().unwrap());
+        for reply in rig.svc.on_probe_ready(&mut rig.log).replies {
+            let instance = &reply.message["instances"][0];
+            assert_eq!(instance["state"], "signed-in", "peer {}", reply.peer_id);
+            assert_eq!(instance["signed_in_as"], "work@example.org");
+            assert_eq!(instance["sensitive_env_set"], json!(["API_KEY"]));
+            peers.push(reply.peer_id);
+        }
+    }
+    peers.sort_unstable();
+    assert_eq!(peers, [7, 8]);
 }
 
 #[test]

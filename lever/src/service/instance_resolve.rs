@@ -11,8 +11,10 @@ use crate::store::{BranchLimits, PendingMoveSnapshot, PendingMoveTarget, ThreadM
 use crowbar_protocol::lever::{
     DelegationSettings, ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
     InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire,
-    ProjectDelegation,
+    ProjectDelegation, SecretValue,
 };
+
+pub(super) type LaunchSecrets = Vec<(String, SecretValue)>;
 
 pub(super) fn permits_mode(kind: HarnessKind, mode: &str) -> bool {
     crate::harness::is_mode(mode)
@@ -359,16 +361,24 @@ impl Service {
     /// Resolves a launch-ready [`HarnessConfig`] for `id`, reading any
     /// `sensitive_env` values from the keyring right before spawning.
     pub(super) fn resolve_harness_config(&self, id: &str) -> Result<HarnessConfig, KeyringError> {
-        self.resolve_harness_config_and_keys(id).map(|(config, _)| config)
+        self.resolve_harness_config_and_keys(id, None).map(|(config, _)| config)
     }
 
-    pub(super) fn read_launch_config(&mut self, id: &str) -> Result<(HarnessConfig, bool), KeyringError> {
-        let (config, keys) = self.resolve_harness_config_and_keys(id)?;
+    pub(super) fn read_launch_config(
+        &mut self,
+        id: &str,
+        secrets: Option<LaunchSecrets>,
+    ) -> Result<(HarnessConfig, bool), KeyringError> {
+        let (config, keys) = self.resolve_harness_config_and_keys(id, secrets)?;
         let changed = keys.is_some_and(|keys| self.instances.record_launch_keys(id, keys));
         Ok((config, changed))
     }
 
-    fn resolve_harness_config_and_keys(&self, id: &str) -> Result<(HarnessConfig, Option<Vec<String>>), KeyringError> {
+    fn resolve_harness_config_and_keys(
+        &self,
+        id: &str,
+        secrets: Option<LaunchSecrets>,
+    ) -> Result<(HarnessConfig, Option<Vec<String>>), KeyringError> {
         let Some(inst) = self.instance_config(id) else {
             return Err(KeyringError::Failed(format!(
                 "Harness instance '{id}' is not configured."
@@ -377,7 +387,10 @@ impl Service {
         if inst.sensitive_env.is_empty() {
             return Ok((settings::to_harness_config(inst), None));
         }
-        let secrets = self.instances.secret_env(inst)?;
+        let secrets = match secrets {
+            Some(values) => values,
+            None => self.instances.secret_env(inst)?,
+        };
         let config = settings::to_harness_config_with_secrets(inst, &secrets);
         let keys = secrets.into_iter().map(|(key, _)| key).collect();
         Ok((config, Some(keys)))

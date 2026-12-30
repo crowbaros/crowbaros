@@ -924,6 +924,11 @@ impl Service {
     }
 
     fn forget_catalogs(&mut self, instance: &str, log: &mut Log) {
+        self.catalog.forget_version(instance);
+        self.forget_instance_offers(instance, log);
+    }
+
+    fn forget_instance_offers(&mut self, instance: &str, log: &mut Log) {
         self.catalog.forget_instance_offers(&self.store, instance, log);
     }
 

@@ -463,15 +463,19 @@ impl InstanceCoordinator {
         }
         probe.sensitive_env_set = keys;
         probe.keyring_probed = true;
-        if !known {
-            return false;
+        if known {
+            clear_account_answer(probe);
         }
-        clear_account_answer(probe);
-        if let Some(runner) = self.probe_runner.as_mut() {
+        if (known || self.first_checks.contains_key(id))
+            && let Some(runner) = self.probe_runner.as_mut()
+        {
             self.requested_gen = runner.request_probe(vec![inst.clone()]);
             self.first_checks.insert(id.to_owned(), self.requested_gen);
+            for (_, _, target) in &mut self.pending_checks {
+                *target = self.requested_gen;
+            }
         }
-        true
+        known
     }
 
     /// Reads an instance's secrets from the keyring, as the environment its

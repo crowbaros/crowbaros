@@ -31,6 +31,29 @@ struct Working {
     child: String,
 }
 
+struct Keyed(std::sync::Arc<crowbar_lever::keyring::MemoryKeyring>);
+
+impl crowbar_lever::probe::InstanceProber for Keyed {
+    fn probe(&self, instance: &crowbar_protocol::lever::HarnessInstanceConfig) -> crowbar_lever::probe::ProbeResult {
+        use crowbar_lever::keyring::{Keyring, KeyringStatus};
+        use crowbar_protocol::lever::InstanceState;
+        let mut probe = catalog::Version("9.0.0").probe(instance);
+        if instance.name == "Signed out" {
+            probe.state = InstanceState::NotSignedIn;
+        }
+        if !instance.sensitive_env.is_empty() {
+            match self.0.status(&instance.id, &instance.sensitive_env) {
+                KeyringStatus::Unlocked { set } => probe.sensitive_env_set = set,
+                KeyringStatus::Locked(_) => {
+                    probe.keyring_locked = true;
+                    probe.state = InstanceState::Locked;
+                }
+            }
+        }
+        probe
+    }
+}
+
 fn person(pair: &mut Pair, request: &Value) -> Value {
     pair.service
         .handle_request(PERSON, false, false, request, &mut pair.log)

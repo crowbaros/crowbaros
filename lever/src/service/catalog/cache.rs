@@ -69,7 +69,7 @@ pub(in super::super) struct Verification {
 
 impl CatalogState {
     pub(in super::super) fn forget_instance_offers(&mut self, store: &Store, instance: &str, log: &mut Log) {
-        self.clear_instance_catalog(instance);
+        self.clear_instance_offers(instance);
         if let Err(err) = store.catalogs().forget(instance, None) {
             store_failed(log, &err);
         }
@@ -124,7 +124,7 @@ impl CatalogState {
         }
         let changed = slot.fingerprint.or(slot.suspended).is_some_and(|old| old != key);
         if changed {
-            self.clear_instance_catalog(instance);
+            self.clear_instance_offers(instance);
         }
         let slot = self.instance_mut(instance);
         slot.suspended = None;

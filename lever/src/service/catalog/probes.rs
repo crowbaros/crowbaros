@@ -1,3 +1,4 @@
+use super::super::instance_resolve::LaunchSecrets;
 use super::super::instances::ProjectCheck;
 use super::super::turns::Missing;
 use super::{
@@ -6,16 +7,13 @@ use super::{
 };
 use crate::keyring::Keyring;
 use crate::project::StartFolders;
-use crowbar_protocol::lever::SecretValue;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, mpsc};
 
-type Secrets = Vec<(String, SecretValue)>;
-
 pub(super) struct ReadingKeys {
     wake: UnixStream,
-    result: mpsc::Receiver<Option<Secrets>>,
+    result: mpsc::Receiver<Option<LaunchSecrets>>,
 }
 
 impl ReadingKeys {
@@ -453,11 +451,24 @@ impl Service {
         }
         for (id, values) in ready {
             let key = HarnessKey::Probe(id.clone());
-            let config = self
-                .resolve_runnable_instance(&id, false, None)
-                .ok()
-                .filter(|_| !self.slot_is_stale(&key) && !self.any_free_models_stale_for(&id))
-                .map(|inst| crate::settings::to_harness_config_with_secrets(&inst, &values));
+            if self.resolve_runnable_instance(&id, false, None).is_err()
+                || self.slot_is_stale(&key)
+                || self.any_free_models_stale_for(&id)
+            {
+                self.catalog.instance_mut(&id).forget_lookups();
+                continue;
+            }
+            if !self.harness_would_start(&key, &id) {
+                continue;
+            }
+            let starting: Vec<_> = self
+                .catalog
+                .instance_mut(&id)
+                .probes
+                .extract_if(.., |probe| matches!(probe.stage, Stage::Starting))
+                .collect();
+            let config = self.resolve_launch_config(&id, Some(values), log).ok();
+            self.catalog.instance_mut(&id).probes.extend(starting);
             if config.is_none() || self.ensure_harness_with_config(key, &id, config, log).is_err() {
                 self.catalog.instance_mut(&id).forget_lookups();
             }

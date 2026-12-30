@@ -3,6 +3,7 @@
 mod processes;
 
 use super::compaction::{Candidate, LiveContext, shows_usage};
+use super::instance_resolve::LaunchSecrets;
 use super::wire::PeerReply;
 use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
@@ -1999,11 +2000,12 @@ impl Service {
     pub(super) fn resolve_launch_config(
         &mut self,
         id: &str,
+        secrets: Option<LaunchSecrets>,
         log: &mut Log,
     ) -> Result<HarnessConfig, crate::keyring::KeyringError> {
-        let (config, keys_changed) = self.read_launch_config(id)?;
+        let (config, keys_changed) = self.read_launch_config(id, secrets)?;
         if keys_changed {
-            self.forget_catalogs(id, log);
+            self.forget_instance_offers(id, log);
             self.mark_instance_slots_stale(id, log);
             self.defer_broadcasts([self.instances_broadcast()]);
         }
@@ -2122,7 +2124,7 @@ impl Service {
         let mut cfg = match pre_resolved {
             Some(cfg) => cfg,
             None => self
-                .resolve_launch_config(instance_id, log)
+                .resolve_launch_config(instance_id, None, log)
                 .map_err(|err| err.message().to_string())?,
         };
         if key.thread_id().is_some() {
