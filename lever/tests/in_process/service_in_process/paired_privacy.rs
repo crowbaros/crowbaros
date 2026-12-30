@@ -1,0 +1,261 @@
+use super::*;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::time::Instant;
+
+struct Machine {
+    service: Service,
+    log: Log,
+    replies: HashMap<u64, Value>,
+}
+
+impl Machine {
+    fn start(dir: &TempDir) -> Self {
+        let (service, _, log, _) = build_service(dir, full_capabilities(), None);
+        Self {
+            service,
+            log,
+            replies: HashMap::new(),
+        }
+    }
+
+    fn send(&mut self, peer: u64, message: Value) {
+        let result = self.service.handle_request(peer, true, false, &message, &mut self.log);
+        if let Some(reply) = result.reply {
+            self.replies.insert(peer, reply);
+        }
+    }
+
+    fn wake(&mut self) {
+        let replies = self.service.on_wake(&mut self.log).replies;
+        for reply in replies.into_iter().chain(self.service.take_peer_replies()) {
+            self.replies.insert(reply.peer_id, reply.message);
+        }
+    }
+}
+
+struct Pair([Machine; 2]);
+
+impl Pair {
+    fn answer(&mut self, side: usize, peer: u64) -> Value {
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            if let Some(answer) = self.0[side].replies.remove(&peer) {
+                assert_ne!(
+                    answer["reply"], "error",
+                    "peer {peer} on side {side}: {}",
+                    answer["message"]
+                );
+                return answer;
+            }
+            for machine in &mut self.0 {
+                machine.wake();
+            }
+            assert!(Instant::now() < deadline, "peer {peer} on side {side}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn ask(&mut self, side: usize, peer: u64, message: Value) -> Value {
+        self.0[side].send(peer, message);
+        self.answer(side, peer)
+    }
+
+    fn share(&mut self) -> (Value, Value) {
+        let offer = self.ask(
+            0,
+            11,
+            json!({"op":"fleet","action":"offer","name":"Writer","listen":"127.0.0.1:0"}),
+        );
+        self.0[0].send(11, json!({"op":"fleet","action":"wait"}));
+        self.0[1].send(
+            11,
+            json!({"op":"fleet","action":"join","name":"Reader","address":offer["address"],"code":offer["code"]}),
+        );
+        let left = self.answer(0, 11);
+        let right = self.answer(1, 11);
+        let sides = [left["pair"].clone(), right["pair"].clone()];
+        for (side, pair) in sides.iter().enumerate() {
+            self.0[side].send(11, json!({"op":"fleet","action":"confirm","pair":pair}));
+        }
+        for side in 0..2 {
+            assert_eq!(self.answer(side, 11)["result"], "paired");
+        }
+        let mut route = |side: usize| {
+            let opened = self.ask(
+                side,
+                12,
+                json!({"op":"fleet","action":"share-threads",
+                "pair":sides[side],"listen":"127.0.0.1:0","accept_moves":true}),
+            );
+            self.0[side].send(12, json!({"op":"fleet","action":"wait"}));
+            json!({"pair":sides[1-side],"address":opened["address"]})
+        };
+        (route(0), route(1))
+    }
+}
+
+pub(crate) fn check_after_restart(dir: &TempDir, thread: &str) {
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    db.execute("UPDATE threads SET title='Private heading' WHERE id=?1", [thread])
+        .unwrap();
+    db.execute(
+        "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,from_person)
+                VALUES(?1,2,'Ordinary text','Public reply','done',2,1)",
+        [thread],
+    )
+    .unwrap();
+    drop(db);
+    let target = TempDir::new();
+    let mut machines = Pair([Machine::start(dir), Machine::start(&target)]);
+    let (owner, receiver) = machines.share();
+    let list = machines.ask(
+        1,
+        13,
+        json!({"op":"paired-threads","action":"refresh","destination":owner}),
+    );
+    let opened = machines.ask(
+        1,
+        14,
+        json!({"op":"paired-threads","action":"open","destination":owner,"thread":thread}),
+    );
+    let review = machines.ask(
+        0,
+        15,
+        json!({"op":"paired-threads","action":"review","destination":receiver,"thread":thread}),
+    );
+    let moved = machines.ask(
+        0,
+        16,
+        json!({"op":"paired-threads","action":"move","review":review["review"]}),
+    );
+    assert_eq!(moved["result"], "moved");
+    let resumed = machines.ask(1, 17, json!({"op":"resume","thread":moved["thread"]}));
+    let record = &opened["record"];
+    let review = &review["review"];
+    let row = &list["page"]["threads"][0];
+    assert_eq!(row["thread"], thread);
+    assert_eq!(
+        (
+            row["title"] == "",
+            record["withheld"] == true,
+            record["turns"].as_array().unwrap().len(),
+            review["withheld"] == 1,
+            review["turns"] == 1,
+            resumed["turns"].as_array().unwrap().len()
+        ),
+        (true, true, 1, true, true, 1)
+    );
+    assert_eq!(record["row"]["title"], "");
+    assert_eq!(review["title"], "");
+    assert!(record["turns"][0]["message"] == "Ordinary text");
+    assert!(resumed["turns"][0]["message"] == "Ordinary text");
+    assert!(resumed["turns"][0]["answer"] == "Public reply");
+    for mut machine in machines.0 {
+        machine.service.shutdown(&mut machine.log).unwrap();
+    }
+}
+
+#[test]
+fn paired_privacy_survives_an_answered_inline_share() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = foot_multi_window_snapshot();
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({"op":"send","text":"Inspect a terminal"}),
+        &mut log,
+    );
+    let thread = send.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "ses-term", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &thread);
+    let asking = svc.handle_request(
+        81,
+        false,
+        true,
+        &json!({"op":"mcp-call","auth":auth,"session":session,
+       "tool":"read_terminal","arguments":{"id":"0x1","scope":"visible"}}),
+        &mut log,
+    );
+    assert!(asking.reply.is_none(), "{:?}", asking.reply);
+    let card = asking
+        .broadcasts
+        .into_iter()
+        .find(|b| b.message["event"] == "share-request")
+        .unwrap();
+    fulcrum.grant_use(&thread, "0x1", "allowance");
+    let answered = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({"op":"answer-share","thread":thread,
+       "request":card.message["request"],"answer":"allowance"}),
+        &mut log,
+    );
+    assert_eq!(answered.reply.unwrap()["reply"], "ok");
+    let push = svc.handle_request(
+        210,
+        true,
+        false,
+        &json!({"op":"terminal-text","scope":"visible","text":"Example output"}),
+        &mut log,
+    );
+    assert_eq!(push.reply.unwrap()["accepted"], true);
+    assert_eq!(svc.take_peer_replies()[0].peer_id, 81);
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    svc.shutdown(&mut log).unwrap();
+    check_after_restart(&dir, &thread);
+}
+
+#[test]
+fn local_and_remote_lists_follow_the_same_live_desktop_question() {
+    let dir = TempDir::new();
+    let target = TempDir::new();
+    let fulcrum = FakeShareFulcrum::with_manager(&dir.0, 2);
+    let (mut service, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let sent = service.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"send","text":"Check the window"}),
+        &mut log,
+    );
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut service, &handle, &mut log, &thread, "ses-desktop", "ask-first");
+    let mut machines = Pair([
+        Machine {
+            service,
+            log,
+            replies: HashMap::new(),
+        },
+        Machine::start(&target),
+    ]);
+    let (owner, _) = machines.share();
+    for waiting in [true, false] {
+        fulcrum.state.lock().unwrap().thread_asks = Some(if waiting { thread.clone() } else { String::new() });
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            let remote = machines.ask(
+                1,
+                13,
+                json!({"op":"paired-threads","action":"refresh","destination":owner}),
+            );
+            let row = &remote["page"]["threads"][0];
+            assert_eq!(row["thread"], thread);
+            if row["waiting"] == waiting {
+                break;
+            }
+            assert!(Instant::now() < deadline, "desktop prompt did not reach the visitor");
+        }
+        let local = machines.ask(0, 14, json!({"op":"paired-threads","action":"list"}));
+        let row = &local["page"]["threads"][0];
+        assert_eq!(row["thread"], thread);
+        assert_eq!(row["waiting"], waiting);
+    }
+    for mut machine in machines.0 {
+        machine.service.shutdown(&mut machine.log).unwrap();
+    }
+}
