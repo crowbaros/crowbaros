@@ -284,6 +284,37 @@ fn an_open_delegate_keeps_stop_on_the_keyboard_above_several_warnings_at_large_t
 }
 
 #[gpui::test]
+fn an_open_delegate_restores_focus_when_the_warning_being_read_clears(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    open_delegate(&mut drawer, DelegateAccess::Parent, false, true);
+    drawer.type_draft("Keep typing");
+    let mut row = task("working");
+    row["overlaps"] = Value::Array(
+        (1..=6)
+            .map(|i| {
+                json!({"thread":format!("other-{i}"),"title":format!("Step {i}"),
+                "evidence":"expected","files":["worker/store.rs"],"count":1})
+            })
+            .collect(),
+    );
+    drawer.hear(&json!({"reply":"task-parent","thread":"child","parent":parent(&[row.clone()])}));
+    super::focus_button(drawer.win, "Stop task");
+    drawer.win.simulate_keystrokes("tab end");
+    drawer.win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some("Overlapping edits"))
+    );
+    row["overlaps"] = json!([]);
+    drawer.hear(&json!({"event":"task","thread":"parent","task":row}));
+    assert!(!drawer.shows("Overlapping edits"));
+    assert!(drawer.composer_focused());
+    assert_eq!(drawer.draft(), "Keep typing");
+}
+
+#[gpui::test]
 fn an_open_delegate_can_choose_only_its_mode_and_keeps_the_confirmed_choice_on_refusal(cx: &mut TestAppContext) {
     use crate::agent::types::AgentCommand;
     let mut drawer = Drawer::open(cx, 360.);

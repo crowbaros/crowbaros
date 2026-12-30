@@ -772,7 +772,9 @@ impl AgentSurface {
         if overlaps.is_empty() {
             return None;
         }
-        let scroll = window.use_state(cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let state = window.use_state(cx, |_, cx| (ScrollHandle::new(), cx.focus_handle().tab_stop(true)));
+        let (scroll, focus) = state.read(cx);
+        self.frame.borrow_mut().transient_controls.push(focus.clone());
         let line = p.interface.line(18.);
         let body = div()
             .id("child-overlaps")
@@ -813,7 +815,7 @@ impl AgentSurface {
                 .w(px(column - 2. * style::GUTTER))
                 .mx_auto()
                 .pt(px(6.))
-                .child(controls::scroll_panel(body, scroll, line, p, None)),
+                .child(controls::scroll_panel(body, scroll.clone(), line, p, Some(focus))),
         )
     }
 

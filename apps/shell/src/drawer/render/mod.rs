@@ -417,7 +417,7 @@ impl Render for AgentSurface {
             || self
                 .frame
                 .borrow()
-                .workspace_controls
+                .transient_controls
                 .iter()
                 .any(|handle| handle.is_focused(window)))
             && let Some(previous) = window.focused(cx)
