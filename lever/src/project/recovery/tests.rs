@@ -212,7 +212,7 @@ impl Kit {
     }
 
     fn interrupted_step(&self, book: &Book, path: &str, temporary: &str, swapped: bool) {
-        let places = Places::open(&self.root, &self.scope, &self.scope, &[]).unwrap();
+        let places = Places::open(&self.root, &self.scope, &[&self.scope], &[]).unwrap();
         let mut place = places.place(path, None).ok().flatten().unwrap();
         place.identify_swap(temporary, swapped);
         place.save_step(book, "stopped", path);
@@ -1048,7 +1048,7 @@ fn an_ignored_folder_only_keeps_its_tracked_file_usable() {
     index.add_path(Path::new("private/tracked")).unwrap();
     index.write().unwrap();
 
-    let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
+    let places = Places::open(&kit.root, &kit.scope, &[&kit.scope], &[]).unwrap();
     assert!(!places.ignored("private/tracked", &[]).unwrap());
     assert!(places.ignored("private/untracked", &[]).unwrap());
     assert!(places.ignored("private/deep/untracked", &[]).unwrap());
@@ -1070,7 +1070,7 @@ fn an_unreadable_git_index_does_not_hide_visible_recovery_files() {
     kit.write("visible", "visible\n");
     fs::write(kit.root.join(".git/index"), b"not an index").unwrap();
 
-    let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
+    let places = Places::open(&kit.root, &kit.scope, &[&kit.scope], &[]).unwrap();
     assert!(matches!(places.look("visible"), Now::File(_)));
 }
 
@@ -1122,7 +1122,7 @@ fn a_file_whose_folder_moves_away_before_the_swap_is_left_alone() {
     kit.turn(&[("part/a", Some(b"after\n"))]);
     assert!(kit.keeper.settled());
     let point = kit.book().point("point").unwrap().unwrap();
-    let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
+    let places = Places::open(point.base().unwrap(), &point.scope, &[&kit.scope], &[]).unwrap();
     fs::set_permissions(kit.root.join("part/a"), fs::Permissions::from_mode(0o600)).unwrap();
     let restore = Restore {
         id: "moved".into(),
@@ -1153,7 +1153,7 @@ fn a_file_whose_folder_moves_away_before_the_swap_is_left_alone() {
 #[test]
 fn a_folder_swapped_for_a_link_does_not_pass_its_permissions_on() {
     let kit = Kit::new();
-    let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
+    let places = Places::open(&kit.root, &kit.scope, &[&kit.scope], &[]).unwrap();
     let restore = Restore {
         id: "made".into(),
         project: "p",
@@ -1197,7 +1197,7 @@ fn a_second_edit_at_the_moment_of_a_swap_is_never_removed() {
         staged: false,
         ended: true,
     };
-    let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
+    let places = Places::open(point.base().unwrap(), &point.scope, &[&kit.scope], &[]).unwrap();
     let written = Some(found("before\n").entry);
     for (now, expected) in [
         ("before\n", (Swapped::Left, "first save\n", None)),
@@ -1301,7 +1301,7 @@ fn an_edit_made_while_a_file_is_swapped_in_is_put_straight_back() {
     assert!(kit.keeper.settled());
     let mut book = kit.book();
     let point = book.point("point").unwrap().unwrap();
-    let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
+    let places = Places::open(point.base().unwrap(), &point.scope, &[&kit.scope], &[]).unwrap();
     kit.write("a", "typed just now\n");
     kit.write("b", "typed just now\n");
     let done = Restore {
@@ -1332,4 +1332,57 @@ fn an_edit_made_while_a_file_is_swapped_in_is_put_straight_back() {
     assert!(kit.holds_no_temporary_file());
     let left: Vec<Change> = book.changes("raced").unwrap();
     assert!(left.is_empty());
+}
+
+#[test]
+fn selective_undo_describes_the_combined_effect_of_a_thread_including_a_later_deletion() {
+    let mut kit = Kit::new();
+    kit.write("page", "before");
+    kit.write("map", "old map");
+    kit.turn(&[("page", Some(b"between")), ("map", None)]);
+    let between = kit.begin("second");
+    fs::remove_file(kit.root.join("page")).unwrap();
+    kit.write("map", "new map");
+    kit.end("second", &between);
+    kit.restart();
+    let mut job = kit.job(None, Act::Preview);
+    job.turn = 0;
+    job.selection = RecoveryScope::Thread;
+    job.members.insert(
+        0,
+        Member {
+            point: "second".into(),
+            turn: 2,
+            ..job.members[0].clone()
+        },
+    );
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(seen.files[0].path, "map");
+    assert_eq!(seen.files[0].kind, ChangeKind::Modified, "{seen:?}");
+    assert_eq!(seen.files[1].path, "page");
+    assert_eq!(seen.files[1].kind, ChangeKind::Deleted);
+    assert_eq!(seen.restore_count(), 2);
+    let mut put_back = job.clone();
+    put_back.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = put_back.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.restored, ["map", "page"]);
+    assert_eq!(kit.text("map"), "old map");
+    assert_eq!(kit.text("page"), "before");
+    let Recovery::Preview(again) = job.run().unwrap() else {
+        panic!()
+    };
+    assert!(
+        again
+            .files
+            .iter()
+            .all(|file| file.outcome == RecoveryOutcome::Unchanged),
+        "{again:?}"
+    );
 }

@@ -211,12 +211,15 @@ pub struct RecoveredFiles {
 
 impl RecoveryPreview {
     pub fn restore_count(&self) -> usize {
-        self.files.iter().filter(|file| {
-            matches!(
-                file.outcome,
-                RecoveryOutcome::Restores | RecoveryOutcome::KeepsLaterEdits
-            )
-        }).count()
+        self.files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    file.outcome,
+                    RecoveryOutcome::Restores | RecoveryOutcome::KeepsLaterEdits
+                )
+            })
+            .count()
     }
 
     pub fn can_restore(&self) -> bool {

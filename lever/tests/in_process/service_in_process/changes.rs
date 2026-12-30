@@ -1085,3 +1085,33 @@ fn selective_undo_recovers_the_written_part_of_an_interrupted_thread_undo() {
     }));
     h.svc.shutdown(&mut h.log).unwrap();
 }
+
+#[test]
+fn selective_undo_leaves_an_overlapping_file_and_can_still_review_one_separate_edit() {
+    let root = TempDir::new();
+    let text = root.0.join("two");
+    fs::write(&text, "start\ngap\nend\n").unwrap();
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(&text, "opening\ngap\nclosing\n").unwrap();
+    h.reports("two");
+    h.finish(1, TurnOutcome::Done);
+    fs::write(&text, "opening\ngap\nmy ending\n").unwrap();
+    let mut request = json!({"op":"preview-recovery-point","thread":h.thread,"turn":1,
+          "scope":{"kind":"change","path":"two"}});
+    for line in [None, Some(3)] {
+        request["scope"]["line"] = json!(line);
+        let seen = h.person(request.clone());
+        assert_eq!(seen["files"][0]["conflict"], "changed-since", "{seen}");
+        let done = h.person(apply_choice(request.clone(), &seen));
+        assert_eq!(done["reply"], "recovered-files", "{done}");
+        assert!(done["restore"].is_null());
+        assert_eq!(fs::read_to_string(&text).unwrap(), "opening\ngap\nmy ending\n");
+    }
+    request["scope"]["line"] = json!(1);
+    let seen = h.person(request.clone());
+    assert_eq!(outcomes(&seen), [("two", "keeps-later-edits")]);
+    assert_eq!(h.person(apply_choice(request, &seen))["restored"], json!(["two"]));
+    assert_eq!(fs::read_to_string(&text).unwrap(), "start\ngap\nmy ending\n");
+    h.svc.shutdown(&mut h.log).unwrap();
+}

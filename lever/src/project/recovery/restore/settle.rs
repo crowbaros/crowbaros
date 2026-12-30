@@ -119,12 +119,12 @@ fn settle_file(
 fn settle_one(
     book: &mut Book,
     point: &Point,
-    scope: &Scope,
+    scopes: &[&Scope],
     registered: &[String],
     application: Option<&str>,
     settlement: &Arc<Settlement>,
 ) -> Result<(), Trouble> {
-    let mut places = Places::open(point.base()?, &point.scope, scope, registered)?;
+    let mut places = Places::open(point.base()?, &point.scope, scopes, registered)?;
     places.integration = application.is_some();
     places.settlement = Some(settlement.clone());
     let applying = application == Some(point.id.as_str());
@@ -158,7 +158,7 @@ fn settle_one(
 pub(in crate::project::recovery) fn settle(
     book: &mut Book,
     turn: &str,
-    scope: &Scope,
+    scopes: &[&Scope],
     registered: &[String],
     application: Option<&str>,
     settlement: &Arc<Settlement>,
@@ -178,7 +178,7 @@ pub(in crate::project::recovery) fn settle(
         .map_err(|error| storage(&error))?;
     for id in unfinished {
         if let Some(point) = book.point(&id)? {
-            let _ = settle_one(book, &point, scope, registered, application, settlement);
+            let _ = settle_one(book, &point, scopes, registered, application, settlement);
         }
     }
     Ok(())

@@ -418,7 +418,7 @@ impl Job {
         restore::settle(
             book,
             point,
-            &root,
+            &[&root],
             &self.plan.registered,
             Some(&original(point)),
             &self.settlement,

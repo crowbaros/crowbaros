@@ -93,12 +93,19 @@ impl Now {
     }
 }
 
+struct Root<'a> {
+    path: PathBuf,
+    source: CopyFolder,
+    folder: File,
+    tracked: Option<BTreeSet<PathBuf>>,
+    excluded: &'a BTreeSet<PathBuf>,
+    others: BTreeSet<&'a str>,
+}
+
 /// The project folders as they are now, which bound what recovery can touch.
 pub(super) struct Places<'a> {
     base: &'a Path,
-    roots: Vec<(PathBuf, CopyFolder, File, Option<BTreeSet<PathBuf>>)>,
-    scope: &'a Scope,
-    others: BTreeSet<&'a str>,
+    roots: Vec<Root<'a>>,
     integration: bool,
     settlement: Option<Arc<Settlement>>,
     reviewed: Option<BTreeMap<String, Target>>,
@@ -256,7 +263,7 @@ fn verified(folder: &CopyFolder) -> Result<File, ProjectError> {
 
 impl<'a> Places<'a> {
     pub(super) fn for_integration(scope: &'a Scope, registered: &'a [String]) -> Result<Self, ProjectError> {
-        let mut places = Self::open(Path::new(&scope.cwd), scope, scope, registered)?;
+        let mut places = Self::open(Path::new(&scope.cwd), scope, &[scope], registered)?;
         places.integration = true;
         Ok(places)
     }
@@ -264,50 +271,49 @@ impl<'a> Places<'a> {
     pub(super) fn open(
         base: &'a Path,
         saved: &Scope,
-        scope: &'a Scope,
+        scopes: &[&'a Scope],
         registered: &'a [String],
     ) -> Result<Self, ProjectError> {
         let mut roots = Vec::new();
         for folder in &saved.folders {
-            if !scope.folders.contains(folder) {
+            let Some(scope) = scopes.iter().copied().find(|scope| scope.folders.contains(folder)) else {
                 return Err(lost(&format!(
                     "{} no longer belongs to this thread’s project. Nothing was changed.",
                     folder.path
                 )));
-            }
+            };
             let source = CopyFolder {
                 path: folder.path.clone(),
                 identity: folder.identity.clone(),
             };
-            let dir = verified(&source)?;
-            roots.push((
-                PathBuf::from(&folder.path),
+            let own = |identity: &str| scope.folders.iter().any(|folder| folder.identity == identity);
+            roots.push(Root {
+                path: PathBuf::from(&folder.path),
+                folder: verified(&source)?,
                 source,
-                dir,
-                copies::tracked(Path::new(&folder.path)).ok(),
-            ));
+                tracked: copies::tracked(Path::new(&folder.path)).ok(),
+                excluded: &scope.excluded,
+                others: scope
+                    .excluded_identities
+                    .iter()
+                    .chain(registered)
+                    .map(String::as_str)
+                    .filter(|identity| !own(identity))
+                    .collect(),
+            });
         }
-        roots.sort_by_key(|(path, ..)| std::cmp::Reverse(path.components().count()));
-        let own = |identity: &str| scope.folders.iter().any(|folder| folder.identity == identity);
+        roots.sort_by_key(|root| std::cmp::Reverse(root.path.components().count()));
         Ok(Self {
             base,
             roots,
-            scope,
             integration: false,
             settlement: None,
             reviewed: None,
-            others: scope
-                .excluded_identities
-                .iter()
-                .chain(registered)
-                .map(String::as_str)
-                .filter(|identity| !own(identity))
-                .collect(),
         })
     }
 
-    fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File, Option<BTreeSet<PathBuf>>)> {
-        self.roots.iter().find(|(root, ..)| full.starts_with(root))
+    fn root(&self, full: &Path) -> Option<&Root<'a>> {
+        self.roots.iter().find(|root| full.starts_with(&root.path))
     }
 
     pub(super) fn reviewed(mut self, targets: BTreeMap<String, Target>) -> Self {
@@ -328,8 +334,8 @@ impl<'a> Places<'a> {
     /// Whether the path still leads to the folder found for it before.
     fn still_holds(&self, folder: &File, path: &str) -> bool {
         let same = || {
-            let (_, source, _, _) = self.root(&self.base.join(path))?;
-            verified(source).ok()?;
+            let root = self.root(&self.base.join(path))?;
+            verified(&root.source).ok()?;
             let now = self.place(path, None).ok()??.folder.metadata().ok()?;
             let then = folder.metadata().ok()?;
             Some((now.dev(), now.ino()) == (then.dev(), then.ino()))
@@ -351,10 +357,16 @@ impl<'a> Places<'a> {
     ) -> Result<Option<Place>, Trouble> {
         let unsafe_place = || Trouble(lost("A file is no longer in a folder that Lever can change."));
         let full = self.base.join(path);
-        if self.scope.excluded.iter().any(|other| full.starts_with(other)) {
+        let Root {
+            path: root,
+            folder,
+            excluded,
+            others,
+            ..
+        } = self.root(&full).ok_or_else(unsafe_place)?;
+        if excluded.iter().any(|other| full.starts_with(other)) {
             return Err(unsafe_place());
         }
-        let (root, _, folder, _) = self.root(&full).ok_or_else(unsafe_place)?;
         let device = folder.metadata()?.dev();
         let mut folder = folder.try_clone()?;
         let relative = full.strip_prefix(root).map_err(|_| unsafe_place())?;
@@ -407,7 +419,7 @@ impl<'a> Places<'a> {
             };
             folder = next;
             if folder.metadata()?.dev() != device
-                || self.others.contains(DirectoryIdentity::of(&folder)?.0.as_str())
+                || others.contains(DirectoryIdentity::of(&folder)?.0.as_str())
                 || statat(&folder, ".git", AtFlags::SYMLINK_NOFOLLOW).is_ok()
                 || git_metadata(&folder)?
             {
@@ -431,7 +443,13 @@ impl<'a> Places<'a> {
 
     fn ignored_with(&self, path: &str, planned: &[Wanted], rules: &mut PreviewRules) -> Result<bool, ProjectError> {
         let full = self.base.join(path);
-        let Some((root, _, folder, tracked)) = self.root(&full) else {
+        let Some(Root {
+            path: root,
+            folder,
+            tracked,
+            ..
+        }) = self.root(&full)
+        else {
             return Ok(true);
         };
         let (mut folder, mut at) = (Some(folder.try_clone()?), root.clone());

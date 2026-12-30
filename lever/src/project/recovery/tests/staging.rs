@@ -196,7 +196,7 @@ fn moved_original(kit: &Kit) -> super::super::restore::Place {
     kit.begin("point");
     assert!(kit.keeper.settled());
     let mut book = kit.book();
-    let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
+    let places = Places::open(&kit.root, &kit.scope, &[&kit.scope], &[]).unwrap();
     let restore = Restore {
         id: "cut".into(),
         project: "p",

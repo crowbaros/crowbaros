@@ -8,7 +8,7 @@ pub(super) struct Part<'a> {
 
 pub(super) struct Selection<'a> {
     pub(super) parts: Vec<Part<'a>>,
-    pub(super) current: Scope,
+    pub(super) current: Vec<&'a Scope>,
     pub(super) saved: Scope,
     pub(super) parent: String,
     pub(super) key: Option<String>,
@@ -38,7 +38,7 @@ fn missing() -> ProjectError {
 
 impl<'a> Selection<'a> {
     pub(super) fn open(book: &mut Book, job: &'a RecoveryJob) -> Result<Self, ProjectError> {
-        let current = combine(job.members.iter().map(|member| &member.scope))?;
+        let current = job.members.iter().map(|member| &member.scope).collect::<Vec<_>>();
         let mut parts = Vec::new();
         for member in &job.members {
             let Some(point) = book.point(&member.point)? else {

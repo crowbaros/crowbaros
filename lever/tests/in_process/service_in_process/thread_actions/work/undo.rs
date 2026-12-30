@@ -1,8 +1,9 @@
 use super::asking::{FULL, assign, receipt, request};
 use super::copies::{project, working};
-use super::integration::report_text;
+use super::integration::{proposed, report_text};
 use super::*;
 use std::fs;
+use std::path::PathBuf;
 
 fn preview(thread: &str, scope: Value) -> Value {
     json!({"op":"preview-recovery-point","thread":thread,"scope":scope})
@@ -128,4 +129,97 @@ fn selective_undo_previews_a_group_cancels_and_rechecks_all_members_before_writi
     assert_eq!(fs::read(root.join("text")).unwrap(), b"original");
     assert_eq!(fs::read(root.join("map")).unwrap(), b"my direction");
     assert_eq!(fs::read(root.join("aside")).unwrap(), b"mine");
+}
+
+#[test]
+fn selective_undo_distinguishes_the_same_path_in_two_copies_or_a_copy_and_the_project() {
+    for both_copies in [true, false] {
+        let mut work = working(project(FULL));
+        let original = work.pair.project.clone();
+        let second = if both_copies { proposed() } else { assign("fake") };
+        let give = tool(
+            &work.pair,
+            "main",
+            "delegate",
+            request("versions", &[proposed(), second]),
+        );
+        let group = receipt(&work.pair.response(&give));
+        let [one, two] = [0, 1].map(|i| group["tasks"][i]["child"].as_str().unwrap().to_owned());
+        let id = work.text("SELECT group_id FROM tasks WHERE child_thread=?1", &one);
+        work.opens(&one, 1, MODEL);
+        work.opens(&two, 1, MODEL);
+        let first = PathBuf::from(work.copy_of(&one).1);
+        let other = if both_copies {
+            PathBuf::from(work.copy_of(&two).1)
+        } else {
+            original.clone()
+        };
+        report_text(&mut work, &one, 1, &first, "first");
+        report_text(&mut work, &two, 1, &other, "second");
+        let scope = json!({"kind":"group","group":id});
+        let mut request = preview(&work.parent, scope.clone());
+        assert_eq!(person(&mut work.pair, &preview(&one, scope))["reply"], "error");
+        let seen = person(&mut work.pair, &request);
+        let files = seen["files"].as_array().unwrap_or_else(|| panic!("{seen}"));
+        assert_eq!(files.len(), 2, "{seen}");
+        assert_ne!(files[0]["path"], files[1]["path"]);
+        assert!(files.iter().all(|file| file["outcome"] == "restores"), "{seen}");
+        let mut work = work.restart();
+        let restored = person(&mut work.pair, &confirm(&request, &seen));
+        assert_eq!(restored["restored"].as_array().map(Vec::len), Some(2), "{restored}");
+        for folder in [&first, &other, &original] {
+            assert_eq!(fs::read(folder.join("text")).unwrap(), b"original");
+        }
+        request["restore"] = restored["restore"].clone();
+        let mut work = work.restart();
+        let seen = person(&mut work.pair, &request);
+        let returned = person(&mut work.pair, &confirm(&request, &seen));
+        assert_eq!(returned["restored"].as_array().map(Vec::len), Some(2), "{returned}");
+        assert_eq!(fs::read(first.join("text")).unwrap(), b"first");
+        assert_eq!(fs::read(other.join("text")).unwrap(), b"second");
+        if both_copies {
+            assert_eq!(fs::read(original.join("text")).unwrap(), b"original");
+        }
+    }
+}
+
+#[test]
+fn selective_undo_keeps_a_new_assignment_to_the_same_child_separate_from_the_first() {
+    let mut work = working(project(FULL));
+    let parent = work.parent.clone();
+    let root = work.pair.project.clone();
+    let text = root.join("text");
+    fs::write(&text, "start\ngap\nend\n").unwrap();
+    let (child, _) = work.child_of(&parent, "opening", &assign("fake"));
+    let first = work.task_id(&child);
+    report_text(&mut work, &child, 1, &root, "opening\ngap\nend\n");
+    let mut assignment = assign("fake");
+    assignment["continue_child"] = json!(child);
+    let next = receipt(&work.passes_on(&parent, "closing", &assignment));
+    assert_eq!(next["tasks"][0]["child"], child, "{next}");
+    let second = &next["tasks"][0]["task"];
+    assert_ne!(second, &json!(first));
+    work.prompt_in(&child, 2).unwrap();
+    report_text(&mut work, &child, 2, &root, "opening\ngap\nclosing\n");
+    let mut work = work.restart();
+    let request = preview(&parent, json!({"kind":"task","task": first}));
+    let seen = person(&mut work.pair, &request);
+    assert_eq!(seen["turns"], 1, "{seen}");
+    assert_eq!(seen["files"][0]["outcome"], "keeps-later-edits", "{seen}");
+    let other = preview(&parent, json!({"kind":"task","task": second}));
+    let latest = person(&mut work.pair, &other);
+    assert_eq!(latest["turns"], 1, "{latest}");
+    assert_eq!(
+        person(&mut work.pair, &confirm(&request, &seen))["restored"],
+        json!(["text"])
+    );
+    assert_eq!(fs::read_to_string(&text).unwrap(), "start\ngap\nclosing\n");
+    let stale = person(&mut work.pair, &confirm(&other, &latest));
+    assert_eq!(stale["stale"], true, "{stale}");
+    assert_eq!(stale["files"][0]["outcome"], "keeps-later-edits", "{stale}");
+    assert_eq!(
+        person(&mut work.pair, &confirm(&other, &stale))["restored"],
+        json!(["text"])
+    );
+    assert_eq!(fs::read_to_string(&text).unwrap(), "start\ngap\nend\n");
 }

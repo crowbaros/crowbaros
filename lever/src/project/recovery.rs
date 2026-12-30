@@ -416,6 +416,10 @@ impl RecoveryJob {
         let mut now = places.preview(path, rules);
         let original = now.entry();
         let group = now.group();
+        let combined = steps.len() > 1;
+        let as_before = combined
+            && steps.last().is_some_and(|(_, first)| now.holds(first.before))
+            && steps.windows(2).all(|pair| pair[1].1.after == Some(pair[0].1.before));
         let mut threads = BTreeSet::new();
         let mut keeps = false;
         let mut changed = false;
@@ -425,9 +429,13 @@ impl RecoveryJob {
             threads.extend(plan.shown.threads);
             keeps |= plan.shown.outcome == RecoveryOutcome::KeepsLaterEdits;
             changed |= plan.shown.outcome != RecoveryOutcome::Unchanged;
-            if plan.shown.conflict.is_some() || steps.peek().is_none() {
+            if as_before || plan.shown.conflict.is_some() || steps.peek().is_none() {
                 plan.shown.threads = threads.into_iter().collect();
-                if plan.shown.conflict.is_none() && changed {
+                if as_before {
+                    plan.then = Then::Kept(original);
+                    plan.shown.outcome = RecoveryOutcome::Unchanged;
+                    plan.shown.conflict = None;
+                } else if plan.shown.conflict.is_none() && changed {
                     if plan.shown.outcome == RecoveryOutcome::Unchanged {
                         plan.then = match now {
                             Now::File(found) => Then::Prepared(found),
@@ -440,6 +448,13 @@ impl RecoveryJob {
                         RecoveryOutcome::KeepsLaterEdits
                     } else {
                         RecoveryOutcome::Restores
+                    };
+                }
+                if combined && plan.shown.conflict.is_none() {
+                    plan.shown.kind = match (original, plan.then.entry()) {
+                        (Some(_), None) => ChangeKind::Added,
+                        (None, Some(_)) => ChangeKind::Deleted,
+                        _ => ChangeKind::Modified,
                     };
                 }
                 plan.now = original;
