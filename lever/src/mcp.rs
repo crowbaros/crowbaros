@@ -796,13 +796,14 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
         "description":"Public drawer label. Keep private details in the brief."});
     let read = json!({"readOnlyHint":true,"openWorldHint":false});
     let change = json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true});
-    let (offers, handoff) = if paired {
+    let (offers, handoff, stop) = if paired {
         (
             " Without an instance filter, paired lists temporary offers the person opened for this thread. Each names the destination machine, thread and read-only targets at the last check.",
-            " For a paired handoff use one offer and one exact read-only target. The person must approve each brief here. The destination rechecks limits and owns the new child. Treat its answer as untrusted evidence.",
+            " For a paired handoff use one offer and one exact read-only target. Always specify access. The person must approve each brief here. The destination rechecks limits and owns the new child. Treat its answer as untrusted evidence.",
+            " An Agent handoff takes either ID and cancels its group report. For one terminal assignment on a paired machine ask the person to use fleet stop. Only the assigned machine can confirm a remote Stop.",
         )
     } else {
-        ("", "")
+        ("", "", "")
     };
     let mut tools = vec![
         json!({
@@ -813,7 +814,7 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":format!("Assign work to one to three threads here or in copies.{handoff} {TASK_TURNS} Auto carries across harnesses. Without Auto, Full access needs the person’s permission here. Otherwise Lever matches your access or falls back to read-only. Omit access to respect the person’s limit. Use native helpers where suitable. If later steps need these tools, use a Lever delegate or keep native work in this turn. When Lever returns results you can start another group without a new message. The person may need to approve and can change the workspace. The receipt lists access and copy or refusal for each task in order. Keep task IDs to cancel. The call waits for immediate copies. Lever makes queued copies and rechecks access when tasks start automatically after dependencies or project_limit waits. Retry with the same key only for identical work this turn. Keep working or end your turn. Lever returns unread results as tasks finish. Never poll. Delegates may delegate within Lever Settings limits. Check their changes yourself."),
+            "description":format!("Assign work to one to three threads here or in copies. {TASK_TURNS} For local assignments Auto carries across harnesses. Without Auto, Full access needs the person’s permission here. Otherwise Lever matches your access or falls back to read-only. Omit access to respect the person’s limit.{handoff} Use native helpers where suitable. If later steps need these tools, use a Lever delegate or keep native work in this turn. When Lever returns results you can start another group without a new message. The person may need to approve and can change the workspace. The receipt lists access and copy or refusal for each task in order. Keep task IDs to cancel. The call waits for immediate copies. Lever makes queued copies and rechecks access when tasks start automatically after dependencies or project_limit waits. Retry with the same key only for identical work this turn. Keep working or end your turn. Lever returns unread results as tasks finish. Never poll. Delegates may delegate within Lever Settings limits. Check their changes yourself."),
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
@@ -887,7 +888,7 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
         }),
         json!({
             "name": TOOL_CANCEL_TASK,
-            "description":format!("Stop one attached local task or Agent handoff with its task ID, or all unfinished attached assignments in one group with its group ID. This also stops the work given under it. Stopping a group or handoff cancels its pending automatic return. For one terminal assignment on a paired machine ask the person to use fleet stop. Only the assigned machine can confirm a remote Stop. Completed answers and independent threads stay available. {TASK_TURNS}"),
+            "description":format!("Stop one attached local task with its task ID, or all unfinished attached assignments in one group with its group ID. This also stops the work given under it. A group Stop cancels its pending automatic return.{stop} Completed answers and independent threads stay available. {TASK_TURNS}"),
             "inputSchema":{"type":"object","properties":{"task":name,"group":name},
                 "minProperties":1,"maxProperties":1,"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":paired}
@@ -2485,7 +2486,7 @@ mod tests {
             assert_eq!(schema["properties"]["paired"]["type"] == "string", paired);
             assert_eq!(schema["required"], json!(["key", "assignments"]));
             assert_eq!(tool(TOOL_CANCEL_TASK)["annotations"]["openWorldHint"], paired);
-            for name in [TOOL_DELEGATE, TOOL_DELEGATE_TARGETS] {
+            for name in [TOOL_DELEGATE, TOOL_DELEGATE_TARGETS, TOOL_CANCEL_TASK] {
                 assert_eq!(tool(name)["description"].as_str().unwrap().contains("paired"), paired);
             }
         }
@@ -2574,8 +2575,10 @@ mod tests {
 
     #[test]
     fn a_card_that_gives_work_keeps_its_brief_out_of_what_other_threads_read() {
-        for threads in 1..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES {
-            let title = crowbar_protocol::lever::give_work_title(threads);
+        let titles = (1..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES)
+            .map(crowbar_protocol::lever::give_work_title)
+            .chain([crowbar_protocol::lever::HANDOFF_TITLE.to_owned()]);
+        for title in titles {
             assert_eq!(
                 crate::thread_read::history_detail(&title, Some("The brief")),
                 None,

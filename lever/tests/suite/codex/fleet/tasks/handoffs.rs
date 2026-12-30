@@ -251,8 +251,10 @@ fn a_handoff_needs_local_review_even_with_full_access_and_returns_one_attributed
     assert!(declined[0]["error"].is_string());
     assert!(origin.tasks().is_empty());
     assert!(owner.tasks().is_empty());
-    let task = give(&offer, "part 1");
+    let mut task = give(&offer, "part 1");
+    task["arguments"]["purpose"] = json!("Draft review on the parent");
     let (turn, card) = origin.propose(json!([task, task, give(&offer, "different")]));
+    assert!(card.to_string().contains("Draft review on the parent"));
     let replies = origin.respond(turn, &card, "once");
     assert_eq!(replies[0]["reply"], "delegated", "{replies}");
     assert_eq!(replies[0], replies[1]);
@@ -275,6 +277,7 @@ fn a_handoff_needs_local_review_even_with_full_access_and_returns_one_attributed
     assert_eq!(record["parent"]["fleet"]["task"], task);
     assert_eq!(record["turns"][0]["message"], "part 1");
     assert!(!record.to_string().contains("Private parent question"));
+    assert!(!record.to_string().contains("Draft review on the parent"));
     assert!(!origin.directory.0.join("reviews").exists());
     assert_eq!(owner.tasks().len(), 1);
     owner.release(1);
@@ -338,6 +341,44 @@ fn stopping_the_parent_withdraws_its_card_and_a_late_allow_cannot_send_work() {
     assert!(origin.tasks().is_empty());
     assert!(owner.tasks().is_empty());
     assert!(!owner.directory.0.join("reviews").exists());
+}
+
+#[test]
+fn the_selected_machine_gets_the_work_and_the_parents_stop_even_if_its_namesake_is_revoked() {
+    let mut origin = Machine::new();
+    let mut other = Machine::new();
+    let mut owner = Machine::new();
+    let first = pair_machines(&origin.lever, &other.lever);
+    let second = pair_machines(&origin.lever, &owner.lever);
+    assert_eq!(first.peer.name, second.peer.name);
+    assert_ne!(first.peer.id, second.peer.id);
+    let (_one, a) = other.route(&first);
+    let (_two, b) = owner.route(&second);
+    let mut discarded = open(&origin, &other, &first, a);
+    let _active = open(&origin, &owner, &second, b);
+    let reply = origin.ask_agent(json!([targets()]));
+    let offered = reply[0]["paired"].as_array().unwrap();
+    assert_eq!(offered.len(), 2);
+    let offer = offered
+        .iter()
+        .find(|entry| entry["machine"]["id"] == second.peer.id.0)
+        .unwrap();
+    let (turn, card) = origin.propose(json!([give(offer["offer"].as_str().unwrap(), "wait")]));
+    assert!(card.to_string().contains(&second.peer.id.0));
+    assert!(!card.to_string().contains(&first.peer.id.0));
+    revoke(&origin.lever, &first);
+    assert!(read(&mut discarded).is_err());
+    let replies = origin.respond(turn, &card, "once");
+    let fleet = &replies[0]["tasks"][0]["fleet"];
+    assert_eq!(fleet["machine"]["id"], second.peer.id.0, "{replies}");
+    assert_eq!(fleet["child"], owner.tasks()[0]["child"]);
+    let stop = json!({"op":"stop","thread":origin.thread});
+    assert_eq!(call(&mut origin.person, stop)["reply"], "ok");
+    owner.wait_for("stopped", 1);
+    origin.wait_for("stopped", 1);
+    assert_eq!(origin.tasks()[0]["fleet"]["state"], "stopped");
+    assert!(other.tasks().is_empty());
+    assert!(!other.directory.0.join("reviews").exists());
 }
 
 #[test]
