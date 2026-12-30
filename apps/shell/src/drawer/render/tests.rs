@@ -9323,6 +9323,12 @@ fn waiting_subagent_timers_hold_their_width_and_row_height_across_ticks() {
         assert_eq!(timers.len(), 3);
         assert_eq!(timers, [timers[0]; 3], "timer widths at {width}");
         assert_eq!(heights, [heights[0]; 3], "row heights at {width}");
+        let title = win.debug_bounds("subagent-title").unwrap();
+        let harness = win.debug_bounds("subagent-harness").unwrap();
+        assert!(
+            (title.center().y - harness.center().y).abs() <= px(1.),
+            "{title:?} is not aligned with {harness:?} at {width}"
+        );
     }
 }
 

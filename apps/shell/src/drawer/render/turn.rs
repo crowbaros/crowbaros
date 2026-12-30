@@ -215,6 +215,7 @@ pub(super) fn subagent_row(
         .gap(px(8.))
         .child(
             div()
+                .debug_selector(|| "subagent-title".into())
                 .flex_shrink(1.)
                 .min_w(p.grow(48.))
                 .max_w(p.grow(240.))
@@ -276,7 +277,14 @@ pub(super) fn subagent_row(
         .gap(px(8.))
         .text_size(p.interface.px(style::SMALL))
         .line_height(p.interface.line(18.))
-        .child(div().flex_none().flex().items_center().child(harness_icon))
+        .child(
+            div()
+                .debug_selector(|| "subagent-harness".into())
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(harness_icon),
+        )
         .child(
             div()
                 .flex_1()
