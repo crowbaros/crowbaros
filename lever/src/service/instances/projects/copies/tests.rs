@@ -680,7 +680,7 @@ fn a_copy_report_rechecks_the_rules_when_access_to_the_settings_folder_returns()
         let service = &mut desk.service;
         service.instances.settings = SettingsManager::from_file(path.clone());
         assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
         service.settings_changed(&mut desk.log);
         if fs::read(&path).is_err() {
             assert!(service.instances.settings_error().is_some(), "{file}");
