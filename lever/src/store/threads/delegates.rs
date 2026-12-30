@@ -559,6 +559,9 @@ impl Store {
             if let Some(saved) = &mut choice.target.saved {
                 for member in &mut saved.members {
                     member.access = access;
+                    if access.limited() {
+                        member.mode = None;
+                    }
                 }
             }
         }

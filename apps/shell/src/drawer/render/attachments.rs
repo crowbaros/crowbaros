@@ -223,8 +223,13 @@ impl Tray<'_, '_> {
                     .map(|member| member.role.as_str())
                     .collect::<Vec<_>>()
                     .join(", ");
-                tools = if choice.members.iter().all(|member| member.access == access) {
-                    format!("{} · /team to change", access.label())
+                tools = if let Some(first) = choice.members.first()
+                    && choice
+                        .members
+                        .iter()
+                        .all(|member| member.access == first.access && member.mode == first.mode)
+                {
+                    format!("{} · /team to change", first.access_label())
                 } else {
                     "Different access · /team to review".into()
                 };

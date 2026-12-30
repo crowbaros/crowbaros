@@ -82,7 +82,11 @@ pub(super) fn manage(targets: &[DelegateTarget]) -> Vec<Then> {
             access: target.access.unwrap_or(DelegateAccess::Parent),
             target: model(target),
             continue_child: None,
-            mode: None,
+            mode: target
+                .mode
+                .as_ref()
+                .filter(|_| target.access == Some(DelegateAccess::Parent))
+                .cloned(),
         })
         .collect();
     let request = SendDelegate::Saved {

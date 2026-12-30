@@ -10034,9 +10034,11 @@ Request:
   entry per role in order. Each entry gives a `role`, a `target` with
   `instance`, `model` and `effort`, the exact `access`, the role's `source`
   and Git `blob` if personal, and `continue_child` only for a return.
-  For a return, copy `mode` from the listing to the member when present.
-  Copy its `messages` flag to `choice`. If the mode changes, choose
-  again before sending. A change after Send needs confirmation before
+  For a fresh member with `access: "parent"` the drawer copies `mode`
+  from the target. This keeps the exact access shown even when a harness
+  cannot match Auto. For a return, copy `mode` from the teammate when
+  present and copy its `messages` flag to `choice`. If the selected mode
+  changes, choose again before sending. A change after Send needs confirmation before
   the assignment can start. A team adds `team` and, for a personal team,
   `team_source` and `team_blob`. Copy the selected paths and blob IDs from the offers in
   `saved`. Lever rechecks those files and every member before accepting

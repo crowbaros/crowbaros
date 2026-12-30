@@ -54,6 +54,20 @@ fn target_names(assignments: &[Assignment]) -> String {
     }
 }
 
+fn requested_label(target: &TurnDelegate) -> String {
+    let mut label = target.label();
+    if let Some(saved) = &target.saved {
+        for member in &saved.members {
+            if member.continue_child.is_none()
+                && let Some(mode) = &member.mode
+            {
+                let _ = write!(label, "\n{} · {}", member.role, full_mode_name(mode));
+            }
+        }
+    }
+    label
+}
+
 fn matches_team(saved: &SavedChoice, request: &DelegateGroup) -> bool {
     saved.team == request.team
         && saved.messages == request.messages
@@ -380,7 +394,7 @@ impl Service {
                 proposed.insert_str(0, "additional assignment: ");
             }
             return Ok(Some(Replaced {
-                requested: requested.label(),
+                requested: requested_label(&requested),
                 proposed,
                 tasks: Vec::new(),
             }));
@@ -398,7 +412,7 @@ impl Service {
             } else if let Some(instance) = self.instance_config(&target.instance) {
                 target.name.clone_from(&instance.name);
             }
-            let label = target.label();
+            let label = requested_label(&target);
             if !requested.contains(&label) {
                 requested.push(label);
             }

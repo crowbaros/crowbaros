@@ -1,8 +1,8 @@
 use super::{AgentState, Item, Menu, MenuKind, Run, Take, Wants, narrowed};
 use crowbar_protocol::lever::{
-    DelegateAccess, DelegateModel, DelegateStatus, MemberTarget, RoleOffer, SavedChoice, SavedDelegates, SavedMember,
-    SendDelegate, TeamMember, TeamOffer, Teammate, full_mode_name, mode_description, resolve_delegate_target,
-    same_access,
+    DelegateAccess, DelegateModel, DelegateStatus, DelegateTarget, MemberTarget, RoleOffer, SavedChoice,
+    SavedDelegates, SavedMember, SendDelegate, TeamMember, TeamOffer, Teammate, full_mode_name, mode_description,
+    resolve_delegate_target, same_access,
 };
 use std::collections::BTreeSet;
 
@@ -364,7 +364,7 @@ impl MemberMenu<'_> {
         }
         for target in self.state.delegate_targets() {
             if let Some(access) = target.access.filter(|_| target.status == DelegateStatus::Available) {
-                self.offer(menu, &target.instance, access, &target.models);
+                self.offer(menu, target, access, &target.models);
             }
             if let Some(reader) = target
                 .read_only
@@ -373,7 +373,7 @@ impl MemberMenu<'_> {
             {
                 for &access in &reader.access {
                     if Some(access) != target.access || target.status != DelegateStatus::Available {
-                        self.offer(menu, &target.instance, access, &reader.models);
+                        self.offer(menu, target, access, &reader.models);
                     }
                 }
             }
@@ -383,7 +383,8 @@ impl MemberMenu<'_> {
         }
     }
 
-    fn offer(&self, menu: &mut Menu, instance: &str, access: DelegateAccess, models: &[DelegateModel]) {
+    fn offer(&self, menu: &mut Menu, offered: &DelegateTarget, access: DelegateAccess, models: &[DelegateModel]) {
+        let instance = offered.instance.as_str();
         let Some(role) = self.saved.role(instance, self.role) else {
             return;
         };
@@ -412,7 +413,7 @@ impl MemberMenu<'_> {
                     blob: role.blob.clone(),
                     target,
                     access,
-                    mode: None,
+                    mode: offered.mode.as_ref().filter(|_| !access.limited()).cloned(),
                     continue_child: None,
                 };
                 let id = format!("pick:{}:{instance}:{}:{effort}:{}", self.role, model.id, access.id());

@@ -121,8 +121,10 @@ impl SavedChoice {
                 && valid_token(&member.target.model)
                 && valid_token(&member.target.effort)
                 && member.continue_child.as_deref().is_none_or(valid_token)
-                && member.mode.is_some() == (member.continue_child.is_some() && !member.access.limited())
-                && member.mode.as_deref().is_none_or(is_known_mode)
+                && match member.mode.as_deref() {
+                    Some(mode) => !member.access.limited() && is_known_mode(mode),
+                    None => member.continue_child.is_none() || member.access.limited(),
+                }
         })
     }
 
@@ -284,6 +286,14 @@ impl SavedDelegates {
             }
         }
         for pick in &choice.members {
+            if pick.continue_child.is_none()
+                && let Some(mode) = &pick.mode
+                && !targets
+                    .iter()
+                    .any(|target| target.instance == pick.target.instance && target.mode.as_ref() == Some(mode))
+            {
+                return Err(format!("The access for {} changed. Choose the role again.", pick.role));
+            }
             self.check_role(&pick.role, &pick.target, pick.access, pick.mode.as_deref(), targets)?;
             let role = self.role(&pick.target.instance, &pick.role).ok_or(changed)?;
             if role.source.as_ref().map(|source| &source.selected) != pick.source.as_ref() || role.blob != pick.blob {

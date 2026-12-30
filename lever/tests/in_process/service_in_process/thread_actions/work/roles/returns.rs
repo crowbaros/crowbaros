@@ -29,10 +29,27 @@ fn finished_on(kind: HarnessKind, parent_mode: &str, instance: &str, role: &str)
 }
 
 fn send_again(work: &mut Working, member: &Value) -> Value {
-    let pick = json!({"kind":"saved","choice":{"members":[{
-        "role":member["role"],"target":member["target"],"access":member["access"],
-        "continue_child":member["child"],"mode":member["mode"]
-    }]}});
+    send_member(
+        work,
+        json!({
+            "role":member["role"],"target":member["target"],"access":member["access"],
+            "continue_child":member["child"],"mode":member["mode"]
+        }),
+    )
+}
+
+fn send_fresh(work: &mut Working, mode: &str) -> Value {
+    send_member(
+        work,
+        json!({
+            "role":"reviewer","target":{"instance":"fake","model":MODEL,"effort":"high"},
+            "access":"parent","mode":mode
+        }),
+    )
+}
+
+fn send_member(work: &mut Working, member: Value) -> Value {
+    let pick = json!({"kind":"saved","choice":{"members":[member]}});
     let request = json!({"op":"send","thread":work.parent,"text":"Check again.","delegate":pick});
     let pair = &mut work.pair;
     pair.service
@@ -129,6 +146,31 @@ fn a_return_on_the_terminal_keeps_the_childs_access_when_the_parent_gains_more()
 }
 
 #[test]
+fn selecting_a_fresh_reviewer_in_plan_does_not_allow_full_access_at_send() {
+    let mut work = asking::parent_on(HarnessKind::ClaudeCode, "plan");
+    let offered_mode = |work: &mut Working| {
+        let listed = targets(&mut work.pair);
+        listed["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["instance"] == "fake")
+            .unwrap()["mode"]
+            .clone()
+    };
+    let selected = offered_mode(&mut work);
+    assert_eq!(selected, "plan");
+    asking::parent_reports(&mut work, HarnessKind::ClaudeCode, FULL);
+    let current = offered_mode(&mut work);
+    assert_eq!(current, FULL);
+    let stale = send_fresh(&mut work, selected.as_str().unwrap());
+    assert_eq!(stale["code"], "refused", "{stale}");
+    assert!(stale["message"].as_str().unwrap().contains("access"), "{stale}");
+    let sent = send_fresh(&mut work, current.as_str().unwrap());
+    assert_eq!(sent["reply"], "queued", "{sent}");
+}
+
+#[test]
 fn a_return_cannot_silently_gain_access_after_selection() {
     let (mut work, _) = finished_member("fake", "reviewer");
     let child = work.child.clone();
@@ -212,14 +254,46 @@ fn a_reviewer_gaining_access_after_send_needs_confirmation_before_starting() {
     let member = &available["saved"]["members"][0];
     assert_eq!(member["mode"], FULL, "{}", available["targets"][0]);
     let again = asking::with("fake", &json!({"role":"reviewer","continue_child":child}));
-    let call = call_for(&work.pair, "again", &[again]);
-    let card = work.pair.request(&call);
-    let detail = card["detail"].as_str().unwrap();
-    assert!(detail.contains("Plan") && detail.contains("Full access"), "{detail}");
-    assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
-    refused(&work.pair.next(), "declined");
+    decline_more_access(&mut work.pair, again);
     assert_eq!(
         work.text("SELECT CAST(count(*) AS TEXT) FROM tasks WHERE child_thread=?1", &child),
         "1"
     );
+}
+
+fn decline_more_access(pair: &mut Pair, assignment: Value) {
+    let call = call_for(pair, "again", &[assignment]);
+    let card = pair.request(&call);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains("Plan") && detail.contains("Full access"), "{detail}");
+    assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+    refused(&pair.next(), "declined");
+}
+
+#[test]
+fn a_fresh_reviewer_gaining_access_after_send_needs_confirmation_before_starting() {
+    let mut work = asking::parent_on(HarnessKind::ClaudeCode, "plan");
+    let parent = work.parent.clone();
+    let sent = send_fresh(&mut work, "plan");
+    assert_eq!(sent["reply"], "queued", "{sent}");
+    finish_turn(
+        &mut work.pair.service,
+        &work.pair.harness,
+        &mut work.pair.log,
+        &parent,
+        1,
+    );
+    let prompt = work.prompt_in(&parent, 2).unwrap();
+    assert!(prompt.contains("<delegation-target>"), "{prompt}");
+    work.pair.harness.take_calls();
+    asking::parent_reports(&mut work, HarnessKind::ClaudeCode, FULL);
+    work.pair.selected(HarnessEvent::CatalogUpdated {
+        thread_id: parent,
+        catalog: Some(offered_models()),
+        current_model: Some(MODEL.into()),
+        current_mode: Some(FULL.into()),
+        effort_changed: false,
+    });
+    decline_more_access(&mut work.pair, asking::with("fake", &json!({"role":"reviewer"})));
+    assert_eq!(asking::tasks(&work.pair), 0);
 }

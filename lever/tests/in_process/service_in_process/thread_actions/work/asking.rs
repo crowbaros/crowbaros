@@ -220,7 +220,7 @@ pub(super) fn receipt(reply: &Value) -> Value {
     receipt
 }
 
-fn tasks(pair: &Pair) -> i64 {
+pub(super) fn tasks(pair: &Pair) -> i64 {
     let count = "SELECT count(*) FROM tasks";
     pair.db.query_row(count, [], |row| row.get(0)).unwrap()
 }

@@ -50,7 +50,9 @@ pub(super) fn assigned_role(
                 effort: assignment.effort.clone(),
             },
             access: plan.access(),
-            mode: (assignment.continue_child.is_some() && !plan.access().limited()).then(|| plan.mode()),
+            mode: (!plan.access().limited())
+                .then(|| plan.mode())
+                .filter(|mode| !mode.is_empty()),
             continue_child: assignment.continue_child.clone(),
         }],
     });

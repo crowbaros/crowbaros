@@ -111,6 +111,18 @@ fn saved_member_choices_show_the_same_access_and_warning_as_an_individual_delega
             assert!(explanation.contains(reported), "{id}");
             assert!(explanation.contains(&individual.detail), "{id} {explanation}");
         }
+        if id.starts_with("team:") {
+            take(&mut ctrl, "pick:researcher:codex:gpt-5.4:high:parent");
+        }
+        take(&mut ctrl, "pick:reviewer:codex:gpt-5.4:high:parent");
+        let choice = staged(&ctrl);
+        let details = choice.details();
+        assert_eq!(
+            details.matches("Full access").count(),
+            choice.members.len(),
+            "{details}"
+        );
+        assert!(!details.contains("The parent’s access"), "{details}");
     }
 }
 
