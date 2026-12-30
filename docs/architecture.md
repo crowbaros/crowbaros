@@ -2444,7 +2444,11 @@ Lever to inspect or settle a request on its service loop.
   The original message identifies the goal's source. At assignment,
   `goal_routes` records the latest completion sequence for this goal in
   its conversation and the IDs of requests already declined there.
-  A retry keeps both. Before returning the report and before dispatch,
+  A retry keeps both. Lever saves a delegation proposal's target in
+  `requests.proposed_goal` with the request. A single message without
+  a goal of its own can propose work for several goals. Each decline
+  belongs to the goal named by that proposal.
+  Before returning the report and before dispatch,
   Lever checks for later interruptions by completion order and for
   newly declined requests by ID. Either holds the result. A helper's
   request can outlive its turn, a newer report can finish before a

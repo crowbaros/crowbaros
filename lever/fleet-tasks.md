@@ -117,7 +117,9 @@ The assigned machine can finish even when the conversation cannot take
 its report. For example, you might decline a request for this goal
 after you assign the work. That includes a request already waiting
 when you made the assignment, even if a helper asked on a turn that
-has ended. An interruption after assignment can also hold the report,
+has ended. If a message led to several goals, declining a proposal
+for one of them holds only that goal's report.
+An interruption after assignment can also hold the report,
 even when a newer turn finished first. Look for **Report on hold**
 beside the answer and check the reason. Open the original conversation or run
 `crowbar-agent tasks PARENT` for [recovery choices](README.md#recover-tasks).
@@ -164,7 +166,10 @@ goal no longer controls that thread. Follow it on its own machine.
 If the original assignment still owes a result, choose **Check result**
 or run `fleet receipt` with the same parent and task IDs. This checks
 only the original assignment. While the goal is waiting for the result,
-both views keep it ahead of completed assignments.
+both views keep it ahead of completed assignments. The goal shows
+up to eight tasks. Active linked assignments you can still control
+come before independent ones. Run `crowbar-agent tasks PARENT` for
+the full list in this conversation.
 
 ## Reconnect, answer or stop
 
