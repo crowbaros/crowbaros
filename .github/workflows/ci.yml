@@ -257,7 +257,7 @@ jobs:
         if: env.SANDBOX_ONLY != 'true'
         env:
           LOCK: ${{ hashFiles('Cargo.lock') }}
-          MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}
+          MANIFESTS: ${{ hashFiles('.cargo/config.toml', 'Cargo.toml', 'lever/Cargo.toml') }}
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable

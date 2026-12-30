@@ -42,6 +42,7 @@ SPELLING_PARTICIPANTS = {
     "crowbaros-studio-settings",
 }
 GLOBAL_FILES = {
+    b".cargo/config.toml",
     b"Cargo.toml",
     b"Cargo.lock",
     b"rustfmt.toml",
@@ -468,7 +469,7 @@ def classify(repo_root, env):
         if f in LEVER_JOB_INPUTS:
             seed_pkgs.update(all_pkgs.intersection({"crowbar-lever"}))
 
-        if f in (b"rustfmt.toml", b"clippy.toml", b"compositor/deny.toml", b"compositor/clippy.toml"):
+        if f in (b".cargo/config.toml", b"rustfmt.toml", b"clippy.toml", b"compositor/deny.toml", b"compositor/clippy.toml"):
             if f in (b"rustfmt.toml", b"clippy.toml") and "xtask" in all_pkgs:
                 seed_pkgs.add("xtask")
             compositor = True

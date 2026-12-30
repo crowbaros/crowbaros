@@ -20,5 +20,5 @@ chroot "$B" /usr/bin/env -i HOME=/root PATH=/opt/rust/bin:/usr/bin:/usr/sbin \
     PKG_CONFIG=$(sh /src/base/host/fontconfig.sh /tmp /usr/lib/libfontconfig.so /usr/lib/libfreetype.so)
     export PKG_CONFIG
     CARGO_TARGET_DIR=/target \
-      cargo build --release --locked --offline --manifest-path /src/Cargo.toml "$@"
+      cargo build --release --locked --offline --config /src/.cargo/config.toml --manifest-path /src/Cargo.toml "$@"
   ' sh "$@"
