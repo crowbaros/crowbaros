@@ -592,7 +592,7 @@ impl ThreadActivity {
                 while let Some(act) = acts.next_if(|act| act.at.is_some_and(|at| offset <= at && at < end)) {
                     let at = act.at.unwrap_or(offset);
                     let (before, after) = text.split_at(text.floor_char_boundary((at - offset) as usize));
-                    self.subagent_text(answer, &id, &msg.role, before)?;
+                    self.subagent_text(answer, &id, &msg.role, before, msg.seq)?;
                     self.interrupt_subagent(answer, &id)?;
                     show_act(answer, thread, Some(&sub.title), act)?;
                     offset += before.len() as u64;
@@ -600,11 +600,7 @@ impl ThreadActivity {
                 }
                 offset = end;
             }
-            self.subagent_text(answer, &id, &msg.role, text)?;
-            if let Some(saved) = self.answers.get_mut(id.as_ref()) {
-                saved.seq = msg.seq;
-            }
-            self.interrupt_subagent(answer, &id)?;
+            self.subagent_text(answer, &id, &msg.role, text, msg.seq)?;
         }
         for act in acts {
             self.interrupt_subagent(answer, &id)?;
@@ -612,7 +608,7 @@ impl ThreadActivity {
         }
         if sub.state == SubagentState::Working && !id.is_empty() {
             self.finished.remove(id.as_ref());
-            Ok(())
+            self.show_subagent_progress(answer, &id)
         } else {
             if !id.is_empty() {
                 self.finished
@@ -628,8 +624,15 @@ impl ThreadActivity {
 
     fn interrupt_subagent(&mut self, answer: &mut Answer, id: &str) -> Result<()> {
         if let Some(saved) = self.answers.get_mut(id) {
-            let title = self.titles.get(id).map(String::as_str);
             saved.body.push_str(&saved.links.interrupt());
+            saved.seq = None;
+        }
+        self.show_subagent_progress(answer, id)
+    }
+
+    fn show_subagent_progress(&mut self, answer: &mut Answer, id: &str) -> Result<()> {
+        if let Some(saved) = self.answers.get_mut(id) {
+            let title = self.titles.get(id).map(String::as_str);
             if self.focused {
                 answer.subagent_words(title, &saved.body);
                 answer.end_subagent_line();
@@ -641,7 +644,7 @@ impl ThreadActivity {
         Ok(())
     }
 
-    fn subagent_text(&mut self, answer: &mut Answer, id: &str, role: &str, text: &str) -> Result<()> {
+    fn subagent_text(&mut self, answer: &mut Answer, id: &str, role: &str, text: &str, seq: Option<u64>) -> Result<()> {
         if matches!(role, "prompt" | "person") {
             self.interrupt_subagent(answer, id)?;
             if role == "person" || self.focused {
@@ -658,7 +661,14 @@ impl ThreadActivity {
                 }
             }
         } else if role == "answer" {
+            if let Some(current) = seq
+                && let Some(previous) = self.answers.get(id).and_then(|saved| saved.seq)
+                && current != previous
+            {
+                self.interrupt_subagent(answer, id)?;
+            }
             let saved = self.answers.entry(id.to_string()).or_default();
+            saved.seq = seq.or(saved.seq);
             saved.body.push_str(&saved.links.push(&plain(text)));
             if self.focused {
                 answer.subagent_words(self.titles.get(id).map(String::as_str), &saved.body);
@@ -742,15 +752,7 @@ impl ThreadActivity {
                 seq,
                 ..
             } => {
-                let id = plain(subagent);
-                if self.focused && seq.is_some() && self.answers.get(id.as_ref()).is_some_and(|saved| saved.seq != *seq)
-                {
-                    self.interrupt_subagent(answer, &id)?;
-                }
-                self.subagent_text(answer, &id, role, text)?;
-                if let Some(saved) = self.answers.get_mut(id.as_ref()) {
-                    saved.seq = *seq;
-                }
+                self.subagent_text(answer, &plain(subagent), role, text, *seq)?;
                 Ok(true)
             }
             Event::SubagentAct {

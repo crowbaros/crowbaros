@@ -721,6 +721,76 @@ fn thread_links_in_a_resumed_subagent_keep_the_open_fence_and_the_partial_label(
 }
 
 #[test]
+fn native_controls_resume_keeps_split_fences_and_links_inside_their_message() {
+    for focused in [true, false] {
+        let lab = Lab::empty();
+        let turns = json!([{"turn":1,"state":"done","message":"Read","subagents":[
+            {"subagent":"s-1","title":"Writer","state":"working","messages":[
+                {"role":"answer","text":"~~~md\n[Example](crowbar-thread://t-a)\n~~","order":0},
+                {"role":"answer","text":"~\n[Fig","order":0}
+            ]}
+        ]}]);
+        let (mut client, mut stream) = if focused {
+            resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "s-1"])
+        } else {
+            resume_for_links(&lab, turns)
+        };
+        for (order, piece) in [
+            (0, "ures](crowbar-thread://t-2)\n[Other"),
+            (1, "wise](crowbar-thread://t-3)\n[Last"),
+        ] {
+            write_framed(
+                &mut stream,
+                &json!({"event":"subagent-text","thread":"t-1","turn":1,
+                "subagent":"s-1","role":"answer","order":order,"text":piece}),
+            );
+        }
+        write_framed(
+            &mut stream,
+            &json!({"event":"subagent","thread":"t-1","turn":1,
+            "subagent":"s-1","title":"Writer","state":"done"}),
+        );
+        client.wait_for_err("[subagent] Writer (done)");
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), 0);
+        let output = client.err.lock().unwrap();
+        for text in [
+            "[Example](crowbar-thread://t-a)",
+            "Figures (t-2)",
+            "[Other",
+            "wise](crowbar-thread://t-3)",
+            "[Last",
+        ] {
+            assert_eq!(output.matches(text).count(), 1, "{focused}: {output}");
+        }
+    }
+}
+
+#[test]
+fn native_controls_a_working_focused_answer_keeps_its_partial_link_past_the_hint() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"working","message":"Check","subagents":[
+        {"subagent":"s-1","state":"working","title":"Writer",
+        "messages":[{"role":"answer","text":"See [Fig","order":4}]}]}]);
+    let (mut client, mut stream) = resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "s-1"]);
+    client.wait_for_err("Ctrl-D closes this view.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"subagent-text","thread":"t-1","turn":1,
+        "subagent":"s-1","role":"answer","order":4,"text":"ures](crowbar-thread://t-2)"}),
+    );
+    write_framed(
+        &mut stream,
+        &json!({"event":"subagent","thread":"t-1","turn":1,
+        "subagent":"s-1","title":"Writer","state":"done"}),
+    );
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    assert!(output.contains("\nCtrl-D closes this view.\n"), "{output:?}");
+    assert_eq!(output.matches("Figures (t-2)").count(), 1, "{output:?}");
+}
+
+#[test]
 fn thread_links_in_steered_subagents_match_at_every_resume_boundary() {
     let messages = [
         json!({"role":"answer","text":"~~~md\n"}),
