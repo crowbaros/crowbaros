@@ -78,17 +78,23 @@ pub(crate) fn credential_in_prose(lower: &str) -> bool {
         return true;
     }
     let mut previous = "";
-    for word in lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-    {
-        if previous == "bearer" && !matches!(word, "token" | "tokens" | "credentials" | "authentication") {
+    for value in lower.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=')) {
+        let value = value.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if value.is_empty() {
+            continue;
+        }
+        if previous == "bearer" && !matches!(value, "token" | "tokens" | "credentials" | "authentication") {
             return true;
         }
-        if opaque(word) && (!crowbar_protocol::lever::is_definition_revision(word) || private_field(previous)) {
-            return true;
+        for word in value
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+        {
+            if opaque(word) && (!crowbar_protocol::lever::is_definition_revision(word) || private_field(previous)) {
+                return true;
+            }
+            previous = word;
         }
-        previous = word;
     }
     false
 }

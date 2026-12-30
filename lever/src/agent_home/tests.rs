@@ -864,6 +864,9 @@ fn role_prose_allows_discussing_bearer_tokens_and_citing_a_commit() {
     assert!(errors.iter().all(Option::is_none), "{errors:?}");
     for text in [
         "Use Bearer example123token456.",
+        "Use Bearer token-123.",
+        "Use Bearer token_123.",
+        "Use Bearer token.123.",
         "Authorization: Bearer abcdefghijklmnop",
         "Use sk-example.",
         "Use 123456789012345678901234567890xyz.",
