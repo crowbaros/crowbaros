@@ -18,6 +18,19 @@ fn heading(paired: &PairedGoalTask) -> String {
     }
 }
 
+pub(super) fn address_action(form: &PairedForm) -> (&'static str, &'static [&'static str]) {
+    let check = &["Enter check", "Esc back"];
+    let PairedStep::Reconnect { paired, .. } = &form.step else {
+        return ("Check destination", check);
+    };
+    match paired.view.status() {
+        _ if paired.check_only(form.goal.revision) => ("Check assignment", check),
+        Some(FleetTaskState::Stopping) => ("Send Stop and check", &["Enter send Stop", "Esc back"]),
+        Some(FleetTaskState::Unsent) => ("Send saved task", &["Enter send", "Esc back"]),
+        _ => ("Check assignment", check),
+    }
+}
+
 pub(super) fn details(
     surface: &AgentSurface,
     goal: &GoalRevision,
@@ -170,25 +183,19 @@ pub(super) fn form(
         }
         PairedStep::Address(_) | PairedStep::Reconnect { .. } => {
             let retry = form.can_retry_contact(goals);
-            let label = match &form.step {
+            let (label, _) = address_action(form);
+            match &form.step {
                 PairedStep::Address(link) => {
                     body = body.child(destination(link, None, p)).child(line(
                         "Check the offered thread and read-only limits. This starts no work.",
                         p.muted,
                         p,
                     ));
-                    "Check destination"
                 }
                 PairedStep::Reconnect { task, paired, .. } => {
                     body = body
                         .child(line(heading(paired), p.text, p))
                         .child(line(format!("Task {task}"), p.muted, p));
-                    match paired.view.status() {
-                        _ if paired.check_only(form.goal.revision) => "Check assignment",
-                        Some(FleetTaskState::Stopping) => "Send Stop and check",
-                        Some(FleetTaskState::Unsent) => "Send saved task",
-                        _ => "Check assignment",
-                    }
                 }
                 _ => unreachable!(),
             };

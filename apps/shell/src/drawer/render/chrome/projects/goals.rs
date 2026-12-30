@@ -14,7 +14,7 @@ const SESSION_JOBS: &str = "Scheduled jobs continue. Stop thread ends them.";
 pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
     if let Some(form) = &goals.paired {
         return if matches!(form.step, crate::agent::controller::PairedStep::Reconnect { .. }) {
-            "Check assignment"
+            paired::address_action(form).0
         } else {
             "Send to a linked project"
         }
@@ -47,7 +47,7 @@ pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
         if form.writing() {
             &["Ctrl+Enter send", "Esc back"]
         } else if form.addressing() {
-            &["Enter check", "Esc back"]
+            paired::address_action(form).1
         } else {
             &["Tab next", "PgUp/Dn read", "Esc back"]
         }
