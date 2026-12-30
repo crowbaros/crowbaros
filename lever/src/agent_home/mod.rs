@@ -1,6 +1,7 @@
 mod checkout;
 mod history;
 mod instructions;
+pub(crate) mod sharing;
 
 #[cfg(test)]
 mod tests;

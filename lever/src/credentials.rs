@@ -1,0 +1,103 @@
+fn credential(word: &str) -> bool {
+    let stem = ["file", "value", "path", "env", "variable", "hash", "data", "raw"]
+        .iter()
+        .find_map(|postfix| word.strip_suffix(postfix))
+        .unwrap_or(word);
+    let label = stem.strip_suffix('s').filter(|_| !stem.ends_with("ss")).unwrap_or(stem);
+    if matches!(
+        label,
+        "compat" | "bypass" | "compass" | "hotkey" | "monkey" | "hockey" | "donkey" | "turkey"
+    ) {
+        return false;
+    }
+    [
+        "pass",
+        "pwd",
+        "pat",
+        "jwt",
+        "cred",
+        "auth",
+        "authorization",
+        "header",
+        "cookie",
+        "password",
+        "passwd",
+        "passcode",
+        "passphrase",
+        "secret",
+        "token",
+        "credential",
+        "bearer",
+        "key",
+    ]
+    .iter()
+    .any(|suffix| label.ends_with(suffix))
+}
+
+fn labelled(field: &str, sensitive: impl Fn(&str) -> bool) -> bool {
+    field.split(|c: char| !c.is_ascii_alphabetic()).any(|part| {
+        let lower = part.to_ascii_lowercase();
+        if sensitive(&lower) {
+            return true;
+        }
+        let bytes = part.as_bytes();
+        let mut start = 0;
+        for at in 1..bytes.len() {
+            if bytes[at].is_ascii_uppercase()
+                && (bytes[at - 1].is_ascii_lowercase() || bytes.get(at + 1).is_some_and(u8::is_ascii_lowercase))
+            {
+                if sensitive(&lower[start..at]) {
+                    return true;
+                }
+                start = at;
+            }
+        }
+        start != 0 && sensitive(&lower[start..])
+    })
+}
+
+pub(crate) fn private_field(field: &str) -> bool {
+    labelled(field, credential)
+}
+
+pub(crate) fn private_label(field: &str) -> bool {
+    labelled(field, |word| word == "private" || credential(word))
+}
+
+pub(crate) fn credential_marker(lower: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+        .any(|part| {
+            ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "eyjh"]
+                .iter()
+                .any(|marker| part.starts_with(marker))
+        })
+        || lower.contains("-----begin ")
+        || lower.contains("bearer ")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit()))
+}
+
+pub(crate) fn in_definition(text: &str) -> bool {
+    if credential_marker(&text.to_ascii_lowercase()) {
+        return true;
+    }
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if word
+            .split_once("://")
+            .is_some_and(|(_, url)| url.split(['/', '?', '#']).next().is_some_and(|host| host.contains('@')))
+            || word.split(['?', '&', ',', ';', '{']).any(|piece| {
+                piece
+                    .split_once(['=', ':'])
+                    .is_some_and(|(name, _)| private_field(name))
+            })
+            || ((word.starts_with("--") || words.peek().is_some_and(|next| next.starts_with(['=', ':'])))
+                && private_field(word))
+        {
+            return true;
+        }
+    }
+    false
+}

@@ -150,7 +150,7 @@ impl Service {
             }
             Request::Unlink { .. } | Request::GoalTask { .. } => return refused("Check the selected link."),
         };
-        if let Err(error) = self.peers.fleet.submit(peer, state, action, job) {
+        if let Err(error) = self.peers.fleet.submit(peer, state, action, job, None) {
             return refused(error.explanation().1);
         }
         self.peers.linked.contacts.insert(peer, request);

@@ -35,7 +35,7 @@ pub(super) fn serve(worker: &Worker, pair: FleetPair, thread: String, address: S
         worker.trust.key_for(&route.pair)?;
         let response = match call {
             FleetCall::Verify {} => FleetReport::Verified {},
-            FleetCall::Pending {} => FleetReport::VerificationOnly {},
+            FleetCall::Pending {} | FleetCall::Home(_) => FleetReport::VerificationOnly {},
             FleetCall::Answer { .. } => FleetReport::Stale {},
             FleetCall::Threads(_) | FleetCall::Project(_) => FleetReport::VerificationOnly {},
             FleetCall::Task(work) => {

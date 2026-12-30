@@ -41,6 +41,11 @@ pub(crate) enum Failure {
     Unpaired,
     Address,
     Unavailable,
+    HomeSelection,
+    HomeLocal,
+    HomeConflict,
+    HomePrivate,
+    HomeRoute,
     ProjectFolder,
     AssignmentRoute,
     UnknownAnswer,
@@ -91,6 +96,26 @@ impl Failure {
             Self::Unavailable => (
                 Refused,
                 "The machine is unavailable or the connection closed. Check the address and the other machine.",
+            ),
+            Self::HomeSelection => (
+                Refused,
+                "Check the selected definitions and removals at the current revision. Leave out private or invalid text.",
+            ),
+            Self::HomeLocal => (
+                Refused,
+                "Lever could not read the local definition. Check the Agent’s home and try again.",
+            ),
+            Self::HomeConflict => (
+                Refused,
+                "The local definition changed during review. Compare the two versions again before saving.",
+            ),
+            Self::HomePrivate => (
+                Refused,
+                "Keep private values, files and Shares out of shared definitions.",
+            ),
+            Self::HomeRoute => (
+                Refused,
+                "These definitions are no longer available. Check the pairing and start a fresh review.",
             ),
             Self::ProjectFolder => (
                 Refused,
