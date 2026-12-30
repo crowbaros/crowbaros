@@ -1065,6 +1065,33 @@ fn set_wait_definition() -> Value {
     })
 }
 
+fn tree_action_definition() -> Value {
+    json!({
+        "name": TOOL_ACT_ON_TREE,
+        "description": "Take one command or control action offered by read_tree. Use the same window and revision. A personal window needs a use share. Check the result before repeating an action.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "Window ID from read_tree." },
+                "revision": { "type": "string", "description": "Revision from that tree." },
+                "command": { "type": "string", "description": "Exact window command name. Omit node and action." },
+                "node": { "type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "Control ID. Give action too and omit command." },
+                "action": { "type": "string", "enum": crate::tree::vocab::action_names(crate::tree::vocab::INVOKABLE) },
+                "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "How long to wait for a draw." },
+                "capture": { "type": "boolean", "description": "Return a capture after the action." }
+            },
+            "required": ["id", "revision"],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }
+    })
+}
+
 /// Returns the MCP `tools/list` tool definitions served by Lever.
 pub fn tool_definitions() -> Value {
     let mut tools = json!([
@@ -1260,30 +1287,6 @@ pub fn tool_definitions() -> Value {
                 "destructiveHint": false,
                 "idempotentHint": false,
                 "openWorldHint": false
-            }
-        },
-        {
-            "name": TOOL_ACT_ON_TREE,
-            "description": "Take one command or control action offered by read_tree. Use the same window and revision. A personal window needs a use share. Check the result before repeating an action.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "Window ID from read_tree." },
-                    "revision": { "type": "string", "description": "Revision from that tree." },
-                    "command": { "type": "string", "description": "Exact window command name. Omit node and action." },
-                    "node": { "type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "Control ID. Give action too and omit command." },
-                    "action": { "type": "string", "enum": crate::tree::vocab::action_names(crate::tree::vocab::INVOKABLE) },
-                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "How long to wait for a draw." },
-                    "capture": { "type": "boolean", "description": "Return a capture after the action." }
-                },
-                "required": ["id", "revision"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": true,
-                "idempotentHint": false,
-                "openWorldHint": true
             }
         },
         {
@@ -1775,6 +1778,7 @@ pub fn tool_definitions() -> Value {
         secret::definition()
     ]);
     if let Some(tools) = tools.as_array_mut() {
+        tools.push(tree_action_definition());
         tools.extend(notes::definitions());
     }
     tools
