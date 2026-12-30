@@ -40,6 +40,100 @@ fn compare(groups: [&str; 2]) -> Kit {
     kit
 }
 
+fn several_files() -> (Kit, Act) {
+    let mut kit = compare(["drafts", "drafts"]);
+    for path in ["map", "tickets", "travel"] {
+        kit.edit(0, path, "New page.\n");
+    }
+    kit.edit(1, "notes/extra", "Private text.\n");
+    for source in &mut kit.plan.sources {
+        let input = source.version.as_mut().unwrap();
+        input.selection.chosen.revision =
+            version::revision(&source.copy, Instant::now() + version::CHECK_TIME, &input.paths).unwrap();
+    }
+    let changes = kit
+        .compare()
+        .changes
+        .into_iter()
+        .filter(|edit| edit.copy == kit.plan.sources[0].copy.id)
+        .map(|edit| edit.id)
+        .collect();
+    let apply = kit.apply(changes);
+    (kit, apply)
+}
+
+#[test]
+fn goal_alternatives_read_unchanged_unselected_contents_once_across_the_project_writes() {
+    use crowbar_fs::inotify::Inotify;
+
+    let (kit, apply) = several_files();
+    let accesses = Inotify::new().unwrap();
+    let done = kit
+        .job(apply)
+        .perform(|point| {
+            if point.is_some() {
+                accesses
+                    .add_watch(
+                        &kit.copy(1).join("notes/extra"),
+                        libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE,
+                    )
+                    .unwrap();
+            }
+            true
+        })
+        .unwrap();
+    let View::Receipt(receipt) = done.result else { panic!() };
+    assert_eq!(receipt.state, IntegrationState::Applied);
+    assert_eq!(receipt.written, ["chapter", "map", "tickets", "travel"]);
+    let reads = accesses.read(4096);
+    assert!(!reads.overflowed && !reads.more);
+    assert_eq!(
+        reads
+            .events
+            .iter()
+            .filter(|event| event.mask & libc::IN_ACCESS != 0)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn goal_alternatives_recheck_unselected_files_between_project_writes() {
+    for change in ["edit", "replace", "add", "remove", "mode"] {
+        let (kit, apply) = several_files();
+        let note = kit.copy(1).join("notes/extra");
+        let mut changed = false;
+        let done = kit
+            .job(apply)
+            .perform(|_| {
+                if !changed && fs::read(kit.root.join("chapter")).unwrap() == b"Opening\n" {
+                    changed = true;
+                    match change {
+                        "edit" => kit.edit(1, "notes/extra", "Another text.\n"),
+                        "replace" => {
+                            kit.edit(1, "next", "Another text.\n");
+                            fs::rename(kit.copy(1).join("next"), &note).unwrap();
+                        }
+                        "add" => kit.edit(1, "notes/late", "Late text.\n"),
+                        "remove" => fs::remove_file(&note).unwrap(),
+                        "mode" => fs::set_permissions(&note, fs::Permissions::from_mode(0o700)).unwrap(),
+                        _ => unreachable!(),
+                    }
+                }
+                true
+            })
+            .unwrap();
+        let View::Receipt(receipt) = done.result else { panic!() };
+        assert!(changed);
+        assert_eq!(receipt.state, IntegrationState::Interrupted, "{change}");
+        assert_eq!(receipt.written, ["chapter"]);
+        assert_eq!(receipt.left, ["map", "tickets", "travel"]);
+        assert!(receipt.left.iter().all(|path| !kit.root.join(path).exists()));
+        assert_eq!(kit.recover(&receipt.point).restored, ["chapter"]);
+        assert_eq!(fs::read(kit.root.join("chapter")).unwrap(), b"Start\n");
+    }
+}
+
 #[test]
 fn goal_alternatives_recheck_every_chosen_copy_before_the_first_write() {
     for changed in [1, 0] {
