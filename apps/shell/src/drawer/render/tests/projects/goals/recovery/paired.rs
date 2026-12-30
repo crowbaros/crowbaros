@@ -374,6 +374,7 @@ fn a_pending_stop_opens_a_visible_address_field_and_contacts_only_the_recorded_p
     tab_to(&mut d, "goal-reconnect:remote", "Follow up Stop");
     d.keys("enter");
     assert!(has(d.win, Role::Button, "Send Stop and check"));
+    assert!(has(d.win, Role::Label, "Enter send Stop · Esc back"));
     let field = control_bounds(&d.view, d.win, "goal-address").expect("address visible on entering the form");
     assert!(
         field.top() >= px(0.) && field.bottom() < px(720.) && field.size.height > px(20.),

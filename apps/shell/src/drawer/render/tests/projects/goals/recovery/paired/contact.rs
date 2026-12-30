@@ -60,6 +60,10 @@ fn a_fifty_kibibyte_paste_cannot_replace_or_send_the_existing_paired_brief(cx: &
 }
 
 fn uncertain_start(d: &mut Drawer<'_>, unlinked: bool) -> Value {
+    saved_start(d, unlinked, true)
+}
+
+fn saved_start(d: &mut Drawer<'_>, unlinked: bool, contacted: bool) -> Value {
     let mut data = pending_stop(d);
     let goal = &mut data["goals"][0];
     goal["revision"] = json!(1);
@@ -70,12 +74,28 @@ fn uncertain_start(d: &mut Drawer<'_>, unlinked: bool) -> Value {
     status["kind"] = json!("waiting");
     let paired = &mut status["tasks"][0]["paired"];
     paired["unlinked"] = json!(unlinked);
+    paired["view"]["unconfirmed"] = json!(contacted);
     paired["view"]["state"] = json!("unsent");
     paired["view"].as_object_mut().unwrap().remove("child");
     deliver(&d.view, d.win, data.clone());
-    tab_to(d, "goal-reconnect:remote", "Reconnect");
+    let label = if contacted { "Reconnect" } else { "Send saved task" };
+    tab_to(d, "goal-reconnect:remote", label);
     d.keys("enter");
     data
+}
+
+#[gpui::test]
+fn the_enter_hint_names_the_first_delivery_of_an_unsent_assignment(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    saved_start(&mut d, false, false);
+    assert!(has(d.win, Role::Button, "Send saved task"));
+    assert!(has(d.win, Role::Label, "Enter send · Esc back"));
+    d.win.simulate_input("127.0.0.1:4567");
+    d.keys("enter");
+    let (_, Request::GoalTask { operation }, None) = next(&d) else {
+        panic!()
+    };
+    assert!(matches!(*operation, LinkedGoalTask::Sync { task, .. } if task == "remote"));
 }
 
 #[gpui::test]
