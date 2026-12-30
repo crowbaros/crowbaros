@@ -303,13 +303,30 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
     })
 }
 
-fn publish_recorded(copy: &ProjectCopy) -> Result<()> {
+fn publish_recorded(
+    copy: &ProjectCopy,
+    deadline: Instant,
+    sync_state: impl FnOnce(File) -> rustix::io::Result<()>,
+) -> Result<()> {
+    let permit = || {
+        if Instant::now() >= deadline {
+            return Err(failure(super::FOLDER_TIMEOUT));
+        }
+        Ok(())
+    };
+    permit()?;
     let mut stage = stage::Stage::reopen(copy)?;
-    if let Some(git) = &copy.git {
-        git::verify_branch(&stage.staging_path(), &git.branch)?;
-    }
-    verify(&copy.source)?;
-    stage.publish(|| Ok(()))
+    let state = Path::new(&copy.working.path)
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| failure("Missing Lever state folder."))?;
+    sync_state(open_folder(state)?)?;
+    stage.publish(permit, |path| {
+        if let Some(git) = &copy.git {
+            git::verify_branch(path, &git.branch)?;
+        }
+        verify(&copy.source).map(drop)
+    })
 }
 
 pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
@@ -320,12 +337,12 @@ pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
     })
 }
 
-pub(crate) fn recover(copy: &ProjectCopy) -> Result<()> {
+pub(crate) fn recover(copy: &ProjectCopy, deadline: Instant) -> Result<()> {
     let path = Path::new(&copy.working.path);
     if path
         .symlink_metadata()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        && let Err(error) = publish_recorded(copy)
+        && let Err(error) = publish_recorded(copy, deadline, rustix::fs::syncfs)
         && verify(&copy.working).is_err()
     {
         return Err(error);
@@ -438,9 +455,7 @@ fn make(
     stage.recorded();
     check(cancel, deadline)?;
     sync_state(database_folder)?;
-    check(cancel, deadline)?;
-    source.verify()?;
-    stage.publish(|| check(cancel, deadline))?;
+    stage.publish(|| check(cancel, deadline), |_| source.verify().map(drop))?;
     Ok(read)
 }
 

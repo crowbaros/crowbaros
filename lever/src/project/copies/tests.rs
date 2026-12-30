@@ -157,6 +157,80 @@ fn a_saved_copy_stays_hidden_if_flushing_its_record_fails() {
     fixture.empty();
 }
 
+fn interrupted_copy(fixture: &Fixture) -> Box<ProjectCopy> {
+    let mut saved = None;
+    let result = create(
+        &request(),
+        folder(&fixture.source),
+        &fixture.state,
+        &fixture.cancel,
+        Instant::now() + TIME_LIMIT,
+        &OnceLock::new(),
+        |copy| {
+            saved = Some(copy);
+            fixture.cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        },
+    );
+    assert_eq!(result.err(), Some(ProjectError::Cancelled));
+    saved.unwrap()
+}
+
+#[test]
+fn a_retry_cannot_publish_without_flushing_the_record() {
+    let fixture = Fixture::new();
+    let copy = interrupted_copy(&fixture);
+    let failed = publish_recorded(&copy, Instant::now() + TIME_LIMIT, |state| {
+        assert_eq!(identity(&state).unwrap(), folder(&fixture.state).identity);
+        Err(rustix::io::Errno::IO)
+    });
+    assert_eq!(failed, Err(ProjectError::from(rustix::io::Errno::IO)));
+    assert!(prepared_folder(&copy).is_ok());
+    assert!(!Path::new(&copy.working.path).exists());
+    recover(&copy, Instant::now() + TIME_LIMIT).unwrap();
+    verify_launch(&copy).unwrap();
+}
+
+#[test]
+fn a_retry_cannot_publish_after_the_folder_check_deadline() {
+    let fixture = Fixture::new();
+    let copy = interrupted_copy(&fixture);
+    let failed = recover(&copy, Instant::now());
+    assert_eq!(failed, Err(failure(crate::project::FOLDER_TIMEOUT)));
+    assert!(prepared_folder(&copy).is_ok());
+    assert!(!Path::new(&copy.working.path).exists());
+    recover(&copy, Instant::now() + TIME_LIMIT).unwrap();
+    assert_eq!(
+        fs::read(Path::new(&copy.working.path).join("page")).unwrap(),
+        b"original"
+    );
+}
+
+#[test]
+fn a_worker_stopped_while_flushing_the_record_never_publishes() {
+    let fixture = Fixture::new();
+    let mut saved = None;
+    let result = make(
+        &request(),
+        &folder(&fixture.source).into(),
+        &fixture.state,
+        (&fixture.cancel, Instant::now() + TIME_LIMIT),
+        &OnceLock::new(),
+        |copy| {
+            saved = Some(copy);
+            Ok(())
+        },
+        |_| {
+            fixture.cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        },
+    );
+    assert_eq!(result.err(), Some(ProjectError::Cancelled));
+    let copy = saved.unwrap();
+    assert!(prepared_folder(&copy).is_ok());
+    assert!(!Path::new(&copy.working.path).exists());
+}
+
 #[test]
 fn the_worker_checks_for_stop_and_timeout_after_the_last_directory_wait() {
     for stopped in [false, true] {
@@ -165,11 +239,17 @@ fn the_worker_checks_for_stop_and_timeout_after_the_last_directory_wait() {
         stage.prepared().unwrap();
         let path = stage.staging_path();
         let target = PathBuf::from(&stage.working.path);
-        let result = stage.publish(|| {
-            assert!(path.is_dir() && !target.exists());
-            fixture.cancel.store(stopped, Ordering::Relaxed);
-            check(&fixture.cancel, Instant::now())
-        });
+        let deadline = std::cell::Cell::new(Instant::now() + TIME_LIMIT);
+        let result = stage.publish(
+            || check(&fixture.cancel, deadline.get()),
+            |prepared| {
+                assert_eq!(prepared, path);
+                assert!(path.is_dir() && !target.exists());
+                fixture.cancel.store(stopped, Ordering::Relaxed);
+                deadline.set(Instant::now());
+                Ok(())
+            },
+        );
         let error = if stopped {
             ProjectError::Cancelled
         } else {
