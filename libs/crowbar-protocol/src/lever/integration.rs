@@ -94,6 +94,8 @@ impl IntegrationAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrationSource {
     pub copy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<Box<super::SelectedVersion>>,
     pub folder: CopyFolder,
     pub thread: Option<String>,
     pub task: Option<String>,

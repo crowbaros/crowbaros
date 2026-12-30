@@ -418,7 +418,9 @@ impl Store {
         self.all_or_none("save the chosen versions", || {
             let tasks = self.group_tasks(&review.thread, &review.group)?;
             let changed = "the alternatives changed";
-            if tasks.len() != review.versions.len() {
+            let project = &tasks.first().and_then(TaskSummary::alternative).ok_or(changed)?.project;
+            let goal = self.version_goal(project, &review.group).map_err(|_| changed)?;
+            if tasks.len() != review.versions.len() || goal.as_ref() != review.goal.as_deref() || !review.can_choose() {
                 return Err(changed.into());
             }
             for (task, version) in tasks.iter().zip(&review.versions) {
@@ -431,7 +433,7 @@ impl Store {
                     || version.child != task.child
                     || version.assigned != task.state
                     || task.copy.as_ref().and_then(|c| c.made.as_ref()) != Some(&version.copy)
-                    || next.chosen.is_some() && !version.chosen_and_current()
+                    || next.chosen.is_some() && !review.current(version)
                 {
                     return Err(changed.into());
                 }

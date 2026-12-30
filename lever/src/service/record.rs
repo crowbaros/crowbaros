@@ -333,6 +333,18 @@ impl<'a> Recorded<'a> {
         self.store.copy_goals(copy)
     }
 
+    pub(super) fn version_goal(&self, project: &str, group: &str) -> Result<Option<IntegrationGoal>, ProjectError> {
+        let goal = self.store.version_goal(project, group)?;
+        if let Some(goal) = &goal {
+            self.check_goal_owner(project, &goal.thread)?;
+        }
+        Ok(goal)
+    }
+
+    pub(super) fn goal_alternative(&self, copy: &str) -> Result<Option<(String, String)>, ProjectError> {
+        self.store.goal_alternative(copy)
+    }
+
     pub(super) fn integration_turn(&self, thread: &str, turn: u64) -> Result<Option<GoalWork>, ProjectError> {
         self.store.integration_turn(thread, turn)
     }
@@ -2535,12 +2547,19 @@ impl<'a> Recorder<'a> {
         &self,
         review: &crowbar_protocol::lever::VersionReview,
     ) -> Result<Vec<Broadcast>, String> {
-        Ok(self
+        let mut events: Vec<_> = self
             .store
             .save_versions(review)?
             .into_iter()
             .map(|task| task_event(review.thread.clone(), task))
-            .collect())
+            .collect();
+        if let (Some(goal), Some(first)) = (&review.goal, review.versions.first()) {
+            events.push(super::wire::goals_changed(
+                first.alternative.project.clone(),
+                goal.thread.clone(),
+            ));
+        }
+        Ok(events)
     }
 
     pub(super) fn settle_removals(

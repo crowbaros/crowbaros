@@ -1,5 +1,5 @@
 use super::{ForkMessage, ForkPoint, message_link, plain};
-use crowbar_protocol::lever::GoalStatus;
+use crowbar_protocol::lever::{GoalRevision, GoalStatus};
 
 fn location(thread: &str, turn: u64, reply: bool) -> String {
     let message = if reply {
@@ -10,7 +10,7 @@ fn location(thread: &str, turn: u64, reply: bool) -> String {
     message_link(thread, ForkPoint { turn, message }).unwrap_or_else(|| format!("{} · Turn {turn}", plain(thread)))
 }
 
-pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::ProjectQueue>, goal: &str) {
+pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::ProjectQueue>, goal: &GoalRevision) {
     println!("{}  {}", status.kind.label(), plain(&status.next));
     if let Some(turn) = status.instruction_turn {
         println!("Your latest message  {}", location(thread, turn, false));
@@ -86,8 +86,15 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
             location(&wait.thread, wait.turn, false)
         );
     }
+    for task in status.version_groups() {
+        println!(
+            "Compare versions  crowbar-agent versions {} {}",
+            plain(&task.thread),
+            plain(&task.group)
+        );
+    }
     for task in &status.tasks {
-        let assigned = queue.and_then(|q| q.for_goal(Some(goal)).find(|a| a.task == task.id));
+        let assigned = queue.and_then(|q| q.for_goal(Some(&goal.goal)).find(|a| a.task == task.id));
         let source = location(&task.thread, task.turn, false);
         if let Some(assignment) = assigned {
             super::assignment(assignment);
@@ -108,6 +115,9 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
         }
         if let Some(copy) = &task.copy {
             println!("  Copy  {}", plain(copy));
+        }
+        if let Some(version) = &task.version {
+            println!("  {}", version.label(goal.revision));
         }
         if assigned.is_none()
             && let Some(reason) = &task.waiting

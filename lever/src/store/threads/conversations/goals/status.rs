@@ -3,7 +3,7 @@ mod decisions;
 mod evidence;
 
 use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
-use crate::store::threads::{ATTACHED_BRANCH, single_line_preview};
+use crate::store::threads::{ATTACHED_BRANCH, from_json, single_line_preview};
 use crowbar_protocol::lever::{
     ActState, GoalApplication, GoalAttention, GoalChanges, GoalCheck, GoalDesktopAsk, GoalResult, GoalStatus, GoalTask,
     GoalWait, RequestLink, StartNeed, TaskChild, TaskState, TurnState, note_hides_text, task_start_status,
@@ -364,7 +364,8 @@ impl<'a> Activity<'a> {
                            AND (later_thread.copy_id IS NOT h.copy_id
                                 OR later.assignment IS NULL OR later.assignment=t.id)
                      )
-                     THEN edits.file_count END
+                     THEN edits.file_count END,
+                w.revision,t.copy->>'$.alternative.decision',t.copy->>'$.alternative.chosen' AS chosen
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
              JOIN tasks t ON t.group_id=g.id
              LEFT JOIN visible c ON c.thread=t.child_thread AND c.turn=t.child_turn AND c.assignment=t.id
@@ -404,9 +405,19 @@ impl<'a> Activity<'a> {
                         }),
                         None => None,
                     };
+                    let version = match row.get::<_, Option<i64>>(15)? {
+                        Some(decision) => Some(Box::new(crowbar_protocol::lever::GoalVersion {
+                            assigned_revision: row.get::<_, i64>(14)? as u64,
+                            decision: decision as u64,
+                            chosen: row.get::<_, Option<String>>("chosen")?
+                                .map(|data| from_json(row, "chosen", &data)).transpose()?,
+                        })),
+                        None => None,
+                    };
                     Ok(GoalTask {
                         id: row.get(0)?,
                         group: row.get(1)?,
+                        version,
                         thread: row.get(2)?,
                         turn: row.get::<_, i64>(3)? as u64,
                         state,

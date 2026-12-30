@@ -259,6 +259,15 @@ impl Comparison {
         }
         let branch = head(&copy.working)?;
         let current = history::capture(&working, registered, LOOK_LIMITS);
+        if let Some(input) = &source.version {
+            let revision = copies::version::revision(copy, Instant::now() + copies::version::CHECK_TIME, &input.paths)
+                .map_err(|error| ProjectError::Changed(error.message()))?;
+            if revision != input.selection.chosen.revision {
+                return Err(ProjectError::Changed(
+                    "A chosen copy changed. Compare versions and save a fresh choice.",
+                ));
+            }
+        }
         if current.skipped.contains(Path::new("")) || saved.missing.contains(Path::new("")) {
             return Err(lost(NO_START));
         }
@@ -292,8 +301,14 @@ impl Comparison {
             &copy.source,
             &copy.working,
         ));
+        let version = source.version.as_ref().map(|input| Box::new(input.selection.clone()));
+        let revision = match &version {
+            Some(selection) => fingerprint((&revision, selection)),
+            None => revision,
+        };
         self.shown.sources.push(IntegrationSource {
             copy: copy.id.clone(),
+            version,
             folder: copy.working.clone(),
             thread: source.thread.clone(),
             task: source.assignment.as_ref().map(|task| task.task.clone()),

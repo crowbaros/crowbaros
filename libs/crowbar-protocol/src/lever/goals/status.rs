@@ -75,6 +75,19 @@ pub struct GoalApplication {
 }
 
 impl GoalStatus {
+    pub fn version_groups(&self) -> impl Iterator<Item = &GoalTask> {
+        let mut groups = std::collections::BTreeSet::new();
+        self.tasks
+            .iter()
+            .filter(move |task| task.version.is_some() && groups.insert(&task.group))
+    }
+
+    pub fn single_version_group(&self) -> Option<&GoalTask> {
+        let mut groups = self.version_groups();
+        let first = groups.next()?;
+        groups.next().is_none().then_some(first)
+    }
+
     pub const MORE_TASKS: &str = "More tasks in the project conversation. Check earlier copies for other changes.";
 
     pub fn request_count(&self) -> usize {
@@ -123,6 +136,8 @@ impl GoalResult {
 pub struct GoalTask {
     pub id: String,
     pub group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<Box<crate::lever::GoalVersion>>,
     pub thread: String,
     pub turn: u64,
     pub state: TaskState,

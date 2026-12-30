@@ -1,7 +1,7 @@
 use super::{ClientRequest, Connection, Ended, Reply, Result, plain, refused};
 use crowbar_protocol::lever::{ProjectVersion, VersionReview, VersionsRequest};
 
-fn show(row: &ProjectVersion) {
+fn show(review: &VersionReview, row: &ProjectVersion) {
     println!(
         "\n{} · {} · assignment {}",
         plain(&row.name),
@@ -9,12 +9,15 @@ fn show(row: &ProjectVersion) {
         plain(row.assigned.as_str())
     );
     if let Some(choice) = &row.alternative.chosen {
-        let status = if row.chosen_and_current() {
+        let status = if review.current(row) {
             "Chosen"
         } else {
             "Earlier choice · changed or unavailable"
         };
         println!("  {status} · turn {} · {}", choice.turn, plain(&choice.revision));
+        if let Some(revision) = choice.goal_revision {
+            println!("  Chosen for goal revision {revision}");
+        }
     }
     println!("  Copy {} · {}", plain(&row.copy.copy_id), plain(&row.copy.copy_path));
     if let Some(start) = &row.alternative.start_revision {
@@ -61,12 +64,35 @@ fn show(row: &ProjectVersion) {
     }
     if let Some(reason) = &row.blocked {
         println!("  {}", plain(reason));
-    } else if let Some(revision) = &row.revision {
+    } else if review.can_choose()
+        && let Some(revision) = &row.revision
+    {
         println!("  Ready to choose · {}", plain(revision));
     }
 }
 
 fn compare(review: &VersionReview) {
+    if let Some(goal) = &review.goal {
+        println!(
+            "Goal {} · Revision {} · {}  {}",
+            plain(&goal.goal),
+            goal.current_revision,
+            goal.state.label(),
+            plain(&goal.text)
+        );
+        if goal.revision != goal.current_revision {
+            println!(
+                "Assigned at revision {}. Review the current instructions before choosing.",
+                goal.revision
+            );
+        }
+        if let Some(done) = &goal.done_when {
+            println!("Done when  {}", plain(done));
+        }
+        if let Some(stop) = &goal.stop_when {
+            println!("Stop when  {}", plain(stop));
+        }
+    }
     if let Some(first) = review.versions.first() {
         println!(
             "From {} · common starting files {}",
@@ -75,7 +101,26 @@ fn compare(review: &VersionReview) {
         );
     }
     for row in &review.versions {
-        show(row);
+        show(review, row);
+    }
+    println!("Visiting a workspace needs a display. You can inspect, revise and choose here.");
+    if let Some(first) = review.versions.first() {
+        let project = plain(&first.alternative.project);
+        if let Some(goal) = &review.goal {
+            println!("Back to the goal  crowbar-agent project {project} --status");
+            if let Some(copies) = review.chosen_copies() {
+                println!(
+                    "Compare chosen changes  crowbar-agent integrate {project} {} --for-goal {} --expect {}",
+                    plain(&copies.join(" ")),
+                    plain(&goal.goal),
+                    goal.current_revision
+                );
+            }
+        }
+    }
+    if !review.can_choose() {
+        println!("Only an open goal can take a new choice. Every copy was kept.");
+        return;
     }
     println!("\nChoosing keeps every copy and leaves the project unchanged.");
     println!("Review  {}", plain(&review.review));

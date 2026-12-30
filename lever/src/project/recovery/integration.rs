@@ -47,8 +47,15 @@ pub(crate) struct Assignment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VersionInput {
+    pub(crate) selection: crowbar_protocol::lever::SelectedVersion,
+    pub(crate) paths: copies::version::StartingPaths,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Source {
     pub(crate) copy: ProjectCopy,
+    pub(crate) version: Option<Box<VersionInput>>,
     pub(crate) thread: Option<String>,
     pub(crate) first_turn: Option<String>,
     pub(crate) assignment: Option<Assignment>,

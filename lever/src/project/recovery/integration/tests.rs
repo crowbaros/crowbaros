@@ -92,6 +92,7 @@ impl Kit {
                     remember(&state, &copy, &copies::prepared_folder(&copy)?)?;
                     sources.push(Source {
                         copy: *copy,
+                        version: None,
                         thread: Some(format!("t-{index}")),
                         first_turn: None,
                         assignment: None,

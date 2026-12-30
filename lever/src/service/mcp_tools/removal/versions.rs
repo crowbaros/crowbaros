@@ -1,20 +1,23 @@
 use crate::project::copies::{removal::Plan, version};
+use crate::project::recovery::integration::{Source, VersionInput};
 use crate::service::record::Recorded;
 use crate::service::wire::unix_now;
 use crowbar_protocol::lever::{
-    ChosenVersion, MAX_ACTIVE_DELEGATES, ProjectCopy, ProjectVersion, TaskState, TaskSummary, TurnState, VersionReview,
-    VersionsRequest,
+    ChosenVersion, IntegrationGoal, MAX_ACTIVE_DELEGATES, ProjectCopy, ProjectVersion, SelectedVersion, TaskState,
+    TaskSummary, TurnState, VersionReview, VersionsRequest,
 };
 use sha2::{Digest, Sha256};
 use std::time::Instant;
 
 const UNAVAILABLE: &str = "Choose a group of alternatives in this thread.";
-const CHANGED: &str = "The versions or your choice changed. Compare the versions again.";
+const CHANGED: &str = "The goal, versions or your choice changed. Compare the versions again.";
+const CHOOSE: &str = "Compare versions and save your choice for the current goal before choosing changes.";
 const NO_COPY: &str = "This thread no longer owns the copy. Check its location.";
 const CHECK_FAILED: &str = "Lever couldn’t read the record of these versions. Try again.";
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Review {
+    goal: Option<Box<IntegrationGoal>>,
     versions: Vec<ProjectVersion>,
     copies: Vec<Option<ProjectCopy>>,
     paths: version::StartingPaths,
@@ -109,6 +112,41 @@ fn owned_copy(
 }
 
 impl Review {
+    fn bind(&self, group: &str, sources: &mut [Source]) -> Result<(), &'static str> {
+        for (row, copy) in self.versions.iter().zip(&self.copies) {
+            let source = sources.iter_mut().find(|source| source.copy.id == row.copy.copy_id);
+            let Some(chosen) = &row.alternative.chosen else {
+                if source.is_some() {
+                    return Err(CHOOSE);
+                }
+                continue;
+            };
+            let source = source.ok_or(CHOOSE)?;
+            if copy.as_ref() != Some(&source.copy)
+                || row.child.as_ref().map(|child| &child.thread) != source.thread.as_ref()
+                || !row.successful()
+                || row
+                    .latest
+                    .as_ref()
+                    .is_none_or(|turn| turn.turn != chosen.turn || turn.outcome != chosen.outcome)
+                || self.goal.as_ref().map(|goal| goal.current_revision) != chosen.goal_revision
+            {
+                return Err(CHANGED);
+            }
+            source.version = Some(Box::new(VersionInput {
+                selection: SelectedVersion {
+                    group: group.to_owned(),
+                    task: row.task.clone(),
+                    basis: row.alternative.basis.clone(),
+                    decision: row.alternative.decision,
+                    chosen: chosen.clone(),
+                },
+                paths: self.paths.clone(),
+            }));
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare(
         request: &VersionsRequest,
         record: &Recorded<'_>,
@@ -154,7 +192,12 @@ impl Review {
         let paths = record
             .version_paths(&request.thread, &request.group, &first.basis)
             .map_err(|_| CHECK_FAILED)?;
+        let goal = record
+            .version_goal(&first.project, &request.group)
+            .map_err(|_| CHANGED)?
+            .map(Box::new);
         Ok(Self {
+            goal,
             versions,
             copies,
             paths,
@@ -179,12 +222,54 @@ impl Review {
     }
 }
 
+impl super::Service {
+    pub(in crate::service::mcp_tools) fn bind_goal_versions(
+        &self,
+        sources: &mut [Source],
+        goal: &IntegrationGoal,
+    ) -> Result<(), &'static str> {
+        let record = self.recorded();
+        for index in 0..sources.len() {
+            let source = &sources[index];
+            if source.version.is_some() {
+                continue;
+            }
+            let Some((thread, group)) = record.goal_alternative(&source.copy.id).map_err(|_| CHECK_FAILED)? else {
+                continue;
+            };
+            let request = VersionsRequest {
+                thread,
+                group,
+                review: None,
+                selected: None,
+            };
+            let review = Review::prepare(&request, &record, |plan| self.check_copy_users(plan))?;
+            if review
+                .goal
+                .as_ref()
+                .is_none_or(|owner| owner.thread != goal.thread || owner.work() != goal.work())
+            {
+                return Err(CHANGED);
+            }
+            review.bind(&request.group, sources)?;
+            if sources[index].version.is_none() {
+                return Err(CHOOSE);
+            }
+        }
+        Ok(())
+    }
+}
+
 fn digest(review: &VersionReview) -> Result<String, &'static str> {
-    let bytes = serde_json::to_vec(&(&review.thread, &review.group, &review.versions)).map_err(|_| CHECK_FAILED)?;
+    let bytes = serde_json::to_vec(&(&review.thread, &review.group, &review.goal, &review.versions))
+        .map_err(|_| CHECK_FAILED)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 fn choose(review: &mut VersionReview, tasks: &[String]) -> Result<(), &'static str> {
+    if !review.can_choose() {
+        return Err("Only an open goal can take a new choice. Review the goal first.");
+    }
     if tasks
         .iter()
         .any(|id| !review.versions.iter().any(|row| row.task == *id && row.can_choose()))
@@ -192,13 +277,17 @@ fn choose(review: &mut VersionReview, tasks: &[String]) -> Result<(), &'static s
         return Err("Choose only finished versions from this comparison.");
     }
     let at = unix_now();
+    let goal_revision = review.goal.as_ref().map(|goal| goal.current_revision);
     for row in &mut review.versions {
         row.alternative.decision = row.alternative.decision.checked_add(1).ok_or(CHECK_FAILED)?;
         if !tasks.contains(&row.task) {
             row.alternative.chosen = None;
-        } else if !row.chosen_and_current() {
+        } else if !row.chosen_and_current()
+            || row.alternative.chosen.as_ref().and_then(|choice| choice.goal_revision) != goal_revision
+        {
             let turn = row.latest.as_ref().ok_or(CHANGED)?;
             row.alternative.chosen = Some(ChosenVersion {
+                goal_revision,
                 turn: turn.turn,
                 outcome: turn.outcome.clone(),
                 revision: row.revision.clone().ok_or(CHANGED)?,
@@ -217,6 +306,7 @@ impl Comparison {
         let mut review = VersionReview {
             thread: self.request.thread,
             group: self.request.group,
+            goal: current.goal,
             review: String::new(),
             versions: current.versions,
         };

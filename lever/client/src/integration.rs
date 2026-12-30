@@ -107,6 +107,11 @@ fn proposed(goal: Option<&IntegrationGoal>) {
 
 fn source(row: &IntegrationSource) {
     println!("Copy {}  {}", plain(&row.copy), plain(&row.folder.path));
+    if let Some(version) = &row.version {
+        println!("  {}", plain(&version.label()));
+        println!("  Chosen files  {}", plain(&version.chosen.revision));
+        println!("  Common starting files  {}", plain(&version.basis));
+    }
     println!("  Version {}", plain(&row.revision));
     if let Some(basis) = &row.basis {
         println!("  {}", plain(basis));
@@ -364,6 +369,9 @@ fn inspect(
         );
         for source in &receipt.sources {
             println!("  From copy  {}", plain(&source.copy));
+            if let Some(version) = &source.version {
+                println!("  {}", plain(&version.label()));
+            }
         }
         for label in receipt.other_copy_labels(tasks) {
             println!("  {}", plain(&label));

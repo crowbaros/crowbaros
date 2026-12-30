@@ -35,7 +35,7 @@ impl Unverified {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StartingPaths(Arc<[[u8; 32]]>);
 
 impl StartingPaths {

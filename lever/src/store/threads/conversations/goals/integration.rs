@@ -4,6 +4,30 @@ use crowbar_protocol::lever::{GoalState, GoalWork, IntegrationGoal};
 use rusqlite::{OptionalExtension, params};
 
 impl Store {
+    pub(crate) fn version_goal(&self, project: &str, group: &str) -> Result<Option<IntegrationGoal>, ProjectError> {
+        let origin = self
+            .conn
+            .prepare_cached("SELECT goal,revision FROM goal_group_origins WHERE group_id=?1")?
+            .query_row([group], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .optional()?;
+        let Some((id, revision)) = origin else { return Ok(None) };
+        let mut goal = self.integration_goal(project, &id)?;
+        goal.revision = revision as u64;
+        Ok(Some(goal))
+    }
+
+    pub(crate) fn goal_alternative(&self, copy: &str) -> Result<Option<(String, String)>, ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT g.parent_thread,g.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             JOIN goal_group_origins w ON w.group_id=g.id
+             WHERE t.copy->>'$.copy_id'=?1 AND t.copy->'$.alternative' IS NOT NULL",
+            )?
+            .query_row([copy], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?)
+    }
+
     pub(crate) fn integration_turn(&self, thread: &str, turn: u64) -> Result<Option<GoalWork>, ProjectError> {
         Ok(self
             .conn

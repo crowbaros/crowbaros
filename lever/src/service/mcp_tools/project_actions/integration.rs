@@ -151,6 +151,12 @@ pub(super) fn prepare(
         sources.push(source);
     }
     let goal = goals::selection(service, &project.id, request, &sources, caller)?;
+    if let Some(goal) = goal.as_deref() {
+        service.bind_goal_versions(&mut sources, goal).map_err(refused)?;
+        if parent.is_some() && sources.iter().any(|source| source.version.is_some()) {
+            return Err(refused(PERSON));
+        }
+    }
     let goal_points = match (&request.action, &goal) {
         (IntegrationAction::Inspect { .. }, Some(link)) => record
             .goal_application_points(Some(&link.goal))
