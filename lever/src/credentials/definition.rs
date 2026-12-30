@@ -115,7 +115,7 @@ fn public_media_type(name: &str, value: &str) -> bool {
         )
 }
 
-fn header_map(source: &str) -> Option<&str> {
+fn reference_map(source: &str, headers: bool) -> Option<&str> {
     let mut rest = source.strip_prefix('{')?.trim_start();
     loop {
         if let Some(tail) = rest.strip_prefix('}') {
@@ -127,11 +127,16 @@ fn header_map(source: &str) -> Option<&str> {
             let after = bare_key_end(rest)?;
             (&rest[..rest.len() - after.len()], after)
         };
-        let (value, after) = quoted_field(after.trim_start().strip_prefix(':')?.trim_start())?;
-        if !header_reference(value) && !public_media_type(name, value) {
-            return None;
+        let field = after.trim_start().strip_prefix(':')?.trim_start();
+        rest = if let Some((value, tail)) = quoted_field(field) {
+            if !header_reference(value) && !(headers && public_media_type(name, value)) {
+                return None;
+            }
+            tail
+        } else {
+            reference_end(field)?
         }
-        rest = after.trim_start();
+        .trim_start();
         if !rest.starts_with('}') {
             rest = rest.strip_prefix(',')?.trim_start();
         }
@@ -139,8 +144,12 @@ fn header_map(source: &str) -> Option<&str> {
 }
 
 fn assigned_literal(name: &str, value: Word<'_>) -> bool {
-    if unwrapped(name).eq_ignore_ascii_case("headers") && value.raw.starts_with('{') {
-        return header_map(value.source).is_none_or(|rest| !value.ends_at(rest));
+    if value.raw.starts_with('{') {
+        let field = unwrapped(name);
+        let headers = field.eq_ignore_ascii_case("headers");
+        if headers || field.eq_ignore_ascii_case("auth") || field.eq_ignore_ascii_case("credentials") {
+            return reference_map(value.source, headers).is_none_or(|rest| !value.ends_at(rest));
+        }
     }
     value.literal()
 }

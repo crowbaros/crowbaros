@@ -38,17 +38,27 @@ fn command(before: &str) -> &str {
     before
 }
 
-fn previous_arguments(before: &str) -> impl DoubleEndedIterator<Item = &str> + Clone {
+fn previous_arguments(before: &str) -> impl Iterator<Item = &str> + Clone {
     command(before)
         .rsplit(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | ',' | '[' | ':'))
         .filter(|s| !s.is_empty() && *s != "\\")
 }
 
 pub(super) fn form_option(before: &str) -> bool {
-    let mut args = previous_arguments(before.strip_suffix('=').unwrap_or(before));
-    matches!(args.next(), Some("-d" | "--data" | "--data-raw"))
+    let prefix = command(before.strip_suffix('=').unwrap_or(before));
+    let joined;
+    let prefix = if prefix.contains("\\\n") || prefix.contains("\\\r\n") {
+        joined = prefix.replace("\\\r\n", "").replace("\\\n", "");
+        &joined
+    } else {
+        prefix
+    };
+    let Some(words) = shlex::split(prefix) else {
+        return false;
+    };
+    let mut args = words.iter().map(String::as_str);
+    matches!(args.next_back(), Some("-d" | "--data" | "--data-raw"))
         && args
-            .rev()
             .find(|arg| !matches!(*arg, "env" | "command" | "sudo" | "$" | ">") && !super::starts_assignment(arg))
             .and_then(|program| program.rsplit('/').next())
             == Some("curl")

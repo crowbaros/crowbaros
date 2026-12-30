@@ -152,7 +152,10 @@ impl<'a> Context<'a> {
         let Some(depth) = self
             .frames
             .iter()
-            .take_while(|frame| matches!(frame, Frame::Object | Frame::List | Frame::Quoted(..)))
+            .take_while(|frame| {
+                matches!(frame, Frame::Object | Frame::List | Frame::Quoted(..))
+                    || (mark == Quote::Code && matches!(frame, Frame::Parentheses(_) | Frame::Substitution(_)))
+            })
             .position(|frame| matches!(frame, Frame::Quoted(found, _) if *found == mark))
         else {
             return false;
@@ -172,7 +175,15 @@ impl<'a> Context<'a> {
         for (depth, frame) in self.frames.iter().enumerate() {
             match frame {
                 Frame::Root => break,
-                Frame::Substitution(_) if discard == 0 && !blank => break,
+                Frame::Substitution(_)
+                    if discard == 0
+                        && !blank
+                        && !self.frames[depth + 1..]
+                            .iter()
+                            .any(|frame| matches!(frame, Frame::Quoted(Quote::Code, _))) =>
+                {
+                    break;
+                }
                 Frame::List | Frame::Object if depth == 0 => break,
                 Frame::List | Frame::Object => (),
                 Frame::Quoted(..) | Frame::Overflow | Frame::Parentheses(_) | Frame::Substitution(_) => {
@@ -208,7 +219,7 @@ impl<'a> Context<'a> {
                     part = &part[mark.mark().len()..];
                     continue;
                 }
-                if !matches!(top, Frame::Quoted(Quote::Single | Quote::Code, _))
+                if !matches!(top, Frame::Quoted(Quote::Single, _))
                     && let Some(rest) = part.strip_prefix("$(")
                 {
                     self.push(Frame::Substitution(before.len() + 2));
