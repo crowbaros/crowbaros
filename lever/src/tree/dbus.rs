@@ -5,10 +5,6 @@
 //! each app's tree with plain method calls: AT-SPI's `Accessible`,
 //! `Component`, `Action`, `Text`, and `Value` interfaces. A thread of its
 //! own listens for AT-SPI's object events and says which app changed.
-//!
-//! Nothing here runs in Lever's tests on a person's machine: the bridge is
-//! tested against a fake bus, and this is tested in the guest, by the
-//! compositor check.
 
 use std::{
     sync::{

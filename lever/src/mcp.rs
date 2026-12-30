@@ -2107,6 +2107,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_guarded_tool_takes_revisions_and_lists_only_direct_actions() {
+        let definitions = tool_definitions();
+        let tools: Vec<_> = definitions
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tool| tool["name"] == TOOL_ACT_ON_TREE)
+            .collect();
+        let [act] = tools.as_slice() else { panic!() };
+        assert_eq!(act["annotations"]["readOnlyHint"], false);
+        assert_eq!(act["annotations"]["idempotentHint"], false);
+        assert_eq!(act["annotations"]["destructiveHint"], true);
+        assert!(AUTO_ALLOWED_BUILTIN_TOOLS.contains(&TOOL_ACT_ON_TREE));
+        assert!(!LIMITED_TASK_TOOLS.contains(&TOOL_ACT_ON_TREE));
+        let schema = &act["inputSchema"];
+        assert_eq!(schema["required"], json!(["id", "revision"]));
+        let choices = schema["properties"]["action"]["enum"].as_array().unwrap();
+        assert!(choices.contains(&json!("click")));
+        assert!(
+            choices
+                .iter()
+                .all(|choice| choice.as_str().and_then(crate::tree::vocab::action_bit).is_some())
+        );
+        assert!(!choices.contains(&json!("set_value")));
+    }
+
+    #[test]
     fn levers_own_tools_fit_the_tool_budget() -> Result<(), String> {
         let mut extra = task_tool_definitions();
         extra.extend(discussion_tool_definitions());

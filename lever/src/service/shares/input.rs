@@ -803,8 +803,6 @@ impl Service {
         )
     }
 
-    /// Handles MCP `click`, `double_click`, `drag`, `scroll`, `type`, `key`,
-    /// `wait`, and `zoom` tool calls.
     pub(in super::super) fn handle_mcp_input_tool(
         &mut self,
         peer_id: u64,
