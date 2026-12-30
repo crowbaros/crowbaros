@@ -1051,6 +1051,57 @@ fn role_validation_rejects_credentials_in_inline_commands_and_prose() {
 }
 
 #[test]
+fn role_examples_can_refer_to_parameters_and_types() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "Run `curl -H \"Authorization: Bearer $TOKEN\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: Bearer ${TOKEN}\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: Bearer <token>\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: token $GH\" https://example.org` to test.",
+        "curl -H \"Authorization: Bearer $TOKEN\" https://example.org",
+        "```sh\ncurl -H \"Authorization: Bearer $TOKEN\" https://example.org\n```",
+        "Review `fn login(token: &str)` first.",
+        "Check `token: str` in the interface.",
+        "Check `password: undefined` is rejected.",
+        "Check `password: required` in the schema.",
+        "Check `secret: bool` in the schema.",
+        "Check `token: number` in the interface.",
+        "Check `password: optional` in the schema.",
+        "Check `password: empty` is rejected.",
+        "Check `token: Option<String>` in the schema.",
+        "Check `token: int` in the interface.",
+        "Use `Authorization: Bearer $REVIEW_TOKEN_2026`.",
+        "Use `Authorization: Bearer ${REVIEW_SERVICE_TOKEN}`.",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_ok(), "{text:?}: {:?}", result.err());
+    }
+}
+
+#[test]
+fn roles_cannot_embed_credentials_in_code_examples() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "Send the header (Basic dXNlcjpwYXNz) with each request.",
+        "client.auth(\"Basic dXNlcjpwYXNz\")",
+        "[\"Basic dXNlcjpwYXNz\"]",
+        "Use Basic: dXNlcjpwYXNz for this check.",
+        "Use Basic:\n```\ndXNlcjpwYXNz\n```",
+        "Use Basic:\n```text\ndXNlcjpwYXNz\n```",
+        "Use `Authorization: Bearer ${TOKEN}suffix`.",
+        "Use `Authorization: Bearer <token>-suffix`.",
+        "Use `password: <token>suffix`.",
+        "Use `password: ex<ample>123`.",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(
+            result.is_err_and(|error| error.message.contains("credentials")),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn a_role_cannot_save_headers_or_quoted_credentials() {
     let path = "global/roles/reviewer.md";
     for text in [
@@ -1111,6 +1162,24 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
 }
 
 proptest! {
+    #[test]
+    fn authorization_examples_distinguish_complete_references_from_literal_headers(
+        tail in "[A-Z0-9_]{1,32}",
+        quote in prop::sample::select(vec!["'", "\""]),
+        scheme in prop::sample::select(vec!["Bearer", "Token"]),
+    ) {
+        let path = key("global/roles/reviewer.md");
+        let command = |value: &str| {
+            format!("Run `curl -H {quote}Authorization: {scheme} {value}{quote} https://example.org`.")
+        };
+        let name = format!("ROLE_{tail}");
+        for variable in [format!("${name}"), format!("${{{name}}}"), format!("<{name}>")] {
+            prop_assert!(validate(&path, &command(&variable)).is_ok());
+            let literal = command(&format!("{variable}-suffix"));
+            prop_assert!(validate(&path, &literal).is_err_and(|err| err.message.contains("credentials")));
+        }
+    }
+
     #[test]
     fn role_validation_recognizes_basic_values_in_their_original_case(
         name in "[a-zA-Z]{1,8}",

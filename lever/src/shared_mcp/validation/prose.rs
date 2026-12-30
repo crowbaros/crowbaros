@@ -1,7 +1,6 @@
 use super::{decode_basic, known_key, opaque, private_field};
 
-fn basic_pair(word: &str) -> bool {
-    let value = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '/' | '='));
+fn basic_pair(value: &str) -> bool {
     let Some(decoded) = decode_basic(value) else {
         return false;
     };
@@ -16,17 +15,53 @@ fn basic_pair(word: &str) -> bool {
 }
 
 fn basic_in_prose(text: &str) -> bool {
-    text.lines().any(|line| {
-        let words = line.split_whitespace();
-        words.clone().zip(words.skip(1)).any(|(label, word)| {
-            let scheme = label
-                .rsplit([':', '='])
-                .next()
-                .unwrap_or_default()
-                .trim_matches(['"', '\'', '`', '*', '_']);
-            scheme.eq_ignore_ascii_case("basic") && basic_pair(word)
-        })
+    let mut basic = false;
+    for line in text.lines().map(str::trim) {
+        if basic && (line.starts_with("```") || line.starts_with("~~~")) && !line.contains(char::is_whitespace) {
+            continue;
+        }
+        let words = line.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '/' | '='));
+        for word in words.filter(|word| !word.is_empty()) {
+            if basic && basic_pair(word) {
+                return true;
+            }
+            basic = word.eq_ignore_ascii_case("basic");
+        }
+    }
+    false
+}
+
+fn placeholder(word: &str) -> bool {
+    let word = word.trim_matches(['"', '\'', '`', '.', ',', ';', ')', ']']);
+    let name = word
+        .strip_prefix("${")
+        .and_then(|s| s.strip_suffix('}'))
+        .or_else(|| word.strip_prefix('$'))
+        .or_else(|| word.strip_prefix('<').and_then(|s| s.strip_suffix('>')));
+    name.is_some_and(|s| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && s.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
     })
+}
+
+fn field_example(word: &str, value: &str) -> bool {
+    let state = matches!(
+        value,
+        "null" | "true" | "false" | "none" | "undefined" | "empty" | "optional" | "required"
+    );
+    let scalar = matches!(value, "str" | "string" | "bool" | "boolean" | "int" | "number");
+    let generic = word
+        .trim_end_matches([')', ';', ','])
+        .strip_suffix('>')
+        .and_then(|word| word.split_once('<'))
+        .is_some_and(|(name, argument)| {
+            !name.is_empty()
+                && !argument.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'&' | b'_' | b':'))
+        });
+    state || scalar || generic
 }
 
 fn url_credentials(text: &str) -> bool {
@@ -100,7 +135,10 @@ fn credential_assignment(line: &str, following: Option<&str>) -> bool {
         let mut words = rest.split_whitespace();
         let first = words.next().unwrap_or_default();
         let value = first.trim_matches(punctuation);
-        if token_limit(field, value) {
+        let next = words.next().filter(|word| !starts_comment(word));
+        let authorization = field.ends_with("authorization");
+        let scheme = authorization && matches!(value, "basic" | "bearer" | "token" | "apikey" | "api-key" | "digest");
+        if token_limit(field, value) || placeholder(first) || scheme && next.is_some_and(placeholder) {
             return false;
         }
         if separator == "=" || label.ends_with(quotes) || rest.starts_with(quotes) {
@@ -110,9 +148,7 @@ fn credential_assignment(line: &str, following: Option<&str>) -> bool {
         if prose && value.contains('/') && !value.bytes().any(|byte| byte.is_ascii_digit()) {
             return false;
         }
-        let next = words.next().filter(|word| !starts_comment(word));
-        if field.ends_with("authorization") {
-            let scheme = matches!(value, "basic" | "bearer" | "token" | "apikey" | "api-key" | "digest");
+        if authorization {
             let more = next.is_some() && words.next().is_some_and(|word| !starts_comment(word));
             let sentence = prose || more || rest.ends_with(['.', '!', '?']);
             let header = !sentence && (!quoted || next.is_some());
@@ -134,8 +170,10 @@ fn credential_assignment(line: &str, following: Option<&str>) -> bool {
         }
         let api_key = field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey");
         let named_secret = matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token");
-        let example = quoted && matches!(value, "null" | "true" | "false" | "none" | "string" | "boolean");
-        looks_like_value(value) || next.is_none() && (api_key || named_secret && !prose && !example)
+        if named_secret && quoted && field_example(first, value) {
+            return false;
+        }
+        looks_like_value(value) || next.is_none() && (api_key || named_secret && !prose)
     })
 }
 
@@ -222,6 +260,11 @@ fn credential_words(line: &str, following: Option<&str>) -> bool {
         .chain(wrapped)
         .flat_map(|line| line.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=')));
     for value in values {
+        if placeholder(value) {
+            previous = "";
+            after_bearer_token = false;
+            continue;
+        }
         let value = value.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         if value.is_empty() {
             continue;
