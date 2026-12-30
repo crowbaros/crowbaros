@@ -1533,3 +1533,71 @@ fn stopping_a_group_after_promotion_spares_the_resumed_child_but_closes_the_repo
     expect_delivery(&store(&lever), "suppressed");
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "part 1\n");
 }
+
+#[test]
+fn selective_undo_reads_scripted_codex_file_reports_and_recovers_the_group_after_lever_restarts() {
+    use std::fs;
+
+    let dir = TempDir::new();
+    let guide = dir.0.join("Guide");
+    fs::create_dir(&guide).unwrap();
+    let chapter = guide.join("chapter.txt");
+    let key = guide.join("key.txt");
+    let original = "The ferry leaves at dawn.\nBoard at the pier.\nBring a map.\n";
+    fs::write(&chapter, original).unwrap();
+    fs::write(&key, "West\n").unwrap();
+    fs::write(dir.0.join("review-edits"), "").unwrap();
+    let (mut lever, mut peer, parent) = super::copies::at_work(&dir.0, Vec::new(), &guide);
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":guide}));
+    let assignments = ["Update the crossing", "Correct the key"].map(|title| {
+        json!({"instance":"fixture","model":"fixture","effort":"high","purpose":title,
+               "brief":title,"workspace":{"type":"root"}})
+    });
+    let group = call(
+        &mut peer,
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"edit-guide",
+        "purpose":"Edit the guide","report":"group","assignments":assignments}),
+    );
+    assert_eq!(group["reply"], "delegated", "{group}");
+    assert_eq!(group["tasks"].as_array().map(Vec::len), Some(2), "{group}");
+    let scope = json!({"kind":"group","group":group["group"]});
+    let request = json!({"op":"preview-recovery-point","thread":parent,"scope":scope});
+    wait_until("both children report their edits", || {
+        let rows = tasks(&mut peer, &parent);
+        rows[0]["state"] == "done" && rows[1]["state"] == "done" && call(&mut peer, request.clone())["turns"] == 2
+    });
+    let edited = original.replace("dawn", "noon");
+    assert_eq!(fs::read_to_string(&chapter).unwrap(), edited);
+    assert_eq!(fs::read(&key).unwrap(), b"East\n");
+    let later = edited.replace("a map", "my notes");
+    fs::write(&chapter, &later).unwrap();
+    let seen = call(&mut peer, request.clone());
+    assert_eq!(seen["turns"], 2, "{seen}");
+    assert_eq!(seen["effects"][0]["title"], "Send proof", "{seen}");
+    assert_eq!(seen["files"][0]["outcome"], "keeps-later-edits", "{seen}");
+    assert_eq!(seen["files"][1]["outcome"], "restores", "{seen}");
+    fs::write(&key, "My route\n").unwrap();
+    let apply = |preview: &Value| {
+        json!({"op":"restore-recovery-point","thread":parent,"scope":scope,
+        "digest":preview["digest"]})
+    };
+    let stale = call(&mut peer, apply(&seen));
+    assert_eq!(stale["stale"], true, "{stale}");
+    assert_eq!(stale["files"][1]["conflict"], "changed-since", "{stale}");
+    assert_eq!(fs::read_to_string(&chapter).unwrap(), later);
+    let done = call(&mut peer, apply(&stale));
+    assert_eq!(done["restored"], json!(["chapter.txt"]), "{done}");
+    let (_lever, mut peer) = restart(&dir.0, &mut lever);
+    assert_eq!(
+        fs::read_to_string(&chapter).unwrap(),
+        original.replace("a map", "my notes")
+    );
+    let mut review = request;
+    review["restore"] = done["restore"].clone();
+    let seen = call(&mut peer, review);
+    let mut undo = apply(&seen);
+    undo["restore"] = done["restore"].clone();
+    assert_eq!(call(&mut peer, undo)["restored"], json!(["chapter.txt"]));
+    assert_eq!(fs::read_to_string(&chapter).unwrap(), later);
+    assert_eq!(fs::read(&key).unwrap(), b"My route\n");
+}

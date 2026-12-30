@@ -481,6 +481,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Promote { .. } => "promote",
                 AgentCommand::TaskEvidence { .. } => "task-evidence",
                 AgentCommand::Guidance { .. } => "guidance",
+                AgentCommand::ReviewFiles { .. } => "review-files",
                 AgentCommand::ReadChanges { .. } => "read-changes",
                 AgentCommand::ReadMessage { .. }
                 | AgentCommand::ReadAnswer { .. }
@@ -685,6 +686,15 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::TaskEvidence { thread } => ClientRequest::TaskEvidence { thread },
                 AgentCommand::Guidance { thread } => {
                     ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread(thread))
+                }
+                AgentCommand::ReviewFiles { serial, request } => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let result = projects.review_files(*request);
+                        let _ = events.send(AgentEvent::FilesReviewed { serial, result });
+                    });
+                    continue;
                 }
                 AgentCommand::ReadChanges { thread, turn, file } => ClientRequest::ReadChanges { thread, turn, file },
                 AgentCommand::ReadMessage { thread, turn, offset } => ClientRequest::ReadText {

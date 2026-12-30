@@ -15,6 +15,7 @@ mod notes;
 mod project_actions;
 mod removal;
 mod secrets;
+mod skills;
 mod task_workspace;
 mod tasks;
 mod thread_request;
@@ -513,6 +514,9 @@ impl Service {
     fn thread_tools(&mut self, thread: &str, limit: Result<Option<ProjectCapabilityRule>, ()>) -> Vec<Value> {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
+        if self.takes_personal_skills(thread) {
+            tools.push(mcp::skills::definition());
+        }
         if self.offers_main_tools(thread) {
             let child = self.began_as_delegate(thread);
             tools.extend(
@@ -789,6 +793,9 @@ impl Service {
         }
         if tool == mcp::TOOL_KEEP_NOTE {
             return self.suggest_note(peer_id, &owner_tid, &call, log);
+        }
+        if tool == mcp::TOOL_READ_PERSONAL_SKILL {
+            return self.read_personal_skill(peer_id, owner_tid, &call);
         }
         if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             return self.agent_change_project(peer_id, owner_tid, &call);

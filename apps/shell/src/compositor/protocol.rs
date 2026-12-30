@@ -221,6 +221,13 @@ impl IncomingEvent {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub(crate) struct PreviewEnd {
+    pub(crate) preview: u64,
+    #[serde(default)]
+    pub(crate) unavailable: bool,
+}
+
 /// One unsolicited event from Fulcrum on the control channel, in its wire shape
 /// (`compositor/tests/fixtures/shell-control/*.event.json`).
 #[derive(Debug, Deserialize)]
@@ -253,6 +260,11 @@ enum WireEvent {
     StopAgent,
     PutAgentAway,
     Snapshot(SnapshotPayload),
+    WorkspacePreviewEnded(PreviewEnd),
+    WorkspacePreviewVisibility {
+        preview: u64,
+        visible: bool,
+    },
     SharesChanged(SharesPayload),
     Root(RootState),
     Asks {
@@ -298,6 +310,10 @@ impl WireEvent {
             Self::StopAgent => Some(Event::StopAgent),
             Self::PutAgentAway => Some(Event::PutAgentAway),
             Self::Snapshot(payload) => Some(Event::Snapshot(payload.into_snapshot())),
+            Self::WorkspacePreviewEnded(end) => Some(Event::WorkspacePreviewEnded(end)),
+            Self::WorkspacePreviewVisibility { preview, visible } => {
+                Some(Event::WorkspacePreviewVisibility(preview, visible))
+            }
             Self::SharesChanged(payload) => Some(Event::SharesChanged(payload.into_snapshot())),
             Self::Root(root) => Some(Event::RootState(root)),
             Self::Asks { threads } => Some(Event::AsksWaiting(threads)),
@@ -644,6 +660,8 @@ pub(crate) enum Event {
     MediaKey(MediaKey),
     Lock(bool),
     Snapshot(Snapshot),
+    WorkspacePreviewEnded(PreviewEnd),
+    WorkspacePreviewVisibility(u64, bool),
     Displays(Vec<String>),
     DisplayScale(DisplayScale),
     SharesChanged(SharesSnapshot),
@@ -1056,6 +1074,25 @@ pub(super) enum ControlRequest<'a> {
     CloseWindow {
         id: &'a str,
     },
+    OpenWorkspacePreview {
+        preview: u64,
+        thread: &'a str,
+        window: &'a str,
+    },
+    WorkspacePreviewArea {
+        preview: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
+    WorkspacePreview {
+        preview: u64,
+        width: u32,
+    },
+    CloseWorkspacePreview {
+        preview: u64,
+    },
     ArrangeAgentWorkspace {
         action: WorkspaceAction,
         thread: &'a str,
@@ -1150,6 +1187,57 @@ pub(super) enum ControlRequest<'a> {
     Configure(serde_json::Value),
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum PreviewReply {
+    WorkspacePreviewPaused {
+        preview: u64,
+    },
+    WorkspacePreview {
+        preview: u64,
+        width: u32,
+        height: u32,
+        rgb: String,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PreviewFrame {
+    Paused,
+    Pixels(Vec<u8>),
+}
+
+impl PreviewReply {
+    pub(super) fn frame(self, number: u64, requested: u32) -> Result<PreviewFrame> {
+        let (width, height, rgb) = match self {
+            Self::WorkspacePreviewPaused { preview } if preview == number => return Ok(PreviewFrame::Paused),
+            Self::WorkspacePreview {
+                preview,
+                width,
+                height,
+                rgb,
+            } if preview == number => (width, height, rgb),
+            _ => bail!("Mismatched workspace preview"),
+        };
+        if requested != width
+            || !(8..=192).contains(&width)
+            || height != (width * 5 + 4) / 8
+            || rgb.len() != (width * height * 6) as usize
+            || !rgb.as_bytes().iter().all(u8::is_ascii_hexdigit)
+        {
+            bail!("Invalid workspace preview");
+        }
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for start in (0..rgb.len()).step_by(6) {
+            for at in [start, start + 2, start + 4] {
+                rgba.push(u8::from_str_radix(&rgb[at..at + 2], 16)?);
+            }
+            rgba.push(255);
+        }
+        Ok(PreviewFrame::Pixels(rgba))
+    }
+}
+
 /// What the shell asks of the compositor it runs under: the windows and
 /// workspaces, focus, lock, clipboard history, outputs, and settings.
 pub(crate) trait Adapter: Send + Sync {
@@ -1169,6 +1257,10 @@ pub(crate) trait Adapter: Send + Sync {
     /// Shows a thread's Agent's workspace in place of the person's, on the
     /// display the pointer is on.
     fn show_agent_workspace(&self, thread: &str) -> Result<()>;
+    fn open_workspace_preview(&self, preview: u64, thread: &str, window: &str) -> Result<()>;
+    fn workspace_preview_area(&self, preview: u64, area: [u32; 4]) -> Result<()>;
+    fn workspace_preview(&self, preview: u64, width: u32, visible: &dyn Fn() -> bool) -> Result<PreviewFrame>;
+    fn close_workspace_preview(&self, preview: u64) -> Result<()>;
     fn arrange_agent_workspace(
         &self,
         action: WorkspaceAction,

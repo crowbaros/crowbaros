@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 pub(in super::super) const COPY_CHANGED: &str =
     "The copy, its Git branch or its original folder is unavailable or changed. Check the project’s copies.";
 const FOLDER_CHECK_TIME: Duration = Duration::from_secs(5);
+const FILE_RESTORE_TIME: Duration = Duration::from_secs(120);
 const ANSWER_TIME: Duration = Duration::from_secs(5);
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1406,6 +1407,18 @@ impl Service {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn with_probe_checks_held_for_test(&mut self, work: impl FnOnce(&mut Self)) {
+        let checks: Vec<_> = self
+            .instances
+            .projects
+            .extract_if(.., |job| matches!(job.request, Some((_, ProjectCheck::Probe { .. }))))
+            .collect();
+        assert!(!checks.is_empty());
+        work(self);
+        self.instances.projects.extend(checks);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::service) fn expire_pending_project_checks_for_test(&mut self) {
         for job in &mut self.instances.projects {
             job.deadline = Instant::now();
@@ -1832,7 +1845,10 @@ impl Service {
                 Err(error) => return error_outcome(error.code(), error.message()),
             }
         };
-        let mut timeout = FOLDER_CHECK_TIME;
+        let mut timeout = match &check {
+            ProjectCheck::Folders(FolderJob::Recovery(job)) if job.restores() => FILE_RESTORE_TIME,
+            _ => FOLDER_CHECK_TIME,
+        };
         let binding_check = self.assignment_binding_check(&check, &mut timeout);
         let compare_by = match &check {
             ProjectCheck::Assign(assignment) if assignment.request.alternatives && !assignment.copies.is_empty() => {

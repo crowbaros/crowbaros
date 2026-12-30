@@ -520,6 +520,14 @@ pub(super) enum TaskLink<'a> {
     Result(&'a TaskSummary),
 }
 
+pub(super) fn overlap_space(controller: &AgentRenderSnapshot, p: Palette) -> Pixels {
+    if controller.overlaps().is_empty() {
+        return px(0.);
+    }
+    let lines = if controller.pending_ask.is_some() { 3. } else { 5. };
+    p.interface.line(18.) * lines + px(18.)
+}
+
 impl AgentSurface {
     pub(super) fn related_identity(
         &self,
@@ -732,7 +740,27 @@ impl AgentSurface {
                             actions.child(self.stop_control(state, column < 390., p, cx))
                         }),
                 )
-            });
+            })
+            .when_some(
+                state.task_parent().filter(|parent| {
+                    parent.access.limited()
+                        && !controller.task_details
+                        && controller.pending_question.is_none()
+                        && !chrome::tiny_display(window, p)
+                }),
+                |row, parent| {
+                    row.child(
+                        div()
+                            .debug_selector(|| "child-access-limit".into())
+                            .flex_none()
+                            .w_full()
+                            .text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.line(18.))
+                            .text_color(rgb(p.muted))
+                            .child(parent.access.description()),
+                    )
+                },
+            );
         let Some(fleet) = state.task_parent().and_then(|parent| parent.fleet.as_deref()) else {
             return row;
         };
@@ -757,6 +785,65 @@ impl AgentSurface {
                         .child(location)
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
                 ),
+        )
+    }
+
+    pub(super) fn child_overlaps(
+        &self,
+        controller: &AgentRenderSnapshot,
+        column: f32,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let overlaps = controller.overlaps();
+        if overlaps.is_empty() {
+            return None;
+        }
+        let state = window.use_state(cx, |_, cx| (ScrollHandle::new(), cx.focus_handle().tab_stop(true)));
+        let (scroll, focus) = state.read(cx);
+        self.track_transient_control(focus.clone());
+        let line = p.interface.line(18.);
+        let body = div()
+            .id("child-overlaps")
+            .role(Role::Group)
+            .aria_label("Overlapping edits")
+            .max_h(overlap_space(controller, p) - px(6.))
+            .overflow_y_scroll()
+            .bg(rgb(style::block_fill(p)))
+            .px(px(10.))
+            .py(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(line)
+            .text_color(rgb(p.text))
+            .children(overlaps.iter().map(|overlap| {
+                let warning = overlap.warning();
+                div()
+                    .id(SharedString::from(format!(
+                        "child-overlap-{}-{:?}",
+                        overlap.thread, overlap.evidence
+                    )))
+                    .role(Role::Alert)
+                    .aria_label(warning.clone())
+                    .aria_value(warning.clone())
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_live(gpui::accesskit::Live::Polite))
+                    .flex_none()
+                    .flex()
+                    .items_start()
+                    .gap(px(6.))
+                    .child(div().flex_none().pt(px(2.)).child(icon("alert", p.warning(), 14.)))
+                    .child(div().flex_1().min_w_0().child(warning))
+            }));
+        Some(
+            div()
+                .flex_none()
+                .w(px(column - 2. * style::GUTTER))
+                .mx_auto()
+                .pt(px(6.))
+                .child(controls::scroll_panel(body, scroll.clone(), line, p, Some(focus))),
         )
     }
 

@@ -618,7 +618,7 @@ fn everywhere() -> DefinitionContext {
 }
 
 #[test]
-fn a_session_reads_only_the_saved_instructions_of_its_own_scopes() {
+fn a_session_reads_only_the_saved_instructions_and_skills_of_its_own_scopes() {
     let home = Home::new();
     let read = || instructions(&home.0, &everywhere());
     assert!(is_empty(&home.0));
@@ -627,15 +627,21 @@ fn a_session_reads_only_the_saved_instructions_of_its_own_scopes() {
     home.save(SKILL, None, CHECK);
     let skills_only = read().unwrap();
     assert!(!is_empty(&home.0));
-    assert!(skills_only.text.is_none() && skills_only.summary.sources.is_empty());
+    assert!(skills_only.text.as_ref().unwrap().contains("Review the headings."));
+    assert!(!skills_only.text.as_ref().unwrap().contains("Check heading levels."));
+    assert_eq!(skills_only.skills["style"].read(&home.0).unwrap(), CHECK);
+    assert_eq!(skills_only.summary.sources.len(), 1);
+    assert_eq!(skills_only.summary.sources[0].path, key(SKILL));
     let revision = home.save("project/p-b/instructions/style.md", None, "Another project.");
     assert_eq!(
         read().unwrap().summary,
         SessionInstructions {
             revision: Some(revision),
+            sources: skills_only.summary.sources.clone(),
             ..Default::default()
         }
     );
+    assert_eq!(read().unwrap().digest(), skills_only.digest());
     let first = home.save("harness/one/instructions/style.md", None, "Saved.");
     fs::write(home.root().join("harness/one/instructions/style.md"), "Unsaved.").unwrap();
     let given = read().unwrap();
@@ -643,7 +649,7 @@ fn a_session_reads_only_the_saved_instructions_of_its_own_scopes() {
         given
             .text
             .unwrap()
-            .ends_with("\n\n## harness/one/instructions/style.md\n\nSaved.")
+            .contains("\n\n## harness/one/instructions/style.md\n\nSaved.")
     );
     assert_eq!(given.summary.revision, Some(first));
 }
@@ -666,8 +672,29 @@ fn a_file_that_is_not_a_valid_definition_is_named_and_an_invalid_skill_holds_not
         repo.commit(Some("HEAD"), &author, &author, "Manual edit", &tree, &[&parent])
             .unwrap();
     };
-    commit("global/skills/broken/SKILL.md", b"No header.");
-    assert!(instructions(&home.0, &everywhere()).unwrap().text.is_some());
+    home.save(SKILL, None, CHECK);
+    let broken = "project/p-a/skills/style/SKILL.md";
+    commit(broken, b"No header.");
+    let given = instructions(&home.0, &everywhere()).unwrap();
+    assert!(given.text.as_deref().unwrap().ends_with("Saved."));
+    assert!(given.skills.is_empty());
+    let state = |given: &Instructions, path| {
+        given
+            .summary
+            .sources
+            .iter()
+            .find(|s| s.path == key(path))
+            .unwrap()
+            .state
+    };
+    assert_eq!(state(&given, broken), InstructionState::Invalid);
+    assert_eq!(state(&given, SKILL), InstructionState::Replaced);
+    commit(broken, CHECK.as_bytes());
+    commit(SKILL, b"No header.");
+    let given = instructions(&home.0, &everywhere()).unwrap();
+    assert_eq!(given.skills["style"].read(&home.0).unwrap(), CHECK);
+    assert_eq!(state(&given, broken), InstructionState::Applies);
+    assert_eq!(state(&given, SKILL), InstructionState::Invalid);
     commit("project/p-a/instructions/book.md", &[0xff]);
     let error = instructions(&home.0, &everywhere()).unwrap_err();
     assert!(

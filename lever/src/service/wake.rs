@@ -210,10 +210,12 @@ impl Service {
             offers,
             prepared,
             sessions,
+            skills,
         } = self.pending_actions.finished();
         for read in sessions {
             effects.extend(self.instructions_read(read, log));
         }
+        replies.extend(skills.into_iter().map(|read| self.finish_personal_skill(read)));
         for ready in prepared {
             let outcome = self.begin_root_ask(ready.peer, &ready.thread, ready.turn, vec![ready.act], ready.since, log);
             effects.push_outcome(Some(ready.peer), outcome);

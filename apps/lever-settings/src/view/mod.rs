@@ -22,7 +22,8 @@ use crate::state::instructions::joined;
 use crate::state::projects::{Field, Projects};
 use crate::state::{AddStep, DelegateLimit, LeverSettingsState, PageId, PendingConfirm, ProviderDestination};
 use crowbar_protocol::lever::{
-    CapabilityStatus, MAX_BASE_URL_BYTES, MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS, MAX_PROVIDER_SECRET_BYTES,
+    CapabilityStatus, DefinitionKind, MAX_BASE_URL_BYTES, MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS,
+    MAX_PROVIDER_SECRET_BYTES,
 };
 use crowbar_ui::{
     FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TextInput, TextInputEvent, UiPalette, sync_component_theme, titlebar,
@@ -1147,7 +1148,11 @@ impl LeverSettingsView {
                         let unsaved = [
                             (self.state.draft_is_dirty(), "harness"),
                             (self.providers.draft_is_dirty(), "Provider"),
-                            (self.instructions.read(cx).has_unsaved(cx), "instruction"),
+                            (
+                                self.instructions.read(cx).unsaved(DefinitionKind::Instruction, cx),
+                                "instruction",
+                            ),
+                            (self.instructions.read(cx).unsaved(DefinitionKind::Skill, cx), "skill"),
                             (self.projects.actions.dirty(), "project action"),
                         ];
                         let names: Vec<_> = unsaved

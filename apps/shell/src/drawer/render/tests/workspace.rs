@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod preview;
+
 use super::{
     child_drawer, click_drawer_control, focus_button, press_and_hold,
     projects::{control_bounds, has},
@@ -136,10 +138,19 @@ fn parent_surface(
     popped: bool,
     parent: Value,
 ) -> (Entity<Model>, Entity<AgentSurface>, &mut VisualTestContext, UnixStream) {
+    let model = child_drawer(cx);
+    with_parent(cx, model, popped, parent)
+}
+
+fn with_parent(
+    cx: &mut TestAppContext,
+    model: Entity<Model>,
+    popped: bool,
+    parent: Value,
+) -> (Entity<Model>, Entity<AgentSurface>, &mut VisualTestContext, UnixStream) {
     cx.executor().allow_parking();
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = child_drawer(cx);
     let (ours, mut peer) = UnixStream::pair().unwrap();
     peer.set_read_timeout(Some(PATIENCE)).unwrap();
     let compositor = patient(ours, None);
@@ -554,4 +565,32 @@ fn a_goal_visits_only_the_loaded_assignment_and_its_current_workspace(cx: &mut T
         current.locked = true;
         assert!(choice(&task, &current).is_none());
     });
+}
+
+#[gpui::test]
+fn workspace_previews_require_a_current_assignment_and_a_visible_window(cx: &mut TestAppContext) {
+    let (model, view, win, _peer) = parent_surface(cx, false, short_parent());
+    win.run_until_parked();
+    for task in ["left", "right"] {
+        assert!(control_bounds(&view, win, &format!("task-preview:{task}")).is_some());
+        assert!(has(win, Role::Button, &format!("Preview workspace for {task}")));
+    }
+    let mut live = desktop();
+    for client in &mut live.clients {
+        if client.thread.as_deref() == Some("two") {
+            client.minimized = true;
+        }
+    }
+    model.update(win, |m, _| m.snapshot = live);
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert!(control_bounds(&view, win, "task-preview:right").is_none());
+    assert!(control_bounds(&view, win, "task-workspace:right").is_some());
+    let mut updated = children();
+    updated["threads"][1]["parent"]["access"] = json!("files-only");
+    model.update(win, |m, _| m.agent.handle_event(parse_agent_event(&updated).unwrap()));
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert!(control_bounds(&view, win, "task-preview:left").is_none());
+    assert!(control_bounds(&view, win, "task:left").is_some());
 }
