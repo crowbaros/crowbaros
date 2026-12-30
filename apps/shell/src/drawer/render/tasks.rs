@@ -1712,7 +1712,7 @@ impl AgentSurface {
         let may_wrap = whole_place.is_some() || remote.is_some() || activity == Activity::Waiting;
         let independent = activity == Activity::Independent && !may_wrap;
         let gap = px(if independent { 4. } else { 8. });
-        let title_width = p.grow(32.);
+        let title_width = p.grow(if independent { 30. } else { 32. });
         let keeps_a_mark = never_clipped && !may_wrap;
 
         let (inline, progress) = if remote.is_some()
