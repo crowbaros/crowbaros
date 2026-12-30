@@ -10374,9 +10374,10 @@ cancel grant on that child session permits Stop.
 
 A reader’s permission request can arrive before its first progress update.
 Lever waits up to two seconds for Claude Code to identify the reader in
-a workflow that was running when it asked. Lever refuses an unresolved
-request. Stopping the reader withdraws its own requests. Other readers’
-requests stay open.
+a workflow that was running when it asked. A new launch may reuse an
+earlier reader’s ID for a request only when it explicitly resumes that
+reader’s journal. Lever refuses an unresolved request. Stopping the
+reader withdraws its own requests. Other readers’ requests stay open.
 
 Lever follows up to 1,024 readers per workflow and watches files for up
 to 16 workflows at once in one Claude Code session. It skips files over

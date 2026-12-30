@@ -45,7 +45,6 @@ pub(super) fn folder(result: &Value) -> Option<&str> {
 pub(super) struct Workflow {
     readers: HashMap<String, Reader>,
     resume: Option<String>,
-    folder: Option<String>,
     watch: Option<Watch>,
     next: Option<Instant>,
     finishing: Option<HarnessEvent>,
@@ -85,12 +84,20 @@ pub(super) fn bind(
         return;
     };
     if !harness.task_to_thread.get(&parent).is_some_and(|owner| {
-        owner.thread == thread && owner.state == RunState::Working && result["taskId"] == owner.native_task
+        owner.thread == thread
+            && owner.state == RunState::Working
+            && owner.workflow_folder.is_none()
+            && result["taskId"] == owner.native_task
     }) {
         return;
     }
-    if let Some((previous, workflow)) = harness.workflows.iter().find(|(_, w)| w.folder.as_deref() == Some(run)) {
-        if workflow.finishing.is_none() || previous == &parent {
+    if let Some((previous, workflow)) = harness.workflows.iter().find(|(id, _)| {
+        harness
+            .task_to_thread
+            .get(*id)
+            .is_some_and(|owner| owner.workflow_folder.as_deref() == Some(run))
+    }) {
+        if workflow.finishing.is_none() {
             return;
         }
         flush(harness, &previous.clone(), events);
@@ -98,7 +105,10 @@ pub(super) fn bind(
     if harness.workflows.values().filter(|w| w.watch.is_some()).count() >= 16 {
         return;
     }
-    let Some(workflow) = harness.workflows.get_mut(&parent).filter(|w| w.folder.is_none()) else {
+    let (Some(workflow), Some(owner)) = (
+        harness.workflows.get_mut(&parent),
+        harness.task_to_thread.get_mut(&parent),
+    ) else {
         return;
     };
     workflow.watch = Watch::start(
@@ -106,10 +116,10 @@ pub(super) fn bind(
         harness.home.clone(),
         session,
         run.into(),
-        workflow.resume.as_deref() == Some(run),
+        workflow.resumes(run),
     );
     if workflow.watch.is_some() {
-        workflow.folder = Some(run.into());
+        owner.workflow_folder = Some(run.into());
         harness
             .thread_subagent_ids
             .entry(thread.into())
@@ -168,6 +178,10 @@ impl Workflow {
             resume,
             ..Self::default()
         }
+    }
+
+    pub(super) fn resumes(&self, folder: &str) -> bool {
+        self.resume.as_deref() == Some(folder)
     }
 
     pub(super) fn timeout(&self) -> Option<Duration> {
@@ -348,6 +362,7 @@ impl Workflow {
             harness.register_subagent(
                 session.clone(),
                 SubagentOwner {
+                    workflow_folder: None,
                     reported: live,
                     ambiguous: false,
                     thread: thread.clone(),

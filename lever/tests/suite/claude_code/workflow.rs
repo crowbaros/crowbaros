@@ -843,6 +843,49 @@ fn native_controls_file_text_supersedes_previews_while_the_workflow_is_open() {
 }
 
 #[test]
+fn native_controls_a_resumed_reader_can_ask_again_only_under_its_explicit_resume() {
+    for resume in [true, false] {
+        let dir = TempDir::new();
+        let mut script = launch();
+        let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+        let mut relaunch = steps[..4].to_vec();
+        let call = &mut relaunch[0]["message"]["message"]["content"][0];
+        call["id"] = json!("second");
+        if resume {
+            call["input"]["resumeFromRunId"] = json!(RUN);
+        }
+        for i in [1, 3] {
+            relaunch[i]["message"]["task_id"] = json!("next");
+            relaunch[i]["message"]["run_id"] = json!("second-run");
+            relaunch[i]["message"]["tool_use_id"] = json!("second");
+        }
+        relaunch[2]["message"]["message"]["content"][0]["tool_use_id"] = json!("second");
+        relaunch[2]["message"]["tool_use_result"]["taskId"] = json!("next");
+        if !resume {
+            relaunch[2]["message"]["tool_use_result"]["runId"] = json!("wf_another");
+        }
+        relaunch.insert(3, permission(RED, "returning-red"));
+        relaunch.push(permission(BLUE, "returning-blue"));
+        relaunch.insert(0, event("task_notification", json!({"status":"stopped"})));
+        steps.splice(5..5, relaunch);
+        let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+        read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "In progress.");
+        let live = super::resume(&mut handshake(&lever.person), &thread);
+        let turn = &live["turns"][0];
+        let rows = turn["subagents"].as_array().unwrap();
+        assert_eq!(rows.len(), 6, "{turn}");
+        let requests = turn["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), if resume { 2 } else { 0 }, "{turn}");
+        for (index, request) in requests.iter().enumerate() {
+            let row = &rows[index + 4];
+            assert_eq!(row["parent"], rows[3]["subagent"]);
+            assert_eq!(request["subagent"], row["subagent"]);
+            assert_eq!(request["state"], "waiting");
+        }
+    }
+}
+
+#[test]
 fn native_controls_a_resumed_workflow_only_shows_readers_in_its_own_progress() {
     let dir = TempDir::new();
     let mut script = launch();

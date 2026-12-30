@@ -43,6 +43,24 @@ impl Owners<'_> {
             .map(|group| group.control_run)
     }
 
+    fn resuming(&self, previous: &SubagentOwner, current: Option<&SubagentOwner>) -> bool {
+        let Some(folder) = previous
+            .parent
+            .as_ref()
+            .and_then(|id| self.tasks.get(id)?.workflow_folder.as_deref())
+        else {
+            return false;
+        };
+        self.workflows.iter().any(|(id, workflow)| {
+            previous.parent.as_ref() != Some(id)
+                && current.is_none_or(|owner| owner.parent.as_ref() == Some(id))
+                && workflow.resumes(folder)
+                && self.tasks.get(id).is_some_and(|group| {
+                    group.state == RunState::Working && group.workflow_folder.as_deref() == Some(folder)
+                })
+        })
+    }
+
     fn permission_target(&self, request: &CanUseToolRequest) -> Target {
         let call = request.tool_use_id.as_ref().and_then(|id| self.calls.get(id));
         let agent = request.agent_id.as_deref();
@@ -55,15 +73,24 @@ impl Owners<'_> {
             }
             (id, owner)
         } else if let Some(agent) = agent {
-            let mut matches = self.tasks.iter().filter(|(_, owner)| owner.native_task == agent);
-            let Some((id, owner)) = matches.next() else {
+            let matches = self.tasks.iter().filter(|(_, owner)| owner.native_task == agent);
+            let mut live = matches.clone().filter(|(_, owner)| owner.state != RunState::Ended);
+            let current = live.next();
+            if live.next().is_some()
+                || matches
+                    .filter(|(_, owner)| owner.state == RunState::Ended)
+                    .any(|(_, previous)| !self.resuming(previous, current.map(|(_, owner)| owner)))
+            {
+                return Target::Refuse;
+            }
+            let Some((id, owner)) = current else {
                 return if workflow::is_reader_id(agent) && self.live_workflows().next().is_some() {
                     Target::AwaitReader
                 } else {
                     Target::Parent
                 };
             };
-            if matches.next().is_some() || owner.parent.is_none() && id != agent {
+            if owner.parent.is_none() && id != agent {
                 return Target::Refuse;
             }
             (id, owner)

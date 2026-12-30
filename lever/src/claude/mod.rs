@@ -357,6 +357,7 @@ enum RunState {
 }
 
 struct SubagentOwner {
+    workflow_folder: Option<String>,
     reported: bool,
     ambiguous: bool,
     control_run: u64,

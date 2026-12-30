@@ -1614,6 +1614,7 @@ impl ClaudeHarness {
         self.register_subagent(
             session.clone(),
             SubagentOwner {
+                workflow_folder: None,
                 reported: true,
                 ambiguous: false,
                 control_run: crate::harness::SubagentLaunch::next_id(),
