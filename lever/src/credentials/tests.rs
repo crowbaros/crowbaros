@@ -82,6 +82,31 @@ fn shared_tokens_with_recognized_prefixes_need_no_label() {
 }
 
 #[test]
+fn shared_emphasis_keeps_prefixed_tokens_private() {
+    for marker in ["", "*", "**", "_", "__", "`"] {
+        for prefix in ["gho_", "npm_", "glpat-", "ghp_"] {
+            let text = format!("Use {marker}{prefix}{}{marker}.", "abc123".repeat(6));
+            assert!(in_definition(&text), "{marker} {prefix}");
+        }
+    }
+}
+
+#[test]
+fn shared_emphasis_keeps_options_private() {
+    for marker in ["", "*", "**", "_", "__", "`"] {
+        assert!(in_definition(&format!("{marker}--password example-private{marker}")));
+        assert!(in_definition(&format!("{marker}--password{marker} example-private")));
+    }
+}
+
+#[test]
+fn shared_emphasis_keeps_environment_references_distinct_from_basic_credentials() {
+    for marker in ["", "*", "**", "_", "__", "`"] {
+        assert!(!in_definition(&format!("Authorization: Basic {marker}$YTpi{marker}")));
+    }
+}
+
+#[test]
 fn shared_url_parameters_and_documented_options_are_checked_individually() {
     let blocked: Vec<_> = [
         "https://example.org/api?token=$TOKEN&page=1",
