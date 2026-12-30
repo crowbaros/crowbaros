@@ -2990,12 +2990,15 @@ today from the deliveries that establish these guarantees.
   The person can set [retention after integration](../lever/README.md#copy-storage-set-copy-retention)
   for independent and delegated copies. The recovery store links a complete
   application to the copy’s starting point and the revision compared at
-  apply time. It saves a fingerprint of the selected edits, the result and
-  the recovery entries. A new application retires the earlier link before writing.
+  apply time. It saves a fingerprint of the selected edits, the resulting
+  files and the recovery entries. The period starts at successful application.
+  A new application retires the earlier link before writing.
   Only a current receipt, complete file coverage, unchanged ownership and
   turn history, and a clean removal review can authorize automatic removal.
-  A worker checks the project result and recovery files again and holds
-  the recovery lock until the rename that commits the copy to erasure.
+  A worker checks the project result and recovery files again. It holds
+  the recovery lock and excludes changes to the retention period through
+  the rename that commits the copy to erasure. The person socket reports
+  the period in instance snapshots independently of the storage walk.
   A restart returns an automatic review to the original name for a fresh
   decision, or resumes an erasure from its saved inventory. A separate
   bounded walk measures allocated blocks under the copies directory,

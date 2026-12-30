@@ -357,9 +357,15 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   explains partial totals and how to recover interrupted work.
 
   **Keep after integration** defaults to **Forever**. A period of 1, 7,
-  30 or 90 days runs from the integration, so older copies can qualify
-  right away. Lever needs a complete application, a current project result
-  and an unchanged copy with no unique work. **Paused** means Lever
+  30 or 90 days runs from successful integration, so older copies can qualify
+  right away. You can change the period even while Lever measures storage.
+  Other open windows follow the saved choice. Lever needs a complete
+  application, a current project result and an unchanged copy with no unique
+  work. You can stage or commit the result in the project. Copies with
+  builds, ignored files, local tags or extra branches stay for review.
+  In a plain folder a copy can hold the last version of a file you’ve
+  since changed in the project. Lever keeps that copy too.
+  **Paused** means Lever
   couldn’t read the settings file. Repair the file to resume the saved
   choice. Deleting a thread leaves its work alone.
   To [review a copy](../../lever/README.md#review-copies-remove-copies)

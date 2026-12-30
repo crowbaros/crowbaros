@@ -3883,7 +3883,7 @@ Reply:
 
 #### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-access`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-delegation`, `set-project-delegation`, `set-title-model`
 
-- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. Only the person socket includes non-default `delegation` and `project_delegation` settings. On the person socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`; both are stripped on the surface socket.
+- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. Only the person socket includes non-default `delegation`, `project_delegation` and [`copy_retention`](#copy-storage-set-copy-retention) settings. On that socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`. The surface socket omits both.
 - `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
 - `{"op":"add-instance","instance":{...},"secrets":{...}}` validates and adds an instance to `lever.json` (and stores any optional `secrets` in the keyring before writing `lever.json`, keeping only variable names in `sensitive_env`), replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event. Refused with `locked` if `secrets` is non-empty while the keyring is locked.
 - `{"op":"update-instance","instance":{...}}` updates an instance by ID while preserving its existing `sensitive_env` list (sensitive variables are added or removed only through `set-instance-secret`, `remove-instance-secret`, `remove-instance`, `reset-instance`, or hand-editing `lever.json`), replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
@@ -9406,20 +9406,31 @@ the space used across all projects. This includes copies you started and
 copies made for delegates, their builds, and files held during preparation,
 review or removal. The default **Forever** leaves removal to you. Choose
 **1 day**, **7 days**, **30 days** or **90 days** to let Lever remove
-unchanged copies after a complete integration. The period starts at the
-integration. A shorter period can make an older copy eligible immediately.
-Choosing **Forever** stops further automatic removals.
+unchanged copies after a complete integration. The period starts when
+the application succeeds. A shorter period can make an older copy eligible
+immediately. Choosing **Forever** stops new automatic removals. If Lever
+is committing a removal, wait for it to finish and choose the period again.
+You can change the period even while Lever measures storage or if a
+measurement fails.
 
 Lever checks on startup, when the period changes and hourly while enabled.
 It needs a saved starting point, every edit selected and written in one
 application, a current receipt and readable recovery files. It checks the
 same folder identities, owner, task, turn history, files, permissions and
-Git state. The applied paths and Git state in the original project must
-still match the result. Unrelated later files stay in the project.
+Git state in the copy. The project must still hold the applied result.
+You can stage or commit those files in the project. Changing one keeps
+the copy. Lever leaves unrelated project files alone.
 A partial application, a later edit in the copy, missing evidence from
 an older version, incomplete coverage or a recovery in progress keeps
 the copy. A clean comparison alone gives no permission to remove it.
 Moving, archiving or deleting a thread gives none either.
+
+Review copies with builds or ignored files yourself. The comparison can
+leave these out even when they contain work you need. Lever also keeps
+copies with extra Git branches, tags or other local references. In a
+plain folder, changing another project file may leave the copy with the
+only remaining version of that file. Lever keeps it for review too.
+Save anything you need elsewhere before confirming removal.
 
 Before removal Lever runs the [same review](#review-copies-remove-copies)
 as for a person. It skips copies in use and any unique, missing or
@@ -9443,9 +9454,11 @@ For example, send
 `{"op":"set-copy-retention","expected":"forever","retention":"seven-days"}`
 to keep integrated copies for a week.
 Both take `forever`, `one-day`, `seven-days`, `thirty-days` or `ninety-days`.
-An `ok` reply means the setting was saved. If it changed elsewhere, refresh
-and choose again. Lever omits `copy_retention` from `lever.json` for
-`forever`. Invalid settings suspend automatic cleanup.
+An `ok` reply confirms the saved choice. If it changed elsewhere, refresh
+and choose again. The person socket also sends the period in `instances`
+replies and events, so a window can follow changes independently of the
+storage measurement. Lever omits `copy_retention` from those messages and
+from `lever.json` for `forever`. Invalid settings suspend automatic cleanup.
 
 **Interrupted work.** Let an active operation finish and refresh. If the
 count remains, check `copies` under Lever’s state folder, normally
@@ -11877,12 +11890,13 @@ in a resumed thread. The person's messages omit it.
   ```
 
 - **`instances`** — to connections that sent `watch`, when harness instances,
-  their probed states, delegation choices, `new_thread`, or `settings_error`
-  change. On the person's socket, non-default `delegation` and
-  `project_delegation`, `settings_path` and each instance's launch fields
+  their probed states, delegation choices, copy retention, `new_thread` or
+  `settings_error` change. The person's socket includes non-default
+  `delegation`, `project_delegation` and `copy_retention` settings,
+  `settings_path` and each instance's launch fields
   (`program`, `args`,
-  `config_dir`, `env`, `watch_paths`, `signed_in_as`) are included; on the
-  surface socket they are omitted:
+  `config_dir`, `env`, `watch_paths`, `signed_in_as`). The surface socket
+  omits these fields.
 
   ```json
   {"event":"instances","instances":[],"new_thread":{},"last_pick":{}}
