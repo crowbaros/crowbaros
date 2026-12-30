@@ -387,8 +387,6 @@ impl Service {
             | ClientRequest::SetEffort { .. }
             | ClientRequest::SetSwitch { .. }
             | ClientRequest::Stop { .. }
-            | ClientRequest::StopSubagent { .. }
-            | ClientRequest::SteerSubagent { .. }
             | ClientRequest::StopCommand { .. }
             | ClientRequest::WithdrawTask { .. }
             | ClientRequest::StopGroup { .. }
@@ -406,6 +404,16 @@ impl Service {
         log: &mut Log,
     ) -> wire::RequestOutcome {
         let from_thread = self.request_from_thread();
+        if matches!(
+            request,
+            ClientRequest::StopSubagent { .. } | ClientRequest::SteerSubagent { .. }
+        ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
+        {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can stop or message a subagent.",
+            );
+        }
         if matches!(
             request,
             ClientRequest::AskSide(_) | ClientRequest::SideParent { .. } | ClientRequest::PromoteSide { .. }
@@ -937,14 +945,6 @@ impl Service {
                 offset,
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
-            ClientRequest::StopSubagent { .. } | ClientRequest::SteerSubagent { .. }
-                if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) =>
-            {
-                error_outcome(
-                    ErrorCode::Unauthorized,
-                    "Only the person can stop or message a subagent.",
-                )
-            }
             ClientRequest::StopSubagent { thread, subagent, run } => {
                 self.stop_one_subagent(&thread, &subagent, run, log)
             }

@@ -1492,6 +1492,32 @@ impl ClaudeHarness {
         }
     }
 
+    pub(super) fn register_subagent(
+        &mut self,
+        session: String,
+        mut owner: SubagentOwner,
+        events: &mut Vec<HarnessEvent>,
+    ) {
+        for (sid, other) in &mut self.task_to_thread {
+            if other.state == RunState::Ended || other.native_task != owner.native_task {
+                continue;
+            }
+            owner.ambiguous = true;
+            if !other.ambiguous {
+                other.ambiguous = true;
+                events.push(HarnessEvent::SubagentUpdated {
+                    thread_id: other.thread.clone(),
+                    harness_subagent_id: sid.clone(),
+                    title: None,
+                    state: None,
+                    error: None,
+                    launch: None,
+                });
+            }
+        }
+        self.task_to_thread.insert(session, owner);
+    }
+
     fn begin_subagent_run(
         &mut self,
         thread: &str,
@@ -1539,9 +1565,10 @@ impl ClaudeHarness {
         if !launcher.is_empty() {
             self.launcher_to_task.insert(launcher.into(), session.clone());
         }
-        self.task_to_thread.insert(
+        self.register_subagent(
             session.clone(),
             SubagentOwner {
+                ambiguous: false,
                 control_run: crate::harness::SubagentLaunch::next_id(),
                 parent: None,
                 stop: false,
@@ -1552,6 +1579,7 @@ impl ClaudeHarness {
                 run: run.map(str::to_owned),
                 state: RunState::Working,
             },
+            events,
         );
         Some(session)
     }

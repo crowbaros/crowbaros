@@ -355,6 +355,7 @@ enum RunState {
 }
 
 struct SubagentOwner {
+    ambiguous: bool,
     control_run: u64,
     parent: Option<String>,
     stop: bool,
@@ -1259,13 +1260,20 @@ impl Harness for ClaudeHarness {
         if owner.state == RunState::Stopping {
             return Some(SubagentControls::stopping(run));
         }
-        if owner.stop && self.transport.is_some() && !owner.refused {
+        let live_parent = owner.parent.as_ref().is_none_or(|parent| {
+            self.task_to_thread
+                .get(parent)
+                .is_some_and(|group| group.state == RunState::Working && group.thread == owner.thread)
+        });
+        if live_parent && owner.stop && self.transport.is_some() && !owner.refused && !owner.ambiguous {
             return Some(SubagentControls::stop_only(
                 run,
                 "Claude Code doesn’t take messages for individual subagents.",
             ));
         }
-        let reason = if owner.refused {
+        let reason = if owner.ambiguous {
+            "Claude Code gave this task the same ID as another. It can’t be stopped or messaged separately."
+        } else if owner.refused {
             "Claude Code declined Stop and doesn’t take messages for this subagent."
         } else if self.workflows.contains_key(session_id) {
             "Open a reader to see its work. Claude Code can’t take messages for a workflow."
@@ -1306,7 +1314,7 @@ impl Harness for ClaudeHarness {
             self.stop_moved_tasks(None);
             return;
         };
-        if owner.state == RunState::Working && (owner.parent.is_none() || owner.stop) {
+        if owner.state == RunState::Working && (owner.parent.is_none() || owner.stop && !owner.ambiguous) {
             owner.state = RunState::Stopping;
             let native_task = owner.native_task.clone();
             self.caller.retire_subagent(session_id);

@@ -168,3 +168,193 @@ fn native_controls_workflow_readers_have_their_own_work_and_stop_and_survive_res
     stop["subagent"] = group[2]["subagent"].clone();
     assert_eq!(ask_lever(&mut peer, stop)["reply"], "error");
 }
+
+#[test]
+fn native_controls_reject_ambiguous_reader_ids_without_disabling_unrelated_readers() {
+    let dir = TempDir::new();
+    let mut script = launch();
+    let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+    steps.splice(
+        5..5,
+        [
+            event(
+                "task_started",
+                json!({"task_id":"other-group","tool_use_id":"second","run_id":"other-run",
+            "task_type":"local_workflow","workflow_name":"Other"}),
+            ),
+            event(
+                "task_progress",
+                json!({"task_id":"other-group","tool_use_id":"second","run_id":"other-run",
+            "workflow_progress":[{"type":"workflow_agent","label":"Another red","agentId":RED,"state":"start"}]}),
+            ),
+        ],
+    );
+    let (_lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+    read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "In progress.");
+    let live = resume(&mut peer, &thread);
+    let rows = live["turns"][0]["subagents"].as_array().unwrap();
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows[2]["controls"]["stop"], true);
+    for i in [0, 1, 3, 4] {
+        let request = json!({"op":"stop-subagent","thread":thread,"subagent":rows[i]["subagent"],"run":rows[i]["controls"]["run"]});
+        assert_eq!(rows[i]["controls"]["stop"], false, "{i}");
+        assert_eq!(ask_lever(&mut peer, request)["reply"], "error");
+    }
+}
+
+#[test]
+fn native_controls_only_complete_matching_lines_can_add_work_and_files_cannot_enable_stop() {
+    let dir = TempDir::new();
+    let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &launch(), &[]);
+    read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "In progress.");
+    let mut other = handshake(&lever.person);
+    let path = transcripts(&dir.0.join("claude-cfg")).pop().unwrap();
+    let session = path.file_stem().unwrap().to_str().unwrap();
+    let folder = path.with_extension("").join("subagents/workflows").join(RUN);
+    fs::create_dir_all(&folder).unwrap();
+    let green = "a3000000000000003";
+    let row = |id: &str, owner: &str, text: &str| json!({"sessionId":owner,"agentId":id,"isSidechain":true,"type":"assistant","message":{"role":"assistant","content":text}});
+    let file = folder.join(format!("agent-{green}.jsonl"));
+    let outside = dir.0.join("outside");
+    append(&outside, &row(RED, session, "Link target"));
+    std::os::unix::fs::symlink(&outside, folder.join(format!("agent-{RED}.jsonl"))).unwrap();
+    append(&file, &row(green, "another-session", "Wrong session"));
+    append(&file, &row(RED, session, "Wrong reader"));
+    let mut out = fs::OpenOptions::new().append(true).open(&file).unwrap();
+    let line = row(green, session, "Green only.").to_string();
+    write!(out, "{}", &line[..line.len() / 2]).unwrap();
+    append(
+        &folder.join("journal.jsonl"),
+        &json!({"type":"started","agentId":green,"label":"Check green"}),
+    );
+    let blue = folder.join(format!("agent-{BLUE}.jsonl"));
+    append(&blue, &row(BLUE, session, "Waiting for green."));
+    read_until(&mut peer, |f| {
+        f["event"] == "subagent-text" && f["text"] == "Waiting for green."
+    });
+    wait_until("the journal reader to appear", || {
+        resume(&mut other, &thread)["turns"][0]["subagents"][3]["title"] == "Check green"
+    });
+    let saved = resume(&mut other, &thread);
+    let added = &saved["turns"][0]["subagents"][3];
+    assert_eq!(added["title"], "Check green");
+    assert_eq!(added["controls"]["stop"], false);
+    assert!(added["messages"].as_array().unwrap().is_empty());
+    let stop =
+        json!({"op":"stop-subagent","thread":thread,"subagent":added["subagent"],"run":added["controls"]["run"]});
+    assert_eq!(ask_lever(&mut other, stop)["reply"], "error");
+    writeln!(out, "{}", &line[line.len() / 2..]).unwrap();
+    read_until(&mut peer, |f| {
+        f["event"] == "subagent-text" && f["text"] == "Green only."
+    });
+    fs::rename(&file, folder.join("old")).unwrap();
+    append(&file, &row(green, session, "Replacement"));
+    append(&blue, &row(BLUE, session, "Read through."));
+    read_until(&mut peer, |f| {
+        f["event"] == "subagent-text" && f["text"] == "Read through."
+    });
+    let live = resume(&mut other, &thread);
+    assert_eq!(live.to_string().matches("Green only.").count(), 1);
+    assert_no_claude_internals(
+        &live,
+        &["Link target", "Wrong session", "Wrong reader", "Replacement", green],
+    );
+}
+
+#[test]
+fn native_controls_stop_only_the_named_local_agent_and_do_not_forward_to_its_parent() {
+    let dir = TempDir::new();
+    let start = |id: &str, kind: Value| {
+        event(
+            "task_started",
+            json!({"task_id":id,"tool_use_id":format!("run-{id}"),
+        "task_type":kind,"description":format!("Review {id}"),"prompt":"Check the index."}),
+        )
+    };
+    let script = json!({"version":"2.1.358","rules":[{"contains":"start","steps":[
+        start("red",json!("local_agent")),start("blue",json!("local_agent")),start("remote",json!("remote_agent")),
+        {"step":"session_event","message":{"type":"assistant","parent_tool_use_id":"run-red","message":{"role":"assistant",
+            "content":[{"type":"text","text":"Reading chapter one."}]}}},
+        {"step":"text","text":"Both ready."},{"step":"await_steer","timeout_ms":30000},
+        event("task_notification",json!({"task_id":"red","tool_use_id":"run-red","status":"stopped"})),
+        event("task_notification",json!({"task_id":"blue","tool_use_id":"run-blue","status":"completed"})),
+        {"step":"text","text":"Blue answered."}
+    ]}]});
+    let (lever, mut peer, thread, turn) = own_turns::configured(&dir.0, &script, &[]);
+    read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "Both ready.");
+    let mut other = handshake(&lever.person);
+    let live = resume(&mut other, &thread);
+    let rows = &live["turns"][0]["subagents"];
+    assert_eq!(rows[0]["messages"][1]["text"], "Reading chapter one.", "{rows}");
+    for i in [0, 1, 2] {
+        assert_eq!(rows[i]["controls"]["stop"], i < 2);
+        assert_eq!(rows[i]["controls"]["steer"], false);
+    }
+    let stop = |i: usize| json!({"op":"stop-subagent","thread":thread,"subagent":rows[i]["subagent"],"run":rows[i]["controls"]["run"]});
+    assert_eq!(ask_lever(&mut other, stop(2))["reply"], "error");
+    assert_eq!(ask_lever(&mut other, stop(0))["reply"], "ok");
+    wait_until("the local agent to receive Stop", || {
+        live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|v| v["event"] == "stop_task" && v["task_id"] == "red")
+    });
+    let live = resume(&mut other, &thread);
+    assert_eq!(live["turns"][0]["state"], "working");
+    assert_eq!(live["turns"][0]["subagents"][1]["controls"]["stop"], true);
+    steer(&mut other, &thread, "Finish the survey");
+    turn_events(&mut peer, &thread, turn);
+    let done = resume(&mut other, &thread);
+    assert_eq!(done["turns"][0]["subagents"][0]["state"], "stopped");
+    assert_eq!(done["turns"][0]["subagents"][1]["state"], "done");
+}
+
+#[test]
+fn native_controls_an_unverified_version_still_shows_readers_without_stop() {
+    let dir = TempDir::new();
+    let mut script = launch();
+    script["version"] = json!("2.1.359");
+    let (_lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+    read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "In progress.");
+    let live = resume(&mut peer, &thread);
+    let reader = &live["turns"][0]["subagents"][1];
+    assert_eq!(reader["title"], "Check red");
+    assert_eq!(reader["controls"]["stop"], false);
+    assert!(reader["controls"]["reason"].as_str().unwrap().contains("version"));
+    let request =
+        json!({"op":"stop-subagent","thread":thread,"subagent":reader["subagent"],"run":reader["controls"]["run"]});
+    assert_eq!(ask_lever(&mut peer, request)["reply"], "error");
+}
+
+#[test]
+fn native_controls_reader_final_text_precedes_its_end_even_when_progress_arrives_first() {
+    let dir = TempDir::new();
+    let mut script = launch();
+    let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+    steps.truncate(3);
+    steps.extend([
+        event("task_progress",json!({"workflow_progress":[
+            {"type":"workflow_agent","label":"Check red","agentId":RED,"state":"done","promptPreview":"Read red.","resultPreview":"Red is correct."}
+        ]})),
+        event("task_notification",json!({"status":"completed"})),
+        json!({"step":"text","text":"The survey finished."}),
+    ]);
+    let (_lever, mut peer, _thread, _turn) = own_turns::configured(&dir.0, &script, &[]);
+    let reader = read_until(&mut peer, |f| f["event"] == "subagent" && f["title"] == "Check red");
+    let mut words = Vec::new();
+    read_until(&mut peer, |event| {
+        if event["subagent"] != reader["subagent"] {
+            return false;
+        }
+        if event["event"] == "subagent-text" {
+            words.push((event["role"].clone(), event["text"].clone()));
+        }
+        event["event"] == "subagent" && event["state"] == "done"
+    });
+    assert_eq!(
+        words,
+        [
+            (json!("prompt"), json!("Read red.")),
+            (json!("answer"), json!("Red is correct."))
+        ]
+    );
+}

@@ -2091,6 +2091,24 @@ fn every_thread_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
 }
 
 #[test]
+fn a_subagent_run_keeps_its_own_controls_and_the_persons_words() {
+    frame_is_written_as_it_was_read::<SubagentWire>(
+        r#"{"parent":"sub-1","controls":{"run":7,"stop":true,"steer":true},"subagent":"sub-2","title":"Index","state":"working","messages":[{"role":"person","text":"Check the map.","order":5}],"acts":[]}"#,
+    );
+    frame_is_written_as_it_was_read::<Event>(
+        r#"{"event":"subagent","thread":"t-1","turn":1,"parent":"sub-1","controls":{"run":7,"stop":false,"steer":false,"stopping":true,"reason":"Waiting for this subagent to stop."},"subagent":"sub-2","title":"Index","state":"working"}"#,
+    );
+    for op in ["stop-subagent", "steer-subagent"] {
+        let mut request = json!({"op":op,"thread":"t-1","subagent":"sub-2","run":7});
+        if op == "steer-subagent" {
+            request["text"] = json!("Check the map.");
+        }
+        let decoded: ClientRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), request);
+    }
+}
+
+#[test]
 fn every_subagent_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
     let words = ["working", "done", "failed", "stopped", "interrupted"];
     words_keep_their_wire_form(SubagentState::KNOWN, &words);

@@ -133,6 +133,16 @@ fn a_thread_cannot_obtain_history_or_control_from_a_link_on_either_client_socket
                 assert_eq!(reply["message"], message);
             }
         }
+        for id in ["t-trip", "t-book", "t-missing"] {
+            for request in [
+                json!({"op":"stop-subagent","thread":id,"subagent":"sub-one","run":1}),
+                json!({"op":"steer-subagent","thread":id,"subagent":"sub-one","run":1,"text":"Read it."}),
+            ] {
+                let outcome = svc.handle_thread_request(2, person_socket, "t-trip", &request, &mut log);
+                assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+                assert_eq!(outcome.reply.unwrap()["code"], "unauthorized", "{request}");
+            }
+        }
         for id in ["t-book", "t-missing", "crowbar-thread://t-book"] {
             for request in [
                 json!({"op":"list","watch":true,"archived":true}),
