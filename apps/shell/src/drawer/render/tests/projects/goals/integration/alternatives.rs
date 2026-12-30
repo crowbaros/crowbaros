@@ -73,6 +73,10 @@ fn comparison(key: String, decision: u64) -> AgentEvent {
 }
 
 fn request(commands: impl Iterator<Item = AgentCommand>) -> (String, VersionsRequest) {
+    request_for(commands, "maps")
+}
+
+fn request_for(commands: impl Iterator<Item = AgentCommand>, group: &str) -> (String, VersionsRequest) {
     let mut pending = commands.filter_map(|command| match command {
         AgentCommand::Versions { key, request } => Some((key, request)),
         AgentCommand::Integrate { .. } | AgentCommand::ManageCopies { .. } => panic!("expected only versions"),
@@ -80,7 +84,7 @@ fn request(commands: impl Iterator<Item = AgentCommand>) -> (String, VersionsReq
     });
     let (key, request) = pending.next().expect("one request");
     assert!(pending.next().is_none());
-    assert_eq!((request.thread.as_str(), request.group.as_str()), ("t-1", "maps"));
+    assert_eq!((request.thread.as_str(), request.group.as_str()), ("t-1", group));
     (key, request)
 }
 
@@ -182,6 +186,40 @@ fn open(agent: &mut AgentController) -> String {
 
 fn folder(agent: &mut AgentController, action: FolderAction) -> Vec<AgentEffect> {
     agent.handle_intent(AgentIntent::Action(ThreadAction::WorkFolder(action)))
+}
+
+#[test]
+fn goal_alternatives_two_groups_on_the_same_turn_need_an_explicit_group() {
+    let mut agent = conversation();
+    let query = read(act(&mut agent, GoalAction::Open));
+    let mut listed = listed(&query);
+    let tasks = listed["status"]["g-map"]["tasks"].as_array_mut().unwrap();
+    for name in ["Short", "Long"] {
+        tasks.push(json!({
+            "id":format!("other-{name}"),"group":"other","thread":"t-1","turn":2,"purpose":name,
+            "child":{"thread":format!("other-{name}"),"turn":1},"copy":format!("other-copy-{name}"),
+            "state":"done","version":{"assigned_revision":1,"decision":0}
+        }));
+    }
+    agent.handle_event(parse_agent_event(&listed).unwrap());
+    let panel = agent.project().goals().unwrap();
+    let target = GoalTarget::from(panel.current().unwrap());
+    let status = &panel.status[&target.id];
+    assert!(status.single_version_group().is_none());
+    let groups: Vec<_> = status.version_groups().map(GoalCopies::versions).collect();
+    assert_eq!(groups.len(), 2);
+    let unknown = GoalCopies::Versions {
+        thread: "t-1".into(),
+        group: "missing".into(),
+    };
+    assert!(
+        commands(act(&mut agent, GoalAction::Copies(target.clone(), unknown)))
+            .next()
+            .is_none()
+    );
+    let effects = act(&mut agent, GoalAction::Copies(target, groups[1].clone()));
+    let (_, versions) = request_for(commands(effects), "other");
+    assert_eq!((versions.review, versions.selected), (None, None));
 }
 
 #[test]
