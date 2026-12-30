@@ -123,21 +123,7 @@ pub(super) fn ready_when(peer: &mut UnixStream, cwd: &Path, state: &str) {
     instance_ready(peer, cwd, "real", state);
 }
 
-#[test]
-fn readiness_rechecks_the_selected_harness_after_a_missed_first_account_reply() {
-    let dir = TempDir::new();
-    let marker = dir.0.join("fail-account");
-    fs::write(&marker, "").unwrap();
-    let lever = start(&dir.0);
-    let mut peer = handshake(&lever.person);
-    let initial = call(&mut peer, json!({"op":"instances"}));
-    assert_ne!(instance_state(&initial, "fixture"), "signed-in");
-    fs::remove_file(marker).unwrap();
-    let models = instance_ready(&mut peer, &dir.0, "fixture", "signed-in");
-    assert_eq!(models["models"][0]["id"], "fixture");
-}
-
-fn instance_state<'a>(snapshot: &'a Value, id: &str) -> &'a str {
+pub(super) fn instance_state<'a>(snapshot: &'a Value, id: &str) -> &'a str {
     assert_eq!(snapshot["reply"], "instances");
     snapshot["instances"]
         .as_array()
