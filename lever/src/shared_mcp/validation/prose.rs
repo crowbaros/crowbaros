@@ -72,6 +72,24 @@ fn field_example(word: &str, value: &str) -> bool {
     state || scalar || generic
 }
 
+fn quoted_initializer(tail: &str) -> bool {
+    let Some(expression) = tail.trim_start().strip_prefix('=') else {
+        return false;
+    };
+    let expression = expression.trim_start();
+    let literal = expression
+        .strip_prefix("some")
+        .and_then(|rest| rest.trim_start().strip_prefix('('))
+        .unwrap_or(expression)
+        .trim_start();
+    ['"', '\''].into_iter().any(|quote| {
+        literal
+            .strip_prefix(quote)
+            .and_then(|rest| rest.split_once(quote))
+            .is_some_and(|(value, _)| !value.is_empty())
+    })
+}
+
 fn url_credentials(text: &str) -> bool {
     text.split("://").skip(1).any(|rest| {
         rest.split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
@@ -178,8 +196,11 @@ fn credential_assignment(line: &str, following: Option<&str>) -> bool {
         }
         let api_key = field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey");
         let named_secret = matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token");
-        if (named_secret || api_key) && field_example(first, value) {
-            return false;
+        if named_secret || api_key {
+            let (annotation, tail) = rest.split_at(first.find('=').unwrap_or(first.len()));
+            if field_example(annotation, annotation.trim_matches(punctuation)) {
+                return quoted_initializer(tail);
+            }
         }
         looks_like_value(value) || next.is_none() && (api_key || named_secret && !prose)
     })

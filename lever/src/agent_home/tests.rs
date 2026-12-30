@@ -1090,6 +1090,28 @@ fn role_examples_can_refer_to_parameters_and_types() {
 }
 
 #[test]
+fn typed_fields_in_role_examples_distinguish_empty_defaults_from_literal_credentials() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        r#"token: string = """#,
+        "token: str = None",
+        r#"let api_key: Option<SecretString> = Some("");"#,
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_ok(), "{text:?}: {:?}", result.err());
+    }
+    for text in [
+        r#"let api_key: Option<SecretString> = Some("opensesame");"#,
+        r#"const password: string = "hunter2";"#,
+        r#"TOKEN: Option<&str> = Some("test-token")"#,
+        "const password: string='example';",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_err_and(|err| err.message.contains("credentials")), "{text:?}");
+    }
+}
+
+#[test]
 fn roles_cannot_embed_credentials_in_code_examples() {
     let path = "global/roles/reviewer.md";
     for text in [
