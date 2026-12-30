@@ -1370,9 +1370,31 @@ impl Service {
         let Some(peer) = peer else {
             return RequestSender::Unknown;
         };
-        request_sender(peer.start_time, crate::sys::start_time(peer.pid), || {
-            self.cgroups.thread_id_for_pid(peer.pid)
-        })
+        let Some(mut process) = crate::sys::LiveProcess::read(peer.pid) else {
+            return RequestSender::Unknown;
+        };
+        let sender = request_sender(peer.start_time, Some(process.started), || {
+            self.cgroups.thread_id_for_pid(process)
+        });
+        if sender != RequestSender::Person || !(self.cgroups.ending_processes() || self.harnesses.rechecking_stops()) {
+            return sender;
+        }
+        for _ in 0..64 {
+            if process.pid == std::process::id() || process.parent <= 1 {
+                return RequestSender::Person;
+            }
+            if process.parent == std::process::id() {
+                return RequestSender::Unknown;
+            }
+            let Some(parent) = process.verified_parent() else {
+                return RequestSender::Unknown;
+            };
+            if let Some(thread) = self.cgroups.thread_id_for_pid(parent) {
+                return RequestSender::Thread(thread);
+            }
+            process = parent;
+        }
+        RequestSender::Unknown
     }
 
     fn request_from_thread(&self) -> bool {
@@ -2441,6 +2463,10 @@ impl Service {
     /// allowance kept in memory and every thread's socket at once.
     fn close_fulcrum(&mut self) {
         self.fulcrum.shutdown();
+    }
+
+    fn schedule_checkpoint(&mut self) {
+        self.store.schedule_checkpoint();
     }
 
     /// Saves what the record has yet to take, marks what still works or

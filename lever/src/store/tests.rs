@@ -1409,6 +1409,43 @@ fn discard(store: Store) {
 }
 
 #[test]
+fn cleanup_io_a_large_commit_leaves_the_checkpoint_to_a_worker() {
+    let mut store = store_in_temp("checkpoint");
+    store.start_checkpoints().unwrap();
+    let progress = |store: &Store| {
+        store
+            .conn
+            .query_row("PRAGMA main.wal_checkpoint(NOOP)", [], |row| {
+                Ok((row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+            })
+            .unwrap()
+    };
+    let (_, before) = progress(&store);
+    store
+        .conn
+        .execute_batch("CREATE TABLE payload(bytes BLOB); INSERT INTO payload VALUES(zeroblob(5000000));")
+        .unwrap();
+    let (pages, done) = progress(&store);
+    assert!(pages > 1000);
+    assert_eq!(
+        done, before,
+        "the committing thread copied pages back into the database"
+    );
+    store.schedule_checkpoint();
+    store.conn.finish_checkpoints();
+    assert_eq!(progress(&store), (pages, pages));
+    let path = store.path().to_owned();
+    store.close().unwrap();
+    let reopened = Store::open(&path, 2).unwrap();
+    let size: i64 = reopened
+        .conn
+        .query_row("SELECT length(bytes) FROM payload", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(size, 5000000);
+    discard(reopened);
+}
+
+#[test]
 fn sqlite_is_built_without_shared_memory_statistics_or_a_shared_page_cache() {
     let store = store_in_temp("sqlite-build");
     let options: Vec<String> = store

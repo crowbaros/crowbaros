@@ -22,6 +22,7 @@ impl Service {
     /// remaining buffered stdout without running post-batch idle reaping or
     /// queue draining, and runs full exit teardown right away.
     pub(super) fn reap_harnesses(&mut self, log: &mut Log) -> wire::Effects {
+        let _cleanup = crate::sys::cleanup_pass();
         let mut effects = wire::Effects::default();
         for key in self.harnesses.exited_keys() {
             effects.extend(self.read_last_words_and_tear_down_if_exited(&key, log));

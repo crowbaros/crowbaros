@@ -615,8 +615,7 @@ impl Service {
                 );
                 let Some(run) = self.titles.image_gen.runs.get_mut(&id) else {
                     self.titles.image_gen.discard_staging(Some(prepared.staging));
-                    let keep = self.active_harness_pids(None);
-                    harness.kill_tree(&keep);
+                    self.kill_ephemeral_harness(harness);
                     return None;
                 };
                 run.destination = Some(prepared.destination);
@@ -964,12 +963,11 @@ impl Service {
 
     fn spawn_finalize_worker(&mut self, id: u64, log: Option<&mut Log>) -> Option<PeerReply> {
         if let Some(mut harness) = self.titles.image_gen.runs.get_mut(&id)?.harness.take() {
-            let keep = self.active_harness_pids(None);
             if harness.wants_write() {
                 let _ = harness.on_writable();
             }
             harness.prepare_stop();
-            harness.kill_tree(&keep);
+            self.kill_ephemeral_harness(harness);
         }
         let tx = self.titles.image_gen.worker_tx.clone();
         let mut wake = self.titles.image_gen.wake_sender();
@@ -1067,13 +1065,12 @@ impl Service {
         }
 
         let mut run = self.titles.image_gen.runs.remove(&id)?;
-        let keep = self.active_harness_pids(None);
         if let Some(mut harness) = run.harness.take() {
             if harness.wants_write() {
                 let _ = harness.on_writable();
             }
             harness.prepare_stop();
-            harness.kill_tree(&keep);
+            self.kill_ephemeral_harness(harness);
         }
         self.titles.image_gen.discard_staging(run.staging.take());
         let mut outcome = run
@@ -1261,9 +1258,8 @@ impl Service {
     pub(in crate::service) fn stop_image_gen_runs(&mut self) {
         while let Some((_, mut run)) = self.titles.image_gen.runs.pop_first() {
             run.cancel.cancel();
-            let keep = self.active_harness_pids(None);
             if let Some(harness) = run.harness.take() {
-                harness.kill_tree(&keep);
+                self.kill_ephemeral_harness(harness);
             }
             drop(run.staging.take());
         }

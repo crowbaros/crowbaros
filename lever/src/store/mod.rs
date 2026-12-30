@@ -624,6 +624,14 @@ impl Store {
         Ok(store)
     }
 
+    pub(crate) fn start_checkpoints(&mut self) -> Result<(), String> {
+        self.conn.start_checkpoints(&self.path)
+    }
+
+    pub(crate) fn schedule_checkpoint(&mut self) {
+        self.conn.schedule_checkpoint();
+    }
+
     pub(crate) fn text_wait(&self) -> Option<std::time::Duration> {
         self.conn.text_wait()
     }

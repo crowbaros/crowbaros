@@ -651,6 +651,7 @@ impl Service {
                             None => format_process_event_json(&super::waits::SequencedProcessEvent {
                                 seq: 0,
                                 pid,
+                                pid_only: false,
                                 start_time,
                                 command,
                                 status: status.unwrap_or(ProcessExitStatus {

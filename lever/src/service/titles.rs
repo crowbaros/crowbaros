@@ -954,8 +954,7 @@ impl Service {
             return Vec::new();
         };
         // Remove run before querying active_harness_pids so kill_tree spares all other running harnesses.
-        let keep = self.active_harness_pids(None);
-        run.harness.kill_tree(&keep);
+        self.kill_ephemeral_harness(run.harness);
         let mut broadcasts = match run.outcome {
             _ if run.unwanted => Vec::new(),
             Some(Ok(answer)) => self.title_written(&run.ask, &answer, run.prompt.through_turn, log),
@@ -1111,8 +1110,7 @@ impl Service {
         self.titles.waiting.clear();
         // Pop one run at a time so active_harness_pids spares the remaining runs during kill_tree.
         while let Some((_, run)) = self.titles.runs.pop_first() {
-            let keep = self.active_harness_pids(None);
-            run.harness.kill_tree(&keep);
+            self.kill_ephemeral_harness(run.harness);
         }
     }
 }

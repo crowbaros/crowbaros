@@ -797,6 +797,15 @@ impl Harness for ClaudeHarness {
         }
     }
 
+    fn finish_kill(self: Box<Self>, _: &[u32]) {
+        for departing in self.departing {
+            let _ = departing.kill();
+        }
+        if let Some(transport) = self.transport {
+            transport.finish_kill();
+        }
+    }
+
     fn stop(self: Box<Self>) -> Vec<Departing> {
         let mut departing = self.departing;
         departing.extend(self.transport.and_then(ClaudeTransport::stop));

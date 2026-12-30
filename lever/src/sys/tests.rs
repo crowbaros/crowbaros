@@ -116,6 +116,255 @@ fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
 }
 
 #[test]
+fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() {
+    use std::io::{BufRead, BufReader};
+
+    if !in_reaper_test() {
+        return;
+    }
+    let mut harness = spawn_harness(
+        "python3",
+        &[
+            "-I".into(),
+            "-c".into(),
+            "import ctypes, threading, time; worker = threading.Thread(target=time.sleep, args=(30,)); worker.start(); print(worker.native_id, flush=True); ctypes.CDLL(None).pthread_exit(None)".into(),
+        ],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let pid = harness.id();
+    let mut line = String::new();
+    BufReader::new(harness.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let worker = line.trim().parse().unwrap();
+    let started = start_time(pid).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_state(pid) != Some('Z') {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(has_other_threads(pid));
+    assert!(harness.try_wait().unwrap().is_none());
+    let mut held = {
+        let _pass = cleanup_pass();
+        HeldTree::begin(pid, started, &[]).unwrap()
+    };
+    while !matches!(process_state(worker), Some('T' | 't')) {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let mut checks = 0;
+    loop {
+        std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
+        let _pass = cleanup_pass();
+        checks += 1;
+        if held.ready(&[]) {
+            held.kill();
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline && harness.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let survived = harness.try_wait().unwrap().is_none();
+    if survived {
+        harness.kill().unwrap();
+    }
+    harness.wait().unwrap();
+    assert!(!survived, "the worker survived its main thread");
+    assert!(checks <= 2, "waited {checks} checks after the worker stopped");
+}
+
+#[test]
+fn one_cleanup_pass_requires_a_scan_after_the_parent_stops_forking() {
+    if !in_reaper_test() {
+        return;
+    }
+    disable_child_lists_for_test();
+    for delay in [Duration::ZERO, Duration::from_millis(210)] {
+        fork_before_stop(delay);
+    }
+}
+
+fn fork_before_stop(delay: Duration) {
+    use std::io::{BufRead, BufReader, Write};
+
+    let mut harness = spawn_harness(
+        "sh",
+        &[
+            "-c".into(),
+            r#"read line; setsid sh -c 'echo $$; exec sleep 30' & kill -STOP $$; wait"#.into(),
+        ],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let pid = harness.id();
+    let started = start_time(pid).unwrap();
+    REFUSE_SIGNALS_TO.set(Some(pid));
+    let mut held = {
+        let _pass = cleanup_pass();
+        HeldTree::begin(pid, started, &[]).unwrap()
+    };
+    REFUSE_SIGNALS_TO.set(None);
+    std::thread::sleep(delay.max(held.next.saturating_duration_since(Instant::now())));
+    let pass = cleanup_pass();
+    assert!(descendants(pid).is_empty());
+    writeln!(harness.stdin.as_mut().unwrap(), "go").unwrap();
+    let mut line = String::new();
+    BufReader::new(harness.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let child = line.trim().parse().unwrap();
+    assert_eq!(process_group(child), Some(child));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_state(pid) != Some('T') {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let too_soon = held.ready(&[]);
+    drop(pass);
+    if !too_soon {
+        loop {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
+            let _pass = cleanup_pass();
+            if held.ready(&[]) {
+                break;
+            }
+        }
+    }
+    held.kill();
+    harness.wait().unwrap();
+    if too_soon {
+        signal_pid(child, libc::SIGKILL);
+    }
+    wait_until_gone(child);
+    reap_orphans(&[]);
+    assert!(!too_soon, "the scan after {delay:?} missed the fork before SIGSTOP");
+}
+
+#[test]
+fn one_cleanup_pass_can_find_stop_and_reap_a_non_utf8_process() {
+    use std::io::{BufRead, BufReader};
+
+    if !in_reaper_test() {
+        return;
+    }
+    let mut child = spawn_harness(
+        "sh",
+        &[
+            "-c".into(),
+            r#"printf 'x)\377' > /proc/self/comm; echo ready; read line"#.into(),
+        ],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    let pid = child.id();
+    assert!(std::fs::read(format!("/proc/{pid}/comm")).unwrap().contains(&255));
+    let started = start_time(pid).unwrap();
+    let _pass = cleanup_pass();
+    assert_eq!(live_of_harness(pid, started, &[]), [pid]);
+    kill_process_group(pid, started, &[]);
+    wait_until_gone(pid);
+    let reaped = reap_orphans_with_info(&[]);
+    assert_eq!(child.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    assert_eq!(reaped.len(), 1);
+    assert_eq!(reaped[0].pid, pid);
+    assert_eq!(reaped[0].start_time, Some(started));
+    assert_eq!(reaped[0].status.signal, Some(libc::SIGKILL));
+}
+
+#[test]
+fn one_cleanup_pass_reaps_newly_adopted_children_without_task_child_lists() {
+    use std::io::{BufRead, BufReader};
+
+    if !in_reaper_test() {
+        return;
+    }
+    disable_child_lists_for_test();
+    let mut protected = spawn_harness("sh", &["-c".into(), "exit 7".into()], &[], &[]).unwrap();
+    wait_until_gone(protected.id());
+    let mut harness = spawn_harness("sh", &["-c".into(), "sleep 30 & echo $!; wait".into()], &[], &[]).unwrap();
+    let mut line = String::new();
+    BufReader::new(harness.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let child: u32 = line.trim().parse().unwrap();
+    take_process_scans_for_test();
+    let _pass = cleanup_pass();
+    assert_eq!(descendants(harness.id()), [child]);
+    harness.kill().unwrap();
+    harness.wait().unwrap();
+    signal_pid(child, libc::SIGKILL);
+    wait_until_gone(child);
+    let reaped = reap_orphans_with_info(&[protected.id()]);
+    assert_eq!(protected.wait().unwrap().code(), Some(7));
+    assert_eq!(take_process_scans_for_test(), 1);
+    assert_eq!(reaped.len(), 1);
+    assert_eq!(reaped[0].pid, child);
+    assert_eq!(reaped[0].pgrp, Some(harness.id()));
+    assert_eq!(reaped[0].status.signal, Some(libc::SIGKILL));
+}
+
+#[test]
+fn one_cleanup_pass_rechecks_a_harness_before_signalling_it() {
+    use std::io::{BufRead, BufReader, Write};
+
+    if !in_reaper_test() {
+        return;
+    }
+    let mut harness = spawn_harness(
+        "sh",
+        &["-c".into(), "read line; sleep 30 & echo $!; wait".into()],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let pid = harness.id();
+    let started = start_time(pid).unwrap();
+    take_process_scans_for_test();
+    let pass = cleanup_pass();
+    assert!(has_live_in_process_group(pid, started, &[]));
+    let mut sibling = spawn_harness("cat", &[], &[], &[]).unwrap();
+    let keep = [sibling.id()];
+    assert!(has_live_in_process_group(
+        sibling.id(),
+        start_time(sibling.id()).unwrap(),
+        &[]
+    ));
+    writeln!(harness.stdin.as_mut().unwrap(), "go").unwrap();
+    let mut line = String::new();
+    BufReader::new(harness.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let child: u32 = line.trim().parse().unwrap();
+    assert!(live_of_harness(pid, started, &keep).contains(&child));
+    kill_process_group(pid, started + 1, &keep);
+    assert!(harness.try_wait().unwrap().is_none());
+    kill_all_of_harness(pid, started, &keep);
+    harness.wait().unwrap();
+    wait_until_gone(child);
+    assert!(sibling.try_wait().unwrap().is_none());
+    drop(pass);
+    assert!(take_process_scans_for_test() <= 1);
+    let _next = cleanup_pass();
+    assert!(!descendants(std::process::id()).contains(&pid));
+    assert_eq!(take_process_scans_for_test(), 1);
+    sibling.wait().unwrap();
+}
+
+#[test]
 fn a_command_given_up_on_is_ended_with_what_it_started_even_when_that_ignores_sigterm() {
     let marker = std::env::temp_dir().join(format!("lever-group-{}", random_hex(4)));
     let path = marker.display();

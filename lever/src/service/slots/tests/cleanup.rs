@@ -1,0 +1,1120 @@
+use super::*;
+use crate::harness::HarnessFactory;
+use crate::service::RequestSender;
+use crate::sys;
+use crowbar_protocol::lever::{HarnessKind, Reply};
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+fn until(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn detached_commands<const N: usize>(service: &mut Service, thread: &str, script: &str, dir: &Path) -> [u32; N] {
+    let start = format!(
+        r#"n=0
+while [ "$n" -lt {N} ]; do
+    sh -c 'while [ ! -e "$WORK/adopted" ]; do sleep 0.01; done; {script}' >/dev/null &
+    echo $!
+    n=$((n+1))
+done"#
+    );
+    let mut harness = sys::spawn_harness(
+        "sh",
+        &["-c".into(), start],
+        &[("WORK".into(), dir.to_str().unwrap().into())],
+        &[],
+    )
+    .unwrap();
+    service
+        .cgroups
+        .record_fallback_process(thread, harness.id(), sys::start_time(harness.id()).unwrap());
+    let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+    let children = std::array::from_fn(|_| lines.next().unwrap().unwrap().parse().unwrap());
+    harness.wait().unwrap();
+    fs::write(dir.join("adopted"), "").unwrap();
+    children
+}
+
+fn finish(service: &mut Service, log: &mut Log) {
+    until(|| {
+        if let Some(wait) = service.next_departure_wait() {
+            std::thread::sleep(wait);
+        }
+        service.frames_on_wake(log);
+        assert!(sys::take_process_scans_for_test() <= 1);
+        service.next_departure_wait().is_none()
+    });
+}
+
+const FORK: &str = r#"while [ ! -e "$WORK/start" ]; do sleep 0.01; done
+setsid sleep 30 & echo $! > "$WORK/child"; wait"#;
+
+fn fork_after_scan(dir: &Path, parent: u32) -> u32 {
+    sys::take_process_scans_for_test();
+    sys::descendants(parent);
+    fs::write(dir.join("start"), "").unwrap();
+    let mut child = 0;
+    until(|| {
+        child = fs::read_to_string(dir.join("child"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        child != 0 && sys::process_group(child) == Some(child)
+    });
+    child
+}
+
+fn check_reaped(service: &mut Service, log: &mut Log, parent: u32, child: u32) {
+    assert_eq!(sys::take_process_scans_for_test(), 1);
+    finish(service, log);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while (!sys::pid_is_dead(parent) || !sys::pid_is_dead(child)) && Instant::now() < deadline {
+        service.harvest_reaped_orphans();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let alive = [parent, child].map(|pid| !sys::pid_is_dead(pid));
+    for (pid, running) in [parent, child].into_iter().zip(alive) {
+        if running {
+            sys::signal_pid(pid, libc::SIGKILL);
+        }
+    }
+    assert_eq!(alive, [false, false], "parent or late child survived");
+}
+
+#[test]
+fn one_cleanup_pass_holds_a_retired_command_until_its_new_group_can_be_seen() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("retired-command");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let [parent] = detached_commands(&mut service, "thread", FORK, &dir);
+    service.cgroups.prune_fallback_groups("thread", &[]);
+    assert!(service.stop_process_group("thread"));
+    let pass = sys::cleanup_pass();
+    let child = fork_after_scan(&dir, parent);
+    service.end_thread_slot("thread", "on thread archive", &mut log);
+    drop(pass);
+    check_reaped(&mut service, &mut log, parent, child);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_stop_follows_the_replacement_of_a_retired_command() {
+    stop_replacement(Replacement::Stop);
+}
+
+#[test]
+fn one_cleanup_pass_stop_all_follows_the_replacement_of_a_retired_command() {
+    stop_replacement(Replacement::StopAll);
+}
+
+#[test]
+fn one_cleanup_pass_stop_follows_a_replacement_while_the_harness_is_closing() {
+    stop_replacement(Replacement::Closing);
+}
+
+#[test]
+fn one_cleanup_pass_stop_all_follows_a_replacement_while_the_harness_is_closing() {
+    stop_replacement(Replacement::ClosingAll);
+}
+
+#[test]
+fn one_cleanup_pass_stop_follows_a_second_replacement_during_the_recheck() {
+    stop_replacement(Replacement::Twice);
+}
+
+#[test]
+fn one_cleanup_pass_rechecks_a_hidden_bridge_without_stopping_the_new_harness() {
+    stop_replacement(Replacement::Bridge);
+}
+
+#[test]
+fn one_cleanup_pass_does_not_count_the_closing_harness_as_a_command_during_a_recheck() {
+    stop_replacement(Replacement::ClosingBridge);
+}
+
+#[test]
+fn one_cleanup_pass_retries_a_surviving_group_while_the_old_harness_is_closing() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("closing-retry");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let child = closing_command(&mut service, &dir, "exec sleep 30");
+    let leader = sys::process_group(child).unwrap();
+    let exit = sys::PidFd::open(leader).unwrap();
+    sys::REFUSE_SIGNALS_TO.set(Some(leader));
+    service.kill_thread_group("thread", &[]);
+    sys::REFUSE_SIGNALS_TO.set(None);
+    let next = service.cgroups.next_fallback_check().unwrap();
+    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    let pass = sys::cleanup_pass();
+    service.advance_fallback_kills(pass.began);
+    drop(pass);
+    let until_exit = Instant::now() + Duration::from_millis(500);
+    while !exit.has_exited() && Instant::now() < until_exit {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ended = exit.has_exited();
+    if !ended {
+        sys::signal_pid(leader, libc::SIGKILL);
+    }
+    service.finish_departures(&mut log);
+    service.harvest_reaped_orphans();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(ended);
+}
+
+#[test]
+fn one_cleanup_pass_checks_a_late_senders_owner_before_the_first_recheck() {
+    stop_replacement(Replacement::Sender);
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_replacement_exit_before_the_first_recheck_with_its_stop() {
+    stop_replacement(Replacement::Exit);
+}
+
+#[test]
+fn one_cleanup_pass_refreshes_retired_members_that_exit_before_classification() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for cgroup in [true, false] {
+        let (mut service, dir) = test_service("retired-members");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let [parent] = detached_commands(
+            &mut service,
+            "thread",
+            r#"while [ ! -e "$WORK/start" ]; do :; done
+sleep 30 & echo $! > "$WORK/child""#,
+            &dir,
+        );
+        let members = cgroup.then(|| {
+            let group = prepare_lazy_harness(&mut service, &dir, &mut log, "exec cat");
+            let members = group.join("cgroup.procs");
+            fs::write(&members, parent.to_string()).unwrap();
+            members
+        });
+        service.cgroups.retire("thread");
+        sys::take_process_scans_for_test();
+        let pass = sys::cleanup_pass();
+        let mut child = None;
+        let running = processes::has_commands(|| {
+            let candidates = service.cgroups.retired_pids("thread", None, &[]);
+            if child.is_none() {
+                assert!(candidates.contains(&parent));
+                let pid = replace_after_scan(&dir, parent, "start", "child");
+                if let Some(path) = &members {
+                    fs::write(path, pid.to_string()).unwrap();
+                }
+                child = Some(pid);
+            }
+            candidates
+        });
+        drop(pass);
+        assert!(sys::take_process_scans_for_test() <= 1);
+        let child = child.unwrap();
+        sys::signal_pid(child, libc::SIGKILL);
+        until(|| {
+            service.harvest_reaped_orphans();
+            sys::pid_is_dead(child)
+        });
+        fs::remove_dir_all(dir).unwrap();
+        assert!(running, "missed replacement, cgroup={cgroup}");
+    }
+}
+
+#[test]
+fn one_cleanup_pass_follows_a_replacement_before_the_liveness_filter() {
+    stop_replacement(Replacement::Early);
+}
+
+#[test]
+fn one_cleanup_pass_keeps_an_unstable_group_after_incomplete_scans() {
+    assert!(processes::has_commands(|| vec![5_000_000]));
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_parent_reaped_exit_out_of_a_later_parked_wait() {
+    stop_replacement(Replacement::Parked);
+}
+
+#[test]
+fn one_cleanup_pass_reaches_the_replacement_at_the_last_recheck() {
+    stop_replacement(Replacement::Chain);
+}
+
+#[test]
+fn one_cleanup_pass_preserves_the_command_exit_when_a_helper_remains() {
+    stop_replacement(Replacement::Helper);
+}
+
+#[test]
+fn one_cleanup_pass_keeps_an_exit_during_pidfd_attachment_out_of_a_new_turn() {
+    stop_replacement(Replacement::Attaching);
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_reaped_exit_out_of_a_later_kernel_wait() {
+    stop_replacement(Replacement::Enumerated);
+}
+
+#[test]
+fn one_cleanup_pass_recognizes_an_unreaped_exit_in_a_different_session() {
+    stop_replacement(Replacement::Zombie);
+}
+
+enum Replacement {
+    Enumerated,
+    Zombie,
+    Chain,
+    Helper,
+    Attaching,
+    Early,
+    Parked,
+    Sender,
+    Exit,
+    Stop,
+    StopAll,
+    Closing,
+    ClosingAll,
+    ClosingBridge,
+    Twice,
+    Bridge,
+}
+
+fn closing_command(service: &mut Service, dir: &Path, script: &str) -> u32 {
+    let mut harness = sys::spawn_harness(
+        "sh",
+        &[
+            "-c".into(),
+            format!("sh -c '{script}' >/dev/null & echo $!; exec sleep 30"),
+        ],
+        &[("WORK".into(), dir.to_str().unwrap().into())],
+        &[],
+    )
+    .unwrap();
+    let pid = harness.id();
+    service
+        .cgroups
+        .record_fallback_process("thread", pid, sys::start_time(pid).unwrap());
+    let mut stdout = harness.stdout.take().unwrap();
+    let mut line = String::new();
+    BufReader::new(&mut stdout).read_line(&mut line).unwrap();
+    until(|| sys::process_command(pid).as_deref() == Some("sleep"));
+    drop(harness.stdin.take());
+    sys::set_nonblocking(stdout.as_raw_fd()).unwrap();
+    service.harnesses.depart(
+        &HarnessKey::Thread("thread".into()),
+        "instance",
+        vec![Departing::new(harness, stdout)],
+    );
+    line.trim().parse().unwrap()
+}
+
+fn replace_after_scan(dir: &Path, parent: u32, gate: &str, output: &str) -> u32 {
+    let exit = sys::PidFd::open(parent).unwrap();
+    let group = sys::process_group(parent).unwrap();
+    sys::descendants(parent);
+    fs::write(dir.join(gate), "").unwrap();
+    until(|| exit.has_exited());
+    let child = fs::read_to_string(dir.join(output)).unwrap().trim().parse().unwrap();
+    assert_eq!(sys::process_group(child), Some(group));
+    child
+}
+
+fn stop_replacement(case: Replacement) {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    if !matches!(case, Replacement::Early) {
+        sys::disable_child_lists_for_test();
+    }
+    let (mut service, dir) = test_service("retired-replacement");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    service
+        .store
+        .create_discovered_thread(
+            "thread",
+            "Book",
+            "/tmp",
+            "instance",
+            "OpenCode",
+            "book",
+            "ask-first",
+            1,
+            1,
+        )
+        .unwrap();
+    let program = match case {
+        Replacement::Parked | Replacement::Attaching | Replacement::Enumerated | Replacement::Zombie => {
+            fs::write(
+                dir.join("nested.sh"),
+                r#"while [ ! -e "$WORK/release" ]; do :; done; exit 17"#,
+            )
+            .unwrap();
+            let prefix = if matches!(case, Replacement::Zombie) {
+                "setsid "
+            } else {
+                ""
+            };
+            fs::write(
+                dir.join("next"),
+                format!(
+                    r#"{prefix}sh "$WORK/nested.sh" & echo $! > "$WORK/nested"
+wait
+touch "$WORK/exited"
+exec sleep 30"#
+                ),
+            )
+            .unwrap();
+            r#"sh "$WORK/next""#
+        }
+        Replacement::Sender | Replacement::Exit => {
+            let nested = if matches!(case, Replacement::Sender) {
+                r#"setsid sleep 30 & echo $! > "$WORK/nested"; wait"#
+            } else {
+                r#"while [ ! -e "$WORK/release" ]; do :; done; exit 17"#
+            };
+            fs::write(dir.join("next"), nested).unwrap();
+            r#"sh "$WORK/next""#
+        }
+        Replacement::Bridge | Replacement::ClosingBridge => {
+            r#"sh -c "printf crowbar-lever > /proc/self/comm; kill -STOP \$\$""#
+        }
+        Replacement::Chain => {
+            for i in 0..5 {
+                let script = format!(
+                    r#"while [ ! -e "$WORK/again{i}" ]; do :; done
+sh "$WORK/next{}" & echo $! > "$WORK/last{i}""#,
+                    i + 1
+                );
+                fs::write(dir.join(format!("next{i}")), script).unwrap();
+            }
+            fs::write(dir.join("next5"), "exec sleep 30").unwrap();
+            r#"sh "$WORK/next0""#
+        }
+        Replacement::Helper => {
+            fs::write(
+                dir.join("next"),
+                r#"sh -c "printf crowbar-lever > /proc/self/comm; kill -STOP \$\$" & echo $! > "$WORK/helper"
+while [ ! -e "$WORK/release" ]; do :; done
+exit 17"#,
+            )
+            .unwrap();
+            r#"sh "$WORK/next""#
+        }
+        Replacement::Twice => {
+            fs::write(
+                dir.join("next"),
+                r#"while [ ! -e "$WORK/again" ]; do sleep 0.01; done
+sleep 30 & echo $! > "$WORK/last""#,
+            )
+            .unwrap();
+            r#"sh "$WORK/next""#
+        }
+        _ => "sleep 30",
+    };
+    let script = format!(
+        r#"while [ ! -e "$WORK/start" ]; do sleep 0.01; done
+{program} & echo $! > "$WORK/child""#
+    );
+    let parent = if matches!(
+        case,
+        Replacement::Closing | Replacement::ClosingAll | Replacement::ClosingBridge
+    ) {
+        closing_command(&mut service, &dir, &script)
+    } else {
+        detached_commands::<1>(&mut service, "thread", &script, &dir)[0]
+    };
+    service.cgroups.prune_fallback_groups("thread", &[]);
+    sys::take_process_scans_for_test();
+    let pass = sys::cleanup_pass();
+    let child = if matches!(case, Replacement::Early) {
+        let work = dir.clone();
+        sys::AFTER_HARNESS_SCAN.set(Some(Box::new(move || {
+            replace_after_scan(&work, parent, "start", "child");
+        })));
+        None
+    } else {
+        Some(replace_after_scan(&dir, parent, "start", "child"))
+    };
+    let mut replacement = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    let key = HarnessKey::Thread("thread".into());
+    let install = |service: &mut Service| {
+        let mut slot = StubHarness::new(None).0;
+        slot.pid = Some(replacement.id());
+        service
+            .cgroups
+            .record_fallback_process("thread", replacement.id(), sys::start_time(replacement.id()).unwrap());
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("instance", slot, false, false));
+    };
+    let bridge = matches!(case, Replacement::Bridge | Replacement::ClosingBridge);
+    if bridge {
+        until(|| sys::process_command(child.unwrap()).as_deref() == Some("crowbar-lever"));
+    }
+    if matches!(case, Replacement::Bridge) {
+        install(&mut service);
+    }
+    let stop_all = matches!(case, Replacement::StopAll | Replacement::ClosingAll);
+    let reply = if stop_all {
+        service.handle_stop_all(&mut log)
+    } else {
+        service.handle_stop("thread", None, &mut log)
+    }
+    .reply
+    .unwrap();
+    drop(pass);
+    let child = child.unwrap_or_else(|| fs::read_to_string(dir.join("child")).unwrap().trim().parse().unwrap());
+    if matches!(
+        case,
+        Replacement::Parked | Replacement::Attaching | Replacement::Enumerated | Replacement::Zombie
+    ) {
+        until(|| fs::read_to_string(dir.join("nested")).is_ok_and(|pid| !pid.trim().is_empty()));
+        let nested: u32 = fs::read_to_string(dir.join("nested")).unwrap().trim().parse().unwrap();
+        until(|| sys::process_command(nested).as_deref() == Some("sh"));
+        service.prime_turn_waits("thread");
+        if matches!(case, Replacement::Zombie | Replacement::Enumerated) {
+            let classified = if matches!(case, Replacement::Zombie) {
+                until(|| sys::process_group(nested) == Some(nested));
+                let exit = sys::PidFd::open(nested).unwrap();
+                sys::signal_pid(child, libc::SIGSTOP);
+                until(|| sys::process_state(child) == Some('T'));
+                fs::write(dir.join("release"), "").unwrap();
+                until(|| exit.has_exited());
+                let result = service.stopping_process("thread", nested);
+                sys::signal_pid(child, libc::SIGCONT);
+                until(|| dir.join("exited").exists());
+                result
+            } else {
+                service.enumerated_exit_for_test("thread", nested, || {
+                    fs::write(dir.join("release"), "").unwrap();
+                    until(|| dir.join("exited").exists());
+                })
+            };
+            sys::take_process_scans_for_test();
+            finish(&mut service, &mut log);
+            replacement.wait().unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(classified, "lost the stopping group between enumeration and exit");
+            return;
+        }
+        let request = serde_json::json!({"on":"process_exited","command":"sh","timeout_ms":5000});
+        if matches!(case, Replacement::Attaching) {
+            let work = dir.clone();
+            sys::AFTER_PIDFD_OPEN.set(Some((
+                nested,
+                Box::new(move || {
+                    fs::write(work.join("release"), "").unwrap();
+                    until(|| work.join("exited").exists());
+                }),
+            )));
+        }
+        let parked = service.handle_mcp_wait_tool(1, "thread", 2, None, &request);
+        if matches!(case, Replacement::Parked) {
+            fs::write(dir.join("release"), "").unwrap();
+        }
+        until(|| dir.join("exited").exists());
+        let effects = service.process_waits();
+        let request = serde_json::json!({"on":"process_exited","pid":nested,"timeout_ms":0});
+        let by_pid = service.handle_mcp_wait_tool(2, "thread", 2, None, &request);
+        sys::take_process_scans_for_test();
+        finish(&mut service, &mut log);
+        replacement.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(parked.reply.is_none());
+        assert!(
+            effects.replies.is_empty(),
+            "cleanup exit satisfied a later command wait"
+        );
+        let Some(Reply::McpResult { ok, text, .. }) = by_pid.reply.as_ref().unwrap().as_reply() else {
+            panic!("expected a PID wait reply");
+        };
+        assert!(*ok, "{text}");
+        let event: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(event["process"]["pid"], nested);
+        return;
+    }
+    if matches!(case, Replacement::Sender) {
+        let mut nested = 0;
+        until(|| {
+            nested = fs::read_to_string(dir.join("nested"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0);
+            nested != 0 && sys::process_group(nested) == Some(nested)
+        });
+        let sender = service.classify_sender(peer(nested));
+        check_reaped(&mut service, &mut log, child, nested);
+        replacement.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(sender, RequestSender::Thread("thread".into()));
+        return;
+    }
+    if matches!(case, Replacement::Helper) {
+        let mut helper = 0;
+        until(|| {
+            helper = fs::read_to_string(dir.join("helper"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0);
+            helper != 0 && sys::process_command(helper).as_deref() == Some("crowbar-lever")
+        });
+        service.prime_turn_waits("thread");
+        let exit = sys::PidFd::open(child).unwrap();
+        fs::write(dir.join("release"), "").unwrap();
+        until(|| exit.has_exited());
+        std::thread::sleep(service.next_departure_wait().unwrap());
+        service.advance_departures(&mut log);
+        service.harvest_reaped_orphans();
+        let remained = sys::process_command(helper);
+        sys::signal_pid(helper, libc::SIGKILL);
+        until(|| {
+            service.harvest_reaped_orphans();
+            sys::pid_is_dead(helper)
+        });
+        replacement.wait().unwrap();
+        assert_eq!(remained.as_deref(), Some("crowbar-lever"));
+        check_no_turn_exit(&mut service, "sh");
+        check_exit(&mut service, "thread", child);
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    if matches!(case, Replacement::Exit) {
+        service.prime_turn_waits("thread");
+        fs::write(dir.join("release"), "").unwrap();
+        until(|| {
+            service.harvest_reaped_orphans();
+            sys::pid_is_dead(child)
+        });
+        replacement.wait().unwrap();
+        check_no_turn_exit(&mut service, "sh");
+        check_exit(&mut service, "thread", child);
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    if !matches!(case, Replacement::Bridge) {
+        install(&mut service);
+    }
+    if !bridge {
+        if matches!(case, Replacement::Chain) {
+            let mut pair = (parent, child);
+            for i in 0..5 {
+                assert_eq!(sys::take_process_scans_for_test(), 1);
+                std::thread::sleep(service.next_departure_wait().unwrap());
+                let pass = sys::cleanup_pass();
+                let last = replace_after_scan(&dir, pair.1, &format!("again{i}"), &format!("last{i}"));
+                service.advance_departures(&mut log);
+                drop(pass);
+                pair = (pair.1, last);
+            }
+            check_reaped(&mut service, &mut log, pair.0, pair.1);
+        } else if matches!(case, Replacement::Twice) {
+            assert_eq!(sys::take_process_scans_for_test(), 1);
+            std::thread::sleep(service.next_departure_wait().unwrap());
+            let pass = sys::cleanup_pass();
+            let last = replace_after_scan(&dir, child, "again", "last");
+            service.advance_departures(&mut log);
+            drop(pass);
+            check_reaped(&mut service, &mut log, child, last);
+        } else {
+            check_reaped(&mut service, &mut log, parent, child);
+        }
+    } else {
+        assert_eq!(sys::take_process_scans_for_test(), 1);
+        finish(&mut service, &mut log);
+        let bridge = sys::process_command(child);
+        sys::signal_pid(child, libc::SIGKILL);
+        until(|| {
+            service.harvest_reaped_orphans();
+            sys::pid_is_dead(child)
+        });
+        assert_eq!(bridge.as_deref(), Some("crowbar-lever"));
+    }
+    assert!(service.harnesses.holds(&key));
+    assert!(replacement.try_wait().unwrap().is_none());
+    replacement.wait().unwrap();
+    if stop_all {
+        let crate::channel::ReplyFrame::StoppedAll(result) = reply else {
+            panic!("expected a Stop All reply");
+        };
+        assert_eq!(result.stopped, ["thread"]);
+    } else {
+        assert!(matches!(reply.as_reply(), Some(Reply::Ok)));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+pub(super) fn peer(pid: u32) -> Option<crate::channel::PeerProcess> {
+    Some(crate::channel::PeerProcess {
+        pid,
+        start_time: sys::start_time(pid),
+    })
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_stopped_commands_sender_until_it_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("pending-sender");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let [pid] = detached_commands(&mut service, "thread", "exec sleep 30", &dir);
+    let peer = peer(pid);
+    let sender = RequestSender::Thread("thread".into());
+    assert_eq!(service.classify_sender(peer), sender);
+    let pass = sys::cleanup_pass();
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    let while_held = service.classify_sender(peer);
+    assert_eq!(service.harnesses.held_kills.len(), 1);
+    assert!(service.cgroups.thread_child_pids("thread", None, &[]).is_empty());
+    drop(pass);
+    assert!(sys::take_process_scans_for_test() <= 1);
+    finish(&mut service, &mut log);
+    assert_eq!(while_held, sender);
+    assert_eq!(service.classify_sender(peer), RequestSender::Unknown);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_keeps_the_sender_when_a_held_command_changes_group() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("changed-group");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    fs::write(
+        dir.join("detach"),
+        r#"import os, time
+while not os.path.exists(os.path.join(os.environ["WORK"], "move")):
+    time.sleep(0.005)
+os.setsid()
+time.sleep(30)
+"#,
+    )
+    .unwrap();
+    let [pid] = detached_commands(&mut service, "thread", r#"exec python3 -I "$WORK/detach""#, &dir);
+    until(|| sys::process_command(pid).as_deref() == Some("python3"));
+    let connected = peer(pid);
+    let sender = RequestSender::Thread("thread".into());
+    assert_eq!(service.classify_sender(connected), sender);
+    sys::REFUSE_SIGNALS_TO.set(Some(pid));
+    let pass = sys::cleanup_pass();
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    drop(pass);
+    assert!(sys::take_process_scans_for_test() <= 1);
+    assert_eq!(sys::REFUSED_STOPS.get(), 1);
+    fs::write(dir.join("move"), "").unwrap();
+    until(|| sys::process_group(pid) == Some(pid));
+    service.harvest_reaped_orphans();
+    let moved = service.classify_sender(connected);
+    finish(&mut service, &mut log);
+    let after = service.classify_sender(connected);
+    sys::REFUSE_SIGNALS_TO.set(None);
+    sys::signal_pid(pid, libc::SIGKILL);
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(pid)
+    });
+    assert_eq!(moved, sender);
+    assert_eq!(after, sender);
+    assert_eq!(service.classify_sender(connected), RequestSender::Unknown);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_defers_a_retired_command_that_cannot_stop() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("retired-refusal");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let [command] = detached_commands(&mut service, "thread", "exec sleep 30", &dir);
+    service.cgroups.prune_fallback_groups("thread", &[]);
+    sys::REFUSE_SIGNALS_TO.set(Some(command));
+    let pass = sys::cleanup_pass();
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    drop(pass);
+    let pending = service.harnesses.held_kills.len();
+    assert!(sys::take_process_scans_for_test() <= 1);
+    finish(&mut service, &mut log);
+    let still_owned = service.classify_sender(peer(command));
+    sys::REFUSE_SIGNALS_TO.set(None);
+    sys::signal_pid(command, libc::SIGKILL);
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(command)
+    });
+    assert_eq!(sys::REFUSED_STOPS.get(), 1);
+    assert_eq!(pending, 1);
+    assert_eq!(still_owned, RequestSender::Thread("thread".into()));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn prepare_lazy_harness(service: &mut Service, dir: &Path, log: &mut Log, script: &str) -> PathBuf {
+    let root = dir.join("groups");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    service.cgroups = crate::cgroup::CgroupManager::init(root, log);
+    let group = service.cgroups.prepare_thread_group("thread", log).unwrap();
+    let program = dir.join("fixture");
+    fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let config = HarnessConfig {
+        id: "instance".into(),
+        name: "Fixture".into(),
+        program: program.to_str().unwrap().into(),
+        args: Vec::new(),
+        env: ["HOME", "WORK"]
+            .map(|key| (key.into(), dir.to_str().unwrap().into()))
+            .into(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::ClaudeCode,
+    };
+    let options = HarnessLaunchOptions {
+        thread_id: Some("thread".into()),
+        cgroup_dir: Some(group.clone()),
+        ..Default::default()
+    };
+    let mut slot = managed("instance", StubHarness::new(None).0, false, false);
+    slot.harness = ProductionHarnessFactory.spawn(&config, options).unwrap();
+    assert!(slot.harness.pid().is_none());
+    slot.in_cgroup = slot.harness.is_in_cgroup();
+    assert!(slot.in_cgroup);
+    service
+        .harnesses
+        .slots
+        .insert(HarnessKey::Thread("thread".into()), slot);
+    group
+}
+
+fn launch(service: &mut Service, dir: &Path) -> (u32, bool) {
+    let harness = service.thread_harness_mut("thread").unwrap();
+    harness.ensure_session("thread", 1, dir.to_str().unwrap(), None, &[]);
+    let started = (harness.pid().unwrap(), harness.is_in_cgroup());
+    service.sync_fallback_pid(&HarnessKey::Thread("thread".into()));
+    started
+}
+
+#[test]
+fn one_cleanup_pass_keeps_the_group_reserved_for_a_lazy_harness_after_a_bridge_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("lazy-bridge");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let group = prepare_lazy_harness(&mut service, &dir, &mut log, "exec cat");
+    let [bridge] = detached_commands(&mut service, "thread", "printf crowbar-lever > /proc/self/comm", &dir);
+    service.cgroups.retire("thread");
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(bridge)
+    });
+    assert!(!service.cgroups.retired("thread"));
+    let procs = group.join("cgroup.procs");
+    if group.exists() {
+        fs::write(&procs, "").unwrap();
+    }
+    let (_, placed) = launch(&mut service, &dir);
+    let written = fs::read_to_string(&procs).ok();
+    service.stop_harness_slot(&HarnessKey::Thread("thread".into()), "after idle timeout", &mut log);
+    service.finish_departures(&mut log);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(placed);
+    assert_eq!(written.as_deref(), Some("0\n"));
+}
+
+#[test]
+fn one_cleanup_pass_uses_the_actual_placement_of_a_lazy_harness() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("lazy-fallback");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_lazy_harness(&mut service, &dir, &mut log, FORK);
+    let (parent, placed) = launch(&mut service, &dir);
+    assert!(!placed);
+    assert_eq!(
+        service.classify_sender(peer(parent)),
+        RequestSender::Thread("thread".into())
+    );
+    let pass = sys::cleanup_pass();
+    let child = fork_after_scan(&dir, parent);
+    let connected = peer(child);
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    let sender = service.classify_sender(connected);
+    let person = service.classify_sender(peer(std::process::id()));
+    drop(pass);
+    check_reaped(&mut service, &mut log, parent, child);
+    assert_eq!(sender, RequestSender::Thread("thread".into()));
+    assert_eq!(person, RequestSender::Person);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_never_classes_a_held_child_in_a_new_session_as_the_person() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("held-session");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_lazy_harness(&mut service, &dir, &mut log, FORK);
+    let (parent, placed) = launch(&mut service, &dir);
+    assert!(!placed);
+    let child = fork_after_scan(&dir, parent);
+    let connected = peer(child);
+    sys::take_process_scans_for_test();
+    let pass = sys::cleanup_pass();
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    let sender = service.classify_sender(connected);
+    drop(pass);
+    check_reaped(&mut service, &mut log, parent, child);
+    assert_eq!(sender, RequestSender::Thread("thread".into()));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_preserves_another_threads_exit_during_a_deferred_kill() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("other-exit");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let mut first = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    let pid = first.id();
+    let pass = sys::cleanup_pass();
+    let tree = sys::HeldTree::begin(pid, sys::start_time(pid).unwrap(), &[]).unwrap();
+    service.harnesses.held_kills.push(tree);
+    drop(pass);
+    let other = pending_exit(&mut service, &dir);
+    until(|| {
+        service.advance_departures(&mut log);
+        service.harnesses.held_kills.is_empty()
+    });
+    let _ = first.wait();
+    check_exit(&mut service, "other", other);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_preserves_another_threads_exit_while_stopping_a_harness() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("other-while-stopping");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_lazy_harness(&mut service, &dir, &mut log, "exec cat");
+    launch(&mut service, &dir);
+    let other = pending_exit(&mut service, &dir);
+    let pass = sys::cleanup_pass();
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    drop(pass);
+    check_exit(&mut service, "other", other);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_attributes_every_exit_before_forgetting_a_retired_group() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("final-exits");
+    let children = detached_commands::<2>(&mut service, "other", "exit 17", &dir);
+    service.cgroups.retire("other");
+    for &child in &children {
+        let pending = sys::PidFd::open(child).unwrap();
+        until(|| pending.has_exited());
+    }
+    service.harvest_reaped_orphans();
+    assert!(!service.cgroups.retired("other"));
+    for child in children {
+        check_exit(&mut service, "other", child);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_never_reports_the_stopped_harness_as_a_command_exit() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("harness-exit");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_lazy_harness(&mut service, &dir, &mut log, "exec sleep 30");
+    let (pid, placed) = launch(&mut service, &dir);
+    assert!(!placed);
+    stop_before_next_turn(&mut service, &mut log, pid);
+    let request = serde_json::json!({"on":"process_exited", "pid":pid, "timeout_ms":0});
+    let reply = service
+        .handle_mcp_wait_tool(1, "thread", 2, None, &request)
+        .reply
+        .unwrap();
+    assert!(matches!(reply.as_reply(), Some(Reply::McpResult { ok: false, .. })));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn stop_before_next_turn(service: &mut Service, log: &mut Log, pid: u32) {
+    sys::take_process_scans_for_test();
+    let pass = sys::cleanup_pass();
+    service.end_thread_slot("thread", "on Stop", log);
+    drop(pass);
+    assert!(sys::take_process_scans_for_test() <= 1);
+    assert_eq!(service.harnesses.held_kills.len(), 1);
+    service.prime_turn_waits("thread");
+    assert!(sys::take_process_scans_for_test() <= 1);
+    finish(service, log);
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(pid)
+    });
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_late_command_exit_out_of_the_next_turn() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("late-command-exit");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let script = r#"sh -c 'while [ ! -e "$WORK/release" ]; do sleep 0.01; done; exit 17' &
+echo $! > "$WORK/command"
+exec sleep 30"#;
+    prepare_lazy_harness(&mut service, &dir, &mut log, script);
+    let (pid, placed) = launch(&mut service, &dir);
+    assert!(!placed);
+    until(|| sys::process_command(pid).as_deref() == Some("sleep"));
+    let child = fs::read_to_string(dir.join("command")).unwrap().trim().parse().unwrap();
+    let pending = sys::PidFd::open(child).unwrap();
+    fs::write(dir.join("release"), "").unwrap();
+    until(|| pending.has_exited());
+    stop_before_next_turn(&mut service, &mut log, pid);
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(child)
+    });
+    check_no_turn_exit(&mut service, "sh");
+    check_exit(&mut service, "thread", child);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_stop_killed_command_out_of_the_next_turn() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("killed-command-exit");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let [pid] = detached_commands(&mut service, "thread", "exec sleep 30", &dir);
+    until(|| sys::process_command(pid).as_deref() == Some("sleep"));
+    stop_before_next_turn(&mut service, &mut log, pid);
+    check_no_turn_exit(&mut service, "sleep");
+    let request = serde_json::json!({"on":"process_exited", "pid":pid, "timeout_ms":0});
+    let reply = service
+        .handle_mcp_wait_tool(1, "thread", 2, None, &request)
+        .reply
+        .unwrap();
+    let Some(Reply::McpResult { ok: true, text, .. }) = reply.as_reply() else {
+        panic!("expected a wait reply");
+    };
+    let event: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(event["process"]["pid"], pid);
+    assert_eq!(event["process"]["signal"], libc::SIGKILL);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn check_no_turn_exit(service: &mut Service, name: &str) {
+    for command in [Some(name), None] {
+        let request = serde_json::json!({"on":"process_exited", "command":command, "timeout_ms":0});
+        let reply = service
+            .handle_mcp_wait_tool(1, "thread", 2, None, &request)
+            .reply
+            .unwrap();
+        let Some(Reply::McpResult { ok, text, .. }) = reply.as_reply() else {
+            panic!("expected a wait reply");
+        };
+        assert!(*ok, "{text}");
+        let event: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(event["timed_out"], true, "{event}");
+    }
+}
+
+#[test]
+fn one_cleanup_pass_keeps_both_exits_when_their_harness_crashes() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("crash-exits");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let script = r#"for i in 1 2; do
+    sh -c 'while [ ! -e "$WORK/adopted" ]; do sleep 0.01; done; exit 17' &
+    echo $! >> "$WORK/children"
+done
+exit 1"#;
+    prepare_lazy_harness(&mut service, &dir, &mut log, script);
+    let (parent, placed) = launch(&mut service, &dir);
+    assert!(!placed);
+    let parent_exit = sys::PidFd::open(parent).unwrap();
+    until(|| parent_exit.has_exited());
+    fs::write(dir.join("adopted"), "").unwrap();
+    let children: Vec<u32> = fs::read_to_string(dir.join("children"))
+        .unwrap()
+        .lines()
+        .map(|line| line.parse().unwrap())
+        .collect();
+    assert_eq!(children.len(), 2);
+    for &child in &children {
+        let pending = sys::PidFd::open(child).unwrap();
+        until(|| pending.has_exited());
+    }
+    sys::take_process_scans_for_test();
+    service.reap_harnesses(&mut log);
+    assert!(sys::take_process_scans_for_test() <= 1);
+    assert!(service.thread_harness("thread").is_none());
+    for child in children {
+        check_exit(&mut service, "thread", child);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn pending_exit(service: &mut Service, dir: &Path) -> u32 {
+    let [other] = detached_commands(service, "other", "exit 17", dir);
+    let pending = sys::PidFd::open(other).unwrap();
+    until(|| pending.has_exited());
+    other
+}
+
+fn check_exit(service: &mut Service, thread: &str, other: u32) {
+    let request = serde_json::json!({"on":"process_exited", "pid":other, "timeout_ms":0});
+    let reply = service
+        .handle_mcp_wait_tool(1, thread, 1, None, &request)
+        .reply
+        .unwrap();
+    let Some(Reply::McpResult { ok, text, .. }) = reply.as_reply() else {
+        panic!("expected a wait reply");
+    };
+    assert!(*ok, "{text}");
+    let event: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(event["process"]["pid"], other);
+    assert_eq!(event["process"]["exit_code"], 17);
+}

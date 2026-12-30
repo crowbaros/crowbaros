@@ -333,13 +333,20 @@ fn out_of_order_matches_consume_only_matched_event_without_discarding_earlier_ev
 
     assert!(
         coord
-            .record_esrch_exit("t-1", 202, Some(9999), Some("reused".to_string()), &match_pid_202)
+            .record_esrch_exit(
+                "t-1",
+                202,
+                Some(9999),
+                Some("reused".to_string()),
+                false,
+                &match_pid_202
+            )
             .unwrap()
             .is_none(),
         "ESRCH carrying an already-delivered (pid, start_time) must not deliver twice"
     );
     let err = coord
-        .record_esrch_exit("t-1", 202, None, None, &match_pid_202)
+        .record_esrch_exit("t-1", 202, None, None, false, &match_pid_202)
         .unwrap_err();
     assert!(
         err.contains("verify its identity"),
@@ -355,6 +362,124 @@ fn out_of_order_matches_consume_only_matched_event_without_discarding_earlier_ev
 const NO_SUCH_PID: u32 = 5_000_000;
 
 #[test]
+fn one_cleanup_pass_keeps_cleanup_exits_after_a_full_turn_of_consumed_events() {
+    let mut waits = WaitCoordinator::default();
+    let status = ProcessExitStatus {
+        exit_code: Some(17),
+        signal: None,
+    };
+    let matcher = |pid| EventMatcher::ProcessExited {
+        pid: Some(pid),
+        command: None,
+    };
+    let limit = u32::try_from(super::spec::MAX_BUFFERED_EVENTS).unwrap();
+    for pid in 1..=limit {
+        waits.record_process_exit("t", pid, Some(1), None, status);
+        assert!(waits.find_buffered_process_match("t", &matcher(pid)).is_some());
+    }
+    for pid in [limit + 1, limit + 2] {
+        waits.buffer_process_exit("t", pid, Some(2), None, status, true);
+    }
+    for pid in [limit + 1, limit + 2] {
+        assert_eq!(
+            waits.find_buffered_process_match("t", &matcher(pid)).unwrap().status,
+            status
+        );
+    }
+    assert_eq!(waits.process_events["t"].len(), super::spec::MAX_BUFFERED_EVENTS);
+}
+
+#[test]
+fn one_cleanup_pass_retains_cleanup_exits_alongside_unread_events() {
+    let mut waits = WaitCoordinator::default();
+    let status = ProcessExitStatus {
+        exit_code: Some(17),
+        signal: None,
+    };
+    let limit = u32::try_from(super::spec::MAX_BUFFERED_EVENTS).unwrap();
+    for pid in 1..=limit {
+        waits.record_process_exit("t", pid, Some(1), None, status);
+    }
+    for pid in [limit + 1, limit + 2] {
+        waits.buffer_process_exit("t", pid, Some(2), None, status, true);
+    }
+    for pid in (1..=limit + 2).rev() {
+        let matcher = EventMatcher::ProcessExited {
+            pid: Some(pid),
+            command: None,
+        };
+        let exit = waits.find_buffered_process_match("t", &matcher).unwrap();
+        assert_eq!(exit.status, status);
+        assert_eq!(exit.pid_only, pid > limit);
+    }
+}
+
+#[test]
+fn one_cleanup_pass_limits_cleanup_exits_after_a_second_observation() {
+    let mut waits = WaitCoordinator::default();
+    let status = ProcessExitStatus {
+        exit_code: Some(17),
+        signal: None,
+    };
+    let limit = u32::try_from(super::spec::MAX_BUFFERED_EVENTS).unwrap();
+    for pid in 1..=limit {
+        waits.buffer_process_exit("t", pid, Some(1), None, status, true);
+    }
+    for pid in limit + 1..=limit * 2 {
+        waits.record_process_exit("t", pid, Some(1), None, status);
+    }
+    for pid in limit + 1..=limit * 2 {
+        waits.buffer_process_exit("t", pid, Some(1), None, status, true);
+    }
+    let exits = &waits.process_events["t"];
+    assert_eq!(exits.len(), super::spec::MAX_BUFFERED_EVENTS);
+    assert!(exits.iter().all(|event| event.pid_only && event.pid > limit));
+}
+
+#[test]
+fn one_cleanup_pass_keeps_ordinary_exits_when_a_large_group_ends() {
+    let mut waits = WaitCoordinator::default();
+    let status = ProcessExitStatus {
+        exit_code: Some(17),
+        signal: None,
+    };
+    waits.record_process_exit("t", 1, Some(1), None, status);
+    for pid in 2..=130 {
+        waits.buffer_process_exit("t", pid, Some(2), None, status, true);
+    }
+    let matcher = EventMatcher::ProcessExited {
+        pid: Some(1),
+        command: None,
+    };
+    assert_eq!(waits.find_buffered_process_match("t", &matcher).unwrap().status, status);
+    assert_eq!(
+        waits.process_events["t"].iter().filter(|exit| exit.pid_only).count(),
+        super::spec::MAX_BUFFERED_EVENTS
+    );
+    assert_eq!(waits.process_events["t"].len(), super::spec::MAX_BUFFERED_EVENTS + 1);
+}
+
+#[test]
+fn one_cleanup_pass_follows_a_stopped_commands_fork_by_pid_only() {
+    let mut waits = WaitCoordinator::default();
+    let parent = NO_SUCH_PID;
+    let child = parent + 1;
+    waits.follow_processes("t", None, &[parent], &[parent].into());
+    waits.apply_proc_event(ProcEvent::Fork { parent, child });
+    waits.apply_proc_event(ProcEvent::Exit {
+        pid: child,
+        status: ProcessExitStatus {
+            exit_code: Some(17),
+            signal: None,
+        },
+    });
+    let matcher = |pid| EventMatcher::ProcessExited { pid, command: None };
+    assert!(waits.find_buffered_process_match("t", &matcher(None)).is_none());
+    let exit = waits.find_buffered_process_match("t", &matcher(Some(child))).unwrap();
+    assert_eq!(exit.status.exit_code, Some(17));
+}
+
+#[test]
 fn kernel_process_events_record_exits_of_a_threads_processes_and_of_no_others() {
     let mut coord = WaitCoordinator::default();
     let (harness, parent, child, grandchild, of_harness, other) = (
@@ -365,7 +490,7 @@ fn kernel_process_events_record_exits_of_a_threads_processes_and_of_no_others() 
         NO_SUCH_PID + 4,
         NO_SUCH_PID + 5,
     );
-    coord.follow_processes("t-1", Some(harness), &[parent]);
+    coord.follow_processes("t-1", Some(harness), &[parent], &std::collections::HashSet::new());
     let exit = |pid: u32, code: i32| ProcEvent::Exit {
         pid,
         status: ProcessExitStatus {
@@ -423,7 +548,7 @@ fn kernel_process_events_record_exits_of_a_threads_processes_and_of_no_others() 
     assert_eq!(coord.process_events["t-1"].len(), 3);
 
     let (late_parent, late_child) = (NO_SUCH_PID + 7, NO_SUCH_PID + 8);
-    coord.follow_processes("t-1", Some(harness), &[late_parent]);
+    coord.follow_processes("t-1", Some(harness), &[late_parent], &std::collections::HashSet::new());
     coord.process_is_over("t-1", late_parent);
     coord.apply_proc_event(exit(late_parent, 0));
     coord.apply_proc_event(ProcEvent::Fork {

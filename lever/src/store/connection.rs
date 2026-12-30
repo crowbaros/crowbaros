@@ -4,9 +4,11 @@ use std::ops::Deref;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+mod checkpoints;
 pub(super) mod text;
 
 pub(super) struct StoreConnection {
+    checkpoints: Option<checkpoints::Checkpoints>,
     db: Connection,
     text: text::Batches,
     request_ends: PendingEnds,
@@ -24,6 +26,7 @@ impl StoreConnection {
         let request_ends = PendingEnds::register(&db, "request_ended")?;
         let desktop_ends = PendingEnds::register(&db, "desktop_ask_ended")?;
         Ok(Self {
+            checkpoints: None,
             db,
             text: text::Batches::default(),
             request_ends,
@@ -39,7 +42,12 @@ impl StoreConnection {
         self.desktop_ends.set(id, pending);
     }
 
-    pub(super) fn close(self) -> rusqlite::Result<()> {
+    pub(super) fn finish_checkpoints(&mut self) {
+        self.checkpoints = None;
+    }
+
+    pub(super) fn close(mut self) -> rusqlite::Result<()> {
+        self.finish_checkpoints();
         self.db.close().map_err(|(_, err)| err)
     }
 }

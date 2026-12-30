@@ -14,6 +14,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod departing;
 pub mod discovery;
+mod disk_worker;
 mod excerpts;
 pub(crate) mod factory;
 pub(crate) mod fleet;

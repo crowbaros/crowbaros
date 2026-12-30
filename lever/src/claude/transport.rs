@@ -2,6 +2,7 @@
 //! config management for Claude Code.
 
 use crate::cgroup;
+use crate::disk_worker::DiskWorker;
 use crate::harness::{Departing, HarnessSpawnError};
 use crate::harness_process::{HarnessProcess, start_failure};
 use crate::mcp::{self, McpServerSpec};
@@ -9,6 +10,7 @@ use crate::runtime_dir;
 use crate::sys::{self, SpawnHarnessError};
 use crowbar_protocol::lever::CLAUDE_CONFIG_DIR_ENV;
 use serde_json::{Map, Value, json};
+use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -43,9 +45,30 @@ pub(crate) struct TempMcpConfigFile {
     path: PathBuf,
     dir_fd: OwnedFd,
     filename: String,
+    #[cfg(test)]
+    removed: Option<std::sync::mpsc::Sender<std::thread::ThreadId>>,
+}
+
+thread_local! {
+    static REMOVALS: RefCell<Option<DiskWorker<TempMcpConfigFile>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn finish_mcp_config_removals() {
+    drop(REMOVALS.take());
 }
 
 impl TempMcpConfigFile {
+    fn remove(self) {
+        REMOVALS.with_borrow_mut(|slot| {
+            if slot.is_none() {
+                *slot = DiskWorker::start("mcp-unlink", 64, drop).ok();
+            }
+            if let Some(worker) = slot {
+                let _ = worker.offer(self);
+            }
+        });
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
@@ -54,6 +77,10 @@ impl TempMcpConfigFile {
 impl Drop for TempMcpConfigFile {
     fn drop(&mut self) {
         runtime_dir::unlink_at(self.dir_fd.as_fd(), &self.filename);
+        #[cfg(test)]
+        if let Some(removed) = &self.removed {
+            let _ = removed.send(std::thread::current().id());
+        }
     }
 }
 
@@ -111,6 +138,8 @@ pub(crate) fn write_private_mcp_config_in(
                     path: dir_path.join(&name),
                     dir_fd,
                     filename: name,
+                    #[cfg(test)]
+                    removed: None,
                 });
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
@@ -283,7 +312,7 @@ pub(crate) struct ClaudeTransport {
     pub(super) process: HarnessProcess,
     next_id: u64,
     in_cgroup: bool,
-    _mcp_config: Option<TempMcpConfigFile>,
+    mcp_config: Option<TempMcpConfigFile>,
 }
 
 pub(crate) struct SpawnEnv<'a> {
@@ -335,7 +364,7 @@ impl ClaudeTransport {
             process: HarnessProcess::from_child(name, child)?,
             next_id: 1,
             in_cgroup,
-            _mcp_config: mcp_config,
+            mcp_config,
         })
     }
 
@@ -356,9 +385,97 @@ impl ClaudeTransport {
 
     pub(crate) fn kill_tree(self, keep_pids: &[u32]) {
         self.process.kill_tree(keep_pids);
+        if let Some(file) = self.mcp_config {
+            file.remove();
+        }
+    }
+
+    pub(crate) fn finish_kill(self) {
+        self.process.finish_kill();
+        if let Some(file) = self.mcp_config {
+            file.remove();
+        }
     }
 
     pub(crate) fn stop(self) -> Option<Departing> {
-        self.process.stop()
+        let departing = self.process.stop();
+        if let Some(file) = self.mcp_config {
+            file.remove();
+        }
+        departing
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_io_joins_the_removal_worker_before_service_shutdown_returns() {
+        use crate::factory::ProductionHarnessFactory;
+        use crate::log::Log;
+        use crate::service::Service;
+        use crate::store::Store;
+
+        let runtime = tempfile::tempdir().unwrap();
+        let dir = runtime.path();
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let service = Service::new(
+            Store::open(&dir.join("lever.sqlite"), 1).unwrap(),
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let config = write_private_mcp_config_in(Some(dir.as_os_str()), &[]).unwrap();
+        let path = config.path().to_owned();
+        config.remove();
+        assert!(REMOVALS.with_borrow(Option::is_some));
+        service.shutdown(&mut log).unwrap();
+        assert!(!path.exists());
+        assert!(REMOVALS.with_borrow(Option::is_none));
+    }
+
+    #[test]
+    fn cleanup_io_unlinks_the_session_file_outside_the_loop() {
+        if !crate::sys::in_reaper_test() {
+            return;
+        }
+        let runtime = tempfile::tempdir().unwrap();
+        for force in [false, true] {
+            let (removed, done) = std::sync::mpsc::channel();
+            let mut config = write_private_mcp_config_in(Some(runtime.path().as_os_str()), &[]).unwrap();
+            config.removed = Some(removed);
+            let path = config.path().to_owned();
+            let transport = ClaudeTransport::spawn(
+                "fixture",
+                "/bin/cat",
+                &[],
+                SpawnEnv {
+                    clear: true,
+                    set: &[],
+                    remove: &[],
+                },
+                None,
+                None,
+                Some(config),
+            )
+            .ok()
+            .unwrap();
+            assert!(path.is_file());
+            if force {
+                transport.kill_tree(&[]);
+            } else if let Some(departing) = transport.stop() {
+                departing.kill();
+            }
+            let remover = done.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(!path.exists());
+            assert_ne!(remover, std::thread::current().id());
+        }
     }
 }

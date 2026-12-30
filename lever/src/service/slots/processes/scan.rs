@@ -122,11 +122,23 @@ pub(super) fn process_arguments(raw: &[u8], name: Option<&str>) -> Vec<[u8; 32]>
 }
 
 pub(super) fn commands(pids: Vec<u32>, terminal_helper: &[&str], reported: &HashSet<ProcessId>) -> Vec<Child> {
+    checked_commands(pids, terminal_helper, reported).0
+}
+
+pub(super) fn checked_commands(
+    pids: Vec<u32>,
+    terminal_helper: &[&str],
+    reported: &HashSet<ProcessId>,
+) -> (Vec<Child>, bool) {
+    let mut complete = true;
     let mut commands = Vec::new();
     let mut servers = Vec::new();
     let mut helpers = HashSet::new();
     for pid in pids {
-        let Some(process) = Process::open(pid) else { continue };
+        let Some(process) = Process::open(pid) else {
+            complete = false;
+            continue;
+        };
         let name = sys::process_command(pid);
         let args = sys::command_arguments(pid);
         if args.shared_server {
@@ -151,7 +163,7 @@ pub(super) fn commands(pids: Vec<u32>, terminal_helper: &[&str], reported: &Hash
         helpers.extend(Families::from_children(&commands).branch(servers, reported));
     }
     commands.retain(|child| !helpers.contains(&child.process.id));
-    commands
+    (commands, complete)
 }
 
 pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str], reported: &HashSet<ProcessId>) -> Vec<Child> {

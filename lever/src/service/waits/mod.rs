@@ -35,7 +35,7 @@ use super::shares::CaptureSite;
 use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_reply_for_request, mcp_result, ok_reply};
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
-use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus, ReapedOrphan};
+use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus};
 use crate::wayland::ThreadContextWatcher;
 use coordinator::{ActiveWait, WatchedPid};
 use crowbar_protocol::lever::ErrorCode;
@@ -286,6 +286,7 @@ impl Service {
                 pid: Some(target_pid), ..
             } => {
                 // Capture `(start_time, command)` before membership check so a zombie reaped mid-check retains verified identity for ESRCH.
+                let pid_only = self.stopping_process(thread_id, *target_pid);
                 let pre_start = sys::start_time(*target_pid);
                 let pre_cmd = sys::process_command(*target_pid);
                 if !self
@@ -312,7 +313,7 @@ impl Service {
                                 signal: None,
                             });
                             self.waits
-                                .record_process_exit(thread_id, *target_pid, proc_start, cmd, status);
+                                .buffer_process_exit(thread_id, *target_pid, proc_start, cmd, status, pid_only);
                             if let Some(ev) = self.waits.find_buffered_process_match(thread_id, &spec.matcher) {
                                 let payload = format_process_event_json(&ev);
                                 let detail = format_event_act_detail(&payload);
@@ -333,6 +334,7 @@ impl Service {
                             // Filtered out or already delivered: fall through to timeout instead of fabricating a match.
                         } else {
                             watched_pids.push(WatchedPid {
+                                pid_only,
                                 pidfd,
                                 start_time: proc_start,
                                 command: cmd,
@@ -359,10 +361,14 @@ impl Service {
                                 broadcasts,
                             };
                         }
-                        match self
-                            .waits
-                            .record_esrch_exit(thread_id, *target_pid, proc_start, cmd, &spec.matcher)
-                        {
+                        match self.waits.record_esrch_exit(
+                            thread_id,
+                            *target_pid,
+                            proc_start,
+                            cmd,
+                            pid_only,
+                            &spec.matcher,
+                        ) {
                             Ok(Some(ev)) => {
                                 let payload = format_process_event_json(&ev);
                                 let detail = format_event_act_detail(&payload);
@@ -436,8 +442,8 @@ impl Service {
             }
             if self.waits.proc_events.is_some() {
                 // Open ProcEvents before listing thread_child_pids so no child forked during setup can be missed.
-                let pids = self.cgroups.thread_child_pids(thread_id, harness_pid, &other_harnesses);
-                self.waits.follow_processes(thread_id, harness_pid, &pids);
+                let (pids, stopping) = self.wait_processes(thread_id, harness_pid, &other_harnesses);
+                self.waits.follow_processes(thread_id, harness_pid, &pids, &stopping);
             }
         }
         let (act_call_id, broadcasts) =
@@ -570,6 +576,28 @@ impl Service {
         (harness_pid, other_harnesses)
     }
 
+    #[cfg(test)]
+    pub(super) fn enumerated_exit_for_test(&mut self, thread: &str, pid: u32, reap: impl FnOnce()) -> bool {
+        let (pids, stopping) = self.wait_processes(thread, None, &[]);
+        assert!(pids.contains(&pid));
+        reap();
+        assert!(sys::start_time(pid).is_none());
+        self.waits.follow_processes(thread, None, &pids, &stopping);
+        self.waits.apply_proc_event(sys::ProcEvent::Exit {
+            pid,
+            status: ProcessExitStatus {
+                exit_code: Some(17),
+                signal: None,
+            },
+        });
+        let matcher = |pid| EventMatcher::ProcessExited { pid, command: None };
+        self.waits.find_buffered_process_match(thread, &matcher(None)).is_none()
+            && self
+                .waits
+                .find_buffered_process_match(thread, &matcher(Some(pid)))
+                .is_some_and(|event| event.status.exit_code == Some(17))
+    }
+
     fn attach_thread_child_pidfds(
         &self,
         thread_id: &str,
@@ -581,7 +609,7 @@ impl Service {
             return;
         }
         let existing: HashSet<u32> = watched.iter().map(|w| w.pidfd.pid()).collect();
-        let pids = self.cgroups.thread_child_pids(thread_id, harness_pid, other_harnesses);
+        let (pids, stopping) = self.wait_processes(thread_id, harness_pid, other_harnesses);
         for pid in pids {
             if watched.len() >= MAX_PIDFDS_PER_WAIT {
                 break;
@@ -589,6 +617,7 @@ impl Service {
             if existing.contains(&pid) {
                 continue;
             }
+            let pid_only = stopping.contains(&pid);
             let cmd = sys::process_command(pid);
             if sys::is_mcp_bridge_process(pid, cmd.as_deref()) {
                 continue;
@@ -596,6 +625,7 @@ impl Service {
             let proc_start = sys::start_time(pid);
             if let Ok(pidfd) = PidFd::open(pid) {
                 watched.push(WatchedPid {
+                    pid_only,
                     pidfd,
                     start_time: proc_start,
                     command: cmd,
@@ -611,21 +641,32 @@ impl Service {
         self.waits.read_proc_events();
         self.gather_departing();
         let keep = self.active_harness_pids(None);
-        let reaped = sys::reap_orphans_with_info(&keep);
-        for orphan in reaped {
-            self.record_reaped_orphan(orphan);
+        let _cleanup = sys::cleanup_pass();
+        let mut retired = HashSet::new();
+        for orphan in sys::reap_orphans_with_info(&keep) {
+            let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) else {
+                continue;
+            };
+            if !sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
+                let pid_only = self.cgroups.ending_command(&orphan) || self.rechecking_exit(&tid, &orphan);
+                self.waits.buffer_process_exit(
+                    &tid,
+                    orphan.pid,
+                    orphan.start_time,
+                    orphan.command,
+                    orphan.status,
+                    pid_only,
+                );
+            }
+            if self.cgroups.retired(&tid) {
+                retired.insert(tid);
+            }
         }
-    }
-
-    fn record_reaped_orphan(&mut self, orphan: ReapedOrphan) {
-        if sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
-            return;
-        }
-        if let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) {
-            self.waits
-                .record_process_exit(&tid, orphan.pid, orphan.start_time, orphan.command, orphan.status);
+        for tid in retired {
             self.retired_child_exited(&tid);
         }
+        self.finish_stop_harvest();
+        self.cgroups.forget_reaped_groups();
     }
 
     pub(super) fn drain_thread_watchers(&mut self) {
@@ -720,6 +761,7 @@ impl Service {
         }
 
         struct ObservedProcessExit {
+            pid_only: bool,
             thread_id: String,
             pid: u32,
             start_time: Option<u64>,
@@ -737,6 +779,7 @@ impl Service {
                         signal: None,
                     });
                     newly_exited.push(ObservedProcessExit {
+                        pid_only: wp.pid_only,
                         thread_id: wait.thread_id.clone(),
                         pid: wp.pidfd.pid(),
                         start_time: wp.start_time,
@@ -755,8 +798,14 @@ impl Service {
         }
         for exit in newly_exited {
             self.waits.process_is_over(&exit.thread_id, exit.pid);
-            self.waits
-                .record_process_exit(&exit.thread_id, exit.pid, exit.start_time, exit.command, exit.status);
+            self.waits.buffer_process_exit(
+                &exit.thread_id,
+                exit.pid,
+                exit.start_time,
+                exit.command,
+                exit.status,
+                exit.pid_only,
+            );
         }
         for (idx, tid) in to_rescan {
             let (hpid, others) = self.thread_harness_identity(&tid);
@@ -766,9 +815,9 @@ impl Service {
                 .iter()
                 .map(|w| w.pidfd.pid())
                 .collect();
-            let pids = self.cgroups.thread_child_pids(&tid, hpid, &others);
+            let (pids, stopping) = self.wait_processes(&tid, hpid, &others);
             if self.waits.proc_events.is_some() {
-                self.waits.follow_processes(&tid, hpid, &pids);
+                self.waits.follow_processes(&tid, hpid, &pids, &stopping);
             }
             let room = MAX_PIDFDS_PER_WAIT.saturating_sub(self.waits.active[idx].watched_pids.len());
             for pid in pids {
@@ -778,6 +827,7 @@ impl Service {
                 if existing.contains(&pid) {
                     continue;
                 }
+                let pid_only = stopping.contains(&pid);
                 let cmd = sys::process_command(pid);
                 if sys::is_mcp_bridge_process(pid, cmd.as_deref()) {
                     continue;
@@ -785,6 +835,7 @@ impl Service {
                 let proc_start = sys::start_time(pid);
                 if let Ok(pidfd) = PidFd::open(pid) {
                     extra.push(WatchedPid {
+                        pid_only,
                         pidfd,
                         start_time: proc_start,
                         command: cmd,

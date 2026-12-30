@@ -997,6 +997,45 @@ it and goes on answering its peers, then starts the harness on the wake that
 sees the old one end. Lever told to stop exits only once every harness it
 stopped has gone.
 
+Between two calls to `poll`, harness cleanup shares one view of the
+[process tree](src/sys/process.rs). It reads the top of `/proc` only
+when needed, at most once. Before sending signals Lever rechecks process
+identities and follows child lists where Linux provides them.
+
+On the process-group fallback, if Linux exposes no child lists, Lever
+holds the parent still until a fresh scan can find a late child, even
+one that changed process group. Lever checks on later wakes whether
+the processes have stopped, with a 200 ms deadline. If the original
+group survives the kill, Lever tries again after 50, 100, 200, 400 and
+800 ms. Each time it checks the group's identity and spares other
+harnesses and workers.
+
+Lever keeps an idle harness's remaining processes within reach of Stop
+and archive. A closing MCP helper or a separate project action does not
+by itself make the old harness busy or cause Stop to kill a new harness.
+Lever keeps a new harness's control group ready until the process starts.
+If placement fails at that point, cleanup follows its process group.
+
+A command can fork a replacement and exit between the group lookup
+and the check of each process. Stop and Stop All refresh the members
+if a process disappears during that check. Three incomplete lookups
+in a row count as running work. If the membership changes during a
+scan, Lever checks the old group again on a later wake. That check
+leaves a new harness alone. If another command disappears, Lever
+tries again after 10, 20, 40 and 80 ms. If the last scan still
+cannot account for the group, Lever stops the original group.
+Lever keeps the thread's ownership of a stopping process group until
+the group is gone. A command's pending request still comes from its
+thread. A wait for the command by process ID can still return the
+exit status Lever recorded.
+
+The [cleanup measurements](../docs/development/lever-harness-cleanup-2026-12-30.md),
+[checks of late forks and shutdown](../docs/development/lever-cleanup-late-forks-2026-12-30.md),
+[process and retry checks](../docs/development/lever-cleanup-process-groups-2026-12-30.md),
+[checks after idle exits](../docs/development/lever-cleanup-retired-commands-2026-12-30.md)
+and [checks of Stop and Stop All](../docs/development/lever-cleanup-stopped-groups-2026-12-30.md)
+cover control groups and the process-group fallback.
+
 Each thread's harness is spawned into its own Linux v2 control group
 `<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
 `/sys/fs/cgroup/crowbar-lever`), as the leader of its own session and POSIX
@@ -1942,7 +1981,12 @@ ACP today:
     `CROWBAR_MCP_META_SESSION_KEY` are never placed on `claude`'s argv or in
     `claude`'s own process `environ`; Lever writes them solely inside a fresh
     `O_NOFOLLOW` `0600` file under a `0700` runtime directory passed to
-    `--mcp-config` and removes that file on drop/stop/kill.
+    `--mcp-config`. On stop or kill, Lever hands the file and its verified
+    directory descriptor to a worker for removal. Lever revokes the
+    bridge's access as soon as it drops the harness slot. It removes
+    the file itself if the worker is unavailable, its queue is full
+    or the transport is dropped without a stop. On shutdown, Lever
+    waits for queued removals before releasing the lock on its state.
   - *Five modes, models, effort, steers, subagents.* Lever maps the five
     canonical modes (`ask-first` ↔ `default`, `accept-edits` ↔ `acceptEdits`,
     `auto` ↔ `auto`, `plan` ↔ `plan`, `full-access` ↔ `bypassPermissions`) via
@@ -2135,7 +2179,9 @@ ACP today:
     (`PIDFD_GET_INFO` / `/proc/<pid>/stat` fallback, which also reads exit
     status after a child is reaped by its own parent) so Lever returns the
     exact `exit_code` or terminating `signal` (`signal_name`) and refuses PIDs
-    outside the calling thread's group. A wait with no `pid` looks at the
+    outside the calling thread's group. On the process-group fallback,
+    a command that exits during Stop can only satisfy a wait by `pid`.
+    A wait with no `pid` looks at the
     thread's processes every 50 ms, which alone would miss a child that starts,
     ends and is reaped by its own parent in between. So while such a wait is
     parked, Lever also reads the kernel's process events (`NETLINK_CONNECTOR`,
@@ -2215,7 +2261,8 @@ ACP today:
     changes each time it wakes.
   All in-turn waits run asynchronously on Lever's `poll(2)` loop (event waits
   capped at 180 s, default 30 s, bounded to 64 buffered events per kind/thread
-  — for services and notifications, 64 on the machine — and 8 active waits
+  with separate limits for ordinary exits and exits during Stop, 64 on
+  the machine for services and notifications, and 8 active waits
   per thread), return `{ "matched": false, "timed_out": true, ... }`
   when the time runs out, end immediately with an error when Stop (`stop` or
   `stop-all`) or turn completion ends the turn, and remain allowed by default
@@ -11701,6 +11748,13 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   explicit choices, its queue ID if it waited and whether it was withdrawn.
   A receipt survives thread deletion so that a delayed send cannot recreate
   the thread. Unsent drafts stay with the client.
+  After a write, a worker checks the size of SQLite's write-ahead log
+  and copies pages back to the database at SQLite's usual threshold.
+  It uses a separate connection and a passive checkpoint so a reader can
+  keep its place. If the worker cannot start, SQLite keeps its automatic
+  checkpoints. A write that restarts the log after a full checkpoint
+  can still wait on the service thread for SQLite to sync the new log
+  header. Lever waits for the worker before closing the database.
   SQLite indexes waiting requests by thread so the thread list can skip
   answered and withdrawn requests. It indexes each subagent's messages
   in sequence so Lever can append text or reopen a thread without scanning

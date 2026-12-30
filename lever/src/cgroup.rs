@@ -27,6 +27,14 @@ pub const DEFAULT_CGROUP_DIR: &str = ipc_cgroup::DEFAULT_LEVER_CGROUP_DIR;
 /// Controllers Lever asks its delegated subtree to offer to thread groups.
 const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 
+#[derive(Clone)]
+struct StoppingGroup {
+    pgid: u32,
+    started: u64,
+    next: Instant,
+    delay: Duration,
+}
+
 /// Manages per-thread control groups under a delegated cgroup v2 root, with
 /// per-thread fallback POSIX process group tracking when cgroups cannot be used.
 #[derive(Clone)]
@@ -41,6 +49,10 @@ pub struct CgroupManager {
     /// group placement was unavailable, so archive, delete, and unexpected
     /// exit still end every process of that thread.
     fallback_groups: HashMap<String, Vec<(u32, u64)>>,
+    ending_groups: HashMap<(u32, u64), String>,
+    ending_harnesses: HashSet<(u32, u64)>,
+    ending_children: HashMap<(u32, u64), String>,
+    stopping: Vec<StoppingGroup>,
     retired_groups: HashSet<String>,
 }
 
@@ -51,6 +63,10 @@ impl CgroupManager {
             root_dir: None,
             placement_disabled: true,
             fallback_groups: HashMap::new(),
+            ending_groups: HashMap::new(),
+            ending_harnesses: HashSet::new(),
+            ending_children: HashMap::new(),
+            stopping: Vec::new(),
             retired_groups: HashSet::new(),
         }
     }
@@ -65,8 +81,7 @@ impl CgroupManager {
             Ok(()) => Self {
                 root_dir: Some(root),
                 placement_disabled: false,
-                fallback_groups: HashMap::new(),
-                retired_groups: HashSet::new(),
+                ..Self::disabled()
             },
             Err(err) => {
                 let _ = log.write(
@@ -195,6 +210,50 @@ impl CgroupManager {
         self.retired_groups.iter()
     }
 
+    pub(crate) fn clear_retired(&mut self, thread: &str) {
+        self.retired_groups.remove(thread);
+    }
+
+    pub(crate) fn retired_pids(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Vec<u32> {
+        let mut pids = self.thread_child_pids(thread, active.map(|(pid, _)| pid), keep);
+        if !pids.is_empty() {
+            let mut other = Vec::new();
+            if let Some(dir) = self.thread_dir(thread) {
+                collect_cgroup_pids(&dir.join("project-action"), &mut other);
+            }
+            if let Some((pid, started)) = active {
+                other.extend(sys::live_of_harness(pid, started, keep));
+            }
+            pids.retain(|pid| !other.contains(pid));
+        }
+        pids
+    }
+
+    pub(crate) fn groups_to_recheck(&self, thread: &str, keep: &[u32]) -> Vec<(u32, u64)> {
+        self.fallback_groups
+            .get(thread)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&(pgid, started)| sys::group_needs_recheck(pgid, started, keep))
+            .collect()
+    }
+
+    pub(crate) fn stop_retired_group(
+        &mut self,
+        thread: &str,
+        group: (u32, u64),
+        keep: &[u32],
+    ) -> Option<sys::HeldTree> {
+        let groups = self.fallback_groups.get_mut(thread)?;
+        let index = groups.iter().position(|&entry| entry == group)?;
+        groups.swap_remove(index);
+        if groups.is_empty() {
+            self.fallback_groups.remove(thread);
+        }
+        self.end_fallback_group(thread, group.0, group.1, keep)
+    }
+
     /// Removes `threads/<thread_id>` if it is empty (best-effort after a
     /// graceful idle stop, leaving the group in place if a background process
     /// of the thread still runs in it).
@@ -208,24 +267,21 @@ impl CgroupManager {
     /// live processes remaining, avoiding stale PID references after idle stops.
     pub fn prune_fallback_groups(&mut self, thread_id: &str, keep_pids: &[u32]) {
         if let Some(groups) = self.fallback_groups.get_mut(thread_id) {
-            groups.retain(|&(pgid, started)| sys::has_live_in_process_group(pgid, started, keep_pids));
+            groups.retain(|&(pgid, started)| sys::original_group_remains(pgid, started, keep_pids));
             if groups.is_empty() {
                 self.fallback_groups.remove(thread_id);
             }
         }
-        if self.retired(thread_id)
-            && !self.fallback_groups.contains_key(thread_id)
-            && self.thread_dir(thread_id).is_none_or(|dir| cgroup_is_empty(&dir))
+        if self.fallback_groups.contains_key(thread_id)
+            || self.thread_dir(thread_id).is_some_and(|dir| !cgroup_is_empty(&dir))
         {
+            self.retire(thread_id);
+        } else {
             self.retired_groups.remove(thread_id);
         }
     }
 
-    /// Ends every process in `thread_id`'s control group (and any recorded
-    /// fallback POSIX process groups) and removes the control group directory.
-    /// Waits synchronously (bounded to ~2.5 s) for the group to empty before
-    /// returning. Never signals any PID in `keep_pids` or Lever itself.
-    pub fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) {
+    pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
         self.retired_groups.remove(thread_id);
         if let Some(dir) = self.thread_dir(thread_id)
             && dir.exists()
@@ -233,68 +289,191 @@ impl CgroupManager {
             kill_cgroup_dir(&dir, keep_pids);
             remove_cgroup_dir(&dir);
         }
+        let mut pending = Vec::new();
         if let Some(groups) = self.fallback_groups.remove(thread_id) {
             for (pgid, started) in groups {
-                sys::kill_process_group(pgid, started, keep_pids);
+                pending.extend(self.end_fallback_group(thread_id, pgid, started, keep_pids));
             }
-            sys::reap_orphans(keep_pids);
         }
+        pending
+    }
+
+    fn end_fallback_group(&mut self, thread: &str, pgid: u32, started: u64, keep: &[u32]) -> Option<sys::HeldTree> {
+        if !sys::original_group_remains(pgid, started, &[]) {
+            return None;
+        }
+        self.ending_groups.insert((pgid, started), thread.to_owned());
+        if let Some(tree) = sys::HeldTree::begin(pgid, started, keep) {
+            return self.kill_fallback_tree(tree, keep);
+        }
+        sys::kill_process_group(pgid, started, keep);
+        self.check_after_kill(pgid, started, keep);
+        None
+    }
+
+    pub(crate) fn kill_placed_harness(&mut self, tree: &mut sys::HeldTree) {
+        self.ending_harnesses.insert((tree.root, tree.started));
+        tree.kill();
+    }
+
+    pub(crate) fn forget_reaped_groups(&mut self) {
+        self.ending_harnesses
+            .retain(|&(pid, started)| sys::start_time(pid) == Some(started));
+        self.ending_groups
+            .retain(|&(pgid, started), _| sys::original_group_remains(pgid, started, &[]));
+        self.ending_children
+            .retain(|&(pid, started), _| sys::start_time(pid) == Some(started));
+    }
+
+    fn remember_held_children(&mut self, tree: &sys::HeldTree) {
+        let mut children = tree.held_children().peekable();
+        if children.peek().is_some()
+            && let Some(thread) = self.fallback_owner(tree.root, tree.root, tree.started)
+        {
+            self.ending_children.extend(children.map(|id| (id, thread.clone())));
+        }
+    }
+
+    pub(crate) fn kill_fallback_tree(&mut self, mut tree: sys::HeldTree, keep: &[u32]) -> Option<sys::HeldTree> {
+        let ready = tree.ready(keep);
+        self.remember_held_children(&tree);
+        if !ready {
+            return Some(tree);
+        }
+        tree.kill();
+        self.check_after_kill(tree.root, tree.started, keep);
+        None
+    }
+
+    fn check_after_kill(&mut self, pgid: u32, started: u64, keep: &[u32]) {
+        if sys::original_group_remains(pgid, started, keep)
+            && !self
+                .stopping
+                .iter()
+                .any(|group| (group.pgid, group.started) == (pgid, started))
+        {
+            let delay = Duration::from_millis(50);
+            self.stopping.push(StoppingGroup {
+                pgid,
+                started,
+                next: sys::cleanup_started().unwrap_or_else(Instant::now) + delay,
+                delay,
+            });
+        }
+    }
+
+    pub(crate) fn next_fallback_check(&self) -> Option<Instant> {
+        self.stopping.iter().map(|group| group.next).min()
+    }
+
+    pub(crate) fn retry_fallback_kills(&mut self, keep_for: impl Fn(u32) -> Vec<u32>) {
+        let now = sys::cleanup_started().unwrap_or_else(Instant::now);
+        self.stopping.retain_mut(|group| {
+            if group.next > now {
+                return true;
+            }
+            let keep = &keep_for(group.pgid);
+            sys::retry_process_group(group.pgid, group.started, keep);
+            group.delay *= 2;
+            group.next = now + group.delay;
+            group.delay < Duration::from_secs(1) && sys::original_group_remains(group.pgid, group.started, keep)
+        });
     }
 
     /// Resolves which thread owns a reaped orphan using its `/proc/<pid>/cgroup`
     /// snapshot (when control groups are active) or its fallback POSIX process
     /// group `(pgid, start_time)`.
     pub fn thread_id_for_orphan(&self, orphan: &sys::ReapedOrphan) -> Option<String> {
+        if orphan
+            .start_time
+            .is_some_and(|started| self.ending_harnesses.contains(&(orphan.pid, started)))
+        {
+            return None;
+        }
         if let (Some(root), Some(proc_cgroup)) = (self.root_dir.as_deref(), orphan.proc_cgroup.as_deref())
             && let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root)
             && let Some(tid) = ipc_cgroup::thread_id_from_proc_cgroup_under(proc_cgroup, &subtree)
         {
             return Some(tid);
         }
-        let pgrp = orphan.pgrp?;
-        let proc_start = orphan.start_time?;
-        for (tid, groups) in &self.fallback_groups {
-            for &(pgid, started) in groups {
-                if started == 0 || pgrp != pgid {
-                    continue;
-                }
-                let matches = if orphan.pid == pgid {
-                    proc_start == started
-                } else {
-                    proc_start >= started
-                };
-                if matches {
-                    return Some(tid.clone());
-                }
-            }
+        let group = orphan.pgrp?;
+        let started = orphan.start_time?;
+        if orphan.pid == group && self.ending_groups.contains_key(&(group, started)) {
+            return None;
         }
-        None
+        self.fallback_owner(orphan.pid, group, started)
+    }
+
+    pub(crate) fn ending_command(&self, orphan: &sys::ReapedOrphan) -> bool {
+        let Some(started) = orphan.start_time else {
+            return false;
+        };
+        self.ending_children.contains_key(&(orphan.pid, started))
+            || orphan.pgrp.is_some_and(|group| {
+                self.ending_groups
+                    .keys()
+                    .any(|&(leader, birth)| group == leader && started >= birth)
+            })
     }
 
     /// The thread a running process belongs to: by its control group, or,
     /// for a thread whose harness could not be placed in one, by its POSIX
     /// process group.
-    pub fn thread_id_for_pid(&self, pid: u32) -> Option<String> {
-        if let Some(tid) = self.pid_cgroup_owner(pid) {
-            return Some(tid);
+    pub(crate) fn thread_id_for_pid(&self, process: sys::LiveProcess) -> Option<String> {
+        self.pid_cgroup_owner(process.pid)
+            .or_else(|| self.fallback_owner(process.pid, process.group, process.started))
+    }
+
+    pub(crate) fn ending_member(&self, thread: &str, process: sys::LiveProcess) -> bool {
+        self.ending_children
+            .get(&(process.pid, process.started))
+            .is_some_and(|owner| owner == thread)
+            || self
+                .ending_groups
+                .iter()
+                .any(|(&(group, birth), owner)| owner == thread && group == process.group && process.started >= birth)
+    }
+
+    pub(crate) fn ending_pid(&self, thread: &str, pid: u32) -> bool {
+        self.ending_groups.iter().any(|(&(group, birth), owner)| {
+            owner == thread && sys::pid_in_process_group_including_zombie(pid, group, birth)
+        }) || self
+            .ending_children
+            .iter()
+            .any(|(&(child, birth), owner)| pid == child && owner == thread && sys::start_time(pid) == Some(birth))
+    }
+
+    pub(crate) fn ending_group(&self, thread: &str, group: u32, started: u64) -> bool {
+        self.ending_groups
+            .get(&(group, started))
+            .is_some_and(|owner| owner == thread)
+    }
+
+    pub(crate) fn ending_processes(&self) -> bool {
+        !self.ending_groups.is_empty() || !self.ending_children.is_empty()
+    }
+
+    fn fallback_owner(&self, pid: u32, group: u32, birth: u64) -> Option<String> {
+        if let Some(thread) = self.ending_children.get(&(pid, birth)) {
+            return Some(thread.clone());
         }
-        let pgrp = sys::process_group(pid)?;
-        let proc_start = sys::start_time(pid)?;
-        // Match fallback PGIDs where processes started at or after the recorded leader.
+        let matches = |&(pgid, started): &(u32, u64)| {
+            started != 0
+                && group == pgid
+                && if pid == pgid {
+                    birth == started
+                } else {
+                    birth >= started
+                }
+        };
         self.fallback_groups
             .iter()
-            .find(|(_, groups)| {
-                groups.iter().any(|&(pgid, started)| {
-                    started != 0
-                        && pgid == pgrp
-                        && if pid == pgid {
-                            proc_start == started
-                        } else {
-                            proc_start >= started
-                        }
-                })
+            .find_map(|(thread, groups)| groups.iter().any(matches).then(|| thread.clone()))
+            .or_else(|| {
+                self.ending_groups
+                    .iter()
+                    .find_map(|(key, thread)| matches(key).then(|| thread.clone()))
             })
-            .map(|(tid, _)| tid.clone())
     }
 
     /// Returns the thread ID that owns `pid` according to control groups, if
@@ -335,6 +514,16 @@ impl CgroupManager {
     /// placement was unavailable, and never admit a PID whose control group
     /// belongs to another thread.
     pub fn thread_child_pids(&self, thread_id: &str, harness_pid: Option<u32>, keep_harnesses: &[u32]) -> Vec<u32> {
+        self.thread_children(thread_id, harness_pid, keep_harnesses, |_, _, _| {})
+    }
+
+    pub(crate) fn thread_children(
+        &self,
+        thread_id: &str,
+        harness_pid: Option<u32>,
+        keep_harnesses: &[u32],
+        mut member: impl FnMut(u32, u32, u64),
+    ) -> Vec<u32> {
         let self_pid = std::process::id();
         let mut pids = Vec::new();
         if let Some(dir) = self.thread_dir(thread_id)
@@ -348,6 +537,7 @@ impl CgroupManager {
                     if self.pid_cgroup_owner(pid).is_some_and(|owner| owner != thread_id) {
                         continue;
                     }
+                    member(pid, pgid, started);
                     pids.push(pid);
                 }
             }
@@ -558,7 +748,6 @@ fn kill_cgroup_dir(dir: &Path, keep_pids: &[u32]) {
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        sys::reap_orphans(keep_pids);
         if cgroup_is_empty(dir) || Instant::now() >= deadline {
             break;
         }
@@ -663,6 +852,41 @@ mod tests {
     }
 
     #[test]
+    fn one_cleanup_pass_backs_off_and_stops_retrying_a_persistent_group() {
+        use std::io::{BufRead, BufReader};
+
+        if !sys::in_reaper_test() {
+            return;
+        }
+        let mut harness = sys::spawn_harness("sh", &["-c".into(), "sleep 30 & echo $!".into()], &[], &[]).unwrap();
+        let pid = harness.id();
+        let started = sys::start_time(pid).unwrap();
+        let mut line = String::new();
+        BufReader::new(harness.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let protected = line.trim().parse().unwrap();
+        harness.wait().unwrap();
+        let mut mgr = CgroupManager::disabled();
+        mgr.record_fallback_process("thread", pid, started);
+        mgr.kill_thread_group("thread", &[protected]);
+        let mut waits = Vec::new();
+        while let Some(next) = mgr.next_fallback_check() {
+            if waits.len() == 8 {
+                break;
+            }
+            waits.push(next.saturating_duration_since(Instant::now()));
+            std::thread::sleep(*waits.last().unwrap());
+            let _pass = sys::cleanup_pass();
+            mgr.retry_fallback_kills(|_| vec![protected]);
+        }
+        assert!(!sys::pid_is_dead(protected));
+        sys::signal_pid(protected, libc::SIGKILL);
+        assert!(mgr.next_fallback_check().is_none(), "{waits:?}");
+        assert!(waits.len() < 2 || waits.iter().any(|delay| *delay > Duration::from_millis(75)));
+    }
+
+    #[test]
     fn simulated_cgroup_root_prepares_threads_enables_controllers_and_kills() {
         let dir = temp_dir("sim");
         let log_path = dir.join("lever.log");
@@ -687,7 +911,12 @@ mod tests {
         assert!(tdir.is_dir());
 
         fs::write(tdir.join("cgroup.kill"), "").unwrap();
+        fs::write(tdir.join("cgroup.events"), "populated 1\n").unwrap();
+        mgr.prune_fallback_groups("t-1234567890ab", &[]);
+        assert!(mgr.retired("t-1234567890ab"));
         fs::write(tdir.join("cgroup.events"), "populated 0\n").unwrap();
+        mgr.prune_fallback_groups("t-1234567890ab", &[]);
+        assert!(!mgr.retired("t-1234567890ab"));
         mgr.kill_thread_group("t-1234567890ab", &[]);
         assert_eq!(fs::read_to_string(tdir.join("cgroup.kill")).unwrap(), "1\n");
 
@@ -710,6 +939,41 @@ mod tests {
         assert!(!is_safe_cgroup_name("cgroup.procs"));
         assert!(!is_safe_cgroup_name("a/b"));
         assert!(!is_safe_cgroup_name("../x"));
+    }
+
+    #[test]
+    fn one_cleanup_pass_skips_the_harness_even_if_its_control_group_survives() {
+        if !sys::in_reaper_test() {
+            return;
+        }
+        let mut manager = CgroupManager {
+            root_dir: Some(PathBuf::from(DEFAULT_CGROUP_DIR)),
+            ..CgroupManager::disabled()
+        };
+        let mut harness = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let pid = harness.id();
+        let started = sys::start_time(pid).unwrap();
+        let pass = sys::cleanup_pass();
+        let mut tree = sys::HeldTree::begin(pid, started, &[]).unwrap();
+        manager.kill_placed_harness(&mut tree);
+        drop(pass);
+        harness.wait().unwrap();
+        let dir = manager.thread_dir("t-book").unwrap();
+        let path = ipc_cgroup::cgroup_path_from_dir(&dir).unwrap();
+        let mut orphan = sys::ReapedOrphan {
+            pid,
+            pgrp: Some(pid),
+            start_time: Some(started),
+            proc_cgroup: Some(format!("0::{path}\n")),
+            command: Some("cat".into()),
+            status: sys::ProcessExitStatus {
+                exit_code: None,
+                signal: Some(libc::SIGKILL),
+            },
+        };
+        assert_eq!(manager.thread_id_for_orphan(&orphan), None);
+        orphan.start_time = Some(started + 1);
+        assert_eq!(manager.thread_id_for_orphan(&orphan).as_deref(), Some("t-book"));
     }
 
     #[test]
