@@ -1,3 +1,5 @@
+#[path = "fleet/home.rs"]
+mod home;
 #[path = "fleet/projects.rs"]
 mod projects;
 #[path = "fleet/threads.rs"]

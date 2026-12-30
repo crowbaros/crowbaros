@@ -20,7 +20,7 @@ pub(crate) enum Action {
 pub(crate) enum Visit {
     Goal(Box<super::tasks::goals::Choice>),
     Unlink,
-    Use(String),
+    Use(String, bool),
     Threads(String),
     Open(String, Option<u64>),
     Launch(String, String, bool),
@@ -61,8 +61,10 @@ pub(super) fn parse(words: &[&str]) -> Result<Action, String> {
         )),
         [action, local, id, rest @ ..] => {
             let operation = match (*action, rest) {
-                ("use-project", [revision]) if crowbar_protocol::lever::is_definition_revision(revision) => {
-                    Visit::Use((*revision).into())
+                ("use-project", [revision] | [revision, "--from-local"])
+                    if crowbar_protocol::lever::is_definition_revision(revision) =>
+                {
+                    Visit::Use((*revision).into(), rest.len() == 2)
                 }
                 ("goal-targets" | "assign-goal", _) => Visit::Goal(Box::new(super::tasks::goals::parse(action, rest)?)),
                 ("unlink", []) => Visit::Unlink,
@@ -83,7 +85,7 @@ pub(super) fn parse(words: &[&str]) -> Result<Action, String> {
     }
 }
 
-fn request(lever: &mut Connection, request: Request) -> io::Result<Option<Answer>> {
+pub(super) fn request(lever: &mut Connection, request: Request) -> io::Result<Option<Answer>> {
     let reply = lever.request(&ClientRequest::LinkedProject(Box::new(request)))?;
     match reply {
         Reply::LinkedProject(answer) => Ok(Some(*answer)),
@@ -348,7 +350,7 @@ fn run(lever: &mut Connection, link: &LinkedProject, action: &Visit) -> io::Resu
         thread: id.clone(),
     };
     let operation = match action {
-        Visit::Use(revision) => return super::preferences::apply(lever, link, revision),
+        Visit::Use(revision, from_local) => return super::preferences::apply(lever, link, revision, *from_local),
         Visit::Goal(choice) => return super::tasks::goals::execute(lever, link, choice),
         Visit::Unlink => return Ok(Ended::Refused),
         Visit::Threads(query) => {
