@@ -1030,7 +1030,7 @@ impl HeldTree {
             root,
             started,
             next: began,
-            deadline: Instant::now() + Duration::from_millis(200),
+            deadline: began + Duration::from_millis(200),
             delay: Duration::from_millis(10),
             held: HashSet::new(),
         };
@@ -1054,7 +1054,7 @@ impl HeldTree {
             .iter()
             .all(|&(pid, _)| matches!(process_state(pid), None | Some('T' | 't' | 'Z' | 'X')));
         let new = self.hold_new(keep);
-        if stopped && !new || Instant::now() >= self.deadline {
+        if stopped && !new || began >= self.deadline {
             return true;
         }
         self.schedule(began);
@@ -1342,6 +1342,26 @@ mod tests {
         let large = socket_recv_buffer_size(&socket).unwrap();
         reserve_process_event_buffer(&socket);
         assert!(socket_recv_buffer_size(&socket).unwrap() >= large);
+    }
+
+    #[test]
+    fn one_cleanup_pass_batches_held_groups_at_the_same_deadlines() {
+        if !in_reaper_test() {
+            return;
+        }
+        disable_child_lists_for_test();
+        let mut first = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let mut second = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let pass = cleanup_pass();
+        let hold = |pid| HeldTree::begin(pid, start_time(pid).unwrap(), &[]).unwrap();
+        let a = hold(first.id());
+        let b = hold(second.id());
+        let deadlines = [(a.next, a.deadline), (b.next, b.deadline)];
+        drop((a, b));
+        first.wait().unwrap();
+        second.wait().unwrap();
+        assert!(deadlines[0].0 > pass.began);
+        assert_eq!(deadlines[0], deadlines[1]);
     }
 
     #[test]

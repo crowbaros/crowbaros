@@ -2416,17 +2416,24 @@ impl Service {
     }
 
     pub(super) fn kill_harness(&mut self, harness: Box<dyn Harness>, in_cgroup: bool, keep: &mut Vec<u32>) {
-        let identity = harness.pid().zip(harness.start_time());
-        if !in_cgroup && let Some((pid, started)) = identity {
-            if let Some(tree) = crate::sys::HeldTree::begin(pid, started, keep) {
-                self.advance_fallback_kill(HeldKill { tree, harness }, keep);
-            } else {
-                harness.kill_tree(keep);
-                self.cgroups.check_after_kill(pid, started, keep);
+        let Some((pid, started)) = harness.pid().zip(harness.start_time()) else {
+            return harness.kill_tree(keep);
+        };
+        match crate::sys::HeldTree::begin(pid, started, keep) {
+            Some(mut tree) if in_cgroup => {
+                tree.kill();
+                harness.finish_kill(keep);
             }
+            Some(tree) => self.advance_fallback_kill(HeldKill { tree, harness }, keep),
+            None => {
+                harness.kill_tree(keep);
+                if !in_cgroup {
+                    self.cgroups.check_after_kill(pid, started, keep);
+                }
+            }
+        }
+        if !in_cgroup {
             keep.push(pid);
-        } else {
-            harness.kill_tree(keep);
         }
     }
 
@@ -3255,7 +3262,13 @@ mod tests {
         late_fork(LateFork::RefusesSignals);
     }
 
+    #[test]
+    fn one_cleanup_pass_reaches_cgroup_kill_without_waiting_for_denied_signals() {
+        late_fork(LateFork::RefusesInCgroup);
+    }
+
     enum LateFork {
+        RefusesInCgroup,
         RefusesSignals,
         Stop,
         Shutdown,
@@ -3272,7 +3285,8 @@ mod tests {
         if !sys::in_reaper_test() {
             return;
         }
-        if !matches!(ending, LateFork::RefusesSignals) {
+        let refused = matches!(ending, LateFork::RefusesSignals | LateFork::RefusesInCgroup);
+        if !refused {
             sys::disable_child_lists_for_test();
         }
         let (mut service, dir) = test_service("late-fork");
@@ -3307,10 +3321,23 @@ mod tests {
             .unwrap();
         let pid = slot.harness.pid().unwrap();
         let started = slot.harness.start_time().unwrap();
+        let cgroup = matches!(ending, LateFork::RefusesInCgroup).then(|| {
+            let root = dir.join("groups");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("cgroup.procs"), "").unwrap();
+            service.cgroups = crate::cgroup::CgroupManager::init(root, &mut log);
+            let group = service.cgroups.prepare_thread_group("thread", &mut log).unwrap();
+            let file = group.join("cgroup.kill");
+            std::fs::write(&file, "").unwrap();
+            slot.in_cgroup = true;
+            file
+        });
         let key = if matches!(ending, LateFork::Probe | LateFork::Ephemeral) {
             HarnessKey::Probe("instance".into())
         } else {
-            service.cgroups.record_fallback_process("thread", pid, started);
+            if cgroup.is_none() {
+                service.cgroups.record_fallback_process("thread", pid, started);
+            }
             HarnessKey::Thread("thread".into())
         };
         service.harnesses.slots.insert(key.clone(), slot);
@@ -3342,7 +3369,7 @@ mod tests {
             pid
         };
         assert_eq!(sys::process_group(child), Some(group));
-        if matches!(ending, LateFork::RefusesSignals) {
+        if refused {
             sys::REFUSE_SIGNALS_TO.set(Some(child));
         }
         if matches!(ending, LateFork::Probe) {
@@ -3375,6 +3402,9 @@ mod tests {
         assert!(sys::take_process_scans_for_test() <= 1);
         let poll_timeout = service.poll_timeout_ms();
         let pending = service.harnesses.held_kills.len();
+        if let Some(file) = &cgroup {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "1\n");
+        }
         let mut replacement = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         service
             .cgroups
@@ -3383,8 +3413,7 @@ mod tests {
             service.shutdown(&mut log).unwrap();
         } else {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while (service.next_departure_wait().is_some()
-                || !matches!(ending, LateFork::RefusesSignals) && !sys::pid_is_dead(child))
+            while (service.next_departure_wait().is_some() || !refused && !sys::pid_is_dead(child))
                 && Instant::now() < deadline
             {
                 std::thread::sleep(Duration::from_millis(10));
@@ -3403,14 +3432,14 @@ mod tests {
         sibling.wait().unwrap();
         replacement.wait().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-        if matches!(ending, LateFork::RefusesSignals) {
+        if refused {
             assert!(survived);
             assert_eq!(sys::REFUSED_STOPS.get(), 1);
-            assert_eq!(pending, 1);
+            assert_eq!(pending, usize::from(cgroup.is_none()));
         } else {
             assert!(!survived, "a child forked after the shared scan survived teardown");
         }
-        if !matches!(ending, LateFork::Archive) {
+        if !matches!(ending, LateFork::Archive | LateFork::RefusesInCgroup) {
             assert!((0..=1000).contains(&poll_timeout));
         }
     }
@@ -3600,7 +3629,8 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while children.iter().any(|&child| !crate::sys::pid_is_dead(child)) {
             assert!(Instant::now() < deadline, "a child survived its harness");
-            crate::sys::reap_orphans(&[]);
+            service.frames_on_wake(&mut log);
+            assert!(take_process_scans_for_test() <= 1);
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(scans <= 1, "{scans} process table scans in one exit pass");

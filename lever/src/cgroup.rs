@@ -297,7 +297,7 @@ impl CgroupManager {
     }
 
     pub(crate) fn retry_fallback_kills(&mut self, keep: &[u32]) {
-        let now = Instant::now();
+        let now = sys::cleanup_started().unwrap_or_else(Instant::now);
         self.stopping.retain_mut(|group| {
             if group.next > now {
                 return true;
