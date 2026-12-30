@@ -550,6 +550,16 @@ impl Render for AgentSurface {
             self.scroll.subagent = super::reading::Reading::open(state.thread(), working);
             self.scroll.subagent_id = open_subagent_id;
         }
+        let target = open_subagent.and_then(|(turn, sub)| {
+            if !state.connected()
+                || !sub.controls.as_ref().is_some_and(|c| c.steer && !c.stopping)
+                || turn.open_requests_of(&sub.id).next().is_some()
+            {
+                return None;
+            }
+            sub.target(state.thread()?)
+        });
+        self.mount_subagent_input(target, &controller.subagent_draft.text, window, cx);
         let subagent_beside = open_subagent.is_some() && viewport_width >= style::WIDE_FROM;
         let subagent_narrow = open_subagent.is_some() && viewport_width < style::WIDE_FROM;
         if subagent_narrow && !self.composer_mounted(window, cx) && self.input.focus_handle(cx).is_focused(window) {
@@ -1561,7 +1571,10 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|this, _: &composer::Outdent, w, cx| this.tab_step(false, w, cx)))
             // GPUI dispatches bound actions (SendMessage) before on_key_down, so intercept menu/rename first.
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
-                if this.navigation().choosing_request() || this.navigation().thread_menu.is_some() {
+                if this.subagent_input_focused(w, cx) {
+                    cx.stop_propagation();
+                    this.send_subagent_input(w, cx);
+                } else if this.navigation().choosing_request() || this.navigation().thread_menu.is_some() {
                     cx.propagate();
                 } else if this.renaming.is_some() {
                     this.finish_rename(true, w, cx);
@@ -1628,6 +1641,20 @@ impl Render for AgentSurface {
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
+                if this.subagent_input_focused(w, cx) {
+                    if key == "enter" && !modifiers.modified() {
+                        if !event.is_held {
+                            this.send_subagent_input(w, cx);
+                        }
+                        cx.stop_propagation();
+                    } else if key == "escape" {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            this.action(ThreadAction::CloseSubagent, w, cx);
+                        }
+                    }
+                    return;
+                }
                 if this.model.read(cx).agent.folder_picker_open() {
                     if key == "escape" {
                         this.dispatch_intent(AgentIntent::Dismiss, w, cx);

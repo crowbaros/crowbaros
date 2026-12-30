@@ -308,6 +308,36 @@ def paired_tasks(*args):
         capture(4, 'destination')
 
 
+def subagent_controls(*args):
+    dividers = 2 if args[3] == 1024 else 0
+
+    def previous(run, stops):
+        run('wtype', '-M', 'shift', *(['-s', '100', '-k', 'Tab'] * stops), '-m', 'shift')
+
+    with gallery_scene('subagent-workflow', *args) as (run, capture, _, _):
+        capture(0, 'workflow')
+        previous(run, 2)
+        capture(1, 'reader-focus', channels=300)
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(2, 'reader')
+        previous(run, dividers + 1)
+        capture(3, 'stop-focus', channels=300)
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(4, 'stopped', channels=300)
+        run('wtype', '-s', '160', '-k', 'Escape')
+        capture(5, 'sibling')
+    with gallery_scene('subagent-message', *args) as (run, capture, _, _):
+        capture(6, 'message')
+        previous(run, dividers + 2)
+        capture(7, 'message-focus', channels=300)
+        run('wtype', '-s', '160', 'Check the maps too.')
+        capture(8, 'draft', channels=300)
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(9, 'sent', channels=300)
+    with gallery_scene('subagent-read-only', *args) as (_, capture, _, _):
+        capture(10, 'read-only')
+
+
 def delegates(*args):
     with gallery_scene('delegates-failed', *args) as (run, capture, _, _):
         capture(0, 'failed')
@@ -354,6 +384,8 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check-tools', action='store_true',
                        help='Check the host tools on PATH and exit without building or starting a display')
+    group.add_argument('--subagent-controls', action='store_true',
+                       help='Follow a workflow, stop one reader and write to a subagent with the keyboard')
     group.add_argument('--delegates', action='store_true',
                        help='Check what delegates did, their access, keyboard focus and evidence')
     group.add_argument('--paired-tasks', action='store_true',
@@ -376,7 +408,10 @@ def main(argv=None):
         return
 
     layouts = LAYOUTS
-    if options.delegates:
+    if options.subagent_controls:
+        prefix, check, steps = 'subagent-controls', subagent_controls, 11
+        layouts = (LAYOUTS[0], ('drawer', 360, 'large'), LAYOUTS[-1])
+    elif options.delegates:
         prefix, check, steps = 'delegates', delegates, 19
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.paired_tasks:

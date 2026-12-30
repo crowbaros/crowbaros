@@ -256,6 +256,8 @@ pub(super) fn subagent() -> ResumedThread {
         act.at = Some(first.len());
     }
     review.subagents = vec![Subagent {
+        parent: None,
+        controls: None,
         id: "sub-captures".into(),
         title: "Compare the captures".into(),
         state: SubagentState::Done,

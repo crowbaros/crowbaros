@@ -28,6 +28,7 @@ mod send;
 mod shares;
 mod slash_menu;
 mod snapshot;
+mod subagents;
 mod threads_in_hand;
 mod types;
 mod unfolded;

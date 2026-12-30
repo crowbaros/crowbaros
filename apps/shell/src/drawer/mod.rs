@@ -25,6 +25,7 @@ mod run_output;
 mod secret;
 pub(crate) mod selection;
 mod style;
+mod subagent_input;
 mod thread_choice;
 mod thread_list;
 mod waits;
@@ -536,6 +537,47 @@ pub(crate) struct AgentSurface {
 }
 
 impl AgentSurface {
+    fn subagent_input(&self) -> Option<&subagent_input::SubagentInput> {
+        self.scroll.subagent_input.as_ref()
+    }
+
+    fn mount_subagent_input(
+        &mut self,
+        target: Option<agent::types::SubagentTarget>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.subagent_input().map(|input| &input.target) == target.as_ref() {
+            return;
+        }
+        if self.subagent_input_focused(window, cx) {
+            cx.defer_in(window, |this, w, cx| w.focus(&this.focus, cx));
+        }
+        let palette = self.model.read(cx).palette().to_ui_palette();
+        self.scroll.subagent_input =
+            target.map(|target| subagent_input::SubagentInput::new(target, text.to_owned(), palette, cx));
+    }
+
+    fn subagent_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.subagent_input()
+            .is_some_and(|input| input.field.focus_handle(cx).is_focused(window))
+    }
+
+    fn edit_subagent(&self, target: &agent::types::SubagentTarget, text: String, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, _| m.agent.edit_subagent(target, text));
+    }
+
+    fn send_subagent_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.subagent_input() else { return };
+        if !editor.field.read(cx).is_composing() {
+            let target = editor.target.clone();
+            let text = editor.field.read(cx).text().to_owned();
+            self.edit_subagent(&target, text, cx);
+            self.action(ThreadAction::MessageSubagent(target), window, cx);
+        }
+    }
+
     fn navigation(&self) -> &thread_list::Navigation {
         &self.scroll.list
     }
@@ -876,6 +918,9 @@ impl AgentSurface {
         let ui_p = p.to_ui_palette();
         self.input.update(cx, |input, _| input.palette = p);
         self.quotes.card.set_palette(p, cx);
+        if let Some(input) = self.subagent_input() {
+            input.field.update(cx, |field, _| field.set_palette(ui_p));
+        }
         self.navigation().set_search_palette(ui_p, cx);
         self.project_folder_input.set_palette(p, cx);
         if let Some(panel) = self.named_form() {
@@ -2242,6 +2287,14 @@ impl AgentSurface {
                 }
                 cx.notify();
             }
+            ViewEffect::ClearSubagentInput(target, sent) => {
+                if let Some(editor) = self.subagent_input()
+                    && editor.target == target
+                    && editor.field.read(cx).text() == sent
+                {
+                    editor.field.update(cx, |input, cx| input.set_text("", cx));
+                }
+            }
             ViewEffect::SetComposerText(text) => {
                 let caret = self.model.read(cx).agent.draft_caret();
                 self.input.update(cx, |input, cx| {
@@ -2304,6 +2357,11 @@ impl AgentSurface {
                             window.focus(handle, cx);
                         }
                         FocusTarget::Surface => window.focus(&self.focus, cx),
+                        FocusTarget::SubagentInput => {
+                            if let Some(input) = self.subagent_input() {
+                                window.focus(&input.field.focus_handle(cx), cx);
+                            }
+                        }
                         FocusTarget::List => {
                             window.focus(&self.focus, cx);
                             let place = self.model.read(cx).agent.list_place();

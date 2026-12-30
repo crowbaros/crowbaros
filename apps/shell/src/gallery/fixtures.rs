@@ -625,6 +625,8 @@ pub(super) fn trouble_thread() -> ResumedThread {
         None,
     )];
     second.subagents = vec![Subagent {
+        parent: None,
+        controls: None,
         id: "sub-1".into(),
         title: "Read the backup logs".into(),
         state: SubagentState::Working,
@@ -697,6 +699,8 @@ pub(super) fn subagents_thread() -> ResumedThread {
     review.acts = vec![act("a1", "command", "git diff --stat main", ActState::Done, None)];
     review.subagents = vec![
         Subagent {
+            parent: None,
+            controls: None,
             id: "sub-1".into(),
             title: "Review the compositor's lock handling".into(),
             state: SubagentState::Working,
@@ -733,6 +737,8 @@ pub(super) fn subagents_thread() -> ResumedThread {
             ],
         },
         Subagent {
+            parent: None,
+            controls: None,
             id: "sub-2".into(),
             title: "Review the shell's lock screen".into(),
             state: SubagentState::Done,
@@ -764,6 +770,8 @@ pub(super) fn subagents_thread() -> ResumedThread {
             ],
         },
         Subagent {
+            parent: None,
+            controls: None,
             id: "sub-3".into(),
             title: "Run the compositor check".into(),
             state: SubagentState::Failed("The check could not start: no display for the nested compositor.".into()),
@@ -840,6 +848,8 @@ pub(super) fn subagent_work_thread() -> ResumedThread {
     );
     turn.mode = Some("full-access".into());
     turn.subagents = vec![Subagent {
+        parent: None,
+        controls: None,
         id: "sub-retry".into(),
         title: "Check the retry worker".into(),
         state: SubagentState::Working,
@@ -1126,6 +1136,8 @@ pub(super) fn timeline_thread() -> ResumedThread {
         )
     }];
     third.subagents = vec![Subagent {
+        parent: None,
+        controls: None,
         id: "sub-audit".into(),
         title: "Audit retry edge cases".into(),
         state: SubagentState::Done,

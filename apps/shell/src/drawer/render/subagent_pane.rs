@@ -98,7 +98,11 @@ impl AgentSurface {
                             subagent: sub.id.clone(),
                             message: *message,
                         },
-                        label: "Prompt",
+                        label: if sub.messages.get(*message).is_some_and(|msg| msg.role == "person") {
+                            "You"
+                        } else {
+                            "Prompt"
+                        },
                         text,
                         scope: format!("sub-prompt-{}-{message}", sub.id),
                         note: None,
@@ -147,6 +151,112 @@ impl AgentSurface {
             );
         }
         rows
+    }
+
+    fn subagent_controls(
+        &self,
+        controller: &AgentRenderSnapshot,
+        sub: &agent::Subagent,
+        column: f32,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !sub.state.is_working() {
+            return None;
+        }
+        let target = sub.target(controller.state.thread()?);
+        let draft = &controller.subagent_draft;
+        let reachable = controller.state.configured() && controller.state.connected();
+        let controls = sub.controls.as_ref();
+        let reason = if !reachable {
+            Some("The Agent is disconnected. Controls will return when it reconnects.")
+        } else if controls.is_none() {
+            Some("This harness hasn’t enabled Stop or messages for this subagent.")
+        } else {
+            controls.and_then(|c| c.reason.as_deref())
+        };
+        let mut area = div()
+            .w(px(column))
+            .mx_auto()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(style::GUTTER))
+            .pt(px(10.))
+            .pb(px(12.))
+            .border_t_1()
+            .border_color(rgb(style::mix(p.canvas, p.line, 0.45)));
+        if let Some(error) = &draft.error {
+            area = area.child(
+                div()
+                    .id("subagent-control-error")
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .whitespace_normal()
+                    .text_size(p.interface.px(style::SMALL))
+                    .text_color(rgb(p.danger()))
+                    .child(error.clone()),
+            );
+        }
+        if let Some(reason) = reason {
+            area = area.child(
+                div()
+                    .id("subagent-control-status")
+                    .role(Role::Status)
+                    .aria_label(reason.to_owned())
+                    .whitespace_normal()
+                    .text_size(p.interface.px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child(reason.to_owned()),
+            );
+        }
+        if let Some(input) = self.subagent_input() {
+            let focused = input.field.focus_handle(cx).is_focused(window);
+            area = area.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(p.grow(36.))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_M))
+                    .border_1()
+                    .border_color(rgb(if focused { p.focus } else { p.line }))
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(input.field.clone()))
+                    .child(self.control("subagent-message".into(), false)),
+            );
+        }
+        let Some((target, controls)) = target.zip(controls).filter(|_| reachable) else {
+            return Some(area);
+        };
+        if controls.stop || self.subagent_input().is_some() {
+            let mut row = div().w_full().flex().items_center().gap(px(8.));
+            if controls.stop {
+                row = row.child(self.button(
+                    "subagent-stop",
+                    if draft.stopping { "Stopping…" } else { "Stop" },
+                    ThreadAction::StopSubagent(target.clone()),
+                    !draft.stopping,
+                    p,
+                    cx,
+                ));
+            }
+            if self.subagent_input().is_some() {
+                row = row.child(div().flex_1()).child(self.primary_button(
+                    "subagent-send",
+                    if draft.sending.is_some() { "Sending…" } else { "Send" },
+                    ThreadAction::MessageSubagent(target),
+                    !draft.stopping && draft.sending.is_none() && !draft.text.trim().is_empty(),
+                    p,
+                    cx,
+                ));
+            }
+            area = area.child(row);
+        }
+        Some(area)
     }
 
     pub(super) fn subagent_pane(
@@ -361,6 +471,9 @@ impl AgentSurface {
                     .when(fade_top, |area| area.child(top_fade(p))),
             )
             .when(narrow, |pane| pane.children(self.link_notice(column, p, cx)))
+            .when(!tiny_request, |pane| {
+                pane.children(self.subagent_controls(controller, sub, column, p, window, cx))
+            })
             .when_some(waiting_ask, |pane, ask| {
                 if matches!(ask.kind, agent::PendingAskKind::Question(_)) {
                     pane.child(self.composer_area(

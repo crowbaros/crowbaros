@@ -141,6 +141,8 @@ fn bare_share_request() -> ShareRequest {
 
 fn subagent(id: &str, state: SubagentState) -> Subagent {
     Subagent {
+        parent: None,
+        controls: None,
         id: id.into(),
         title: format!("Explore {id}"),
         state,
@@ -156,6 +158,8 @@ fn subagent(id: &str, state: SubagentState) -> Subagent {
 
 fn bare_subagent() -> Subagent {
     Subagent {
+        parent: None,
+        controls: None,
         id: "s-bare".into(),
         title: "Subagent".into(),
         state: SubagentState::Done,

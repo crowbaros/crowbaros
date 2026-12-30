@@ -133,6 +133,9 @@ impl AgentController {
 
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
+        if let AgentEvent::SubagentControlled { target, message, error } = event {
+            return self.unfolded.subagent_drafts.controlled(&target, message, error);
+        }
         if let AgentEvent::History(delivery) = event {
             return self.history_delivery(delivery);
         }
@@ -1607,24 +1610,15 @@ impl AgentController {
         turn_shimmer || wait_shimmer
     }
 
+    pub(crate) fn edit_subagent(&mut self, target: &crate::agent::types::SubagentTarget, text: String) {
+        if self.open_subagent_showing() == Some(&target.id) {
+            self.unfolded.subagent_drafts.edit(&self.state, target, text);
+        }
+    }
+
     /// The native subagent ID currently open in a pane for the active thread.
     pub(crate) fn open_subagent_showing(&self) -> Option<&str> {
-        if self.state.list_view() {
-            return None;
-        }
-        let thread = self.state.thread()?;
-        if self
-            .unfolded
-            .changes
-            .as_ref()
-            .is_some_and(|changes| changes.thread == thread)
-        {
-            return None;
-        }
-        self.unfolded
-            .open_subagent
-            .as_deref()
-            .filter(|id| self.state.find_subagent(id).is_some())
+        self.unfolded.showing_subagent(&self.state)
     }
 
     /// Whether `AgentIntent::Dismiss` would navigate from a delegated child back to its parent.

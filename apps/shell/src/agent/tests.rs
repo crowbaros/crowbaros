@@ -9764,6 +9764,8 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
         requests: Vec::new(),
         share_requests: Vec::new(),
         subagents: vec![Subagent {
+            parent: None,
+            controls: None,
             id: "sub-mid".into(),
             title: "Midway subagent".into(),
             state: SubagentState::Done,
@@ -9923,6 +9925,8 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             thread: "t-live".into(),
             turn: 1,
             subagent: Subagent {
+                parent: None,
+                controls: None,
                 id: "sub-live".into(),
                 title: "Live sub".into(),
                 state: SubagentState::Working,
@@ -10026,6 +10030,8 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             requests: Vec::new(),
                             share_requests: Vec::new(),
                             subagents: vec![Subagent {
+                                parent: None,
+                                controls: None,
                                 id: "s1".into(),
                                 title: "Sub".into(),
                                 state: SubagentState::Done,
@@ -11354,5 +11360,93 @@ fn an_early_offer_uses_the_codex_access_lever_resolved_for_the_saved_choice() {
         state.pick_instance_model("personal", "acme/small");
         assert!(state.awaiting_instance_access());
         assert_eq!(state.shown_mode(), None);
+    }
+}
+
+#[test]
+fn native_subagent_controls_match_concurrent_replies_to_their_run_and_leave_the_thread_socket_free() {
+    use serde_json::json;
+    let mut lever = viewed_image::connected_lever("sub-controls");
+    let target = |id: &str, run| SubagentTarget {
+        thread: "parent".into(),
+        id: id.into(),
+        run,
+    };
+    lever.sender.dispatch(AgentCommand::ControlSubagent {
+        target: target("blue", 2),
+        text: Some("Check the map.".into()),
+    });
+    let mut message = lever.accept();
+    assert_eq!(
+        read_frame(&mut message).unwrap(),
+        json!({"op":"steer-subagent","thread":"parent","subagent":"blue","run":2,"text":"Check the map."})
+    );
+    lever.sender.dispatch(AgentCommand::ControlSubagent {
+        target: target("red", 3),
+        text: None,
+    });
+    let mut stop = lever.accept();
+    assert_eq!(
+        read_frame(&mut stop).unwrap(),
+        json!({"op":"stop-subagent","thread":"parent","subagent":"red","run":3})
+    );
+    lever.sender.stop_turn("parent".into(), Some(7));
+    assert_eq!(
+        read_frame(&mut lever.main).unwrap(),
+        json!({"op":"stop","thread":"parent","turn":7})
+    );
+    for (stream, reply, expected) in [
+        (&mut stop, json!({"reply":"ok"}), (target("red", 3), false, None)),
+        (
+            &mut message,
+            json!({"reply":"error","code":"refused","message":"Already finished."}),
+            (target("blue", 2), true, Some("Already finished.".to_string())),
+        ),
+    ] {
+        stream.write_all(&encode_frame(&reply)).unwrap();
+        run_with_deadline(&mut lever.rx, &lever.tx, INIT_DEADLINE, |event| match event {
+            AgentEvent::SubagentControlled { target, message, error } => {
+                assert_eq!((target, message, error), expected);
+                true
+            }
+            AgentEvent::Error { .. } => panic!("a subagent answer became a parent error"),
+            _ => false,
+        });
+    }
+    std::fs::remove_dir_all(&lever.dir).unwrap();
+}
+
+proptest::proptest! {
+    #[test]
+    fn native_subagent_rows_keep_each_reader_with_its_workflow(
+        starts in proptest::collection::vec(0usize..3, 1..18),
+        ordered: bool,
+        positioned: bool,
+    ) {
+        let row = |id: String, parent: Option<String>, index: usize| serde_json::json!({
+            "subagent":id,"title":"Check one volume","state":"working","parent":parent,
+            "order":ordered.then_some(index + 1),"at":positioned.then_some(index.min(4))
+        });
+        let mut rows: Vec<_> = (0..3).map(|i|row(format!("group-{i}"),None,i)).collect();
+        for (i, group) in starts.iter().enumerate() {
+            rows.push(row(format!("reader-{i}"), Some(format!("group-{group}")),i+3));
+        }
+        let turn = parse_turn(&serde_json::json!({
+            "turn":1,"message":"Check the books.","answer":"Done.","state":"working","subagents":rows
+        })).unwrap();
+        let shown:Vec<_> = turn.timeline_settled(None,None).into_iter().filter_map(|item|match item{
+            TimelineItem::Subagent(sub)=>Some(sub.id.clone()),
+            _=>None,
+        }).collect();
+        let mut expected = Vec::new();
+        for group in 0..3 {
+            expected.push(format!("group-{group}"));
+            for (i,g) in starts.iter().enumerate(){
+                if *g==group {
+                    expected.push(format!("reader-{i}"));
+                }
+            }
+        }
+        proptest::prop_assert_eq!(shown,expected);
     }
 }

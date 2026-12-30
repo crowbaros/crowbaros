@@ -38,7 +38,7 @@ pub(super) fn deliver(view: &Entity<AgentSurface>, win: &mut VisualTestContext, 
     deliver_event(view, win, parse_agent_event(&message).unwrap());
 }
 
-fn deliver_event(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event: AgentEvent) {
+pub(super) fn deliver_event(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event: AgentEvent) {
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
             let effects = v.model.update(cx, |m, _| m.agent.handle_event(event));

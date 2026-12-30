@@ -1439,7 +1439,7 @@ pub struct ActWire {
     pub viewed_images: Vec<super::ViewedImageWire>,
     /// How many bytes of the turn's answer had come when the act began: where
     /// in the answer it falls. A subagent's act counts what the subagent had
-    /// answered, over all its messages that are no prompt.
+    /// answered, counting only its answer messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     /// Thread-wide chronological sequence number across top-level timeline items,

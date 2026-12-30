@@ -408,7 +408,7 @@ impl AgentSurface {
                                                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
                                                 .focus(style::button_focus(p))
                                         })
-                                        .pl(px(4.))
+                                        .pl(px(if sub.parent.is_some() { 20. } else { 4. }))
                                         .pr(px(6.))
                                         .py(px(4.))
                                         .rounded(px(style::RADIUS_S))

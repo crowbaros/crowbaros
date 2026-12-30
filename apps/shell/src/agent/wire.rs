@@ -862,6 +862,8 @@ fn subagent_from_wire(
         })
         .collect();
     Subagent {
+        parent: s.parent,
+        controls: s.controls,
         id: sub_id,
         title: s.title,
         state,
@@ -878,6 +880,8 @@ fn subagent_from_wire(
 fn subagent_from_event_wire(mut s: SubagentEventWire) -> Subagent {
     let state = subagent_state_from_wire(s.state, s.error.as_deref());
     Subagent {
+        parent: s.parent,
+        controls: s.controls,
         id: s.id,
         title: s.title,
         state,

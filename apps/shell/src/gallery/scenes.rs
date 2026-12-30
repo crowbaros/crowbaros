@@ -202,7 +202,7 @@ pub(super) fn scene(name: &str) -> Scene {
             }
             let mut then = Vec::new();
             if name.starts_with("viewed") {
-                then.push(Then::AnswerViewedImages);
+                then.push(Then::AnswerCommands);
             }
             if name == "viewed-image-full" {
                 then.push(Then::Intent(quote(
@@ -2066,6 +2066,16 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegate-editing" => delegates(name),
         "delegates-waiting" | "delegates-waiting-held" | "delegates-waiting-message" | "delegates-project-queue" => {
             waiting_delegates(name)
+        }
+        "subagent-workflow" | "subagent-reader" | "subagent-message" | "subagent-read-only" => {
+            let mut then = vec![Then::AnswerCommands];
+            if name != "subagent-workflow" {
+                then.push(action(ThreadAction::Subagent("red".into())));
+            }
+            Scene {
+                events: with(super::native::thread(name)),
+                then,
+            }
         }
         "subagents" => Scene {
             events: with(subagents_thread()),

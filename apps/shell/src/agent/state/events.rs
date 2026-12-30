@@ -308,6 +308,7 @@ impl AgentState {
             | AgentEvent::TaskEvidence { .. }
             | AgentEvent::Guidance(_)
             | AgentEvent::GuidanceRefused(_)
+            | AgentEvent::SubagentControlled { .. }
             | AgentEvent::DraftStorage { .. }
             | AgentEvent::DraftRetired(_)
             | AgentEvent::DraftResolved { .. } => false,
@@ -1098,6 +1099,8 @@ impl AgentState {
                     if !subagent.title.trim().is_empty() {
                         existing.title = subagent.title;
                     }
+                    existing.parent = subagent.parent.or_else(|| existing.parent.take());
+                    existing.controls = subagent.controls;
                     existing.state = subagent.state;
                     if subagent.started.is_some() {
                         existing.started = subagent.started;

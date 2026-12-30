@@ -108,6 +108,7 @@ pub(super) struct Unfolded {
     pub(super) changes: Option<OpenChanges>,
     pub(super) open_subagent: Option<String>,
     pub(super) pending_subagent: Option<PendingSubagent>,
+    pub(super) subagent_drafts: super::subagents::Drafts,
     pub(super) collapsed_live_footers: HashSet<u64>,
     pub(super) collapsed_subagent_footers: HashSet<String>,
     pub(super) side_choices: Option<usize>,
@@ -132,6 +133,7 @@ impl Unfolded {
             changes: None,
             open_subagent: None,
             pending_subagent: None,
+            subagent_drafts: Default::default(),
             collapsed_live_footers: HashSet::new(),
             collapsed_subagent_footers: HashSet::new(),
             side_choices: None,
@@ -317,11 +319,22 @@ impl Unfolded {
         }
     }
 
+    pub(super) fn showing_subagent(&self, state: &AgentState) -> Option<&str> {
+        let thread = state.thread()?;
+        if state.list_view() || self.changes.as_ref().is_some_and(|changes| changes.thread == thread) {
+            return None;
+        }
+        self.open_subagent
+            .as_deref()
+            .filter(|id| state.find_subagent(id).is_some())
+    }
+
     pub(super) fn forget_gone_subagents(&mut self, state: &AgentState) {
         let here = |id: &str| state.find_subagent(id).is_some();
         if self.open_subagent.as_deref().is_some_and(|id| !here(id)) {
             self.open_subagent = None;
         }
+        self.subagent_drafts.forget_finished(state);
         self.collapsed_subagent_footers.retain(|id| here(id));
         self.open_briefs.retain(|place, _| match place {
             BriefPlace::Turn(_) => true,
