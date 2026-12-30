@@ -560,7 +560,7 @@ fn ordinary_delegates_in_one_group_can_retry_separately() {
 
 #[test]
 fn retries_keep_the_separate_access_of_two_roles_on_one_model() {
-    for full in [0, 1] {
+    for (full, explicit) in [(0, false), (1, false), (0, true), (1, true)] {
         let dir = TempDir::new();
         let mut parent = whenever_useful(&dir);
         let mut pick = choice();
@@ -578,11 +578,16 @@ fn retries_keep_the_separate_access_of_two_roles_on_one_model() {
         let mut wider = assignment_for(roles[1 - full]);
         wider[0]["access"] = json!("parent");
         require_review(&mut parent, wider, "Requested: Team second-look");
-        for (i, role) in roles.into_iter().enumerate() {
-            let mut assignment = assignment_for(role);
-            assignment[0].as_object_mut().unwrap().remove("access");
-            let retry = receipt_or_card(&mut parent, role, assignment).unwrap();
+        for i in if explicit { [1, 0] } else { [0, 1] } {
+            let role = roles[i];
             let expected = if i == full { "parent" } else { "commands" };
+            let mut assignment = assignment_for(role);
+            if explicit {
+                assignment[0]["access"] = json!(expected);
+            } else {
+                assignment[0].as_object_mut().unwrap().remove("access");
+            }
+            let retry = receipt_or_card(&mut parent, role, assignment).unwrap();
             assert_eq!(retry["tasks"][0]["access"], expected, "{retry}");
         }
         parent.svc.shutdown(&mut parent.log).unwrap();
