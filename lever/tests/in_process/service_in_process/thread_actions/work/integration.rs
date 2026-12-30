@@ -34,6 +34,12 @@ impl Working {
         );
         self.rows_until(|work| work.text(&compared, child) == "1");
     }
+
+    pub(super) fn all_compared(&mut self) {
+        let comparing = "turn_changes c JOIN turns t ON t.id=c.turn_id
+            WHERE t.state NOT IN ('working','interrupted') AND c.compared_at IS NULL";
+        self.rows_until(|work| work.pair.count(comparing) == 0);
+    }
 }
 
 fn integrate(pair: &mut Pair, args: Value) -> Value {
