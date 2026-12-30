@@ -214,7 +214,7 @@ fn heading(previous: &str, name: &str, value: &str) -> bool {
             | "passphrases"
             | "cookies"
     ) && !name.ends_with(['"', '\''])
-        && !value.starts_with(['"', '\''])
+        && !value.starts_with(['"', '\'', '{'])
         && !value.contains(['_', '-', '='])
         && !value.bytes().any(|c| c.is_ascii_digit())
 }

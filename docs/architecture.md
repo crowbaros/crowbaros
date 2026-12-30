@@ -4848,12 +4848,12 @@ the programs a crate starts is
   comes from, and no other start may be one. A program named only among
   another program's arguments, as one handed to `timeout` or `sh -c`, is not
   seen.
-- **The strings that stay.** `OUTSIDE_NAMES_KEPT` lists the two strings
-  elsewhere that stay, each with its reason: iwd's agent in
-  `#[zbus::interface(name = ...)]`, which takes a literal alone and which a
-  test holds to the owner's constant, and one line of sample text in the
-  shell's design gallery. An entry with no reason, or one its file no longer
-  holds, fails the test.
+- **The strings that stay.** `OUTSIDE_NAMES_KEPT` lists each string that
+  needs to appear outside its owner's crate. The shell's design gallery
+  shows a sample command. Lever recognizes `curl` in [shared definitions](../lever/fleet-home.md)
+  to distinguish form fields from a database password containing `&`.
+  Neither use starts a program. An entry with no reason, or one its file
+  no longer holds, fails the test.
 - **Code can have an owner too**: `ServerMessage::Reply(`, which tells one of
   Lever's replies from its events, is written outside tests only in
   `crowbar-protocol` and in Lever, and is looked for among the code's tokens,

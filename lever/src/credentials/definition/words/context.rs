@@ -167,7 +167,7 @@ impl<'a> Context<'a> {
                 Frame::List | Frame::Object if depth == 0 => break,
                 Frame::List | Frame::Object => (),
                 Frame::Quoted(..) | Frame::Overflow | Frame::Parentheses(_) | Frame::Substitution(_) => {
-                    discard = depth + 1
+                    discard = depth + 1;
                 }
             }
         }
