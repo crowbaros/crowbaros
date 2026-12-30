@@ -221,6 +221,13 @@ pub struct GoalRevision {
 }
 
 impl GoalRevision {
+    pub fn has_activity(&self, status: Option<&GoalStatus>) -> bool {
+        self.scope.is_some()
+            || !self.routes.is_empty()
+            || !self.continuations.is_empty()
+            || status.is_some_and(|row| row.integration.is_some() || !row.tasks.is_empty())
+    }
+
     /// Work an open goal controls in a current goal listing.
     pub fn stop_scope(&self) -> String {
         self.scope

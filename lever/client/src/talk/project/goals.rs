@@ -287,13 +287,7 @@ fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalSt
     if let Some(stop) = &goal.stop_when {
         println!("Stop when  {}", plain(stop));
     }
-    if current
-        && goal.routes.is_empty()
-        && goal.continuations.is_empty()
-        && status.is_none_or(|row| row.integration.is_none())
-        && goal.scope.is_none()
-        && goal.state == GoalState::Open
-    {
+    if current && !goal.has_activity(status) && goal.state == GoalState::Open {
         println!("No message or assignment sent for this goal.");
     }
     for work in &goal.continuations {

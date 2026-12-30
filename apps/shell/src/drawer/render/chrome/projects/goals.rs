@@ -396,13 +396,7 @@ fn row(
             item = item.child(line(format!("{name}  {text}"), p.text, p));
         }
     }
-    if goals.history.is_none()
-        && goal.routes.is_empty()
-        && goal.continuations.is_empty()
-        && activity.is_none_or(|row| row.integration.is_none())
-        && goal.scope.is_none()
-        && goal.state == GoalState::Open
-    {
+    if goals.history.is_none() && !goal.has_activity(activity) && goal.state == GoalState::Open {
         item = item.child(line("No message or assignment sent for this goal.", p.muted, p));
     }
     for work in &goal.continuations {

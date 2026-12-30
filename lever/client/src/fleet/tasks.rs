@@ -375,7 +375,7 @@ fn sync(
                 check.label(),
                 identity(&destination.pair.peer)
             );
-        } else if receipt.state == FleetTaskState::Done {
+        } else if receipt.state == FleetTaskState::Done && receipt.notice.is_none() {
             println!("No test command confirmed for this assignment.");
         }
         if receipt.state == FleetTaskState::LocalDecision {
