@@ -517,7 +517,7 @@ fn the_store_for_linked_goal_receipts_leaves_the_previous_fleet_database_alone()
     assert_eq!(stored(&reopened, &receipt.id.task).id, receipt.id);
     assert_eq!(
         reopened.open_handoffs("parent", &pair("B"), "owner").unwrap(),
-        [task.clone()]
+        std::slice::from_ref(task)
     );
     assert!(stored(&reopened, task).id.goal.is_none());
     reopened.close().unwrap();
