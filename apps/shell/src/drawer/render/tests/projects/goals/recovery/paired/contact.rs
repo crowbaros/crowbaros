@@ -119,6 +119,20 @@ fn independent_receipt(cx: &mut TestAppContext, state: &str, label: &str) {
     for action in ["Follow up Stop", "Reconnect", "Retry contact", "Send saved task"] {
         assert!(!has(d.win, Role::Button, action), "{action}");
     }
+    if state == "working" {
+        assert!(has(d.win, Role::Button, "Check result"));
+        tab_to(&mut d, "goal-reconnect:remote", "Check result");
+        d.keys("enter");
+        assert!(has(d.win, Role::Button, "Check assignment"));
+        d.win.simulate_input("127.0.0.1:4567");
+        d.keys("enter");
+        let (_, Request::GoalTask { operation }, None) = next(&d) else {
+            panic!()
+        };
+        assert!(matches!(*operation, LinkedGoalTask::Status { task, .. } if task == "remote"));
+    } else {
+        assert!(!has(d.win, Role::Button, "Check result"));
+    }
 }
 
 #[gpui::test]

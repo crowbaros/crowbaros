@@ -11,6 +11,13 @@ fn checking_an_uncertain_assignment_cannot_start_it_when_another_client_restores
     );
     assert_eq!(unlinked["result"], "unlinked", "{unlinked}");
     assert_eq!(work.paired(&task)["unlinked"], true);
+    let directory = work.origin.directory.0.clone();
+    let terminal = crate::codex::promotion::terminal(&directory, &work.origin.lever);
+    let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    assert!(
+        ok && status.contains("fleet receipt") && !status.contains("fleet sync"),
+        "{status}"
+    );
     let mut drawer = handshake(&work.origin.lever.surface);
     let (_route, address) = work.owner.route(&work.pair);
     let check = json!({"op":"linked-project","action":"goal-task","operation":{
@@ -32,6 +39,12 @@ fn checking_an_uncertain_assignment_cannot_start_it_when_another_client_restores
     assert!(work.paired(&task).get("unlinked").is_none());
     let reply = call(&mut drawer, check);
     assert_eq!(reply["response"]["state"], "unconfirmed", "{reply}");
+    assert!(work.owner.tasks().is_empty());
+    let (ok, status) = terminal(
+        &["fleet", "receipt", &work.origin.thread, &task, &address.to_string()],
+        "",
+    );
+    assert!(!ok && status.contains("Awaiting confirmation"), "{status}");
     assert!(work.owner.tasks().is_empty());
     assert_eq!(work.sync(&task, address)["response"]["state"], "working");
     assert_eq!(work.owner.tasks().len(), 1);
@@ -192,4 +205,46 @@ fn a_declined_request_for_another_goal_cannot_hold_the_linked_result() {
 #[test]
 fn stopping_another_goal_on_the_source_turn_cannot_hold_the_linked_result() {
     shared_source(false);
+}
+
+#[test]
+fn the_person_can_collect_an_independent_childs_original_result_without_controlling_it() {
+    let mut work = Linked::new();
+    let (_route, address) = work.owner.route(&work.pair);
+    let task = work.assign("check", "part 1");
+    let child = work.origin.status(&task, address, false).child.unwrap().thread;
+    lifecycle::detach(&mut work.owner, &child);
+    let updated = work.sync(&task, address);
+    assert_eq!(updated["response"]["independent"], true, "{updated}");
+    let page = call(&mut work.origin.person, work.read.clone());
+    assert_eq!(page["goals"][0]["scope"]["groups"], 1, "{page}");
+    let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    assert!(ok && status.contains("fleet receipt"), "{status}");
+    assert!(
+        !status.contains("fleet sync") && !status.contains("stop-group"),
+        "{status}"
+    );
+    let mut watcher = handshake(&work.origin.lever.person);
+    resume(&mut watcher, &work.origin.thread);
+    work.owner.release(1);
+    work.owner.wait_for("done", 1);
+    let (ok, status) = terminal(
+        &["fleet", "receipt", &work.origin.thread, &task, &address.to_string()],
+        "",
+    );
+    assert!(
+        ok && status.contains("independent") && status.contains("Finding 1"),
+        "{status}"
+    );
+    assert_eq!(
+        groups::report(&mut watcher, &work.origin.thread, 2)[0]["answer"],
+        "Finding 1"
+    );
+    let page = call(&mut work.origin.person, work.read.clone());
+    assert!(page["goals"][0].get("scope").is_none(), "{page}");
+    assert_eq!(
+        page["status"][work.stop["change"]["goal"].as_str().unwrap()]["tasks"][0]["paired"]["excerpt"],
+        "Finding 1"
+    );
 }
