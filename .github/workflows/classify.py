@@ -95,6 +95,7 @@ CONTRACT_READERS = {
     ),
     b"compositor/tests/fixtures/shell-layers/": ("crowbaros-shell",),
     b"compositor/tests/fixtures/thread-cgroup/": ("crowbar-ipc",),
+    b"compositor/tests/fixtures/tree-acts/": ("crowbar-lever", "crowbar-ui"),
     b"compositor/tests/fixtures/tree-limits/": ("crowbar-lever",),
     b"compositor/tests/fixtures/unlock-authority/": ("crowbar-helpers",),
     b"compositor/tests/fixtures/window-geometry/": ("crowbar-actions",),

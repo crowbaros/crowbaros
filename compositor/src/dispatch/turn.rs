@@ -17,6 +17,42 @@ use crate::{
 const READS_PER_TURN: usize = 8;
 
 impl State {
+    fn agent_input_pace_tick(&mut self, pace_id: u64) {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.keep_agent_tick_for_tests(pace_id) {
+            return;
+        }
+        self.run_agent_pace_tick(pace_id);
+    }
+
+    /// Holds every paced step of the Agent's input from now on, or runs the
+    /// steps held and lets the pace go on.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn hold_agent_pace_for_tests(&mut self, hold: bool) {
+        for pace_id in self.hold_agent_ticks_for_tests(hold) {
+            self.run_agent_pace_tick(pace_id);
+        }
+    }
+
+    /// Runs the paced steps held now, each once, and says whether there were
+    /// any.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn step_agent_pace_for_tests(&mut self) -> bool {
+        let held = self.hold_agent_ticks_for_tests(true);
+        for &pace_id in &held {
+            self.run_agent_pace_tick(pace_id);
+        }
+        !held.is_empty()
+    }
+
+    fn run_agent_pace_tick(&mut self, pace_id: u64) {
+        if let Some((paced, act, target, prepared)) = self.advance_agent_pace(pace_id) {
+            self.dispatch_tree_act(paced, act, target, prepared);
+        }
+    }
+
     /// Runs until [`State::stop`].
     pub fn run(&mut self) -> io::Result<()> {
         while self.running() {
@@ -90,6 +126,7 @@ impl State {
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
                 TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),
+                TimerKey::BridgeDelivery(client) => self.bridge_delivery_expired(client),
                 TimerKey::CapturePace(session_id) => self.capture_pace_timer(session_id),
                 TimerKey::CaptureStreamPromote(session_id) => self.capture_stream_promote_timer(session_id),
                 TimerKey::CaptureStreamIdle(session_id) => self.capture_stream_idle_timer(session_id),

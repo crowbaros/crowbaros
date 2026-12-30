@@ -18,13 +18,24 @@ use rustix::{
     pipe::{PipeFlags, pipe_with},
 };
 
-use super::bridge::{BridgeCore, Bus, Output, Watch};
+use super::bridge::{BridgeCore, Bus, Output, Prepared, Watch};
+use crate::wayland::TreeBridgeEvent;
 
 /// What the bridge's thread is told.
 #[derive(Debug)]
 pub enum Command {
     /// Fulcrum wants this window's tree, or told of its new title or size.
     Watch(Watch),
+    Prepare {
+        serial: u32,
+        window_id: String,
+        stamp: u32,
+        node: u32,
+        action: u32,
+    },
+    Invoke {
+        serial: u32,
+    },
     /// Fulcrum dropped this window's tree.
     Unwatch(String),
     /// Fulcrum went, and every tree with it.
@@ -34,9 +45,36 @@ pub enum Command {
     /// Fulcrum refused a change to this window's tree, or did not get all of
     /// one: give it the whole tree again, at once, or at the next read when
     /// what was refused was already a whole tree, so a refusal never loops.
-    Resync { window_id: String, now: bool },
+    Resync {
+        window_id: String,
+        now: bool,
+    },
     /// Lever is done with the bridge.
     Stop,
+}
+
+impl From<TreeBridgeEvent> for Command {
+    fn from(event: TreeBridgeEvent) -> Self {
+        match event {
+            TreeBridgeEvent::Watch(watch) => Self::Watch(watch),
+            TreeBridgeEvent::Unwatch(window_id) => Self::Unwatch(window_id),
+            TreeBridgeEvent::Refused { window_id, whole } => Self::Resync { window_id, now: !whole },
+            TreeBridgeEvent::Prepare {
+                serial,
+                window_id,
+                stamp,
+                node,
+                action,
+            } => Self::Prepare {
+                serial,
+                window_id,
+                stamp,
+                node,
+                action,
+            },
+            TreeBridgeEvent::Invoke { serial } => Self::Invoke { serial },
+        }
+    }
 }
 
 /// Makes the bus the bridge reads, given where its events go.
@@ -128,17 +166,52 @@ fn run(
     push: impl Fn(Vec<Output>),
 ) {
     let mut core: Option<BridgeCore<Box<dyn Bus + Send>>> = None;
+    let mut prepared = BTreeMap::<u32, Prepared>::new();
     let mut watches: BTreeMap<String, Watch> = BTreeMap::new();
     let mut changed: BTreeSet<String> = BTreeSet::new();
     let mut settle_until: Option<Instant> = None;
     let mut next_reread = Instant::now() + REREAD;
     loop {
-        let received = match next_wait(!watches.is_empty(), settle_until, next_reread, Instant::now()) {
+        let now = Instant::now();
+        let wait = prepared
+            .values()
+            .map(|act| act.until.saturating_duration_since(now))
+            .min()
+            .or_else(|| next_wait(!watches.is_empty(), settle_until, next_reread, now));
+        let received = match wait {
             Some(wait) => rx.recv_timeout(wait),
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match received {
+            Ok(Command::Prepare {
+                serial,
+                window_id,
+                stamp,
+                node,
+                action,
+            }) => {
+                let act = core
+                    .as_mut()
+                    .and_then(|bridge| bridge.prepare(&window_id, stamp, node, action));
+                if let Some(act) = act {
+                    prepared.insert(serial, act);
+                    push(vec![Output::Ready { serial }]);
+                } else {
+                    push(vec![Output::Finished { serial, accepted: 0 }]);
+                }
+            }
+            Ok(Command::Invoke { serial }) => {
+                let accepted = prepared
+                    .remove(&serial)
+                    .zip(core.as_mut())
+                    .map_or(0, |(act, bridge)| bridge.invoke(act));
+                push(vec![Output::Finished { serial, accepted }]);
+                if accepted != 0 {
+                    next_reread = Instant::now();
+                }
+            }
             Ok(Command::Watch(watch)) => {
+                prepared.retain(|_, act| act.window_id != watch.window_id);
                 if watches.is_empty() {
                     next_reread = Instant::now() + REREAD;
                 }
@@ -166,18 +239,21 @@ fn run(
                 }
             }
             Ok(Command::Unwatch(window_id)) => {
+                prepared.retain(|_, act| act.window_id != window_id);
                 watches.remove(&window_id);
                 if let Some(bridge) = core.as_mut() {
                     bridge.unwatch(&window_id);
                 }
             }
             Ok(Command::Clear) => {
+                prepared.clear();
                 watches.clear();
                 if let Some(bridge) = core.as_mut() {
                     bridge.clear();
                 }
             }
             Ok(Command::Resync { window_id, now }) => {
+                prepared.retain(|_, act| act.window_id != window_id);
                 if let Some(bridge) = core.as_mut() {
                     if now {
                         push(bridge.resync(&window_id));
@@ -187,11 +263,16 @@ fn run(
                 }
             }
             Ok(Command::Changed(bus_name)) => {
+                prepared.retain(|_, act| !act.belongs_to(&bus_name));
                 changed.insert(bus_name);
                 settle_until.get_or_insert_with(|| Instant::now() + SETTLE);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+        }
+        prepared.retain(|_, act| Instant::now() < act.until);
+        if !prepared.is_empty() {
+            continue;
         }
         // Drop the bus connection when idle so registry event subscriptions tear down.
         if watches.is_empty() {
@@ -386,6 +467,53 @@ mod tests {
             matches!(&got[..], [Output::Unavailable { window_id, message }] if window_id == "0x1" && message.contains("no accessibility bus")),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn only_a_live_preparation_can_be_invoked_and_only_once() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&calls);
+        let factory: BusFactory = Box::new(move |_events| {
+            let mut bus = FakeBus {
+                calls: Arc::clone(&log),
+                ..FakeBus::default()
+            };
+            bus.gtk_window(":1.5", 700, "/w1", "Notes", (400, 300));
+            Ok(Box::new(bus) as Box<dyn Bus + Send>)
+        });
+        let handle = BridgeHandle::start(Some(factory)).unwrap();
+        handle.send(Command::Watch(watch("0x1")));
+        let outputs = wait_for(&handle, 1);
+        let [Output::Give { stamp, nodes, .. }] = outputs.as_slice() else {
+            panic!()
+        };
+        let node = nodes.iter().find(|n| n.role == "button").unwrap().id;
+        let prepare = |serial| {
+            handle.send(Command::Prepare {
+                serial,
+                window_id: "0x1".into(),
+                stamp: *stamp,
+                node,
+                action: 1,
+            });
+            assert_eq!(wait_for(&handle, 1), [Output::Ready { serial }]);
+        };
+        let invoke = |serial, accepted| {
+            handle.send(Command::Invoke { serial });
+            assert_eq!(wait_for(&handle, 1), [Output::Finished { serial, accepted }]);
+        };
+        invoke(3, 0);
+        prepare(4);
+        assert!(calls.lock().unwrap().is_empty());
+        invoke(4, 1);
+        invoke(4, 0);
+        prepare(5);
+        handle.send(Command::Changed(":1.5".into()));
+        invoke(5, 0);
+        prepare(6);
+        handle.send(Command::Unwatch("0x1".into()));
+        invoke(6, 0);
+        assert_eq!(calls.lock().unwrap().len(), 1);
     }
 
     #[test]

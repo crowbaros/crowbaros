@@ -146,6 +146,35 @@ tree through `crowbar_agent_ops_v1.read_tree`. Fulcrum checks the same
 ownership, shares and lock on both paths. A layer of the shell's is no window,
 so no share gives a thread its controls.
 
+An app or the bridge can offer acts with a tree. Fulcrum gives readers an
+opaque revision for that offer. A thread can send `act_on_tree` with the
+revision and either an exact command name or one act on a numbered control.
+Fulcrum checks the window for use, moves the Agent's pointer to the center
+of the control or window, then checks the live window, program, permission,
+point and offer again. The person's input and Stop take priority throughout.
+A new offer invalidates the old revision. Reading a tree grants no use.
+
+Only the object that offered the tree receives the act. GPUI checks the
+presented frame and dispatches through the window's own command or
+accessibility handlers. For an accessibility bus control, Lever first
+locates the exact live frame, control and toolkit act. Fulcrum checks use
+again before it tells Lever to proceed. Lever rechecks the target and asks
+that object to take the act once. A timeout leaves the outcome uncertain.
+The caller checks the result before trying again.
+
+A clipboard or primary selection write belongs to the input that requested
+it. GPUI carries that serial through a tree act and through image encoding.
+Fulcrum routes the write to that thread. After a tree act, it refuses
+ambiguous writes and writes with an obsolete serial. An accessibility
+bridge cannot carry the serial through the app. Fulcrum reserves that
+connection through the act and for 400 ms after a definite reply, or for
+up to three seconds after cancellation or an uncertain result. During
+that time even fresh input from the person can leave copy or paste
+unavailable. When the interval ends, Fulcrum restores the selections for
+the current holder. GPUI marks each live source
+with a private MIME type. Only its own connection can see or request the
+marker. Other connections receive the ordinary formats.
+
 ### Window frames
 
 Fulcrum owns the titlebar and resize edges of ordinary windows. It offers
@@ -1340,8 +1369,9 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
 An app that keeps the person's secrets may ask for them in a window of its own, where
 one click is a yes. 1Password does, before its command line gets in.
 
-- **No thread clicks, types, drags or pastes there**, whatever share or allowance it has, with
-  YOLO mode on, and in a window it opened itself. Fulcrum refuses it before it looks at
+- **Only the person uses these windows.** No thread clicks, types, drags,
+  pastes or takes a command or control act there, whatever share or allowance
+  it has, with YOLO mode on, and in a window it opened itself. Fulcrum refuses it before it looks at
   shares, for Lever's ops and for the virtual pointer and keyboard on a thread's socket, and
   the refusal leads to no ask for a share
   ([how](../compositor/README.md#apps-only-the-person-uses)).
@@ -1576,8 +1606,8 @@ facts about it: whether it changes anything, and whether it needs root.
 A [window's tree](#a-windows-tree-of-controls) also describes acts on
 controls and the app's own commands. GPUI reports registered command
 names on the frame's focus path and at app scope. These names are
-untrusted window content. Reading them grants no permission to act
-and creates no entry in the machine's action catalog.
+untrusted window content. A thread takes one through Fulcrum's window
+input rules. It creates no entry in the machine's action catalog.
 
 Three callers reach the same action:
 
@@ -4888,7 +4918,8 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   against: the settings bridge, the root helper's ask channel, the unlock
   authority's channel, the shell's control channel, the names of the shell's
   layers and the two app IDs Fulcrum treats apart, the limits on the text of a
-  node in a window's tree, the request Ctrl+Alt+Del sends the root helper,
+  node in a window's tree, offers and acts on that tree, the request
+  Ctrl+Alt+Del sends the root helper,
   the frame format, and the control group file that names a thread.
 
 | Fixtures | What they hold | The root workspace's readers |
@@ -4900,6 +4931,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 | [`shell-layers/`](../compositor/tests/fixtures/shell-layers/README.md) | The names of the layers Fulcrum treats apart | The shell |
 | [`app-ids/`](../compositor/tests/fixtures/app-ids/README.md) | The two app IDs Fulcrum treats apart | The shell, Lever Settings |
 | [`tree-limits/`](../compositor/tests/fixtures/tree-limits/README.md) | The limits on the text of a node in a window's tree | `crowbar-lever` |
+| [`tree-acts/`](../compositor/tests/fixtures/tree-acts/README.md) | Offers, revisions, commands, control acts and answers on the app and Agent wires | `crowbar-lever`, `crowbar-ui` |
 | [`ctrl-alt-del/`](../compositor/tests/fixtures/ctrl-alt-del/README.md) | The one line Ctrl+Alt+Del sends | `crowbar-helpers` |
 | [`frames/`](../compositor/tests/fixtures/frames/README.md) | The bytes of two frames | `crowbar-ipc` |
 | [`thread-cgroup/`](../compositor/tests/fixtures/thread-cgroup/README.md) | What `/proc/<pid>/cgroup` can hold, and the thread each names | `crowbar-ipc` |

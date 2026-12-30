@@ -22,6 +22,7 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     data_device::{CLIENT_MIME_BYTES, SOURCE_MIME_TYPES},
     model::{
+        agent_input::{FocusHolder, Selection},
         ids::{ClientId, PrimaryOfferId, PrimarySourceId},
         primary_selection::PrimarySource,
     },
@@ -132,15 +133,27 @@ impl State {
             return;
         };
         let new = source.and_then(|source| self.primary_source_of(client_id, source));
-        if !self.client(client_id).is_some() {
-            if let Some(new) = new {
-                self.cancel_primary_source(new);
+        if let Some(bridge) = self.pending_bridge_write(client_id, serial) {
+            if let Some((_, Some(old))) = bridge.primary.replace((serial, new))
+                && Some(old) != new
+            {
+                self.cancel_primary_source(old);
             }
             return;
         }
-        if let Some(thread) = self.agent_thread_for_selection(client_id, serial) {
-            self.set_agent_primary_selection(&thread, new);
-            return;
+        match self.selection_writer(client_id, serial, Selection::Primary) {
+            Some(FocusHolder::Agent(thread)) => {
+                self.set_agent_primary_selection(&thread, new);
+                return;
+            }
+            None => {
+                if let Some(source) = new {
+                    self.cancel_primary_source(source);
+                }
+                self.restore_primary_offer(client_id);
+                return;
+            }
+            Some(FocusHolder::Human) => {}
         }
         let old = std::mem::replace(&mut self.primary.selection, new);
         if let Some(old) = old.filter(|old| Some(*old) != new) {
@@ -174,7 +187,9 @@ impl State {
                 let Some(data) = self.primary.sources.get(&source) else {
                     return Ok(());
                 };
-                if !data.mime_types.contains(&mime_type) {
+                if !crate::selection::visible_type(data.client, receiver, &mime_type)
+                    || !data.mime_types.contains(&mime_type)
+                {
                     return Ok(());
                 }
                 let (client_id, object) = (data.client, data.object);

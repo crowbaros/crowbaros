@@ -21,6 +21,14 @@ use std::{
 /// One Agent input operation to send on a thread's `crowbar_agent_ops_v1`.
 #[derive(Debug, Clone)]
 pub enum ThreadInputOp<'a> {
+    Tree {
+        window_id: &'a str,
+        revision: &'a str,
+        command: &'a str,
+        node: u32,
+        action: u32,
+        wait_ms: u32,
+    },
     Click {
         window_id: &'a str,
         x: i32,
@@ -97,10 +105,51 @@ pub fn send_input_op_on_socket(
     op: &ThreadInputOp<'_>,
     timeout: Duration,
 ) -> Result<InputDonePayload, FulcrumError> {
+    send_input_op_with_pump(socket_path, op, timeout, || {})
+}
+
+/// Sends an input operation while serving the tree bridge between polls.
+pub fn send_input_op_with_pump(
+    socket_path: &Path,
+    op: &ThreadInputOp<'_>,
+    timeout: Duration,
+    mut pump: impl FnMut(),
+) -> Result<InputDonePayload, FulcrumError> {
     let deadline = Instant::now() + timeout;
     let (mut raw, ops_id) = connect_thread_ops(socket_path, deadline)?;
     let op_id = raw.alloc_id();
+    let tree = matches!(op, ThreadInputOp::Tree { .. });
+    if tree
+        && !raw
+            .globals()
+            .iter()
+            .any(|g| g.interface == crowbar_agent_ops_v1::NAME && g.version >= 5)
+    {
+        return Err(FulcrumError::Unavailable(
+            "Fulcrum does not support acting on a window's tree.".into(),
+        ));
+    }
     let send_res = match op {
+        ThreadInputOp::Tree {
+            window_id,
+            revision,
+            command,
+            node,
+            action,
+            wait_ms,
+        } => raw.send(
+            ops_id,
+            crowbar_agent_ops_v1::Request::ActOnTree {
+                id: NewId(op_id),
+                window_id: (*window_id).to_owned(),
+                revision: (*revision).to_owned(),
+                command: (*command).to_owned(),
+                node: *node,
+                action: *action,
+                wait_ms: *wait_ms,
+            },
+            deadline,
+        ),
         ThreadInputOp::Click {
             window_id,
             x,
@@ -210,10 +259,19 @@ pub fn send_input_op_on_socket(
     send_res.map_err(map_wire_send_error)?;
 
     loop {
+        let until = if tree {
+            (Instant::now() + Duration::from_millis(20)).min(deadline)
+        } else {
+            deadline
+        };
         let Some(msg) = raw
-            .next_event(deadline)
+            .next_event(until)
             .map_err(|e| FulcrumError::Unavailable(e.to_string()))?
         else {
+            if tree && Instant::now() < deadline {
+                pump();
+                continue;
+            }
             let _ = raw.send(
                 op_id,
                 crowbar_agent_op_v1::Request::Destroy,

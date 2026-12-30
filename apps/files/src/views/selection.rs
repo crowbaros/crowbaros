@@ -11,7 +11,7 @@ use std::{collections::HashSet, path::Path};
 
 pub(super) struct Selection<'a> {
     keyboard: Option<usize>,
-    cut: HashSet<&'a Path>,
+    cut: HashSet<(&'a Path, (u64, u64))>,
     grid: bool,
 }
 
@@ -24,10 +24,10 @@ impl<'a> Selection<'a> {
             None
         };
         let cut = ctrl
-            .clipboard
+            .visible_clipboard()
             .iter()
             .filter(|c| c.op == ClipboardOp::Cut)
-            .map(|c| c.path.as_path())
+            .filter_map(|c| Some((c.path.as_path(), c.identity?)))
             .collect();
         Self {
             keyboard,
@@ -79,23 +79,28 @@ impl<'a> Selection<'a> {
                         .border_color(rgb(p.focus)),
                 )
             })
-            .when(self.cut.contains(entry.path.as_path()), |d| {
-                let icon = p.icon(Icon::Cut, p.muted, 14.);
-                let item = d.aria_description("Cut");
-                if self.grid {
-                    item.child(
-                        div()
-                            .absolute()
-                            .top(px(5.))
-                            .right(px(5.))
-                            .bg(rgb(p.canvas))
-                            .p(px(3.))
-                            .rounded(px(4.))
-                            .child(icon),
-                    )
-                } else {
-                    item.child(icon)
-                }
-            })
+            .when(
+                entry
+                    .identity
+                    .is_some_and(|id| self.cut.contains(&(entry.path.as_path(), id))),
+                |d| {
+                    let icon = p.icon(Icon::Cut, p.muted, 14.);
+                    let item = d.aria_description("Cut");
+                    if self.grid {
+                        item.child(
+                            div()
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(5.))
+                                .bg(rgb(p.canvas))
+                                .p(px(3.))
+                                .rounded(px(4.))
+                                .child(icon),
+                        )
+                    } else {
+                        item.child(icon)
+                    }
+                },
+            )
     }
 }

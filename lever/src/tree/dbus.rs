@@ -5,10 +5,6 @@
 //! each app's tree with plain method calls: AT-SPI's `Accessible`,
 //! `Component`, `Action`, `Text`, and `Value` interfaces. A thread of its
 //! own listens for AT-SPI's object events and says which app changed.
-//!
-//! Nothing here runs in Lever's tests on a person's machine: the bridge is
-//! tested against a fake bus, and this is tested in the guest, by the
-//! compositor check.
 
 use std::{
     sync::{
@@ -36,6 +32,7 @@ use super::{
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const ACTION: &str = "org.a11y.atspi.Action";
 /// AT-SPI's window coordinates, as `Component.GetExtents` takes them.
 const COORD_WINDOW: u32 = 1;
 /// How long one call to an app may take: a hung app holds the bridge no
@@ -141,6 +138,20 @@ impl DbusBus {
     fn property(&self, key: &NodeKey, iface: &str, name: &str) -> Result<OwnedValue, String> {
         self.call(key, "org.freedesktop.DBus.Properties", "Get", &(iface, name))
     }
+
+    fn action_names(&self, key: &NodeKey) -> Option<Vec<String>> {
+        let count = i32::try_from(self.property(key, ACTION, "NActions").ok()?).ok()?;
+        if !(0..=32).contains(&count) {
+            return None;
+        }
+        (0..count)
+            .map(|index| {
+                self.call::<_, String>(key, ACTION, "GetName", &(index,))
+                    .ok()
+                    .filter(|name| name.len() <= 128)
+            })
+            .collect()
+    }
 }
 
 fn children(list: Vec<(String, OwnedObjectPath)>) -> Vec<NodeKey> {
@@ -210,13 +221,16 @@ impl Bus for DbusBus {
         Ok(out)
     }
 
+    fn do_action(&mut self, key: &NodeKey, index: i32) -> Result<bool, String> {
+        self.call(key, ACTION, "DoAction", &(index,))
+    }
+
     fn node(&mut self, key: &NodeKey) -> Result<RawNode, String> {
         let role: u32 = self.call(key, ACCESSIBLE, "GetRole", &())?;
         let name = self
             .property(key, ACCESSIBLE, "Name")
             .ok()
-            .and_then(|v| String::try_from(v).ok())
-            .unwrap_or_default();
+            .and_then(|v| String::try_from(v).ok());
         let words: Vec<u32> = self.call(key, ACCESSIBLE, "GetState", &())?;
         let interfaces: Vec<String> = self.call(key, ACCESSIBLE, "GetInterfaces", &()).unwrap_or_default();
         let has = |iface: &str| interfaces.iter().any(|i| i == iface);
@@ -226,13 +240,11 @@ impl Bus for DbusBus {
                     .ok()
             })
             .flatten();
-        let actions = has("org.a11y.atspi.Action")
-            .then(|| {
-                self.call::<_, Vec<(String, String, String)>>(key, "org.a11y.atspi.Action", "GetActions", &())
-                    .ok()
-            })
-            .flatten()
-            .map_or_default(|list| list.into_iter().map(|(name, _, _)| name).collect());
+        let actions = if name.is_some() && has(ACTION) {
+            self.action_names(key).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let text = should_read_text(role, &interfaces)
             .then(|| {
                 let count = self
@@ -259,7 +271,8 @@ impl Bus for DbusBus {
         let kids: Vec<(String, OwnedObjectPath)> = self.call(key, ACCESSIBLE, "GetChildren", &()).unwrap_or_default();
         Ok(RawNode {
             role,
-            name,
+            name_unavailable: name.is_none(),
+            name: name.unwrap_or_default(),
             states: AtspiStates::from_words(&words),
             extents,
             actions,
@@ -272,6 +285,10 @@ impl Bus for DbusBus {
 }
 
 impl<T: Bus + ?Sized> Bus for Box<T> {
+    fn do_action(&mut self, key: &NodeKey, index: i32) -> Result<bool, String> {
+        (**self).do_action(key, index)
+    }
+
     fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String> {
         (**self).apps()
     }
@@ -300,6 +317,96 @@ fn should_read_text(role: u32, interfaces: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Button;
+
+    #[zbus::interface(name = "org.a11y.atspi.Accessible")]
+    impl Button {
+        fn get_role(&self) -> u32 {
+            43
+        }
+
+        fn get_state(&self) -> Vec<u32> {
+            vec![0, 0]
+        }
+
+        fn get_interfaces(&self) -> Vec<String> {
+            vec![ACTION.into()]
+        }
+    }
+
+    struct Actions(Arc<std::sync::Mutex<Vec<i32>>>, i32);
+
+    #[zbus::interface(name = "org.a11y.atspi.Action")]
+    impl Actions {
+        #[zbus(property, name = "NActions")]
+        fn count(&self) -> i32 {
+            self.1
+        }
+
+        fn get_name(&self, index: i32) -> zbus::fdo::Result<String> {
+            match index {
+                0 => Ok("showContextMenu".into()),
+                1 => Ok("press".into()),
+                _ => Err(zbus::fdo::Error::InvalidArgs("no such action".into())),
+            }
+        }
+
+        fn get_actions(&self) -> Vec<(String, String, String)> {
+            vec![Default::default(); 2]
+        }
+
+        fn do_action(&self, index: i32) -> bool {
+            self.0.lock().unwrap().push(index);
+            true
+        }
+    }
+
+    #[test]
+    fn the_bus_reads_machine_names_even_when_the_labels_are_empty_and_preserves_the_index() {
+        use std::os::unix::net::UnixStream;
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = Arc::clone(&log);
+        let (server, client) = UnixStream::pair().unwrap();
+        let serving = std::thread::spawn(move || {
+            Builder::async_io_unix_stream(server)
+                .server(zbus::Guid::generate())
+                .unwrap()
+                .p2p()
+                .serve_at("/button", Button)
+                .unwrap()
+                .serve_at("/button", Actions(calls.clone(), 2))
+                .unwrap()
+                .serve_at("/partial", Actions(calls.clone(), 3))
+                .unwrap()
+                .serve_at("/large", Actions(calls, 33))
+                .unwrap()
+                .build()
+                .unwrap()
+        });
+        let conn = Builder::async_io_unix_stream(client)
+            .p2p()
+            .method_timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let _service = serving.join().unwrap();
+        let mut bus = DbusBus {
+            conn,
+            alive: Arc::new(AtomicBool::new(true)),
+        };
+        let key = |path: &str| (":1.5".to_string(), path.to_owned());
+        let button = key("/button");
+        let unreadable = bus.node(&button).unwrap();
+        assert!(unreadable.name_unavailable);
+        assert!(unreadable.actions.is_empty());
+        let names = bus.action_names(&button).unwrap();
+        assert_eq!(names, ["showContextMenu", "press"]);
+        assert!(bus.action_names(&key("/partial")).is_none());
+        assert!(bus.action_names(&key("/large")).is_none());
+        assert!(log.lock().unwrap().is_empty());
+        assert!(bus.do_action(&button, 1).unwrap());
+        assert_eq!(*log.lock().unwrap(), [1]);
+    }
 
     #[test]
     fn password_field_text_is_never_queried() {

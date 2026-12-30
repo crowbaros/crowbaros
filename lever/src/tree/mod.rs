@@ -6,3 +6,6 @@ pub mod dbus;
 pub mod read;
 pub mod vocab;
 pub mod worker;
+
+#[cfg(test)]
+mod contract;

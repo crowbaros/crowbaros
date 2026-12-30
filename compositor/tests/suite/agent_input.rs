@@ -748,6 +748,222 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
 
 #[test]
 fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_owner_leak() {
+    isolated_selection(None);
+}
+
+#[test]
+fn tree_acts_keep_the_persons_clipboard_separate_for_reads_and_writes() {
+    isolated_selection(Some(false));
+    isolated_selection(Some(true));
+}
+
+#[test]
+fn a_delayed_paste_cannot_replace_a_newer_copy_from_another_connection_after_turn_end() {
+    delayed_paste(false);
+}
+
+#[test]
+fn a_closed_target_on_a_live_connection_receives_no_more_offers() {
+    delayed_paste(true);
+}
+
+fn delayed_paste(close: bool) {
+    use super::{data_device, primary_selection};
+    use fulcrum_wire::protocol::{
+        wayland::wl_surface,
+        xdg_shell::{xdg_surface, xdg_toplevel},
+    };
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+    compositor.with(|state| state.set_yolo_mode(true));
+    let target = |title: &str| {
+        let mut client = compositor.app();
+        client.listen_to_pointer().unwrap();
+        let window = client.open_toplevel(title, "files", (240, 180), 0xff44_5566).unwrap();
+        let clipboard = data_device::data_device(&mut client);
+        let primary = primary_selection::device(&mut client);
+        client.roundtrip().unwrap();
+        (client, window, clipboard, primary)
+    };
+    let (mut from, from_window, from_clip, from_primary) = target("Source");
+    let (mut into, into_window, into_clip, into_primary) = target("Destination");
+    let _sibling = close.then(|| into.open_toplevel("Sibling", "files", (240, 180), 0xff22_3344).unwrap());
+    let (mut next, next_window, next_clip, next_primary) = target("Replacement");
+    let snapshot = agent.ask(r#"{"op":"snapshot"}"#);
+    let id = |title: &str| {
+        snapshot
+            .split(r#""id":""#)
+            .skip(1)
+            .find(|entry| entry.contains(title))
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let write = |client: &mut Client, (dm, d), (pm, p), serial, mime: &str| {
+        let source = data_device::source(client, dm, &[mime]);
+        client
+            .request(
+                d,
+                wl_data_device::Request::SetSelection {
+                    source: Some(ObjectId(source)),
+                    serial,
+                },
+            )
+            .unwrap();
+        let primary = primary_selection::select_types(client, pm, p, &[mime], serial);
+        [source, primary]
+    };
+    let thread = "files";
+    agent.harness.thread(thread);
+    let cut = super::trees::complete_act(
+        &mut from,
+        &from_window,
+        &mut agent.harness,
+        thread,
+        &id("Source"),
+        false,
+    );
+    let old = write(&mut from, from_clip, from_primary, cut, "text/uri-list");
+    let paste = super::trees::complete_act(
+        &mut into,
+        &into_window,
+        &mut agent.harness,
+        thread,
+        &id("Destination"),
+        true,
+    );
+    for device in [into_clip.1, into_primary.1] {
+        let offered = into.take_event(device, "selection").unwrap();
+        assert!(matches!(offered.args.as_slice(), [Arg::Object(Some(_))]));
+    }
+    if close {
+        into.request(into_window.toplevel, xdg_toplevel::Request::Destroy)
+            .unwrap();
+        into.request(into_window.xdg_surface, xdg_surface::Request::Destroy)
+            .unwrap();
+        into.request(into_window.surface, wl_surface::Request::Destroy).unwrap();
+        into.roundtrip().unwrap();
+        for device in [into_clip.1, into_primary.1] {
+            assert!(into.events.iter().any(|event| event.object == device
+                && event.name == "selection"
+                && matches!(event.args.as_slice(), [Arg::Object(None)])));
+        }
+    }
+    assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"files"}"#), r#"{"reply":"ok"}"#);
+    into.roundtrip().unwrap();
+    let withdrawn = [into_clip.1, into_primary.1].map(|device| {
+        into.take_event(device, "selection")
+            .is_some_and(|e| matches!(e.args.as_slice(), [Arg::Object(None)]))
+    });
+    let copy = super::trees::complete_act(
+        &mut next,
+        &next_window,
+        &mut agent.harness,
+        thread,
+        &id("Replacement"),
+        false,
+    );
+    let current = write(&mut next, next_clip, next_primary, copy, "text/plain");
+    from.roundtrip().unwrap();
+    assert!(old.into_iter().all(|id| from.take_event(id, "cancelled").is_some()));
+    let late = write(&mut into, into_clip, into_primary, paste, "application/x-empty");
+    next.roundtrip().unwrap();
+    let replaced = current.map(|id| next.take_event(id, "cancelled").is_some());
+    let refused = late.map(|id| into.take_event(id, "cancelled").is_some());
+    assert!(
+        !into
+            .events
+            .iter()
+            .any(|event| event.name == "selection" && matches!(event.args.as_slice(), [Arg::Object(Some(_))]))
+    );
+    assert_eq!((withdrawn, replaced, refused), ([true; 2], [false; 2], [true; 2]));
+}
+
+#[test]
+fn two_windows_on_one_connection_keep_their_threads_selections_when_the_first_write_is_late() {
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+    compositor.with(|state| state.set_yolo_mode(true));
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
+    let manager = app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let device = app.new_id(wl_data_device::NAME);
+    app.request(
+        manager,
+        wl_data_device_manager::Request::GetDataDevice {
+            id: device,
+            seat: ObjectId(seat),
+        },
+    )
+    .unwrap();
+    app.listen_to_keyboard().unwrap();
+    let mut deliver = |thread: &str| {
+        let win = app.open_toplevel(thread, "editor", (240, 180), 0xff44_5566).unwrap();
+        let snap = agent.ask(r#"{"op":"snapshot"}"#);
+        let id = snap
+            .split(r#""id":""#)
+            .skip(1)
+            .find_map(|entry| {
+                entry
+                    .contains(thread)
+                    .then(|| entry.split('"').next().unwrap().to_owned())
+            })
+            .unwrap();
+        if thread == "group-one" {
+            let key = agent.ask(&format!(
+                r#"{{"op":"input_key","thread":"{thread}","id":"{id}","key":"Ctrl+A"}}"#
+            ));
+            assert!(key.contains(r#""reply":"input_done""#), "{key}");
+        }
+        agent.harness.thread(thread);
+        super::trees::complete_act(&mut app, &win, &mut agent.harness, thread, &id, false)
+    };
+    let first = deliver("group-one");
+    let second = deliver("group-two");
+    let write = |app: &mut Client, serial| {
+        let id = app.new_id(wl_data_source::NAME);
+        app.request(manager, wl_data_device_manager::Request::CreateDataSource { id })
+            .unwrap();
+        app.request(
+            id.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain".into(),
+            },
+        )
+        .unwrap();
+        app.request(
+            device.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(id.0)),
+                serial,
+            },
+        )
+        .unwrap();
+        app.roundtrip().unwrap();
+        id.0
+    };
+    let newer = write(&mut app, second);
+    while app.take_event(device.0, "selection").is_some() {}
+    let older = write(&mut app, first);
+    assert!(
+        app.take_event(device.0, "selection").is_none(),
+        "keyboard focus exposed a different thread's selection"
+    );
+    assert!(
+        app.take_event(newer, "cancelled").is_none(),
+        "a later act received the first thread's copy"
+    );
+    write(&mut app, first);
+    assert!(app.take_event(older, "cancelled").is_some());
+    assert!(app.take_event(newer, "cancelled").is_none());
+    write(&mut app, second);
+    assert!(app.take_event(newer, "cancelled").is_some());
+}
+
+fn isolated_selection(tree_control: Option<bool>) {
     let compositor = Compositor::start();
     let mut agent = agent_connect(&compositor);
     compositor.with(|state| state.set_yolo_mode(true));
@@ -795,7 +1011,10 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
 
     let mut app = compositor.app();
     app.listen_to_pointer().unwrap();
-    let _win = app.open_toplevel("TargetApp", "foot", (240, 180), 0xff44_5566).unwrap();
+    let win = app.open_toplevel("TargetApp", "foot", (240, 180), 0xff44_5566).unwrap();
+    let (person_manager, person_primary) = super::primary_selection::device(&mut human_app);
+    let person_source = super::primary_selection::select(&mut human_app, person_manager, person_primary, "text/plain");
+    let (primary_manager, primary) = super::primary_selection::device(&mut app);
     let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
     let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
     let dd = app.new_id(wl_data_device::NAME);
@@ -852,10 +1071,42 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
     );
     while app.take_event(dd.0, "selection").is_some() {}
 
-    let click = agent.ask(&format!(
-        r#"{{"op":"input_click","thread":"t-good","id":"{win_id}","x":150,"y":120}}"#
-    ));
-    assert!(click.contains(r#""reply":"input_done""#), "{click}");
+    let mut original_press = None;
+    if let Some(control) = tree_control {
+        compositor.with(|state| {
+            state.set_human_hold_duration(Duration::ZERO);
+            state.pointer_button(0x110, true, 8);
+            state.pointer_button(0x110, false, 9);
+        });
+        let human = app
+            .take_pointer_events()
+            .unwrap()
+            .into_iter()
+            .find_map(|ev| match (ev.name, ev.args.as_slice()) {
+                ("button", [Arg::Uint(serial), _, _, Arg::Uint(1)]) => Some(*serial),
+                _ => None,
+            })
+            .unwrap();
+        agent.harness.thread("t-good");
+        let serial = super::trees::complete_act(&mut app, &win, &mut agent.harness, "t-good", &win_id, control);
+        original_press = Some(human);
+        assert_ne!(serial, human);
+        let serial = if control { human } else { serial };
+        let before_write = app
+            .take_event(dd.0, "selection")
+            .expect("isolated selection before the app writes");
+        assert!(matches!(before_write.args.as_slice(), [Arg::Object(None)]));
+        app.request(dd.0, wl_data_device::Request::SetSelection { source: None, serial })
+            .unwrap();
+        app.roundtrip().unwrap();
+        human_app.roundtrip().unwrap();
+        assert!(human_app.take_event(h_src.0, "cancelled").is_none());
+    } else {
+        let click = agent.ask(&format!(
+            r#"{{"op":"input_click","thread":"t-good","id":"{win_id}","x":150,"y":120}}"#
+        ));
+        assert!(click.contains(r#""reply":"input_done""#), "{click}");
+    }
     app.roundtrip().unwrap();
     let after_click_sel = app
         .take_event(dd.0, "selection")
@@ -899,6 +1150,71 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
         "expected person's clipboard offer restored on human click, got {:?}",
         restored_sel.args
     );
+    if let Some(serial) = original_press {
+        while app.take_event(dd.0, "selection").is_some() {}
+        while app.take_event(primary, "selection").is_some() {}
+        let late_primary =
+            super::primary_selection::select_types(&mut app, primary_manager, primary, &["text/plain"], serial);
+        assert!(app.take_event(late_primary, "cancelled").is_some());
+        let primary_offer = app
+            .take_event(primary, "selection")
+            .expect("primary selection restored after refusal");
+        assert!(matches!(primary_offer.args.as_slice(), [Arg::Object(Some(_))]));
+        let late = app.new_id(wl_data_source::NAME);
+        app.request(ddm, wl_data_device_manager::Request::CreateDataSource { id: late })
+            .unwrap();
+        app.request(
+            dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(late.0)),
+                serial,
+            },
+        )
+        .unwrap();
+        app.roundtrip().unwrap();
+        human_app.roundtrip().unwrap();
+        assert!(
+            human_app.take_event(h_src.0, "cancelled").is_none(),
+            "a delayed selection overwrote the person's copy"
+        );
+        assert!(app.take_event(late.0, "cancelled").is_some());
+        let reoffered = app
+            .take_event(dd.0, "selection")
+            .is_some_and(|event| matches!(event.args.as_slice(), [Arg::Object(Some(_))]));
+        let [Arg::Uint(serial), ..] = ptr_events[button_pos.unwrap()].args.as_slice() else {
+            panic!()
+        };
+        compositor.with(move |state| {
+            for i in 0..2049 {
+                state.pointer_moved(f64::from(rx + 24 + i % 2), f64::from(ry + 24));
+            }
+            state.pointer_axis_from(InputSource::Human, 0.0, 1.0, 12);
+        });
+        let events = app.take_pointer_events().unwrap();
+        assert!(events.iter().filter(|e| e.name == "motion").count() >= 2048);
+        app.request(
+            dd.0,
+            wl_data_device::Request::SetSelection {
+                source: None,
+                serial: *serial,
+            },
+        )
+        .unwrap();
+        app.roundtrip().unwrap();
+        human_app.roundtrip().unwrap();
+        assert!(human_app.take_event(person_source, "cancelled").is_none());
+        let fresh =
+            super::primary_selection::select_types(&mut app, primary_manager, primary, &["text/plain"], *serial);
+        human_app.roundtrip().unwrap();
+        assert!(app.take_event(fresh, "cancelled").is_none());
+        assert!(human_app.take_event(person_source, "cancelled").is_some());
+        let accepted = human_app.take_event(h_src.0, "cancelled").is_some();
+        assert_eq!(
+            (reoffered, accepted),
+            (true, true),
+            "reoffer after refusal, accept the person's delayed write"
+        );
+    }
 }
 
 #[test]

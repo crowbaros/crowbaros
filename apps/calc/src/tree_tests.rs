@@ -35,6 +35,44 @@ fn a_digit_at_its_reported_position_and_a_typed_digit_share_the_expression(cx: &
 }
 
 #[gpui::test]
+fn the_scientific_command_and_the_advertised_seven_reach_calculator(cx: &mut TestAppContext) {
+    use gpui::{
+        WindowTreeAction,
+        accesskit::{Action, ActionRequest, TreeId},
+    };
+
+    let win = window(cx);
+    let initial = assert_window_tree(win);
+    assert_eq!(initial.assert_visible(Role::Button, "Standard").selected, Some(true));
+    assert!(win.last_a11y_commands().contains(&"calc::Scientific"));
+    let command = WindowTreeAction::Command("calc::Scientific".into());
+    assert!(win.update(|w, cx| w.dispatch_tree_action(|| Some(command), cx)));
+    let scientific = assert_window_tree(win);
+    assert_eq!(
+        scientific.assert_visible(Role::Button, "Scientific").selected,
+        Some(true)
+    );
+    scientific.assert_visible(Role::Button, "sin(");
+    let seven = scientific.assert_visible(Role::Button, "7");
+    let at = seven.center_logical(win.update(|w, _| w.scale_factor())).unwrap();
+    win.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    win.run_until_parked();
+    let click = WindowTreeAction::Control(ActionRequest {
+        action: Action::Click,
+        target_node: seven.id,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    assert!(win.update(|w, cx| w.dispatch_tree_action(|| Some(click), cx)));
+    let done = assert_window_tree(win);
+    assert_eq!(
+        done.assert_visible(Role::TextInput, "Expression").value.as_deref(),
+        Some("7")
+    );
+    done.assert_visible(Role::Status, "Result 7");
+}
+
+#[gpui::test]
 fn every_mode_names_its_keys_and_marks_only_the_current_choices(cx: &mut TestAppContext) {
     let win = window(cx);
     for (shortcut, current, extra) in [

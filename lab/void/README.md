@@ -1735,7 +1735,9 @@ seatd, debug logging, and no systemd. The evidence log names the commit, and
 says when the build had changes that were not committed. It drives the guest
 from outside: keys and the pointer through QEMU, and a second monitor plugged
 into QEMU's second virtio-gpu connector. Use it to check changes in how
-the compositor serves clients.
+the compositor serves clients. For a window tree change, run
+`lab/void/compositor_check.py --trees` to start the disposable desktop
+and run just the tree checks below.
 
 Void’s `grim` captures the output and a region as the lab account. The check
 compares the probe window’s known color and every pixel of the crop, then
@@ -1767,20 +1769,27 @@ the session bus, in the apps' environment that tells Qt and Chromium to offer
 a tree; starts `tree_apps.py`'s GTK 4 and Qt 6 apps, the person's Chromium,
 and a probe window whose app is not on the bus, each as the launcher starts
 an app; and starts `crowbar-tree-driver`, which only an image built with the
-lab account holds, as Lever's connection. It
-checks that a read is refused before the person shares a window; that GTK 4's
-and Qt 6's trees come with AccessKit's roles, states, text, and acts; that of
-one process's two windows titled alike, each read is that window's tree; that
-the person's Chromium gives its window and no controls; that the probe's
-window is refused as having no tree, with the reason; that a click through
-QEMU at the place a tree gives presses the control; that the bridge gives the
-change it makes; and that a read is refused once its share ends and while the
-desktop is locked.
+lab account holds, as Lever's connection. The check verifies that Fulcrum
+refuses a read before the person shares a window. GTK 4 and Qt 6 supply
+trees with AccessKit's roles, states, text and acts. When one process has
+two windows with the same title, each read must give the right window's tree.
+The larger GTK window has a view share. The thread cannot click **Save big**.
+The smaller has a use share. Taking its **Save small** click through the
+bridge changes that label alone to **Saved small**. The person's Chromium
+gives its window and no controls. The probe's window has no tree, and the
+refusal says why. A click through QEMU at the place a tree gives must
+press the control, and the bridge must report the change. Fulcrum refuses
+a read once the share ends and while the desktop is locked.
 
 Calculator exercises the app protocol (#544). The check verifies the
 Calculator and tree driver binaries against the build. It reads one
 Standard tree with a clickable Scientific button and the named Calculator
-commands, with no bus watch. It sends Alt+2 and Alt+1 through a thread's
+commands, with no bus watch. In both a Calculator shared for use and one
+the thread opens, it takes `calc::Scientific` by name, checks that the
+earlier revision refuses, then takes the **7** button's advertised click
+and checks the expression and result. Captures 11, 12 and 13 show Standard,
+Scientific and the result in the shared window. It also sends Alt+2 and
+Alt+1 through a thread's
 input ops. Each op must report a draw. The first read after each draw
 must show the change in the `sin(` button, first present and then absent,
 without retrying. It clicks the reported center of **7**, types **2** and checks
@@ -1795,7 +1804,9 @@ running Chromium and loses the flag; that Base's wrapper, given the thread's
 ID as Lever sets it, starts Chromium as a process of its own with the
 thread's profile and `--force-renderer-accessibility`, its window the
 thread's in its Agent's workspace; that the thread reads the page's
-document, heading, and button in its tree with no share; that the thread's
+document, heading, and button in its tree with no share. It uses the
+advertised click on **Agent Page button** and checks that its label becomes
+**Accepted**. It checks that the thread's
 second start goes to its own Chromium; and that the person's Chromium has no
 flag before a thread starts one and after, running and started anew. The lab image carries what these apps need (`gtk4`,
 `python3-gobject`, PyQt6, and Qt's Wayland client).

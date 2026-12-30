@@ -478,6 +478,11 @@ impl LaunchJob {
 }
 
 pub(super) enum MutationKind {
+    MoveCuts {
+        clips: Arc<[FileClipboard]>,
+        revision: u64,
+        dst_dir: PathBuf,
+    },
     ReadClipboard {
         offer: crate::transfer::ClipboardOffer,
         revision: u64,
@@ -492,11 +497,6 @@ pub(super) enum MutationKind {
         sources: Vec<PathBuf>,
         origin_generation: u64,
         progress: Arc<archive::Progress>,
-    },
-    MoveCuts {
-        revision: u64,
-        clips: Vec<FileClipboard>,
-        dst_dir: PathBuf,
     },
     Duplicate {
         src: PathBuf,
@@ -534,7 +534,6 @@ pub(crate) struct MutationResult {
     pub(super) error: Option<String>,
     pub(super) prefer_select: Option<PathBuf>,
     pub(super) open_extracted: Option<(u64, PathBuf)>,
-    pub(super) clear_clipboard_if_matches: Option<Vec<FileClipboard>>,
     pub(crate) spent_selection: Option<u64>,
 }
 
@@ -546,7 +545,6 @@ impl MutationResult {
             error: None,
             prefer_select,
             open_extracted: None,
-            clear_clipboard_if_matches: None,
             spent_selection: None,
         }
     }
@@ -558,7 +556,6 @@ impl MutationResult {
             error: Some(error),
             prefer_select: None,
             open_extracted: None,
-            clear_clipboard_if_matches: None,
             spent_selection: None,
         }
     }
@@ -589,13 +586,13 @@ fn copy_paths(pane_id: u64, sources: &[PathBuf], dst_dir: &Path) -> MutationResu
     MutationResult::ok(pane_id, status, last)
 }
 
-fn move_cuts(pane_id: u64, clips: Vec<FileClipboard>, dst_dir: &Path, revision: u64) -> MutationResult {
+fn move_cuts(pane_id: u64, clips: &[FileClipboard], dst_dir: &Path, revision: u64) -> MutationResult {
     let count = clips.len();
     let mut last = None;
     let mut moves = fs_model::Moves::default();
     let mut moved = 0;
     let mut failed = None;
-    for clip in &clips {
+    for clip in clips {
         let current = fs_model::item_identity(&clip.path);
         let outcome = if current.is_some() && clip.may_paste(current) {
             moves
@@ -627,7 +624,6 @@ fn move_cuts(pane_id: u64, clips: Vec<FileClipboard>, dst_dir: &Path, revision: 
     if let Some((error, spent)) = failed {
         let mut failure = MutationResult::err(pane_id, format!("Moved {moved} of {count} items. {error}"));
         if spent || moved > 0 {
-            failure.clear_clipboard_if_matches = Some(clips);
             failure.spent_selection = Some(revision);
         }
         return failure;
@@ -638,7 +634,6 @@ fn move_cuts(pane_id: u64, clips: Vec<FileClipboard>, dst_dir: &Path, revision: 
         last,
     );
     result.spent_selection = Some(revision);
-    result.clear_clipboard_if_matches = Some(clips);
     result
 }
 
@@ -656,13 +651,30 @@ pub(super) fn paste_external_cut(pane_id: u64, paths: Vec<PathBuf>, dst_dir: &Pa
             identity: Some(identity),
         });
     }
-    move_cuts(pane_id, clips, dst_dir, revision)
+    move_cuts(pane_id, &clips, dst_dir, revision)
 }
 
 impl MutationJob {
+    pub(crate) fn may_clear_clipboard(&self) -> bool {
+        matches!(
+            self.kind,
+            MutationKind::MoveCuts { .. } | MutationKind::ReadClipboard { .. }
+        )
+    }
+
     pub(crate) fn run(self) -> MutationResult {
         let pane_id = self.pane_id;
         match self.kind {
+            MutationKind::MoveCuts {
+                clips,
+                revision,
+                dst_dir,
+            } => {
+                if clips.iter().any(|clip| clip.identity.is_none()) {
+                    return MutationResult::err(pane_id, crate::transfer::MISSING_IDENTITY.into());
+                }
+                move_cuts(pane_id, &clips, &dst_dir, revision)
+            }
             MutationKind::ReadClipboard {
                 offer,
                 revision,
@@ -672,15 +684,10 @@ impl MutationJob {
                 Ok(crate::transfer::Transfer::ExternalCut(paths)) => {
                     paste_external_cut(pane_id, paths, &dst_dir, revision)
                 }
-                Ok(crate::transfer::Transfer::Cut(clips)) => move_cuts(pane_id, clips, &dst_dir, revision),
+                Ok(crate::transfer::Transfer::Cut(clips)) => move_cuts(pane_id, &clips, &dst_dir, revision),
                 Err(error) => MutationResult::err(pane_id, error),
             },
             MutationKind::CopyPaths { sources, dst_dir } => copy_paths(pane_id, &sources, &dst_dir),
-            MutationKind::MoveCuts {
-                clips,
-                dst_dir,
-                revision,
-            } => move_cuts(pane_id, clips, &dst_dir, revision),
             MutationKind::Archive {
                 action,
                 sources,

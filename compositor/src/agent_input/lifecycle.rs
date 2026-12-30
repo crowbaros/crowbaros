@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     State,
     model::{
+        agent_input::{PacedAction, WaitKind},
         human_holds::HumanInput,
         ids::{ClientId, SurfaceId},
         shares::{UseAuthorization, recordings::RecordingEnd},
@@ -30,7 +31,7 @@ impl State {
         }
         let wait_ids = self
             .agent_input
-            .wait_ids_where(|p| p.is_input && self.app_surface_process_key(p.surface) == Some(pkey));
+            .wait_ids_where(|p| p.kind.is_input() && self.app_surface_process_key(p.surface) == Some(pkey));
         for id in wait_ids {
             if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
@@ -127,9 +128,35 @@ impl State {
     /// Releases window ownership and cancels waits when a window closes.
     pub(crate) fn agent_input_window_closed(&mut self, surface: SurfaceId, was_shown: bool) {
         self.redraws.take_nudge(surface);
-        self.cancel_pending_paced_ops(|p| p.target.surface == surface, "not_found", "window closed");
-        let mut changed = self.agent_input.release_window(surface).is_some();
+        self.agent_input.note_tree_close(surface);
+        let acknowledged = self
+            .agent_input
+            .wait_ids_where(|p| p.surface == surface && p.kind == WaitKind::TreeAct);
+        for id in acknowledged {
+            if let Some(wait) = self.agent_input.take_wait(id) {
+                self.cancel_timer(wait.timer);
+                self.finish_agent_op(wait.reply, Ok(false));
+            }
+        }
+        self.cancel_pending_paced_ops(
+            |p| p.target.surface == surface && !matches!(p.action, PacedAction::TreeReply { closed: true, .. }),
+            "not_found",
+            "window closed",
+        );
+        let owner = self.agent_input.release_window(surface);
+        let mut changed = owner.is_some();
         self.agent_input_surface_removed(surface);
+        if let Some(thread) = owner
+            && let Some(client) = self.surface(surface).map(|window| window.client)
+            && self.agent_input.agent_selection_holder(client).as_deref() == Some(&thread)
+            && !self
+                .agent_input
+                .windows_owned_by(&thread)
+                .iter()
+                .any(|&id| self.surface(id).is_some_and(|window| window.client == client))
+        {
+            self.withdraw_agent_selection(client);
+        }
         let cancel_drag_threads = self
             .agent_input
             .threads_where(|_, st| st.active_drag.as_ref().is_some_and(|d| d.window == surface));
@@ -147,6 +174,9 @@ impl State {
 
     fn cancel_unauthorized_paced(&mut self, thread_filter: Option<&str>, message: &str) {
         let unauthorized_paced = self.agent_input.paced_ids_where(|p| {
+            if matches!(p.action, PacedAction::TreeReply { closed: true, .. }) {
+                return false;
+            }
             if let Some(tid) = thread_filter
                 && p.target.thread != tid
             {
@@ -172,7 +202,7 @@ impl State {
             {
                 return false;
             }
-            self.authorize_op(&p.thread, p.surface, p.is_input) == UseAuthorization::Denied
+            self.authorize_op(&p.thread, p.surface, p.kind.is_input()) == UseAuthorization::Denied
         });
         for id in unauthorized_waits {
             if let Some(pending) = self.agent_input.take_wait(id) {
@@ -301,11 +331,7 @@ impl State {
         }
         self.agent_input.forget_thread_serials(thread);
         for cid in self.agent_input.clients_with_agent_selection_holder(thread) {
-            if self.keyboard_client() == Some(cid) {
-                self.ensure_human_selection_offer(cid);
-            } else {
-                self.agent_input.remove_selection_holder(cid);
-            }
+            self.withdraw_agent_selection(cid);
         }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "thread ended");
     }
@@ -509,6 +535,9 @@ impl State {
         self.end_recordings_of(thread);
         for surface in self.agent_input.windows_owned_by(thread) {
             self.release_window_ownership(surface);
+        }
+        for client in self.agent_input.clients_with_agent_selection_holder(thread) {
+            self.withdraw_agent_selection(client);
         }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "turn ended");
     }

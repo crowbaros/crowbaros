@@ -80,6 +80,14 @@ fn escape_sends_nothing_and_a_picture_goes_to_quote_as_its_path_with_an_offer(cx
     }
 }
 
+#[test]
+fn an_unavailable_clipboard_never_reports_that_the_picture_was_copied() {
+    for message in ["Image copied.", "Frame copied."] {
+        let result = app::copy_png(|_| false, vec![1, 2, 3], message);
+        assert_eq!(result, "Clipboard unavailable. Try copying again.");
+    }
+}
+
 #[gpui::test]
 fn the_shortcuts_beside_the_rows_work_and_close_the_menu(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

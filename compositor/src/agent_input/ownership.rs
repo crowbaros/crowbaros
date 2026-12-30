@@ -14,7 +14,7 @@ impl State {
     /// Does not claim `window_owner` until `claim_window_owner` is called so a
     /// later validation failure (such as a bad drag endpoint or unknown key)
     /// never leaks window ownership.
-    pub(super) fn validate_authorized_window(
+    pub(crate) fn validate_authorized_window(
         &mut self,
         thread: &str,
         id_str: &str,
@@ -55,6 +55,9 @@ impl State {
         let pkey = self.process_key_for_client(client_id);
         if is_input && self.is_process_held_by_human(pkey) {
             return Err(("stepped_in", "the person stepped in to this window".into()));
+        }
+        if is_input && self.agent_input.bridge_in_use(client_id) {
+            return Err(("in_use", "another action is using this app".into()));
         }
         if is_input && !self.is_program_told(surface) {
             return Err((PROGRAM_NOT_TOLD.0, PROGRAM_NOT_TOLD.1.into()));
@@ -171,11 +174,7 @@ impl State {
                 self.agent_input.selection_holder(client_id),
                 Some(FocusHolder::Agent(t)) if t == &thread
             ) {
-                if self.keyboard_client() == Some(client_id) {
-                    self.ensure_human_selection_offer(client_id);
-                } else {
-                    self.agent_input.remove_selection_holder(client_id);
-                }
+                self.withdraw_agent_selection(client_id);
             }
         }
         if self.window_is_shown(surface) {

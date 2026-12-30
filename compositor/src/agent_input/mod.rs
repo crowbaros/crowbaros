@@ -97,10 +97,10 @@ pub(crate) struct AgentWindowOp<'a> {
     pub(crate) wait_ms: u64,
 }
 
-struct AuthorizedWindow {
-    surface: SurfaceId,
+pub(crate) struct AuthorizedWindow {
+    pub(crate) surface: SurfaceId,
     client_id: ClientId,
-    rect: Rect,
+    pub(crate) rect: Rect,
 }
 
 #[cfg(test)]

@@ -908,6 +908,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
         "crowbar_capture_window",
         "crowbar_capture_display",
         "crowbar_capture",
+        "crowbar_act_on_tree",
         "crowbar_click",
         "crowbar_double_click",
         "crowbar_drag",

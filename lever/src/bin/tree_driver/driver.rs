@@ -25,7 +25,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crowbar_lever::{
-    agent_ops::{ThreadInputOp, send_input_op_on_socket},
+    agent_ops::{ThreadInputOp, send_input_op_on_socket, send_input_op_with_pump},
     fulcrum::FulcrumError,
     tree::{
         bridge::Bus,
@@ -51,14 +51,10 @@ impl Driver {
     fn pump(&mut self) {
         self.manager.drain_events();
         for event in self.manager.take_tree_events() {
-            self.bridge.send(match event {
-                TreeBridgeEvent::Watch(watch) => {
-                    self.watched.insert(watch.window_id.clone());
-                    Command::Watch(watch)
-                }
-                TreeBridgeEvent::Unwatch(window_id) => Command::Unwatch(window_id),
-                TreeBridgeEvent::Refused { window_id, whole } => Command::Resync { window_id, now: !whole },
-            });
+            if let TreeBridgeEvent::Watch(watch) = &event {
+                self.watched.insert(watch.window_id.clone());
+            }
+            self.bridge.send(event.into());
         }
         for output in self.bridge.drain() {
             if let Err(error) = self.manager.send_tree_output(&output, Duration::from_millis(500)) {
@@ -110,6 +106,33 @@ impl Driver {
         Ok(result)
     }
 
+    fn act(&mut self, thread: &str, window_id: &str, revision: &str, choice: &[&str]) -> Result<Value, FulcrumError> {
+        let invalid = || FulcrumError::InvalidRequest("Give one command or a node and action.".into());
+        let (command, node, action) = match choice {
+            [command] => (*command, 0, 0),
+            [node, name] => (
+                "",
+                node.parse().map_err(|_| invalid())?,
+                vocab::action_bit(name).ok_or_else(invalid)?,
+            ),
+            _ => return Err(invalid()),
+        };
+        let path = self
+            .manager
+            .ensure_thread_socket(thread, CONNECT_TIMEOUT)
+            .map_err(FulcrumError::Unavailable)?;
+        let op = ThreadInputOp::Tree {
+            window_id,
+            revision,
+            command,
+            node,
+            action,
+            wait_ms: 2000,
+        };
+        let done = send_input_op_with_pump(&path, &op, Duration::from_secs(12), || self.pump())?;
+        Ok(json!({"ok": true, "drawn": done.drawn}))
+    }
+
     fn answer(&mut self, line: &str) -> Value {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
@@ -121,6 +144,9 @@ impl Driver {
                 Ok(path) => json!({ "ok": true, "path": path }),
                 Err(error) => json!({ "ok": false, "error": error }),
             },
+            ["act", thread, window, revision, choice @ ..] => {
+                self.act(thread, window, revision, choice).unwrap_or_else(refused)
+            }
             ["read", thread, window] => self.read_window(thread, window, None).unwrap_or_else(refused),
             ["key-read", thread, window, key] => self.read_window(thread, window, Some(key)).unwrap_or_else(refused),
             _ => json!({ "ok": false, "error": format!("unknown command: {line}") }),
@@ -160,7 +186,7 @@ fn tree_json(tree: &TreeSnapshot) -> Value {
             })
         })
         .collect();
-    json!({ "ok": true, "focus": tree.focus, "nodes": nodes, "commands": tree.commands })
+    json!({ "ok": true, "revision": tree.revision, "focus": tree.focus, "nodes": nodes, "commands": tree.commands })
 }
 
 /// Runs the driver until its socket's client sends `quit`, or it is killed.

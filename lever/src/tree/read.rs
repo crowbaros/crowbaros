@@ -35,6 +35,7 @@ pub struct ReadNode {
 /// A whole tree, as it was when Fulcrum said done.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TreeSnapshot {
+    pub revision: String,
     pub nodes: BTreeMap<u32, ReadNode>,
     pub focus: u32,
     pub commands: Vec<String>,
@@ -161,6 +162,7 @@ impl TreeRead {
                 crowbar_agent_tree_v1::Event::Commands { names } => {
                     self.tree.commands = names.lines().map(str::to_owned).collect();
                 }
+                crowbar_agent_tree_v1::Event::Revision { revision } => self.tree.revision = revision,
                 crowbar_agent_tree_v1::Event::Done { focus } => {
                     self.tree.focus = focus;
                     return Ok(Some(self.tree.clone()));

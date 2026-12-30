@@ -47,9 +47,20 @@ pub enum Output {
         removes: Vec<u32>,
         focus: u32,
         replace: bool,
+        stamp: u32,
+    },
+    Ready {
+        serial: u32,
+    },
+    Finished {
+        serial: u32,
+        accepted: u32,
     },
     /// No tree can be read for the window, and why.
-    Unavailable { window_id: String, message: String },
+    Unavailable {
+        window_id: String,
+        message: String,
+    },
 }
 
 impl Output {
@@ -63,6 +74,7 @@ impl Output {
     /// The window this is for.
     pub fn window_id(&self) -> Option<&str> {
         match self {
+            Output::Ready { .. } | Output::Finished { .. } => None,
             Output::Give { window_id, .. } | Output::Unavailable { window_id, .. } => Some(window_id),
         }
     }

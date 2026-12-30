@@ -193,6 +193,58 @@ class CompositorOnBase(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.assertEqual(run(dict(scientific, **fault)), [True, False, True])
 
+    def test_a_bridge_click_uses_the_given_offer_once_even_on_an_uncertain_result(self):
+        button = {"id": 9, "actions": ["click"], "states": []}
+        reply = {"ok": True, "revision": "offer"}
+        tree = Mock(return_value={"ok": False, "reason": "unavailable"})
+        click = compositor_check.click_tree_button
+        for frame, control in [(dict(reply, ok=False), button), (dict(reply, revision=""), button),
+                               (reply, None), (reply, dict(button, actions=["focus"])),
+                               (reply, dict(button, states=["disabled"]))]:
+            self.assertFalse(click(tree, "0x8", frame, control)["ok"])
+        tree.assert_not_called()
+        self.assertEqual(click(tree, "0x8", reply, button), tree.return_value)
+        tree.assert_called_once_with("act t-tree 0x8 offer 9 click")
+
+    def test_calculator_acts_use_the_advertised_command_then_the_control_from_the_new_frame(self):
+        def frame(revision, mode, expression):
+            nodes = [{"role": "button", "name": mode, "states": ["selected"]},
+                     {"role": "text_input", "name": "Expression", "value": expression},
+                     {"role": "status", "name": f"Result {expression or '0'}"},
+                     {"role": "button", "name": "7", "id": 17, "actions": ["click"], "states": []}]
+            if mode == "Scientific":
+                nodes.append({"role": "button", "name": "sin("})
+            return {"ok": True, "revision": revision, "watched": False, "nodes": nodes,
+                    "commands": ["calc::Scientific"]}
+
+        standard = frame("one", "Standard", "")
+        scientific = frame("two", "Scientific", "")
+        seven = frame("three", "Scientific", "7")
+        accepted = {"ok": True, "drawn": True}
+        stale = {"ok": False, "reason": "invalid_request"}
+        read = "read t-tree 0x7"
+        command = "act t-tree 0x7 one calc::Scientific"
+        expected = [read, command, read, command, "act t-tree 0x7 two 17 click", read]
+
+        def run(replies, requests, passes):
+            ev = Mock()
+            tree = Mock(side_effect=replies)
+            with patch.object(compositor_check, "wait_for", side_effect=lambda ev, what, probe, timeout: probe()):
+                compositor_check.check_calculator_acts(ev, tree, {"id": "0x7"})
+            self.assertEqual([call.args[0] for call in tree.call_args_list], requests)
+            self.assertEqual(all(call.args[1] for call in ev.check.call_args_list), passes)
+
+        run([standard, accepted, scientific, stale, accepted, seven], expected, True)
+        run([dict(standard, commands=[])], [read], False)
+        run([standard, {"ok": False}], expected[:2], False)
+        run([standard, accepted, dict(scientific, revision="one")], expected[:3], False)
+        run([standard, accepted, scientific, accepted], expected[:4], False)
+        with patch.dict(scientific["nodes"][3], actions=[]):
+            run([standard, accepted, scientific, stale], expected[:4], False)
+        run([standard, accepted, scientific, stale, accepted, scientific], expected, False)
+        with patch.dict(seven["nodes"][2], name="Result 0"):
+            run([standard, accepted, scientific, stale, accepted, seven], expected, False)
+
     def main(self, *arguments, passes=True, stopped=None):
         """Run the check's `main` on a guest that is not there, with one
         check that passes or fails, and then what stops the run, if anything."""
@@ -200,7 +252,8 @@ class CompositorOnBase(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         vm = FakeGuest(temporary.name, revision='abc1234', dirty=True)
 
-        def run_checks(ev, built):
+        def run_checks(ev, built, trees_only=False):
+            self.assertEqual(trees_only, "--trees" in arguments)
             ev.check('stub', passes)
             if stopped:
                 raise stopped
@@ -218,6 +271,12 @@ class CompositorOnBase(unittest.TestCase):
                 code = error
         [log] = vm.work.glob('compositor-*.log')
         return vm, code, build_base, log.read_text()
+
+    def test_the_tree_route_builds_and_boots_a_fresh_guest(self):
+        vm, code, build, _ = self.main("--trees")
+        self.assertEqual(code, 0)
+        self.assertTrue(vm.started and vm.stopped and vm.discarded)
+        self.assertTrue(build.call_args.kwargs["build"])
 
     def test_a_run_that_fails_keeps_its_disk(self):
         vm, code, _, _ = self.main(passes=False)
@@ -247,7 +306,8 @@ class CompositorOnBase(unittest.TestCase):
         vm = FakeGuest(temporary.name, revision='abc1234', dirty=True)
         seen = {}
 
-        def fake_run_checks(ev, built):
+        def fake_run_checks(ev, built, trees_only=False):
+            self.assertFalse(trees_only)
             seen['vm'] = ev.vm
             seen['built'] = built
             ev.check('stub', True)

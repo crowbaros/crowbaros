@@ -20,14 +20,15 @@ use crate::{
     launcher::ExternalLauncher,
     photo::{PhotoJob, PhotoPreview},
     state::{
-        ClipboardOp, FileClipboard, FolderChoices, FolderMenu, ListingOptions, Location, MenuAnchor, Overlay, Pane,
-        PromptMode, QuickPreviewContent, SavedState, ViewMode,
+        ClipboardOp, FileClipboard, FileSelection, FolderChoices, FolderMenu, ListingOptions, Location, MenuAnchor,
+        Overlay, Pane, PromptMode, QuickPreviewContent, SavedState, ViewMode,
     },
 };
 use jobs::{BUSY_MUTATION_ERROR, LaunchKind, MutationKind};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -55,7 +56,8 @@ pub(crate) struct FilesController {
     next_pane_id: u64,
     pub(crate) home_dirs: Vec<SidebarEntry>,
     pub(crate) drives: Vec<SidebarEntry>,
-    pub(crate) clipboard: Vec<FileClipboard>,
+    pub(crate) clipboard: Option<Rc<FileSelection>>,
+    pending_cut: Option<Rc<FileSelection>>,
     pub(crate) prompt: Option<PromptMode>,
     pub(crate) prompt_pane: usize,
     pub(crate) overlay: Option<Overlay>,
@@ -127,7 +129,8 @@ impl FilesController {
             next_pane_id: 2,
             home_dirs: Vec::new(),
             drives: Vec::new(),
-            clipboard: Vec::new(),
+            clipboard: None,
+            pending_cut: None,
             prompt: None,
             prompt_pane: 0,
             overlay: None,
@@ -256,8 +259,14 @@ impl FilesController {
         }
     }
 
+    pub(crate) fn visible_clipboard(&self) -> &[FileClipboard] {
+        self.clipboard.as_deref().map_or(&[], FileSelection::visible)
+    }
+
     pub(crate) fn dismiss_notice(&mut self) {
-        self.clipboard.clear();
+        if let Some(selection) = &self.clipboard {
+            selection.dismiss();
+        }
         self.clear_notices();
     }
 
@@ -547,7 +556,7 @@ impl FilesController {
             return false;
         }
         self.clear_notices();
-        self.clipboard = self
+        let items = self
             .pane()
             .selection_or(&entry)
             .into_iter()
@@ -557,6 +566,7 @@ impl FilesController {
                 identity: item.identity,
             })
             .collect();
+        self.clipboard = Some(Rc::new(FileSelection::new(items)));
         true
     }
 
@@ -596,7 +606,7 @@ impl FilesController {
         self.clear_notices();
         match text {
             Ok(text) => {
-                self.clipboard.clear();
+                self.clipboard = None;
                 self.status = Some(format!("Copied {subject}"));
                 Some(text)
             }
@@ -628,6 +638,9 @@ impl FilesController {
     /// Recover from a panicked mutation worker, returning a reload batch (unless quitting) because
     /// the disk may already have changed partway through the operation.
     pub(crate) fn recover_mutation_panic(&mut self) -> Option<ReloadBatch> {
+        if let Some(cut) = self.pending_cut.take() {
+            cut.dismiss();
+        }
         self.active_operation = None;
         self.archive_progress = None;
         self.status = None;
@@ -670,47 +683,43 @@ impl FilesController {
         )
     }
 
+    fn paste_destination(&mut self) -> Option<PathBuf> {
+        let destination = self.pane().location.directory().map(Path::to_path_buf);
+        if destination.is_none() {
+            self.error = Some("Switch to a folder to paste here.".into());
+        }
+        destination
+    }
+
+    pub(crate) fn start_local_cut(&mut self, cut: Rc<FileSelection>, revision: u64) -> Option<MutationJob> {
+        if !cut.is_cut() || !cut.can_paste() {
+            self.error = Some("These files are no longer cut. Cut them again to move them.".into());
+            return None;
+        }
+        let dst_dir = self.paste_destination()?;
+        let job = self.begin_mutation(
+            "Moving…",
+            MutationKind::MoveCuts {
+                clips: cut.items().clone(),
+                revision,
+                dst_dir,
+            },
+        )?;
+        self.pending_cut = Some(cut);
+        Some(job)
+    }
+
     pub(crate) fn start_clipboard_read(
         &mut self,
         offer: crate::transfer::ClipboardOffer,
         revision: u64,
     ) -> Option<MutationJob> {
-        let Some(dst_dir) = self.pane().location.directory().map(Path::to_path_buf) else {
-            self.error = Some("Switch to a folder to paste here.".into());
-            return None;
-        };
+        let dst_dir = self.paste_destination()?;
         self.begin_mutation(
             "Pasting…",
             MutationKind::ReadClipboard {
                 offer,
                 revision,
-                dst_dir,
-            },
-        )
-    }
-
-    pub(crate) fn start_paste(&mut self, revision: u64) -> Option<MutationJob> {
-        let Some(op) = self.clipboard.first().map(|clip| clip.op) else {
-            self.error = Some("These files are no longer cut. Cut them again to move them.".into());
-            return None;
-        };
-        if self.active_operation.is_some() {
-            self.error = Some(BUSY_MUTATION_ERROR.into());
-            return None;
-        }
-        let Some(dst_dir) = self.pane().location.directory().map(Path::to_path_buf) else {
-            self.error = Some("Switch to a folder to paste here.".into());
-            return None;
-        };
-        if op == ClipboardOp::Copy {
-            let sources = self.clipboard.iter().map(|clip| clip.path.clone()).collect();
-            return self.begin_mutation("Copying…", MutationKind::CopyPaths { sources, dst_dir });
-        }
-        self.begin_mutation(
-            "Moving…",
-            MutationKind::MoveCuts {
-                revision,
-                clips: self.clipboard.clone(),
                 dst_dir,
             },
         )
@@ -784,10 +793,10 @@ impl FilesController {
     pub(crate) fn apply_mutation_result(&mut self, result: MutationResult) -> Option<ReloadBatch> {
         self.active_operation = None;
         self.archive_progress = None;
-        if let Some(spent) = result.clear_clipboard_if_matches
-            && self.clipboard == spent
+        if let Some(cut) = self.pending_cut.take()
+            && result.spent_selection.is_some()
         {
-            self.clipboard.clear();
+            cut.dismiss();
         }
         self.status = result.status;
         self.error = result.error;

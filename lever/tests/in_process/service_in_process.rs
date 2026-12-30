@@ -2309,6 +2309,7 @@ struct ShareFulcrumState {
 
 #[derive(Clone, Debug)]
 struct FakeTree {
+    revision: String,
     nodes: Vec<FakeTreeNode>,
     focus: u32,
     commands: String,
@@ -2331,7 +2332,12 @@ struct FakeTreeNode {
 fn send_fake_tree(conn: &mut fulcrum_wire::Connection, object: u32, tree: Result<FakeTree, String>) {
     use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_v1;
     match tree {
-        Ok(FakeTree { nodes, focus, commands }) => {
+        Ok(FakeTree {
+            nodes,
+            focus,
+            commands,
+            revision,
+        }) => {
             for n in nodes {
                 fake_wl_send(
                     conn,
@@ -2354,6 +2360,9 @@ fn send_fake_tree(conn: &mut fulcrum_wire::Connection, object: u32, tree: Result
             }
             if !commands.is_empty() {
                 fake_wl_send(conn, object, crowbar_agent_tree_v1::Event::Commands { names: commands });
+            }
+            if !revision.is_empty() {
+                fake_wl_send(conn, object, crowbar_agent_tree_v1::Event::Revision { revision });
             }
             fake_wl_send(conn, object, crowbar_agent_tree_v1::Event::Done { focus });
         }
@@ -2933,25 +2942,41 @@ fn serve_fake_share_thread_client(
                 _ => crowbar_agent_op_v1::reason::UNAVAILABLE,
             };
             match req {
-                crowbar_agent_ops_v1::Request::Click {
-                    id,
-                    window_id,
-                    x,
-                    y,
-                    button,
-                    count,
-                    wait_ms,
-                } => {
-                    let rec = json!({
-                        "op": "input_click",
-                        "thread": thread_id,
-                        "id": window_id,
-                        "x": x,
-                        "y": y,
-                        "button": btn_str(button),
-                        "count": count,
-                        "wait_ms": wait_ms,
-                    });
+                req @ (crowbar_agent_ops_v1::Request::Click { .. }
+                | crowbar_agent_ops_v1::Request::ActOnTree { .. }) => {
+                    let (id, window_id, rec) = match req {
+                        crowbar_agent_ops_v1::Request::Click {
+                            id,
+                            window_id,
+                            x,
+                            y,
+                            button,
+                            count,
+                            wait_ms,
+                        } => {
+                            let rec = json!({
+                                "op": "input_click", "thread": thread_id, "id": window_id,
+                                "x": x, "y": y, "button": btn_str(button), "count": count, "wait_ms": wait_ms,
+                            });
+                            (id, window_id, rec)
+                        }
+                        crowbar_agent_ops_v1::Request::ActOnTree {
+                            id,
+                            window_id,
+                            revision,
+                            command,
+                            node,
+                            action,
+                            wait_ms,
+                        } => {
+                            let rec = json!({
+                                "op": "act_on_tree", "thread": thread_id, "id": window_id, "revision": revision,
+                                "command": command, "node": node, "action": action, "wait_ms": wait_ms,
+                            });
+                            (id, window_id, rec)
+                        }
+                        _ => unreachable!(),
+                    };
                     let outcome = {
                         let mut g = state.lock().unwrap();
                         g.input_requests.push(rec);
@@ -3205,12 +3230,18 @@ fn serve_fake_share_thread_client(
                     let (locked, seen, tree) = {
                         let mut g = state.lock().unwrap();
                         g.tree_reads += 1;
-                        let seen = g.visual_grants.contains_key(&(
-                            thread_id.to_string(),
-                            "window".to_string(),
-                            window_id.clone(),
-                        )) || g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone()));
-                        (g.locked, seen, g.trees.get(&window_id).cloned())
+                        let seen = g.owns(thread_id, &window_id)
+                            || g.visual_grants.contains_key(&(
+                                thread_id.to_string(),
+                                "window".to_string(),
+                                window_id.clone(),
+                            ))
+                            || g.use_grants.contains_key(&(thread_id.to_string(), window_id.clone()));
+                        (
+                            g.locked && !g.owns(thread_id, &window_id),
+                            seen,
+                            g.trees.get(&window_id).cloned(),
+                        )
                     };
                     if locked {
                         fake_wl_send(
@@ -3231,6 +3262,11 @@ fn serve_fake_share_thread_client(
                             },
                         );
                     } else if let Some(mut tree) = tree {
+                        if ops_version < 5
+                            && let Ok(tree) = &mut tree
+                        {
+                            tree.revision.clear();
+                        }
                         if ops_version < 3
                             && let Ok(tree) = &mut tree
                         {
@@ -3886,6 +3922,7 @@ impl FakeShareFulcrum {
                                             g.trees.insert(
                                                 window,
                                                 Ok(FakeTree {
+                                                    revision: String::new(),
                                                     nodes,
                                                     focus,
                                                     commands: String::new(),
@@ -3895,6 +3932,7 @@ impl FakeShareFulcrum {
                                         };
                                         fake_wl_send(&mut conn, obj, update::Event::Applied { nodes });
                                     }
+                                    Ok(update::Request::Offer { .. }) => {}
                                     Ok(update::Request::Destroy) => {
                                         st_wl.lock().unwrap().tree_staged.remove(&obj);
                                     }
@@ -7690,6 +7728,16 @@ fn input_in_a_window_only_the_person_may_use_says_so_and_raises_no_share_card() 
         (90, "key", json!({ "id": "0x1", "key": "Return" })),
         (91, "type", json!({ "id": "0x1", "text": "yes" })),
         (92, "scroll", json!({ "id": "0x1", "x": 10, "y": 10, "dy": 1 })),
+        (
+            94,
+            "act_on_tree",
+            json!({ "id": "0x1", "revision": "0123456789abcdef0123456789abcdef", "command": "notes::Save" }),
+        ),
+        (
+            95,
+            "act_on_tree",
+            json!({ "id": "0x1", "revision": "0123456789abcdef0123456789abcdef", "node": 2, "action": "click" }),
+        ),
     ] {
         fulcrum.force_next_input_error("person_only", "only the person can use this app's windows");
         let (reply, card) = call(peer, tool, arguments);
@@ -13165,7 +13213,7 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
         text.contains("- text_input = \"TREE_SECRET_VALUE\" [focusable, editable] at 300,272 (60,238 480x68) acts: click, set_value"),
         "{text}"
     );
-    assert!(text.contains("This tool takes no act"), "{text}");
+    assert!(text.contains("no direct actions"), "{text}");
     assert!(fulcrum.input_requests().is_empty());
 
     fulcrum.grant_use(&tid, "0x3", "allowance");
@@ -13428,6 +13476,7 @@ fn read_tree_gives_the_apps_controls_and_commands_once_without_reading_the_bus_o
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
     let app = FakeTree {
+        revision: "0123456789abcdef0123456789abcdef".into(),
         nodes: vec![
             FakeTreeNode {
                 id: 1,
@@ -13492,10 +13541,165 @@ fn read_tree_gives_the_apps_controls_and_commands_once_without_reading_the_bus_o
     assert_eq!(text.matches("- window ").count(), 1, "{text}");
     assert_eq!(text.matches("app text").count(), 1, "{text}");
     assert_eq!(text.matches("notes::Save").count(), 1, "{text}");
-    assert!(text.contains("acts: focus, set_text_selection"), "{text}");
+    assert!(text.contains("node 2 acts: focus"), "{text}");
+    assert!(!text.contains("set_text_selection"), "{text}");
+    assert!(text.contains("revision 0123456789abcdef0123456789abcdef"), "{text}");
     assert!(fulcrum.input_requests().is_empty());
     assert_eq!(fulcrum.state.lock().unwrap().tree_reads, 1);
     assert!(svc.tree_bridge_fd().is_none());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn act_on_tree_uses_one_input_request_and_never_replays_it_or_records_the_apps_words() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_snapshot(tree_snapshot());
+    let (mut svc, handle, mut log, db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let send = svc.handle_request(1, false, false, &json!({"op":"send","text":"use Notes"}), &mut log);
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-act", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &tid);
+    let revision = "0123456789abcdef0123456789abcdef";
+    let command = json!({"id":"0x3", "revision":revision, "command":"notes::TREE_PRIVATE_COMMAND", "wait_ms":100});
+    let control = json!({"id":"0x3", "revision":revision, "node":13, "action":"click"});
+    let mut call = |arguments: &serde_json::Value, ok: bool, message: &str| {
+        let before = fulcrum.input_requests().len();
+        let outcome = svc.handle_request(
+            93,
+            false,
+            true,
+            &json!({
+                "op":"mcp-call","auth":auth,"session":session,"tool":"act_on_tree","arguments":arguments
+            }),
+            &mut log,
+        );
+        assert!(!outcome.broadcasts.iter().any(|b| b.message["event"] == "share-request"));
+        let reply = outcome.reply.expect("a result without a share card");
+        assert_eq!(reply["ok"], ok, "{reply}");
+        assert!(reply["text"].as_str().unwrap().contains(message), "{reply}");
+        let requests = fulcrum.input_requests();
+        assert_eq!(requests.len(), before + 1);
+        let request = requests.last().unwrap();
+        assert_eq!(request["op"], "act_on_tree");
+        assert_eq!(request["thread"], tid);
+        assert_eq!(request["revision"], revision);
+        assert_eq!(request["id"], "0x3");
+        if arguments.get("command").is_some() {
+            assert_eq!(request["command"], arguments["command"]);
+            assert_eq!(request["node"], 0);
+            assert_eq!(request["action"], 0);
+            assert_eq!(request["wait_ms"], 100);
+        } else {
+            assert_eq!(request["command"], "");
+            assert_eq!(request["node"], 13);
+            assert_eq!(request["action"], 1);
+        }
+    };
+    fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
+    call(&command, false, "use share");
+    fulcrum.grant_use(&tid, "0x3", "allowance");
+    call(&command, true, "accepted the command");
+    call(&control, true, "node 13");
+    fulcrum.force_next_input_error("invalid_request", "Read the tree again.");
+    call(&control, false, "Read the tree again.");
+    fulcrum.force_next_input_error("stepped_in", "hold");
+    call(&control, false, "stepped in");
+    fulcrum.force_next_input_error("stopped", "stop");
+    call(&command, false, "stopped");
+    fulcrum.force_next_input_error("not_found", "protected");
+    call(&control, false, "cannot be targeted");
+    fulcrum.force_next_input_error("unavailable", "Check the result before trying again.");
+    call(&command, false, "Check the result");
+    fulcrum.set_locked(true);
+    call(&command, false, "locked");
+    fulcrum.set_locked(false);
+    fulcrum.state.lock().unwrap().use_grants.clear();
+    call(&control, false, "use share");
+    fulcrum.set_owner("0x3", &tid);
+    call(&command, true, "accepted the command");
+    call(&control, true, "node 13");
+    fulcrum.force_next_input_error("person_only", "protected");
+    call(&command, false, "Only the person");
+    let store = Store::open(&db, 1000).unwrap();
+    let rec = store.get_thread(&tid).unwrap().unwrap();
+    assert!(rec.turns[0].acts.iter().any(|act| act.kind == "input"));
+    for act in &rec.turns[0].acts {
+        let text = format!("{act:?}");
+        assert!(
+            !text.contains("TREE_PRIVATE_COMMAND") && !text.contains(revision),
+            "{act:?}"
+        );
+    }
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_tree_act_uses_the_pending_share_or_the_windows_own_thread_once() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_snapshot(tree_snapshot());
+    for id in ["0x3", "0x4"] {
+        fulcrum.set_window_capture(id, json!({"width": 80,"height": 60,"scale": 120}));
+    }
+    let alias = "pending:tree-1";
+    fulcrum.grant_use(alias, "0x3", "once");
+    let mut caps = full_capabilities();
+    caps.supports_prompt_images = true;
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
+    let (sent, _, _) = request_with_capture(
+        &mut svc,
+        1,
+        false,
+        false,
+        &json!({
+            "op":"send", "text":"use Notes",
+            "shares":[{"kind":"use_window","scope":"once","target":"0x3","share_thread":alias}]
+        }),
+        &mut log,
+    );
+    let tid = sent.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-alias", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &tid);
+    fulcrum.set_owner("0x4", &tid);
+    for (id, expected, locked) in [
+        ("0x3", alias, false),
+        ("0x3", tid.as_str(), false),
+        ("0x4", tid.as_str(), true),
+    ] {
+        if id == "0x3" && expected == tid {
+            fulcrum
+                .state
+                .lock()
+                .unwrap()
+                .use_grants
+                .remove(&(alias.into(), id.into()));
+            fulcrum.grant_use(&tid, id, "once");
+        }
+        fulcrum.set_locked(locked);
+        let before = fulcrum.input_requests().len();
+        let (reply, broadcasts, _) = request_with_capture(
+            &mut svc,
+            2,
+            false,
+            true,
+            &json!({
+                "op":"mcp-call","auth":auth,"session":session,"tool":"act_on_tree",
+                "arguments":{"id":id,"revision":"0123456789abcdef0123456789abcdef","node":1,"action":"click","capture":locked}
+            }),
+            &mut log,
+        );
+        assert!(!broadcasts.iter().any(|b| b.message["event"] == "share-request"));
+        let reply = reply.unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        if locked {
+            assert_eq!(reply["image"]["mime_type"], "image/png", "{reply}");
+        }
+        let inputs = fulcrum.input_requests();
+        let mut acts = inputs[before..].iter().filter(|request| request["op"] == "act_on_tree");
+        assert_eq!(acts.next().unwrap()["thread"], expected);
+        assert!(acts.next().is_none());
+    }
     svc.shutdown(&mut log).unwrap();
 }
 

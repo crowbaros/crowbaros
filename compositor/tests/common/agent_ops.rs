@@ -377,7 +377,7 @@ impl ThreadOpsClient {
                 break;
             }
         }
-        let ops_id = raw.bind_global(crowbar_agent_ops_v1::NAME, 1)?;
+        let ops_id = raw.bind_global(crowbar_agent_ops_v1::NAME, crowbar_agent_ops_v1::VERSION)?;
         let context_id = raw.bind_global(crowbar_agent_context_v1::NAME, crowbar_agent_context_v1::VERSION)?;
         let mut client = Self {
             raw,
@@ -527,6 +527,31 @@ impl ThreadOpsClient {
     ) -> Result<OpOutcome, WireFailure> {
         let id = self.start_pointer_button(window_id, button, pressed, wait_ms)?;
         self.wait_op(id, DEFAULT_TIMEOUT)
+    }
+
+    pub(crate) fn start_tree_act(
+        &mut self,
+        window_id: &str,
+        revision: &str,
+        command: &str,
+        node: u32,
+        action: u32,
+        wait_ms: u32,
+    ) -> Result<u32, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            self.ops_id,
+            crowbar_agent_ops_v1::Request::ActOnTree {
+                id: NewId(id),
+                window_id: window_id.into(),
+                revision: revision.into(),
+                command: command.into(),
+                node,
+                action,
+                wait_ms,
+            },
+        )?;
+        Ok(id)
     }
 
     pub(crate) fn start_click(

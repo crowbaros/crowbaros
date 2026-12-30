@@ -108,6 +108,29 @@ fn temp_dir() -> tempfile::TempDir {
         .unwrap()
 }
 
+fn paste_selection(ctrl: &mut FilesController, revision: u64) -> Option<MutationJob> {
+    use crate::transfer::{ClipboardOffer, GNOME_FILES, offer};
+    let selection = ctrl.clipboard.as_ref().unwrap_or_else(|| panic!("no clipboard offer"));
+    if selection.is_cut() {
+        return ctrl.start_local_cut(selection.clone(), revision);
+    }
+    let bytes = offer(selection.items())
+        .into_entries()
+        .find_map(|entry| match entry {
+            gpui::ClipboardEntry::Mime(GNOME_FILES, data) => Some(data),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the selection has no {GNOME_FILES}"));
+    ctrl.start_clipboard_read(
+        ClipboardOffer {
+            mime: GNOME_FILES,
+            data: Box::new(std::io::Cursor::new(bytes)),
+            kde_marker: None,
+        },
+        revision,
+    )
+}
+
 fn drain_reload(ctrl: &mut FilesController, batch: ReloadBatch) {
     for job in batch.pane_jobs {
         let res = job.run();
@@ -226,7 +249,7 @@ fn two_files_controllers_transfer_a_cut_and_refuse_a_replacement() {
     let mut from = window(&source);
     let mut to = window(&destination);
     assert!(from.cut_selected());
-    let item = offer(&from.clipboard);
+    let item = offer(from.visible_clipboard());
     let bytes = item
         .into_entries()
         .find_map(|e| match e {
@@ -256,6 +279,33 @@ fn two_files_controllers_transfer_a_cut_and_refuse_a_replacement() {
     paste(&mut to);
     assert!(to.error.as_ref().unwrap().contains("not what was cut"));
     assert_eq!(fs::read(&source).unwrap(), b"replacement");
+}
+
+#[test]
+fn a_local_cut_needs_every_listed_identity_before_any_file_moves() {
+    let dir = temp_dir();
+    let dest = temp_dir();
+    for name in ["one", "two"] {
+        fs::write(dir.path().join(name), name).unwrap();
+    }
+    let (mut ctrl, init, _) = FilesController::new(
+        dir.path().into(),
+        SavedState::default(),
+        dir.path().into(),
+        MockLauncher::ok(),
+    );
+    ctrl.apply_initial_open(init.run());
+    ctrl.pane_mut().entries[1].identity = None;
+    ctrl.select_entry(0, 0, false, false);
+    ctrl.select_entry(0, 1, false, true);
+    assert!(ctrl.cut_selected());
+    let nav = ctrl.navigate_active(Location::Directory(dest.path().into()), None);
+    ctrl.apply_pane_load(nav.run());
+    let result = paste_selection(&mut ctrl, 1).unwrap().run();
+    assert_eq!(result.error.as_deref(), Some(crate::transfer::MISSING_IDENTITY));
+    assert_eq!(result.spent_selection, None);
+    assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 #[test]
@@ -371,14 +421,14 @@ fn mutation_workflows_run_off_thread_and_preserve_prompts_when_busy() {
     let idx = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt").unwrap();
     ctrl.pane_mut().selected = Some(idx);
     assert!(ctrl.cut_selected());
-    assert!(ctrl.clipboard.first().unwrap().identity.is_some());
+    assert!(ctrl.visible_clipboard().first().unwrap().identity.is_some());
 
     let nav = ctrl.navigate_active(Location::Directory(sub.clone()), None);
     ctrl.apply_pane_load(nav.run());
-    let paste_job = ctrl.start_paste(1).unwrap();
+    let paste_job = paste_selection(&mut ctrl, 1).unwrap();
     let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
     drain_reload(&mut ctrl, reload);
-    assert!(ctrl.clipboard.is_empty(), "spent cut clears clipboard");
+    assert!(ctrl.visible_clipboard().is_empty(), "spent cut clears clipboard");
     assert!(sub.join("notes.txt").exists());
     assert!(!file.exists());
 
@@ -554,10 +604,10 @@ fn stale_cut_paste_is_refused_and_path_prompt_resolves_off_thread() {
     assert!(ctrl.apply_pane_load(pane_job.run()));
     assert_eq!(ctrl.pane().location, Location::Directory(sub.clone()));
 
-    let paste_job = ctrl.start_paste(1).unwrap();
+    let paste_job = paste_selection(&mut ctrl, 1).unwrap();
     let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
     drain_reload(&mut ctrl, reload);
-    assert!(ctrl.clipboard.is_empty());
+    assert!(ctrl.visible_clipboard().is_empty());
     assert!(ctrl.error.as_deref().unwrap().contains("not what was cut"));
     assert!(file.exists());
     assert!(!sub.join("doc.txt").exists());
@@ -588,10 +638,10 @@ fn cut_uses_listed_identity_and_refuses_replacement_made_after_listing() {
 
     let nav = ctrl.navigate_active(Location::Directory(sub.clone()), None);
     ctrl.apply_pane_load(nav.run());
-    let paste_job = ctrl.start_paste(1).unwrap();
+    let paste_job = paste_selection(&mut ctrl, 1).unwrap();
     let reload = ctrl.apply_mutation_result(paste_job.run()).unwrap();
     drain_reload(&mut ctrl, reload);
-    assert!(ctrl.clipboard.is_empty());
+    assert!(ctrl.visible_clipboard().is_empty());
     assert!(ctrl.error.as_deref().unwrap().contains("not what was cut"));
     assert_eq!(fs::read_to_string(&file).unwrap(), "v2");
     assert!(!sub.join("draft.txt").exists());
@@ -630,9 +680,15 @@ fn context_menu_actions_target_captured_entry_across_in_flight_reload() {
     ctrl.dismiss_overlay();
 
     ctrl.copy_entry(entry_b.clone());
-    assert_eq!(ctrl.clipboard.first().map(|c| c.path.as_path()), Some(file_b.as_path()));
+    assert_eq!(
+        ctrl.visible_clipboard().first().map(|c| c.path.as_path()),
+        Some(file_b.as_path())
+    );
     assert!(ctrl.cut_entry(entry_b.clone()));
-    assert_eq!(ctrl.clipboard.first().map(|c| c.path.as_path()), Some(file_b.as_path()));
+    assert_eq!(
+        ctrl.visible_clipboard().first().map(|c| c.path.as_path()),
+        Some(file_b.as_path())
+    );
 
     let dup_job = ctrl.start_duplicate_entry(entry_b.clone()).unwrap();
     let after = ctrl.apply_mutation_result(dup_job.run()).unwrap();
@@ -1497,7 +1553,7 @@ fn a_files_quote_names_the_selected_paths_without_opening_or_copying_content() {
     let QuoteRequest::Submit { text, metadata, .. } = ctrl.quote_folder().unwrap();
     assert_eq!(text.as_deref(), dir.path().to_str());
     assert_eq!(metadata.file_path, text);
-    assert!(launcher.calls().is_empty() && ctrl.clipboard.is_empty());
+    assert!(launcher.calls().is_empty() && ctrl.visible_clipboard().is_empty());
 }
 
 #[test]
@@ -1526,7 +1582,7 @@ fn a_paste_goes_to_the_folder_of_the_active_pane() {
     }
     for (pane, holding) in [(1, [0, 1]), (0, [1, 1])] {
         ctrl.active_pane = pane;
-        let paste = ctrl.start_paste(0).unwrap();
+        let paste = paste_selection(&mut ctrl, 0).unwrap();
         let reload = ctrl.apply_mutation_result(paste.run()).unwrap();
         drain_reload(&mut ctrl, reload);
         let found = folders.each_ref().map(|f| fs::read_dir(f).unwrap().count());
@@ -1549,7 +1605,7 @@ fn pasting_a_finished_or_dismissed_cut_says_why_nothing_moved() {
     assert!(ctrl.apply_initial_open(init.run()).0);
     ctrl.pane_mut().selected = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt");
     let refused = |ctrl: &mut FilesController| {
-        assert!(ctrl.start_paste(0).is_none());
+        assert!(paste_selection(ctrl, 0).is_none());
         assert_eq!(
             ctrl.error.as_deref(),
             Some("These files are no longer cut. Cut them again to move them.")
@@ -1561,7 +1617,7 @@ fn pasting_a_finished_or_dismissed_cut_says_why_nothing_moved() {
     assert!(ctrl.cut_selected());
     let nav = ctrl.navigate_active(Location::Directory(dest.clone()), None);
     ctrl.apply_pane_load(nav.run());
-    let paste = ctrl.start_paste(0).unwrap();
+    let paste = paste_selection(&mut ctrl, 0).unwrap();
     let reload = ctrl.apply_mutation_result(paste.run()).unwrap();
     drain_reload(&mut ctrl, reload);
     assert!(dest.join("notes.txt").exists());

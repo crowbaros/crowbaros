@@ -12,9 +12,9 @@ pub mod crowbar_app_tree_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_app_tree_v1";
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "node", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "parent", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "index", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "role", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "name", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "value", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "states", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "actions", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "remove", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "focus", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "commands", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "names", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "reset", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "node", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "parent", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "index", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "role", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "name", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "value", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "states", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "actions", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "remove", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "focus", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "commands", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "names", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "reset", since: 1, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, MessageInfo { name: "offer", since: 2, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "stamp", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "finished", since: 2, destructor: false, args: &[ArgInfo { name: "serial", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "accepted", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ], events: &[MessageInfo { name: "act", since: 2, destructor: false, args: &[ArgInfo { name: "surface", kind: ArgKind::Object, nullable: false, interface: Some("wl_surface") }, ArgInfo { name: "serial", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "stamp", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "command", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "node", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "action", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -56,6 +56,16 @@ pub mod crowbar_app_tree_v1 {
         },
         /// release this object without changing any surface
         Destroy,
+        /// accept acts on this surface's pending tree
+        Offer {
+            surface: ObjectId,
+            stamp: u32,
+        },
+        /// report one for dispatched, zero for refused
+        Finished {
+            serial: u32,
+            accepted: u32,
+        },
     }
 
     impl Request {
@@ -67,6 +77,8 @@ pub mod crowbar_app_tree_v1 {
                 Self::Commands { .. } => 3,
                 Self::Reset { .. } => 4,
                 Self::Destroy => 5,
+                Self::Offer { .. } => 6,
+                Self::Finished { .. } => 7,
             }
         }
 
@@ -103,6 +115,14 @@ pub mod crowbar_app_tree_v1 {
                     surface: args.object()?,
                 },
                 5 => Self::Destroy,
+                6 => Self::Offer {
+                    surface: args.object()?,
+                    stamp: args.uint()?,
+                },
+                7 => Self::Finished {
+                    serial: args.uint()?,
+                    accepted: args.uint()?,
+                },
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
             args.finish()?;
@@ -142,6 +162,14 @@ pub mod crowbar_app_tree_v1 {
                     out.object(surface);
                 }
                 Self::Destroy => {}
+                Self::Offer { surface, stamp } => {
+                    out.object(surface);
+                    out.uint(stamp);
+                }
+                Self::Finished { serial, accepted } => {
+                    out.uint(serial);
+                    out.uint(accepted);
+                }
             }
         }
     }
@@ -159,21 +187,51 @@ pub mod crowbar_app_tree_v1 {
     /// Every event of this interface, by opcode.
     #[derive(Debug)]
     pub enum Event {
+        /// take one command or control act for the Agent
+        Act {
+            surface: ObjectId,
+            serial: u32,
+            stamp: u32,
+            command: String,
+            node: u32,
+            action: u32,
+        },
     }
 
     impl Event {
         pub fn opcode(&self) -> u16 {
-            match *self {}
+            match self {
+                Self::Act { .. } => 0,
+            }
         }
 
         pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
-            let _ = args;
-            Err(DecodeError::UnknownOpcode(opcode))
+            let message = match opcode {
+                0 => Self::Act {
+                    surface: args.object()?,
+                    serial: args.uint()?,
+                    stamp: args.uint()?,
+                    command: args.string()?,
+                    node: args.uint()?,
+                    action: args.uint()?,
+                },
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
         }
 
         pub fn encode(self, out: &mut ArgWriter) {
-            let _ = out;
-            match self {}
+            match self {
+                Self::Act { surface, serial, stamp, command, node, action } => {
+                    out.object(surface);
+                    out.uint(serial);
+                    out.uint(stamp);
+                    out.string(&command);
+                    out.uint(node);
+                    out.uint(action);
+                }
+            }
         }
     }
 

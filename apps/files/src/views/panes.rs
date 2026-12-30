@@ -699,14 +699,14 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
     let notice = if let Some(err) = &ctrl.error {
         Some((err.clone(), p.signal_fg()))
     } else if ctrl.active_operation.is_none()
-        && let Some(clip) = ctrl.clipboard.first()
+        && let Some(clip) = ctrl.visible_clipboard().first()
     {
         let verb = if clip.op == ClipboardOp::Copy { "Copied" } else { "Cut" };
         let name = clip.path.file_name().and_then(|n| n.to_str()).unwrap_or("item");
-        let subject = if ctrl.clipboard.len() == 1 {
+        let subject = if ctrl.visible_clipboard().len() == 1 {
             format!("“{name}”")
         } else {
-            format!("{} items", ctrl.clipboard.len())
+            format!("{} items", ctrl.visible_clipboard().len())
         };
         Some((format!("{verb} {subject} · Ctrl+V to paste"), p.muted))
     } else {
