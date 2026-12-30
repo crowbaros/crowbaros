@@ -5,8 +5,8 @@
 use crowbar_fs::dir_watcher::Target;
 use crowbar_lever::discovery::{Listing, SessionDiscoverer};
 use crowbar_lever::harness::{
-    Departing, EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent,
-    HarnessFactory, HarnessLaunchOptions, HarnessSpawnError, Switches,
+    Departing, EffortSelector, EffortTarget, ExternalSession, Harness, HarnessCapabilities, HarnessConfig,
+    HarnessEvent, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError, Switches,
 };
 use crowbar_lever::mcp::McpServerSpec;
 use crowbar_protocol::lever::WaitWire;
@@ -510,7 +510,7 @@ impl HarnessFactory for FakeHarnessFactory {
             deferred: false,
             initialized: false,
             probing_models: false,
-            probing_efforts: false,
+            probing_efforts: HashSet::new(),
             listing_sessions: false,
             active_permissions: HashSet::new(),
             active_steers: HashSet::new(),
@@ -534,7 +534,7 @@ pub(crate) struct FakeHarness {
     deferred: bool,
     initialized: bool,
     probing_models: bool,
-    probing_efforts: bool,
+    probing_efforts: HashSet<EffortTarget>,
     listing_sessions: bool,
     active_permissions: HashSet<u64>,
     active_steers: HashSet<u64>,
@@ -738,16 +738,18 @@ impl Harness for FakeHarness {
             }
             let mut kept = VecDeque::new();
             while let Some(ev) = g.events.pop_front() {
-                let asked = match ev {
+                let asked = match &ev {
                     HarnessEvent::ModelsProbed { .. } => self.probing_models,
-                    HarnessEvent::EffortsProbed { .. } => self.probing_efforts,
+                    HarnessEvent::EffortsProbed { target, .. } => self.probing_efforts.contains(target),
                     _ => true,
                 };
                 if self.event_belongs_to_self(&ev) && (asked || !g.models_go_to_the_asker) {
                     match &ev {
                         HarnessEvent::Initialized => self.initialized = true,
                         HarnessEvent::ModelsProbed { .. } => self.probing_models = false,
-                        HarnessEvent::EffortsProbed { .. } => self.probing_efforts = false,
+                        HarnessEvent::EffortsProbed { target, .. } => {
+                            self.probing_efforts.remove(target);
+                        }
                         HarnessEvent::SessionsListed(_) => self.listing_sessions = false,
                         HarnessEvent::PermissionRequested { handle, .. } => {
                             self.active_permissions.insert(*handle);
@@ -1108,7 +1110,7 @@ impl Harness for FakeHarness {
     }
 
     fn probe_efforts(&mut self, cwd: &str, model: &str) {
-        self.probing_efforts = true;
+        self.probing_efforts.insert(EffortTarget::new(cwd, model));
         self.handle
             .inner
             .lock()

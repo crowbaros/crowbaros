@@ -161,8 +161,12 @@ fn a_queued_team_is_rechecked_when_a_personal_role_changes_before_the_message_st
         let mut pick = choice();
         pick["choice"]["members"][1]["source"] = json!(path);
         pick["choice"]["revision"] = saved["revision"].clone();
-        let queued =
-            parent.ask(&json!({"op":"send","thread":parent.thread,"text":"Review the change.","delegate":pick}));
+        let request = json!({"op":"send","thread":parent.thread,"text":"Review the change.","delegate":pick});
+        let queued = parent
+            .svc
+            .handle_request(1, true, false, &request, &mut parent.log)
+            .reply
+            .unwrap_or_else(|| queued_reply(&mut parent.svc, &mut parent.log, 1));
         assert_eq!(queued["reply"], "queued", "{queued}");
         if change {
             let newer = json!({"op":"agent-home","action":"edit","path":path,"expected":saved["revision"],"text":"Check calculations."});

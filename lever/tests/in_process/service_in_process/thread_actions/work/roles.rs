@@ -39,6 +39,14 @@ fn targets(pair: &mut Pair) -> Value {
     result(&pair.response(&call))
 }
 
+fn offered_models() -> ModelCatalog {
+    let mut catalog = assignment_catalog(MODEL, &["ask-first", FULL, "plan"]);
+    let other = assignment_catalog(OTHER, &[]);
+    catalog.models.extend(other.models);
+    catalog.efforts.extend(other.efforts);
+    catalog
+}
+
 fn two_models(mode: &str) -> Pair {
     let mut pair = Pair::new(mode);
     let read = json!({"op":"models","instance":"fake","cwd":pair.project});
@@ -46,13 +54,9 @@ fn two_models(mode: &str) -> Pair {
     pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
     pair.selected(HarnessEvent::Initialized);
     pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }));
-    let mut catalog = assignment_catalog(MODEL, &["ask-first", FULL, "plan"]);
-    let other = assignment_catalog(OTHER, &[]);
-    catalog.models.extend(other.models);
-    catalog.efforts.extend(other.efforts);
     pair.selected(HarnessEvent::ModelsProbed {
         cwd: pair.project.to_string_lossy().into_owned(),
-        result: Ok(catalog),
+        result: Ok(offered_models()),
     });
     let offered = project_reply(&mut pair.service, &mut pair.log, 3);
     assert_eq!(offered["reply"], "models", "{offered}");
@@ -239,7 +243,7 @@ fn the_example_team_works_on_one_harness_and_allows_fresh_choices_without_shared
             assert!(ids.insert(task["task"].as_str().unwrap().to_owned()));
             assert!(ids.insert(child.clone()));
             work.child.clone_from(&child);
-            groups::open_on(&mut work, &child, &child, FULL, model);
+            groups::open_offering(&mut work, &child, &child, FULL, model, offered_models());
             let prompt = work.prompt_in(&child, 1).unwrap();
             assert!(prompt.contains("Check the total."));
             assert!(!prompt.contains("earlier conversation"));
@@ -347,22 +351,23 @@ fn a_return_requires_the_same_project_and_current_model_and_an_attached_child() 
     again["continue_child"] = json!(child);
     let follow = call_for(&work.pair, "continue", &[again]);
     let project = project(&work.pair);
-    work.pair
-        .db
-        .execute(
-            "UPDATE threads SET project_id=NULL,project_state='pending' WHERE id=?1",
-            [&work.parent],
-        )
-        .unwrap();
+    let group = work.text("SELECT group_id FROM tasks WHERE child_thread=?1", &child);
+    let bind = |work: &Working, owner: &str| {
+        assert_eq!(
+            work.pair
+                .db
+                .execute(
+                    "UPDATE meta SET value=?1 WHERE key='task_project:'||?2",
+                    [owner, &group]
+                )
+                .unwrap(),
+            1
+        );
+    };
+    bind(&work, "p-other");
     assert!(!listed(&mut work));
     refused(&work.pair.response(&follow), "fresh");
-    work.pair
-        .db
-        .execute(
-            "UPDATE threads SET project_id=?1,project_state='chosen' WHERE id=?2",
-            [&project, &work.parent],
-        )
-        .unwrap();
+    bind(&work, &project);
     work.pair
         .db
         .execute("UPDATE threads SET model=?1 WHERE id=?2", [OTHER, &child])

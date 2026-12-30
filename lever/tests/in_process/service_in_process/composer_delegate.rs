@@ -1073,6 +1073,18 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
     restarted.shutdown(&mut log).unwrap();
 }
 
+fn queued_reply(svc: &mut Service, log: &mut Log, peer_id: u64) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let effects = svc.on_wake(log);
+        if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
+            return reply.message;
+        }
+        assert!(std::time::Instant::now() < deadline, "missing reply for peer {peer_id}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[test]
 fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowed() {
     let dir = TempDir::new();
@@ -1110,18 +1122,6 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
     assert_eq!(busy_turn["turn"], 2);
     drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 2);
 
-    let wait_peer = |svc: &mut Service, log: &mut Log, peer_id: u64| -> Value {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            let effects = svc.on_wake(log);
-            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
-                return reply.message;
-            }
-            assert!(std::time::Instant::now() < deadline, "missing reply for peer {peer_id}");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    };
-
     let queued = svc
         .handle_request(
             1,
@@ -1136,7 +1136,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
             &mut log,
         )
         .reply
-        .unwrap_or_else(|| wait_peer(&mut svc, &mut log, 1));
+        .unwrap_or_else(|| queued_reply(&mut svc, &mut log, 1));
     assert_eq!(queued["reply"], "queued", "{queued}");
 
     handle.take_calls();
@@ -1193,7 +1193,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
             &mut log,
         )
         .reply
-        .unwrap_or_else(|| wait_peer(&mut svc, &mut log, 1));
+        .unwrap_or_else(|| queued_reply(&mut svc, &mut log, 1));
     assert_eq!(queued_blocked["reply"], "queued", "{queued_blocked}");
 
     let block_cwd = json!([{"folder": cwd, "allowed": []}]);
@@ -1265,17 +1265,6 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
     assert_eq!(busy_turn["reply"], "sent", "{busy_turn}");
     drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 2);
 
-    let wait_peer = |svc: &mut Service, log: &mut Log, peer_id: u64| -> Value {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            let effects = svc.on_wake(log);
-            if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
-                return reply.message;
-            }
-            assert!(std::time::Instant::now() < deadline, "missing reply for peer {peer_id}");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    };
     let queued = svc
         .handle_request(
             1,
@@ -1290,7 +1279,7 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
             &mut log,
         )
         .reply
-        .unwrap_or_else(|| wait_peer(&mut svc, &mut log, 1));
+        .unwrap_or_else(|| queued_reply(&mut svc, &mut log, 1));
     assert_eq!(queued["reply"], "queued", "{queued}");
 
     db.execute_batch(

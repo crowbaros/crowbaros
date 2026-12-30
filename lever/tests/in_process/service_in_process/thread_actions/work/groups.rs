@@ -58,6 +58,17 @@ fn open(working: &mut Working, thread: &str, session: &str, mode: &str) {
 }
 
 pub(super) fn open_on(working: &mut Working, thread: &str, session: &str, mode: &str, model: &str) {
+    open_offering(working, thread, session, mode, model, one_model_catalog(model));
+}
+
+pub(super) fn open_offering(
+    working: &mut Working,
+    thread: &str,
+    session: &str,
+    mode: &str,
+    model: &str,
+    catalog: ModelCatalog,
+) {
     let pair = &mut working.pair;
     offer_high(pair, session);
     drive_harness_start(&mut pair.service, &mut pair.log, thread);
@@ -68,7 +79,7 @@ pub(super) fn open_on(working: &mut Working, thread: &str, session: &str, mode: 
         thread_id: thread.into(),
         session_id: session.into(),
         afresh: false,
-        catalog: Some(one_model_catalog(model)),
+        catalog: Some(catalog),
         current_model: Some(model.into()),
     });
     if mode == "auto" {
