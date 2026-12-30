@@ -877,7 +877,7 @@ def check_calculator_acts(ev, tree, window, qmp=None):
 
     def capture(number, name):
         if qmp:
-            time.sleep(0.3)
+            time.sleep(1.8 if number == 11 else 0.3)
             qmp.screendump(ev.vm.work / f"compositor-{ev.stamp}-{number}-calculator-{name}.png", 0)
 
     def button(reply, name):
@@ -1262,9 +1262,15 @@ def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brie
     ev.check("the thread's profile is the person's alone",
              kept[:2] == [f"{PERSON} 700", f"{PERSON} 700"], json.dumps(kept))
     if agent:
+        last_revision = None
+
         def page_read():
+            nonlocal last_revision
             reply = tree(f"read {TREE_THREAD} {agent['id']}")
-            return reply if find(reply, "button", "Agent Page button") else None
+            previous, last_revision = last_revision, reply.get("revision")
+            if last_revision and previous == last_revision and find(reply, "button", "Agent Page button"):
+                return reply
+            return None
         page = wait_for(ev, "the page in the thread's tree", page_read, timeout=40)
         reply = page or tree(f"read {TREE_THREAD} {agent['id']}")
         ev.log(f"the thread's Chromium: {brief(reply)}")
