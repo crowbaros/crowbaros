@@ -34,6 +34,16 @@ fn open(origin: &Machine, owner: &Machine, pair: &FleetPair, address: SocketAddr
     route
 }
 
+fn relayed(origin: &Machine, owner: &Machine, pair: &FleetPair, address: SocketAddr) -> (UnixStream, TcpListener) {
+    let proxy = TcpListener::bind(loopback()).unwrap();
+    let mut control = handshake(&origin.lever.person);
+    write(&mut control, handoffs(origin, owner, pair, proxy.local_addr().unwrap()));
+    relay(&proxy, address, true);
+    assert!(matches!(read(&mut control), Ok(FleetReply::Received { .. })));
+    write(&mut control, FleetRequest::Wait {});
+    (control, proxy)
+}
+
 fn give(offer: &str, brief: &str) -> Value {
     let mut task = bridge_assignment("review", brief);
     task["arguments"]["paired"] = json!(offer);
@@ -513,15 +523,7 @@ fn a_lost_start_receipt_reconnects_to_the_existing_child_without_a_second_brief(
     let mut owner = Machine::new();
     let pair = pair_machines(&origin.lever, &owner.lever);
     let (_accepted, address) = owner.route(&pair);
-    let proxy = TcpListener::bind(loopback()).unwrap();
-    let mut control = handshake(&origin.lever.person);
-    write(
-        &mut control,
-        handoffs(&origin, &owner, &pair, proxy.local_addr().unwrap()),
-    );
-    relay(&proxy, address, true);
-    assert!(matches!(read(&mut control), Ok(FleetReply::Received { .. })));
-    write(&mut control, FleetRequest::Wait {});
+    let (control, proxy) = relayed(&origin, &owner, &pair, address);
     let offer = origin.offer(&owner, &pair);
     let (turn, card) = origin.propose(json!([give(&offer, "part 1")]));
     let mut person = handshake(&origin.lever.person);
@@ -551,6 +553,39 @@ fn a_lost_start_receipt_reconnects_to_the_existing_child_without_a_second_brief(
         std::fs::read_to_string(owner.directory.0.join("reviews")).unwrap(),
         "part 1\n"
     );
+}
+
+#[test]
+fn reopening_after_an_undelivered_start_checks_status_and_only_an_explicit_sync_sends_the_brief() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (mut route, proxy) = relayed(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1")]));
+    drop(proxy);
+    let replies = origin.respond(turn, &card, "once");
+    let saved = &replies[0]["tasks"][0];
+    assert_eq!(saved["fleet"]["unconfirmed"], true, "{replies}");
+    assert!(read(&mut route).is_err());
+    let mut back = open(&origin, &owner, &pair, address);
+    assert!(read(&mut back).unwrap_err().contains("fleet sync"));
+    assert!(owner.tasks().is_empty());
+    assert!(!owner.directory.0.join("reviews").exists());
+    assert_eq!(origin.tasks()[0]["fleet"]["unconfirmed"], true);
+    let task = saved["task"].as_str().unwrap();
+    let started = origin.status(task, address, false);
+    assert_eq!(started.state, State::Working);
+    wait_until("the explicit retry", || owner.directory.0.join("ready-1").exists());
+    owner.release(1);
+    owner.wait_for("done", 1);
+    let _back = open(&origin, &owner, &pair, address);
+    let delivered = groups::report(&mut origin.person, &origin.thread, turn);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["id"], task);
+    assert_eq!(delivered[0]["answer"], "Finding 1");
+    assert_eq!(owner.tasks().len(), 1);
 }
 
 #[test]
