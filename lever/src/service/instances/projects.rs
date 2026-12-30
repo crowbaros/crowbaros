@@ -12,7 +12,7 @@ pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
 use super::super::proposed::Proposed;
-use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
+use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, mcp_result};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
 use crate::project::copies::{CopyLimits, version};
@@ -1495,21 +1495,35 @@ impl Service {
                 pending.request = None;
                 continue;
             }
-            if let Some((Some(peer), ProjectCheck::Assign(check))) = &pending.request
-                && thread.is_none_or(|id| id == check.request.thread)
-                && turn.is_none_or(|n| n == check.request.turn && !check.request.is_from_peer())
+            let Some((Some(peer), check)) = &pending.request else {
+                continue;
+            };
+            let (request, incoming, tool) = match check {
+                ProjectCheck::ReadRoles { request, bridge, .. } => (request, None, bridge.is_some()),
+                ProjectCheck::Assign(check) => (&check.request, check.incoming.as_ref(), check.caller.is_some()),
+                _ => continue,
+            };
+            if thread.is_some_and(|id| id != request.thread)
+                || turn.is_some_and(|n| n != request.turn || request.is_from_peer())
             {
-                if let Some(incoming) = &check.incoming {
-                    let _ = incoming.reply.send(crowbar_protocol::lever::FleetReport::Stale {});
-                } else {
-                    replies.push(PeerReply {
-                        peer_id: *peer,
-                        message: error_reply(ErrorCode::Refused, "The task was stopped before it began."),
-                        subscribe: None,
-                    });
-                }
-                pending.request = None;
+                continue;
             }
+            if let Some(incoming) = incoming {
+                let _ = incoming.reply.send(crowbar_protocol::lever::FleetReport::Stale {});
+            } else {
+                let reason = "The task was stopped before it began.";
+                let message = if tool {
+                    mcp_result(false, reason.into(), None)
+                } else {
+                    error_reply(ErrorCode::Refused, reason)
+                };
+                replies.push(PeerReply {
+                    peer_id: *peer,
+                    message,
+                    subscribe: None,
+                });
+            }
+            pending.request = None;
         }
         self.reply_later_all(replies);
     }

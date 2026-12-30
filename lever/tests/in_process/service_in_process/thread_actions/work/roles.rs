@@ -49,6 +49,16 @@ fn offered_models() -> ModelCatalog {
     catalog
 }
 
+fn offer_parent_models(work: &mut Working) {
+    work.pair.selected(HarnessEvent::CatalogUpdated {
+        thread_id: work.parent.clone(),
+        catalog: Some(offered_models()),
+        current_model: Some(MODEL.into()),
+        current_mode: Some(FULL.into()),
+        effort_changed: false,
+    });
+}
+
 fn two_models(mode: &str) -> Pair {
     let mut pair = Pair::new(mode);
     let read = json!({"op":"models","instance":"fake","cwd":pair.project});
@@ -135,6 +145,61 @@ fn two_models_get_the_same_project_reviewer_only_when_the_parent_gives_work() {
     let home = service_request(&mut work.pair, &json!({"op":"agent-home","action":"read","path":path}));
     assert_eq!(home["text"], REVIEW);
     assert_eq!(home["revision"], revision);
+}
+
+#[test]
+fn stop_withdraws_only_the_matching_terminal_assignment_during_role_lookup() {
+    for scope in ["turn", "thread", "all", "another turn", "another thread"] {
+        let mut work = copies::working(two_models(FULL));
+        let thread = work.parent.clone();
+        work.end(&thread, 1);
+        let sent = service_request(&mut work.pair, &json!({"op":"send","thread":thread,"text":"Next page"}));
+        assert_eq!(sent["turn"], 2, "{sent}");
+        assert!(work.prompt_in(&thread, 2).is_some());
+        offer_parent_models(&mut work);
+        let mut pair = work.pair;
+        let turn = if scope == "another turn" { 2 } else { 1 };
+        let request = json!({"op":"delegate","thread":thread,"turn":turn,"key":"check",
+            "assignments":[assignment("reviewer", MODEL)]});
+        let started = pair.service.handle_request(TOOL, true, false, &request, &mut pair.log);
+        assert!(started.reply.is_none(), "{:?}", started.reply);
+        let stop = match scope {
+            "thread" => json!({"op":"stop","thread":thread}),
+            "all" => json!({"op":"stop-all"}),
+            "another thread" => json!({"op":"stop","thread":pair.target}),
+            _ => json!({"op":"stop","thread":thread,"turn":1}),
+        };
+        let before = pair.harness.spawns();
+        let stopped = service_request(&mut pair, &stop);
+        assert_eq!(stopped["reply"], "ok", "{stopped}");
+        let reply = pair.next();
+        if matches!(scope, "another turn" | "another thread") {
+            assert_eq!(reply["reply"], "delegated", "{scope}: {reply}");
+        } else {
+            assert_eq!(reply["code"], "refused", "{scope}: {reply}");
+            assert_eq!(pair.count("tasks"), 0, "{scope}");
+            assert_eq!(pair.count("threads"), 2, "{scope}");
+            assert_eq!(pair.harness.spawns(), before, "{scope}");
+        }
+    }
+}
+
+#[test]
+fn stopping_an_assignment_during_checks_answers_the_tool_with_or_without_a_role() {
+    for role in [true, false] {
+        let mut pair = two_models(FULL);
+        let call = if role {
+            call_for(&pair, "check", &[assignment("reviewer", MODEL)])
+        } else {
+            give(&pair, "check", None)
+        };
+        assert_eq!(pair.begin(&call), None);
+        let stop = json!({"op":"stop","thread":pair.caller});
+        assert_eq!(service_request(&mut pair, &stop)["reply"], "ok");
+        refused(&pair.next(), "stopped before it began");
+        assert_eq!(pair.count("tasks"), 0);
+        assert_eq!(pair.count("threads"), 2);
+    }
 }
 
 #[test]
@@ -494,13 +559,7 @@ fn a_failed_fresh_reviewer_cannot_be_replaced_by_an_old_thread_in_its_report() {
     );
     work.end(&parent, 1);
     assert!(work.prompt_in(&parent, 2).is_some());
-    work.pair.selected(HarnessEvent::CatalogUpdated {
-        thread_id: parent.clone(),
-        catalog: Some(offered_models()),
-        current_model: Some(MODEL.into()),
-        current_mode: Some(FULL.into()),
-        effort_changed: false,
-    });
+    offer_parent_models(&mut work);
     let catalog = targets(&mut work.pair);
     assert_eq!(catalog["targets"][0]["status"], "available", "{catalog}");
     assert!(
