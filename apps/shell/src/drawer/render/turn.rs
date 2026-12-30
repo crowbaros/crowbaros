@@ -295,6 +295,7 @@ pub(super) fn subagent_row(
                         .flex()
                         .items_center()
                         .gap(px(6.))
+                        .when(is_active, |status| status.font(tabular_font(p.interface)))
                         .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(right_color))
                         .child(right_text)
@@ -1652,6 +1653,7 @@ impl AgentSurface {
                     div()
                         .debug_selector(|| "turn-elapsed".into())
                         .flex_none()
+                        .font(tabular_font(p.interface))
                         .child(format!("· {time}")),
                 )
             })
