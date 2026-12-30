@@ -975,7 +975,7 @@ mod tests {
 
     #[test]
     fn ctrl_c_ends_the_wait_for_a_reply_unless_the_reply_has_already_come() {
-        let (mut lever, [_quiet, mut pressed]) = against(1, &[]);
+        let (mut lever, [_quiet, mut pressed]) = against(2, &[]);
         pressed.write_all(b"c").unwrap();
         lever
             .decoder
@@ -984,9 +984,14 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Interrupted);
         assert_eq!(error.to_string(), "Ctrl-C");
         assert_eq!(given(&mut lever), [A_TURNS_END]);
+        assert_eq!(lever.owed, 1);
 
+        lever.decoder.push(&encode_frame(&json!({
+            "reply": "error", "code": "storage-error", "message": "Could not read the earlier status."
+        })));
         lever.decoder.push(&encode_frame(&json!({ "reply": "ok" })));
         assert_eq!(lever.request(&ClientRequest::Status).unwrap(), Reply::Ok);
+        assert_eq!(lever.owed, 0);
     }
 
     #[test]
