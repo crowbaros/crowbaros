@@ -38,20 +38,10 @@ fn command(before: &str) -> &str {
     before
 }
 
-fn form_program(program: &str) -> bool {
-    program.rsplit('/').next() == Some("curl")
-}
-
-fn data_option(option: &str) -> bool {
-    matches!(option, "-d" | "--data" | "--data-raw")
-}
-
 fn command_prefix(arg: &str) -> bool {
     matches!(
         arg,
-        "env"
-            | "command"
-            | "sudo"
+        "command"
             | "$"
             | ">"
             | ">>"
@@ -59,6 +49,7 @@ fn command_prefix(arg: &str) -> bool {
             | "*"
             | "+"
             | "run:"
+            | "command:"
             | "RUN"
             | "if"
             | "then"
@@ -77,16 +68,70 @@ fn command_prefix(arg: &str) -> bool {
         || super::starts_assignment(arg)
 }
 
+fn skip_options<'a>(mut words: &'a [String], flags: &[&str], options: &[&str]) -> Option<&'a [String]> {
+    while let Some((arg, rest)) = words.split_first() {
+        if !arg.starts_with('-') {
+            break;
+        }
+        if arg == "--" {
+            return Some(rest);
+        }
+        words = if options.contains(&arg.as_str()) {
+            rest.get(1..)?
+        } else if flags.contains(&arg.as_str())
+            || options.iter().any(|option| {
+                arg.strip_prefix(option)
+                    .is_some_and(|tail| !option.starts_with("--") || tail.starts_with('='))
+            })
+        {
+            rest
+        } else {
+            return None;
+        };
+    }
+    Some(words)
+}
+
 fn invocation(mut words: &[String]) -> Option<(&str, &[String])> {
     while let Some((arg, rest)) = words.split_first() {
-        words = rest;
-        if arg == "timeout" {
-            let (duration, rest) = words.split_first()?;
-            duration.trim_end_matches(['s', 'm', 'h', 'd']).parse::<u32>().ok()?;
-            words = rest;
-        } else if !command_prefix(arg) {
-            return Some((arg.rsplit('/').next()?, words));
-        }
+        words = match arg.rsplit('/').next()? {
+            _ if command_prefix(arg) => rest,
+            "timeout" => {
+                let (duration, command) = rest.split_first()?;
+                duration.trim_end_matches(['s', 'm', 'h', 'd']).parse::<u32>().ok()?;
+                command
+            }
+            "sudo" => skip_options(
+                rest,
+                &["-H", "-n", "-E", "-i", "-S", "--non-interactive", "--preserve-env"],
+                &["-u", "-g", "--user", "--group"],
+            )?,
+            "env" => skip_options(
+                rest,
+                &["-i", "--ignore-environment"],
+                &["-u", "--unset", "-C", "--chdir"],
+            )?,
+            "docker" if rest.first().is_some_and(|op| op == "exec") => {
+                let args = skip_options(
+                    &rest[1..],
+                    &["-i", "-t", "-it", "-ti", "--interactive", "--tty"],
+                    &["-u", "--user", "-w", "--workdir", "-e", "--env"],
+                )?;
+                args.get(1..)?
+            }
+            "kubectl" if rest.first().is_some_and(|op| op == "exec") => {
+                let separator = rest.iter().position(|arg| arg == "--").filter(|&at| at >= 2)?;
+                &rest[separator + 1..]
+            }
+            "ssh" => {
+                let command = remote_arguments(rest)?;
+                if command.is_empty() {
+                    return Some(("ssh", rest));
+                }
+                command
+            }
+            program => return Some((program, rest)),
+        };
     }
     None
 }
@@ -104,52 +149,55 @@ fn arguments(before: &str) -> Option<Vec<String>> {
     shlex::split(prefix)
 }
 
+fn form_data(words: &[String]) -> bool {
+    let Some(("curl", args)) = invocation(words) else {
+        return false;
+    };
+    matches!(args.last().map(String::as_str), Some("-d" | "--data" | "--data-raw"))
+        && !args.iter().any(|word| word == "--")
+}
+
 pub(super) fn form_option(before: &str) -> bool {
-    let Some(words) = arguments(before.strip_suffix('=').unwrap_or(before)) else {
-        return false;
-    };
-    let Some((program, args)) = invocation(&words) else {
-        return false;
-    };
-    form_program(program) && args.last().is_some_and(|arg| data_option(arg)) && !args.iter().any(|word| word == "--")
+    arguments(before.strip_suffix('=').unwrap_or(before)).is_some_and(|words| form_data(&words))
 }
 
 #[derive(serde::Deserialize)]
-struct Invocation<'a> {
-    command: Option<&'a str>,
+struct Invocation {
+    command: Option<String>,
 }
 
-pub(super) fn list_form(text: &str, start: usize, end: usize, outer: Frame) -> bool {
-    let Some(prefix) = text[start + 1..end].trim_end().strip_suffix(',') else {
-        return false;
-    };
-    let array = format!("[{prefix}]");
-    let Ok(args) = serde_json::from_str::<Vec<&str>>(&array) else {
-        return false;
-    };
-    let Some((option, words)) = args.split_last() else {
-        return false;
-    };
-    if !data_option(option) || words.contains(&"--") {
-        return false;
-    }
+fn list_arguments(text: &str, start: usize, end: usize, outer: Frame) -> Option<Vec<String>> {
+    let mut words = Vec::new();
     if let Frame::Object(at) = outer
         && text[at..start]
             .trim_end()
             .strip_suffix(':')
             .is_some_and(|key| key.trim_end().ends_with(r#""args""#))
     {
-        let Some(Ok(invocation)) = serde_json::Deserializer::from_str(&text[at..])
-            .into_iter::<Invocation<'_>>()
-            .next()
-        else {
-            return false;
-        };
-        if let Some(program) = invocation.command {
-            return form_program(program);
-        }
+        let invocation = serde_json::Deserializer::from_str(&text[at..])
+            .into_iter::<Invocation>()
+            .next()?
+            .ok()?;
+        words.extend(invocation.command);
     }
-    words.first().is_some_and(|word| form_program(word))
+    let mut rest = text[start + 1..end].trim_start();
+    while !rest.is_empty() {
+        let (word, tail) = if let Some(body) = rest.strip_prefix('\'') {
+            let (word, tail) = body.split_once('\'')?;
+            (word.to_owned(), tail)
+        } else {
+            let mut values = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+            let word = values.next()?.ok()?;
+            (word, &rest[values.byte_offset()..])
+        };
+        words.push(word);
+        rest = tail.trim_start().strip_prefix(',')?.trim_start();
+    }
+    Some(words)
+}
+
+pub(super) fn list_form(text: &str, start: usize, end: usize, outer: Frame) -> bool {
+    list_arguments(text, start, end, outer).is_some_and(|words| form_data(&words))
 }
 
 fn shell_command(args: &[String]) -> bool {
@@ -168,38 +216,38 @@ fn shell_command(args: &[String]) -> bool {
     false
 }
 
-fn remote_command(args: &[String]) -> bool {
+fn remote_arguments(args: &[String]) -> Option<&[String]> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if !arg.starts_with('-') {
-            return args.len() == 0;
+            return Some(args.as_slice());
         }
-        if matches!(arg.as_str(), "-p" | "-i" | "-o" | "-F" | "-J" | "-l" | "-L" | "-R") && args.next().is_none() {
-            return false;
+        if matches!(arg.as_str(), "-p" | "-i" | "-o" | "-F" | "-J" | "-l" | "-L" | "-R") {
+            args.next()?;
         }
     }
-    false
+    None
 }
 
-pub(super) fn content(before: &str, outer: Frame) -> Content {
+pub(super) fn content(text: &str, end: usize, frames: &[Frame]) -> Content {
+    let outer = frames.first().copied().unwrap_or_default();
+    let before = &text[..end];
     if matches!(outer, Frame::Object(_))
         && let Some(key) = before.trim_end().strip_suffix(':')
         && key.trim_end().ends_with(r#""command""#)
     {
         return Content::Command;
     }
-    let start = match outer {
-        Frame::Quoted(mark, at) => at + mark.mark().len(),
-        Frame::Parentheses(at) | Frame::Substitution(at) => at,
-        _ => 0,
+    let words = match outer {
+        Frame::List(at) => list_arguments(text, at, end, frames.get(1).copied().unwrap_or_default()),
+        Frame::Quoted(mark, at) => arguments(&before[at + mark.mark().len()..]),
+        Frame::Parentheses(at) | Frame::Substitution(at) => arguments(&before[at..]),
+        _ => arguments(before),
     };
-    let Some(words) = arguments(&before[start..]) else {
-        return Content::Value;
-    };
-    match invocation(&words) {
+    match words.as_deref().and_then(invocation) {
         Some(("sh" | "bash" | "dash" | "zsh" | "ksh", args)) if shell_command(args) => Content::Command,
         Some(("alias", [name])) if name.ends_with('=') => Content::Command,
-        Some(("ssh", args)) if remote_command(args) => Content::Command,
+        Some(("ssh", _)) => Content::Command,
         Some(("psql", args)) if args.is_empty() || args.last().is_some_and(|flag| flag == "-d") => Content::Connection,
         _ => Content::Value,
     }

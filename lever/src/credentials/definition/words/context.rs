@@ -310,7 +310,7 @@ impl<'a> Context<'a> {
             Frame::List(at) => return list_form(self.text, at, end, frames[1]),
             Frame::Quoted(quote, at) => {
                 let field = matches!(frames[1], Frame::Object(_)) && self.text[..at].trim_end().ends_with(':');
-                if quote != Quote::Code && !field && !matches!(content(&self.text[..at], frames[1]), Content::Command) {
+                if quote != Quote::Code && !field && !matches!(content(self.text, at, &frames[1..]), Content::Command) {
                     return false;
                 }
                 at + quote.mark().len()
@@ -411,8 +411,7 @@ impl<'a> Context<'a> {
                     if mark == Quote::Code {
                         break;
                     }
-                    let outer = self.frames.get(index + 1).copied().unwrap_or_default();
-                    return match content(&self.text[..at], outer) {
+                    return match content(self.text, at, &self.frames[index + 1..]) {
                         Content::Command => argument_end(rest),
                         Content::Connection => {
                             rest.starts_with(char::is_whitespace) && starts_assignment(rest.trim_start())
