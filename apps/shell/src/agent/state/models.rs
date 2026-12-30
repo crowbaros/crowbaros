@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{
 };
 
 use super::super::types::{CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, Turn};
-use super::{AgentState, ModePick, SettingPick};
+use super::{AgentState, SettingPick};
 use std::collections::BTreeMap;
 
 fn model_id_label(id: &str) -> String {
@@ -856,21 +856,12 @@ impl AgentState {
         !self.settings_locked() && !self.in_side()
     }
 
-    fn options_ready(&self) -> bool {
+    pub(super) fn options_ready(&self) -> bool {
         !self.loading && !self.thread_instance.awaiting_history && self.thread_instance.side_draft.is_none()
     }
 
     pub(crate) fn thread_options_available(&self) -> bool {
         self.options_ready() && self.thread_instance.parent.is_none()
-    }
-
-    pub(crate) fn mode_options_available(&self) -> bool {
-        self.options_ready()
-            && self
-                .thread_instance
-                .parent
-                .as_deref()
-                .is_none_or(|parent| !parent.access.limited() && self.instance_unusable().is_none())
     }
 
     pub(crate) fn selection_busy(&self) -> bool {
@@ -887,10 +878,6 @@ impl AgentState {
         self.selection_busy() || self.thread_instance.parent.is_some()
     }
 
-    pub(crate) fn mode_locked(&self) -> bool {
-        self.selection_busy() || !self.mode_options_available()
-    }
-
     /// A list needs what the harness offers: ask Lever for its Models and modes.
     pub(crate) fn ask_offer(&mut self) -> bool {
         if !self.connected || self.no_harness {
@@ -899,28 +886,6 @@ impl AgentState {
         self.modes_loading = true;
         self.modes_error = None;
         true
-    }
-
-    /// The person picked a mode for the thread.
-    pub(crate) fn pick_mode(&mut self, mode: &str) -> ModePick {
-        if self.mode_locked()
-            || !self.permits_mode(mode)
-            || is_auto_mode(mode) && self.auto_unavailable().is_some()
-            || (self.thread_instance.parent.is_some() || self.access_problem().is_some())
-                && !self.picker_modes().contains(&mode)
-        {
-            return ModePick::Refused;
-        }
-        match &self.thread {
-            Some(thread) => ModePick::SetThread {
-                thread: thread.clone(),
-                mode: mode.to_string(),
-            },
-            None => {
-                self.pending_mode = Some(mode.to_string());
-                ModePick::Pending
-            }
-        }
     }
 
     /// The person answered a request.
