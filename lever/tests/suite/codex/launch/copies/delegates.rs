@@ -158,7 +158,19 @@ fn a_recovery_point_in_a_managed_copy_can_only_start_a_copy_of_that_folder() {
     assert_ne!(child, path);
     assert_eq!(fs::read(child.join("text")).unwrap(), b"changed\n");
     assert_eq!((files(&root), files(&path)), before);
-    assert_eq!(copies(&mut peer, &project).len(), 2);
+    let listed = copies(&mut peer, &project);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["copy"]["working"]["path"], json!(path));
+    let child_copy = call(
+        &mut peer,
+        json!({"op":"project-copies","project":project,"id":copy["copy_id"]}),
+    );
+    assert_eq!(
+        child_copy["copies"][0]["copy"]["working"]["path"],
+        json!(child),
+        "{child_copy}"
+    );
+    assert_eq!(child_copy["copies"][0]["copy"]["start"], start);
 }
 
 #[test]

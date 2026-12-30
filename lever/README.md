@@ -5028,15 +5028,16 @@ always helps. The last column says what else does.
 | `compare_with` is in neither the folder nor its project | Fetch the commit |
 | The files keep changing, something in the folder [can't be copied](#create-project-copy-project-copies-cancel-project-copy), or no space or time is left | Try again, or use `exclude` |
 
-- **Settings come from the folder.** A copy gets the settings files that can
-  limit its harness as they are in the parent's folder now, whatever `start`
-  says and also when Git ignores them. With another `start`, the other files the
-  harness loads by itself, in `.claude`, `.codex` or `.opencode` and
-  `.mcp.json`, must be the same in both. For a parent with Full access that
-  counts only in a folder whose settings name hooks or plugins, or that has
-  plugins or tools of its own.
-  The scripts and plugins that those settings name come along the same way,
-  also when Git ignores them.
+- **The same limits apply.** With current work or a Git revision, a copy
+  gets the settings that can limit its harness from the parent's folder
+  even when Git ignores them. That includes the scripts and plugins the
+  settings name. A recovery point must already contain those files, with
+  the same contents and permissions to run. Lever refuses a point that
+  lacks one, even when Git ignored it. Choose current work in that case.
+  With an earlier start, other files the harness follows in `.claude`,
+  `.codex` or `.opencode` and `.mcp.json` must match too. For a parent
+  with Full access that counts only in a folder whose settings name hooks
+  or plugins, or that has plugins or tools of its own.
 - **What Lever can't find.** Paths are found when a rule spells them out, or
   begins with `~/` or `$HOME`. Lever doesn't find a pattern for a folder above
   the project, a path through another link or a full path in Codex's own rules.
@@ -8402,7 +8403,9 @@ or [assignment](#where-a-delegate-works).
 {"op":"create-project-copy","project":"p-book","key":"ending-2","start":{"recovery-point":{"thread":"t-book","turn":3}},"exclude":["notes/private"]}
 ```
 
-Only the chosen root comes along. A file deleted since then reappears
+Only the chosen root comes along. Adding a project folder leaves earlier
+points available for the same root. Nested folders that belonged to a
+separate root then or do now stay out. A file deleted since then reappears
 in the copy. A later edit or addition stays in the original. Lever checks
 the project, folder identities and access to the source thread again
 before publishing. A point in another project, another copy or an
@@ -8901,6 +8904,8 @@ blocks with the project. Removing one may free less space than it shows.
   those commits from revisions the project still has. Lever
   records a delegate’s own starting snapshot in `git.start_revision` when
   it differs from the base. It protects the files in that snapshot too.
+  A recovery point’s starting commit is both the base and the snapshot.
+  The review names files unique to the copy and skips that commit itself.
   An older copy without that record can show the snapshot as a unique commit.
 - `missing` lets the person clear the record when the folder is already gone.
   `unchecked` means Lever could not check the work safely. A `blocked` row
@@ -8942,6 +8947,7 @@ nothing.
 ```json
 {
   "reply":"work-folder","project":"p-book","folder":"/work/Book",
+  "recovery_points":[{"point":{"thread":"t-01a2b3c4d5e6","turn":3},"title":"Fix the ending"}],
   "writers":[{"thread":"t-01a2b3c4d5e6","title":"Fix the ending","files":["chapters/two.md"],"count":1}]
 }
 ```
