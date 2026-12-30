@@ -23,6 +23,7 @@ CARGO = ['cargo', 'test', '--locked', '--all-features', '-p', 'crowbar-lever']
 RETRIES = 5
 TARGET = re.compile(r'Running (?:tests/(\w+)(?:/main)?\.rs|unittests src/(lib)\.rs) \(')
 STARTED = re.compile(r'(?:Running|Doc-tests) ')
+RUNNING = re.compile(r'running \d+ tests?')
 FAILED = re.compile(r'test ([\w:]+) \.\.\. FAILED')
 LISTED = re.compile(r'(.+): test')
 SHARE = re.compile(r'Lever (\d+) of (\d+)')
@@ -61,7 +62,9 @@ def share_of(tests, share, shares):
 
 
 class Failures:
-    """The failed tests of a run, read from what Cargo prints."""
+    """The failed tests of a run, read from what Cargo prints. A test may start its
+    own program again, and what that copy printed is shown when the test fails.
+    The copy's lines do not count."""
 
     def __init__(self):
         self.tests = []
@@ -69,6 +72,7 @@ class Failures:
         self.ran = 0
         self.unfinished = 0
         self.target = None
+        self.copies = -1
 
     def read(self, lines):
         for raw in lines:
@@ -76,9 +80,15 @@ class Failures:
             if STARTED.match(line):
                 self.unfinished += 1
                 self.target = target_of(line)
+                self.copies = -1
+            elif RUNNING.fullmatch(line):
+                self.copies += 1
+            elif self.copies > 0:
+                self.copies -= bool(suite_times.RESULT.fullmatch(line))
             elif failed := FAILED.fullmatch(line):
                 self.tests.append((self.target, failed[1]))
             elif result := suite_times.RESULT.fullmatch(line):
+                self.copies = -1
                 self.unfinished -= 1
                 self.counted += int(result[2])
                 self.ran += sum(int(result[n]) for n in (1, 2, 3))
