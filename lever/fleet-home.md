@@ -54,7 +54,7 @@ records a local removal. **Skip** or Escape leaves that file alone. Tab and
 Shift+Tab move between controls. Enter chooses the focused control. Use
 the arrow keys, Page Up, Page Down, Home and End to read long definitions.
 Back returns to the list, the address or the settings you came from. An unfinished
-instruction draft stays in the editor with a warning if its saved text
+instruction or skill draft stays in the editor with a warning if its saved text
 changed. If Lever disconnects during a save, wait for the result. If the
 save is unconfirmed, the warning stays visible through reconnection.
 Check that file's history before trying again.
@@ -87,6 +87,12 @@ At the end of the review, the terminal checks those choices again and
 prints the apply command with the final local revision.
 Check which definitions win with `crowbar-agent home resolve` and the
 appropriate `--machine`, `--harness` or `--project` option.
+
+A [personal skill](README.md#what-a-session-is-given) follows the same
+rules as one you write here. At its next start, a supported harness can
+see the name and description of each applicable skill that fits and ask
+for its text. A running session keeps the version it started with, even
+after a replacement or removal. Saving grants no new access.
 
 ## Changes during review
 

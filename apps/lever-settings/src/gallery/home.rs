@@ -54,6 +54,7 @@ impl GalleryBackend {
                     ("project/tide/instructions/check.md", false),
                     ("project/tide/instructions/old.md", true),
                     ("project/tide/project.json", false),
+                    ("project/tide/skills/check/SKILL.md", false),
                 ] {
                     definitions.push(SharedDefinition {
                         path: DefinitionPath::try_from(raw.to_owned()).map_err(|_| unavailable())?,
@@ -77,6 +78,9 @@ impl GalleryBackend {
                         Some(r#"{"name":"Book","icon":"pencil","pinned":true}"#.into())
                     }
                     "project" => Some("List the fixes first. Include a link to each issue.".into()),
+                    "check" if target.kind() == DefinitionKind::Skill => {
+                        Some("---\nname: check\ndescription: Review the release notes.\n---\nCheck each link.".into())
+                    }
                     "check" => Some(
                         "Check the release notes before publishing.\r\nUse the literal text \"\\r\" in examples."
                             .into(),

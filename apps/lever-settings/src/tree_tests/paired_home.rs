@@ -133,6 +133,35 @@ fn reviewing_a_linked_definition_preserves_a_draft_and_returns_to_the_same_row(c
 }
 
 #[gpui::test]
+fn replacing_a_linked_skill_keeps_the_unfinished_local_draft(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_view, window) = open("project-instructions", cx);
+    let field = "Skill in project/release/skills/check/SKILL.md";
+    press(window, "Open project/release/skills/check/SKILL.md");
+    let original = field_text(window, field);
+    let draft = original.replace("its ticket", "the release plan");
+    assert_ne!(draft, original);
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input(&draft);
+    inspect(window);
+    press(window, "Review project/tide/skills/check/SKILL.md");
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Label, &original).is_some());
+    let incoming = "---\nname: check\ndescription: Review the release notes.\n---\nCheck each link.";
+    assert!(tree.find(Role::Label, incoming).is_some());
+    press(window, "Replace here");
+    escape(window, "Sharing address");
+    escape(window, ENTRY);
+    assert_eq!(field_text(window, field), draft);
+    assert_eq!(
+        instructions_status(window),
+        crate::state::instructions::CHANGED_ELSEWHERE
+    );
+    press(window, "Discard");
+    assert_eq!(field_text(window, field), incoming);
+}
+
+#[gpui::test]
 fn general_reviews_only_non_project_definitions_and_a_page_change_dismisses_the_review(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     for theme in builtin_themes().into_iter().take(2) {

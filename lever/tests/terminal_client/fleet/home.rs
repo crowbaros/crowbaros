@@ -182,13 +182,33 @@ fn a_project_offer_prints_a_sync_command_that_reviews_the_exact_text_on_both_mac
     let path = format!("project/{there}/instructions/style.md");
     let text = "Don't use \"force\".\tUse a\\b.";
     edit(&owner, &path, text);
-    let (mut sharing, address) = Review::share(&owner, &["fleet", "share-home", &peer, "127.0.0.1:0", &path], &path);
+    let skill = format!("project/{there}/skills/check/SKILL.md");
+    edit(
+        &owner,
+        &skill,
+        "---\nname: check\ndescription: Review the text.\n---\nCheck each link.",
+    );
+    let (mut sharing, address) = Review::share(
+        &owner,
+        &["fleet", "share-home", &peer, "127.0.0.1:0", &path, &skill],
+        &path,
+    );
     let suggested = sharing.command("sync-home");
     assert_eq!(suggested, format!("fleet sync-home {id} {address} --project LOCAL"));
     let command = suggested.replace(" LOCAL", &format!(" {here}"));
     let mut review = Review::open(&visitor, &command.split_whitespace().collect::<Vec<_>>());
     let preview = review.until(CHOICE);
     assert!(preview.contains(text), "{preview}");
+    review.answer("skip\n");
+    let preview = review.until(CHOICE);
+    for expected in [
+        skill.as_str(),
+        &format!("project/{here}/skills/check/SKILL.md"),
+        "Check each link.",
+        "grants no new access",
+    ] {
+        assert!(preview.contains(expected), "{preview}");
+    }
     review.answer("skip\n");
     assert!(review.child.wait().unwrap().success());
     assert_eq!(catalog(&visitor)["paths"], json!([]));

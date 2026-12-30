@@ -349,6 +349,10 @@ fn decide(
         show_text("From the other machine", text);
         if path.kind() == DefinitionKind::Project {
             eprintln!("This saves a definition only. Applying project choices is a separate step.");
+        } else if path.kind() == DefinitionKind::Skill {
+            eprintln!(
+                "A supported harness can read this skill after its next start if it applies. Saving it grants no new access."
+            );
         }
         if review.local_text.is_some() {
             eprintln!("Conflict. These versions differ. Skip to keep the local version.");
@@ -358,6 +362,9 @@ fn decide(
         }
     } else {
         eprintln!("The other machine removed this definition. Your earlier version stays in local history.");
+        if path.kind() == DefinitionKind::Skill {
+            eprintln!("A running harness keeps the skill version it started with.");
+        }
         "Remove"
     };
     eprintln!("Source revision  {}", source.offer.selection.revision);

@@ -251,6 +251,38 @@ fn a_review_cannot_replace_a_later_saved_or_dirty_edit_and_preserves_other_scope
 }
 
 #[test]
+fn a_reviewed_personal_skill_reaches_local_guidance_only_after_saving() {
+    let m = Machines::new();
+    let project = projects::project(&m.reader, &m.b.0.join("book"), None);
+    let applies = || {
+        let guidance = call(
+            &mut handshake(&m.reader.person),
+            json!({"op":"guidance","project":project}),
+        );
+        assert_eq!(guidance["reply"], "guidance", "{guidance}");
+        assert!(!guidance.to_string().contains("Review the headings."));
+        let fixture = guidance["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["instance"] == "fixture")
+            .unwrap();
+        fixture["instructions"]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["path"] == SKILL && s["state"] == "applies")
+    };
+    let revision = save(&m.owner, SKILL, CHECK, None);
+    let (_control, offer, remote) = m.share(selection(&revision, &[SKILL]));
+    let (mut peer, review) = m.preview(&review_file(&remote, &offer, SKILL));
+    assert_eq!(review.incoming.as_deref(), Some(CHECK));
+    assert!(!applies());
+    assert_eq!(apply(&mut peer, &review)["result"], "saved");
+    assert!(applies());
+}
+
+#[test]
 fn removal_needs_a_recorded_deletion_and_keeps_the_local_version_recoverable() {
     let m = Machines::new();
     let there = save(&m.owner, STYLE, "Only the old owner text", None);

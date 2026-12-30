@@ -465,6 +465,14 @@ fn compare(view: &View, review: &HomeReview, window: &Window, cx: &mut Context<V
     if !remove && target.kind() == DefinitionKind::Project {
         body = body.child(note("Saving project choices leaves this project unchanged. Use fleet use-project with --from-local to apply them separately.", palette));
     }
+    if target.kind() == DefinitionKind::Skill {
+        let detail = if remove {
+            "A running harness keeps the skill version it started with."
+        } else {
+            "A supported harness can read this skill after its next start if it applies. Saving it grants no new access."
+        };
+        body = body.child(note(detail, palette));
+    }
     let keep = view.focus_for("paired-home-skip", cx);
     let save = view.focus_for("paired-home-save", cx);
     body.child(
