@@ -159,10 +159,12 @@ impl Store {
         };
         self.conn
             .execute(
-                "INSERT INTO goal_routes(group_id,goal,revision,linked_after_turn)
-                 VALUES(?1,?2,?3,CASE WHEN ?4 THEN
-                     (SELECT coalesce(max(turn_number),0) FROM turns WHERE thread_id=?5 AND ended_at IS NOT NULL)
-                 END)",
+                "INSERT INTO goal_routes(group_id,goal,revision,linked_after_completion,linked_prior_denials)
+                 VALUES(?1,?2,?3,
+                     CASE WHEN ?4 THEN (SELECT coalesce(max(completed),0) FROM goal_turns WHERE thread=?5 AND goal=?2) END,
+                     CASE WHEN ?4 THEN (SELECT json_group_array(r.id) FROM goal_denials r
+                         JOIN goal_turns x ON x.thread=r.thread_id AND x.turn=r.turn_number
+                         WHERE r.thread_id=?5 AND x.goal=?2) END)",
                 params![
                     group,
                     work.goal,
