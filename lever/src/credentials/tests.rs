@@ -26,10 +26,63 @@ fn shared_project_actions_allow_the_same_public_options_in_compact_and_pretty_js
         "--primary-key user_id",
         "--max-tokens 9",
     ] {
-        let action = serde_json::json!({"actions":[{"id":"check","name":"Check","command":format!("tool {option}")}]});
-        for text in [serde_json::to_string_pretty(&action).unwrap(), action.to_string()] {
+        let action = serde_json::json!({
+            "name":"Guide","icon":"pencil","pinned":false,
+            "actions":[{"id":"check","name":"Check","command":format!("tool {option}")}]
+        });
+        let preferences = crowbar_protocol::lever::ProjectPreferences::read(&action.to_string()).unwrap();
+        for text in [
+            serde_json::to_string_pretty(&preferences).unwrap(),
+            serde_json::to_string(&preferences).unwrap(),
+        ] {
             assert!(!in_definition(&text), "{text}");
         }
+    }
+}
+
+#[test]
+fn shared_fields_keep_plain_and_quoted_passwords_across_markup() {
+    let missed: Vec<_> = [
+        "DB_PASSWORD=\"#example-private\"",
+        "PASSWORD=#example-private",
+        "Password:\n```\nexample-private\n```",
+        "> Password:\n> example-private",
+        "> Bearer\n> example-private",
+        "Basic\n```\nYTpi\n```",
+        "password: true",
+        "Password: false",
+        "Authorization: token example-private",
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn shared_examples_allow_headings_switches_empty_arguments_and_references() {
+    let blocked: Vec<_> = [
+        "Passwords: never write them down.",
+        "Passphrases: choose several words.",
+        "Cookies: accept only essential ones.",
+        "requires_auth: false",
+        "show_headers: true",
+        "GH_TOKEN=\"\" gh auth login",
+        "GH_TOKEN='' gh auth login",
+        "Authorization: token $GITHUB_TOKEN",
+        "GH_TOKEN=$(gh auth token)",
+        "TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn shared_jwt_markers_are_independent_of_field_order() {
+    for header in ["eyJhbGciOiJleGFtcGxlIn0", "eyJ0eXAiOiJKV1QifQ"] {
+        assert!(in_definition(&format!("Use {header}.example.signature.")), "{header}");
     }
 }
 
@@ -225,6 +278,16 @@ fn shared_basic_credentials_stay_private_in_prose_and_markdown() {
 }
 
 proptest! {
+    #[test]
+    fn shared_explicit_passwords_stay_private_across_block_markup(value in "[#&;,!?_][A-Za-z0-9]{1,40}") {
+        for prefix in ["Password:\n```\n", "> Password:\n> ", "Password: ", "export DB_PASSWORD="] {
+            for quote in ["", "\"", "'"] {
+                let text = format!("{prefix}{quote}{value}{quote}");
+                prop_assert!(in_definition(&text), "{}", text);
+            }
+        }
+    }
+
     #[test]
     fn shared_labelled_passwords_cannot_be_hidden_by_emphasis(value in "[a-zA-Z0-9]{1,64}") {
         for marker in ["*", "**", "`"] {

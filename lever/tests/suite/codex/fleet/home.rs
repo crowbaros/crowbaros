@@ -394,6 +394,9 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
         r##"{"password":"#example-private"}"##,
         "PASSWORD='&example-private'",
         "PASSWORD=';example-private'",
+        "PASSWORD=#example-private",
+        "Password:\n```\nexample-private\n```",
+        "> Password:\n> example-private",
         "Set serviceApiKey = example-private",
         "**Password:** example-private",
         "Run tool --password example-private",
@@ -479,6 +482,7 @@ fn routine_skill_examples_switches_and_long_public_ids_can_be_offered_and_read()
         "switches":{"fast_pass":true,"show_headers":false},
         "actions":[{"id":"check","name":"Check","command":"tool --token-limit 10"}]
     });
+    let preferences = crowbar_protocol::lever::ProjectPreferences::read(&preferences.to_string()).unwrap();
     save(
         &m.owner,
         project,
@@ -486,7 +490,7 @@ fn routine_skill_examples_switches_and_long_public_ids_can_be_offered_and_read()
         None,
     );
     let compact = "project/compact/project.json";
-    let revision = save(&m.owner, compact, &preferences.to_string(), None);
+    let revision = save(&m.owner, compact, &serde_json::to_string(&preferences).unwrap(), None);
     let mut paths: Vec<_> = examples.iter().map(|(path, _)| path.as_str()).collect();
     paths.extend([project, compact]);
     let (_control, offer, remote) = m.share(selection(&revision, &paths));
