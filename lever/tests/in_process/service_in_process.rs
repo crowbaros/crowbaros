@@ -2402,6 +2402,7 @@ fn fake_wl_next_idle(
             Err(_) => return None,
         }
     }
+    let _ = conn.stream().shutdown(std::net::Shutdown::Both);
     None
 }
 

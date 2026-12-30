@@ -305,6 +305,7 @@ fn change_instance(plan: &mut Plan, id: &str, change: impl FnOnce(&mut Value)) {
 }
 
 fn refresh(pair: &mut Pair, instance: &str) {
+    pair.harness.take_calls();
     let read = json!({"op":"models","instance":instance,"cwd":pair.project,"refresh":true});
     let asked = pair.service.handle_request(3, true, false, &read, &mut pair.log);
     assert!(asked.reply.is_none(), "{:?}", asked.reply);
