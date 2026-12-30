@@ -1825,6 +1825,10 @@ impl AgentSurface {
             .gap(px(if tight { 2. } else { 8. }))
             .child(
                 div()
+                    .id(SharedString::from(format!("pending-question-text:{}", pq.request_id)))
+                    .role(Role::Label)
+                    .aria_label(q.prompt.clone())
+                    .flex_none()
                     .w_full()
                     .text_size(p.interface.px(if tight { style::UI } else { style::BODY }))
                     .line_height(p.interface.line(if tight { 18. } else { style::BODY_LINE }))

@@ -2982,7 +2982,7 @@ fn a_draft_in_a_question_can_be_read_in_full_before_choosing() {
         assert!(text.y0 >= area.y0 && text.y0 < area.y1 && text.y1 > area.y1);
         assert!(text.x0 >= area.x0 && text.x1 <= area.x1);
         let mut last = text.y0;
-        for _ in 0..48 {
+        let read_to_end = (0..48).any(|_| {
             win.simulate_keystrokes("pagedown");
             win.run_until_parked();
             let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -2995,11 +2995,10 @@ fn a_draft_in_a_question_can_be_read_in_full_before_choosing() {
                 .bounds()
                 .unwrap();
             assert!(current.y0 < last && last - current.y0 <= area.height());
-            if current.y1 <= area.y1 {
-                break;
-            }
             last = current.y0;
-        }
+            current.y1 <= area.y1
+        });
+        assert!(read_to_end);
         win.simulate_keystrokes("end");
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
