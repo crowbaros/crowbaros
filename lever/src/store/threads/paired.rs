@@ -31,10 +31,9 @@ fn rows(remote: bool) -> String {
     } else {
         "t.title".to_owned()
     };
+    let state = history::THREAD_STATE;
     format!(
-        "SELECT t.id, {title}, p.name, t.updated_at, t.archived,
-            CASE WHEN EXISTS(SELECT 1 FROM subagents WHERE thread_id=t.id AND state='working')
-              THEN 'working' ELSE coalesce(r.state,'idle') END,
+        "SELECT t.id, {title}, p.name, t.updated_at, t.archived, {state},
             EXISTS(SELECT 1 FROM pending_requests WHERE thread_id=t.id)
               OR EXISTS(SELECT 1 FROM pending_root_asks WHERE thread_id=t.id)
               OR EXISTS(SELECT 1 FROM waiting_shares WHERE thread_id=t.id)

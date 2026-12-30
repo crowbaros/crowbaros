@@ -424,12 +424,18 @@ impl Panel<'_, '_> {
         if record.before.is_some() {
             body = body.child(actions().child(self.button("earlier", "Earlier turns", Pick::Earlier)));
         }
-        if record.turns.is_empty() {
-            body = body.child(line(
-                "No messages are available to share. Check this thread on its machine.",
-                p.muted,
-                p,
-            ));
+        if thread.state == ThreadState::Working || record.turns.is_empty() {
+            let status = if thread.state == ThreadState::Working {
+                "Shared messages appear when work ends."
+            } else {
+                "No messages are available to share. Check this thread on its machine."
+            };
+            body = body.child(
+                line(status, p.muted, p)
+                    .id("linked-messages")
+                    .role(Role::Status)
+                    .aria_label(status),
+            );
         }
         for turn in &record.turns {
             let mut row = group()

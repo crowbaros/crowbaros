@@ -6,6 +6,10 @@ use rusqlite::{Row, params};
 use std::path::Path;
 use unicase::UniCase;
 
+pub(in crate::store::threads) const THREAD_STATE: &str =
+    "CASE WHEN EXISTS(SELECT 1 FROM subagents WHERE thread_id=t.id AND state='working')
+       THEN 'working' ELSE coalesce(r.state,'idle') END";
+
 pub(in crate::store::threads) const PUBLIC_TURNS: &str = "r.from_person AND r.origin IS NULL AND NOT r.import_pending
     AND r.state IN ('done','failed','interrupted','stopped') AND NOT r.private_activity
     AND NOT EXISTS (SELECT 1 FROM subagents sub WHERE sub.thread_id=r.thread_id

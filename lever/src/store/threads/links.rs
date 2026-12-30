@@ -73,11 +73,12 @@ impl Store {
 
     pub(crate) fn linked_thread(&self, target: &OwnedThread) -> Result<Option<LinkedThread>, ProjectError> {
         let sql = format!(
-            "SELECT {title},t.harness_instance,t.model,t.effort,t.mode,t.switches,r.turn_number,r.state
+            "SELECT {title},t.harness_instance,t.model,t.effort,t.mode,t.switches,r.turn_number,{state}
             FROM threads t LEFT JOIN turns r ON r.thread_id=t.id AND r.turn_number=(
                 SELECT turn_number FROM thread_activity WHERE thread_id=t.id)
             WHERE t.id=?3 AND {VISIBLE}",
-            title = history::shared_title()
+            title = history::shared_title(),
+            state = history::THREAD_STATE
         );
         Ok(self
             .conn
@@ -96,9 +97,7 @@ impl Store {
                             switches: read_switches(row, "switches")?,
                         },
                         turn: row.get::<_, Option<i64>>(6)?.map(|n| n as u64),
-                        state: row
-                            .get::<_, Option<String>>(7)?
-                            .map_or(ThreadState::Idle, ThreadState::from),
+                        state: ThreadState::from(row.get::<_, String>(7)?),
                         waiting: false,
                     })
                 },
