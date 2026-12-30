@@ -1240,12 +1240,15 @@ impl Service {
                     || self.pending_actions.has_work_for_thread(tid)
                     || self.has_harness_image_work_for_thread(tid)
             })
-            || self.catalog.has_active_work_for(key)
-            || self.discovery.has_active_work_for(key)
+            || self.slot_has_readers(key)
             || self
                 .harnesses
                 .harness(key)
                 .is_some_and(|h| h.probing_models() || h.has_pending_events())
+    }
+
+    fn slot_has_readers(&self, key: &HarnessKey) -> bool {
+        self.catalog.has_active_work_for(key) || self.discovery.has_active_work_for(key)
     }
 
     fn slot_report_wait(&self, key: &HarnessKey) -> Option<Duration> {

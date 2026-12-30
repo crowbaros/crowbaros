@@ -714,7 +714,7 @@ impl CatalogState {
         if !self.model_lookups().any(overdue) {
             return Vec::new();
         }
-        let mut unused = Vec::new();
+        let mut affected = Vec::new();
         for (instance, catalog) in &mut self.by_instance {
             let mut expired = false;
             catalog.probes.retain_mut(|probe| {
@@ -731,11 +731,11 @@ impl CatalogState {
                     true
                 })
             });
-            if expired && catalog.probes.iter().all(|p| p.readers.is_empty()) {
-                unused.push(HarnessKey::Probe(instance.clone()));
+            if expired {
+                affected.push(HarnessKey::Probe(instance.clone()));
             }
         }
-        unused
+        affected
     }
 
     pub(super) fn has_pending_set_model(&self, thread_id: &str) -> bool {
@@ -2534,7 +2534,7 @@ impl Service {
             .catalog
             .expire_model_lookups(self.stop_timeout, &mut effects.replies)
         {
-            if !self.discovery.has_active_work_for(&key) {
+            if !self.slot_has_readers(&key) {
                 effects.extend(self.kill_harness_slot(&key, "it did not list its Models in time", log));
             }
         }
