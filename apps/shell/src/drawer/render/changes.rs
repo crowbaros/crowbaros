@@ -382,17 +382,9 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let entry = window.use_keyed_state("undo-entry", cx, |_, cx| {
-            (cx.focus_handle().tab_stop(true), std::cell::Cell::new(false))
-        });
-        let (target, reviewing) = entry.read(cx);
-        let returning = reviewing.replace(view.undo.is_some());
+        let target = self.undo_entry(view.undo.is_some(), window, cx);
         if let Some(stage) = &view.undo {
             return self.undo_page(state, view, stage, p, window, cx);
-        }
-        let target = target.clone();
-        if returning && self.focus.is_focused(window) {
-            window.focus(&target, cx);
         }
         let choose = ThreadAction::UndoFiles(agent::controller::UndoAction::Choose);
         let button = self.button("undo-choose", "Preview undo", choose, true, p, cx);

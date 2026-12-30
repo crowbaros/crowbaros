@@ -228,6 +228,19 @@ impl AgentSurface {
             && !self.model.read(cx).agent.header_menu_open()
     }
 
+    fn undo_entry(&self, reviewing: bool, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+        let entry = window.use_keyed_state("undo-entry", cx, |_, cx| {
+            (cx.focus_handle().tab_stop(true), std::cell::Cell::new(false))
+        });
+        let (target, previous) = entry.read(cx);
+        let returning = previous.replace(reviewing) && !reviewing;
+        let target = target.clone();
+        if returning && self.focus.is_focused(window) {
+            window.focus(&target, cx);
+        }
+        target
+    }
+
     fn restore_task_focus(&mut self, state: &agent::AgentState, window: &mut Window, cx: &mut Context<Self>) {
         super::focus::TaskFocus::keep_way_back(&mut self.scroll.task_focus, state);
         let Some(saved) = self.scroll.task_focus.last_mut() else {
