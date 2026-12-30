@@ -342,9 +342,12 @@ asked. Suggestions start on. With them off no lookup is made.
    by where they apply, which is everywhere, one machine, one harness, or one
    project. Lever hands each harness what applies to it, in the form that
    harness reads, with a guide to the machine it is on. Secrets are kept
-   apart from the folder. The Agent's home is the same on every machine the
-   person has paired, and it is a git repository too, for its history and for
-   a machine that can pull but cannot pair.
+   apart from the folder. The person keeps the Agent's home consistent
+   across paired machines by choosing the definitions to share and
+   reviewing each change on the machine that will use it. Pairing machines
+   or linking projects transfers no definitions on its own. Each home is a
+   Git repository too, for its history and for a machine that can pull but
+   cannot pair.
 9. **Every machine the person owns.** Each machine runs its own Lever and
    keeps its own threads. The person pairs two machines with a one-time code,
    and they reach each other directly, with no server of ours between them.

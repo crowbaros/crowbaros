@@ -22,7 +22,8 @@ linking a project and starting Lever transfer no definitions.
 3. Check the machine IDs, paths, saved revision and text in the terminal.
    Check for private information, including in commands and links.
    Lever refuses recognized credentials, private file references and
-   Shares. It cannot recognize every secret in prose. Anyone acting as the
+   Shares. A refusal names the file when its path is safe to show.
+   Lever cannot recognize every secret in prose. Anyone acting as the
    person on the selected machine can read every offered file while the
    route is open. Type `yes` at the prompt to open it.
 4. Leave that terminal open. Use the address and port it prints. Ctrl+C
@@ -43,14 +44,18 @@ instructions lead to the same settings. Choose **Review…** beside
 **From a paired machine**, enter the sharing address, check the machine ID
 and choose **Inspect**. Choose **Review** or **Review removal** on one row.
 
-Read both versions and check the local path. **Save here** creates a file.
+Read both versions and check the local path. Quotes, tabs and backslashes
+appear as written. Hidden control characters appear as escapes.
+**Save here** creates a file.
 **Replace here** keeps the earlier version in local history. **Remove here**
 records a local removal. **Skip** or Escape leaves that file alone. Tab and
 Shift+Tab move between controls. Enter chooses the focused control. Use
 the arrow keys, Page Up, Page Down, Home and End to read long definitions.
 Back returns to the list, the address or the settings you came from. An unfinished
 instruction draft stays in the editor with a warning if its saved text
-changed.
+changed. If Lever disconnects during a save, wait for the result. If the
+save is unconfirmed, the warning stays visible through reconnection.
+Check that file's history before trying again.
 
 In a terminal, inspect the offered paths and revision before asking to
 review the contents.
@@ -62,9 +67,11 @@ crowbar-agent fleet sync-home SENDER_ID IP:PORT --project LOCAL project/SOURCE/i
 ```
 
 Omit the paths to review the whole offer. Include `--project LOCAL` when
-receiving project files. For several projects, select the paths for one
-link at a time. A path or link mismatch stops the command before the first
-save. At each prompt type `yes` to make just that change, `skip` to keep the
+receiving project files. Replace `LOCAL` in the printed command with the
+receiving project ID from `crowbar-agent fleet links`. For several projects,
+use the printed commands for one link at a time. A missing path, mismatched
+link or archived project stops the command before the first save.
+At each prompt type `yes` to make just that change, `skip` to keep the
 local version and continue, or `cancel` to end the review. Wait for each
 prompt. Both commands that ask for confirmation refuse piped input.
 Ctrl+D on an empty line ends a review.
@@ -74,6 +81,8 @@ or harness ID must match here for its definitions to apply. Project paths
 keep their kind and name under the linked **local** project ID. Saving
 `project.json` leaves the project settings alone until you
 [apply the preferences](linked-projects.md#carry-reviewed-definitions).
+At the end of the review, the terminal checks those choices again and
+prints the apply command with the final local revision.
 Check which definitions win with `crowbar-agent home resolve` and the
 appropriate `--machine`, `--harness` or `--project` option.
 
