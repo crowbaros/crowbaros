@@ -352,12 +352,7 @@ impl Store {
             params![thread, now, request.thread, copy.as_ref().map(|c| &c.source.path)],
         )?;
         if shared {
-            tx.execute(
-                "INSERT INTO shared_copy_folders(thread,cwd,copy_id,folder_fingerprint)
-                 SELECT t.id,w.cwd,w.copy_id,w.folder_fingerprint FROM shared_copy_folders w
-                 JOIN threads t ON t.id=?1 AND t.cwd=w.cwd AND t.project_id IS NULL WHERE w.thread=?2",
-                params![thread, request.thread],
-            )?;
+            self.inherit_copy_folder(&thread, &request.thread)?;
         }
         tx.execute(
             "INSERT INTO meta(key,value) SELECT 'access_source:'||?1,value FROM meta WHERE key='access_source:'||?2",

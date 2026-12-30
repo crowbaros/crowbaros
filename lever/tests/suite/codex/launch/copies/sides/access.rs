@@ -116,11 +116,11 @@ fn a_queued_message_to_the_parent_in_a_managed_copy_keeps_its_destination_throug
 }
 
 #[test]
-fn deferred_private_input_stays_out_of_a_side_when_the_managed_copy_or_source_limits_change() {
+fn deferred_private_input_checks_the_copy_and_applies_source_limits_to_side() {
     use std::os::unix::fs::DirBuilderExt;
 
     let mut deliveries = Vec::new();
-    for change in ["none", "branch", "limits"] {
+    for change in ["none", "branch", "limits", "direct", "direct idle", "direct branch"] {
         let dir = TempDir::new();
         let runtime = TempDir(Path::new("/dev/shm").join(dir.0.file_name().unwrap()));
         fs::DirBuilder::new().mode(0o700).create(&runtime.0).unwrap();
@@ -138,48 +138,65 @@ fn deferred_private_input_stays_out_of_a_side_when_the_managed_copy_or_source_li
         let mut peer = handshake(&lever.person);
         let mut drawer = handshake(&lever.surface);
         let project = open(&mut peer, &root);
-        let receipt = call(
-            &mut peer,
-            request(json!({"project":project,"instance":"fixture","mode":"unrestricted",
-            "workspace":{"type":"copy","branch":"edition"},"message":"Inspect the copy"})),
-        );
-        let parent = receipt["thread_id"].as_str().unwrap();
-        let path = PathBuf::from(receipt["copy_path"].as_str().unwrap());
-        finished(&mut peer, parent);
-        let side = beside(
-            &mut drawer,
-            ask(&project, &resume(&mut peer, parent), 1, "Look at the dates"),
-        );
-        assert_eq!(finished(&mut peer, &side)["mode"], "unrestricted");
+        let (recipient, path) = if change.starts_with("direct") {
+            let copy = prepared(&mut peer, &project);
+            let path = copy_path(&copy);
+            (
+                send_in_mode(&mut peer, path, "unrestricted", "Inspect the copy"),
+                path.to_owned(),
+            )
+        } else {
+            let receipt = call(
+                &mut peer,
+                request(json!({"project":project,"instance":"fixture","mode":"unrestricted",
+                "workspace":{"type":"copy","branch":"edition"},"message":"Inspect the copy"})),
+            );
+            let parent = receipt["thread_id"].as_str().unwrap();
+            let path = PathBuf::from(receipt["copy_path"].as_str().unwrap());
+            finished(&mut peer, parent);
+            let side = beside(
+                &mut drawer,
+                ask(&project, &resume(&mut peer, parent), 1, "Look at the dates"),
+            );
+            (side, path)
+        };
+        resume(&mut drawer, &recipient);
+        assert_eq!(finished(&mut peer, &recipient)["mode"], "unrestricted");
         fs::write(dir.0.join("bridge-apart"), "").unwrap();
-        assert_eq!(follow(&mut drawer, &side, "Wait for an example field")["turn"], 2);
+        assert_eq!(follow(&mut drawer, &recipient, "Wait for an example field")["turn"], 2);
         wait_until("the bridge to start", || dir.0.join("bridge-up").exists());
         assert_eq!(
             fs::read_to_string(dir.0.join("access")).unwrap(),
             "dangerFullAccess/never"
         );
-        real_client::place_in_group(&thread_groups(&dir.0), &side);
+        real_client::place_in_group(&thread_groups(&dir.0), &recipient);
         fs::write(dir.0.join("placed"), "").unwrap();
         let waiting = read_until(&mut drawer, |event| {
-            event["thread"] == side && matches!(event["event"].as_str(), Some("text" | "done" | "failed"))
+            event["thread"] == recipient && matches!(event["event"].as_str(), Some("text" | "done" | "failed"))
         });
         assert_eq!(waiting["text"], "waiting", "{waiting}");
-        let card = &resume(&mut peer, &side)["turns"][1]["requests"][0];
+        let card = &resume(&mut peer, &recipient)["turns"][1]["requests"][0];
         assert_eq!(card["state"], "waiting");
+        if change == "direct idle" {
+            steer(&mut peer, &recipient, "Finish");
+            assert_eq!(turn_done(&mut peer, &recipient, 2)["state"], "done");
+        }
         match change {
-            "branch" => {
+            "branch" | "direct branch" => {
                 git(&path, &["switch", "-c", "other"]);
             }
-            "limits" => set_limits(&mut peer, &json!([]), &json!([{"folder":root,"allowed":["desk"]}])),
+            "limits" | "direct" | "direct idle" => {
+                set_limits(&mut peer, &json!([]), &json!([{"folder":root,"allowed":["desk"]}]))
+            }
             _ => {}
         }
         let accepted = call(
             &mut peer,
-            json!({"op":"answer-secret","thread":side,"request":card["request"],
+            json!({"op":"answer-secret","thread":recipient,"request":card["request"],
             "values":{"secret":"example-field"}}),
         );
         assert_eq!(accepted["reply"], "ok", "{accepted}");
-        let answer = |peer: &mut UnixStream| resume(peer, &side)["turns"][1]["requests"][0]["answer"].clone();
+        let answer = |peer: &mut UnixStream| resume(peer, &recipient)["turns"][1]["requests"][0]["answer"].clone();
         wait_until("a final receipt for the example", || {
             matches!(
                 answer(&mut peer).as_str(),
@@ -188,13 +205,17 @@ fn deferred_private_input_stays_out_of_a_side_when_the_managed_copy_or_source_li
         });
         let receipt = answer(&mut peer);
         if receipt == "undelivered" {
-            let folder = runtime.0.join("crowbar-lever/secrets").join(&side);
+            let folder = runtime.0.join("crowbar-lever/secrets").join(&recipient);
             assert!(fs::read_dir(folder).unwrap().next().is_none());
         }
-        assert!(!resume(&mut peer, &side).to_string().contains("example-field"));
+        assert!(!resume(&mut peer, &recipient).to_string().contains("example-field"));
         deliveries.push((change, dir.0.join("received-example-field").exists(), receipt));
-        assert_eq!(turn_count(&mut peer, &side), 2);
-        stop(&mut peer, &side);
+        if change == "direct idle" {
+            assert_eq!(turn_done(&mut peer, &recipient, 3)["state"], "done");
+        } else {
+            assert_eq!(turn_count(&mut peer, &recipient), 2);
+            stop(&mut peer, &recipient);
+        }
     }
     assert_eq!(
         deliveries,
@@ -202,6 +223,9 @@ fn deferred_private_input_stays_out_of_a_side_when_the_managed_copy_or_source_li
             ("none", true, json!("provided")),
             ("branch", false, json!("undelivered")),
             ("limits", false, json!("undelivered")),
+            ("direct", true, json!("provided")),
+            ("direct idle", false, json!("provided")),
+            ("direct branch", false, json!("undelivered")),
         ]
     );
 }

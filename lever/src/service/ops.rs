@@ -13,8 +13,8 @@ use super::delegation::{
     DelegateCheck, DelegatePlans, DelegateRequester, NoRecovery, NoStart, PlannedStart, TaskDelivery,
 };
 use super::instances::{
-    AssignmentCheck, AutomaticStart, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult, RecoveryCheck,
-    StartCheck, StartCopy,
+    AssignmentCheck, AutomaticCopy, AutomaticStart, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult,
+    RecoveryCheck, StartCheck, StartCopy,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -777,14 +777,22 @@ impl Service {
         let Ok(Some(meta)) = self.recorded().meta(thread) else {
             return StartFolder::Retry;
         };
-        let check_copy_access = if let AutomaticWork::Delivery { steering } = work {
-            match self.recorded().in_managed_copy(Some(thread), &meta.cwd) {
-                Ok(false) if steering => return StartFolder::Ready(None),
-                Ok(managed) => managed,
+        let copy = if matches!(work, AutomaticWork::Delivery { .. } | AutomaticWork::Results(_)) {
+            let record = self.recorded();
+            match record.in_managed_copy(Some(thread), &meta.cwd) {
+                Ok(false) if matches!(work, AutomaticWork::Delivery { steering: true }) => {
+                    return StartFolder::Ready(None);
+                }
+                Ok(false) => None,
+                Ok(true) => match record.shared_copy(thread) {
+                    Ok(Some(crate::store::SharedCopy::Direct)) => Some(AutomaticCopy::Direct),
+                    Ok(_) => Some(AutomaticCopy::CheckLimits),
+                    Err(_) => return StartFolder::Retry,
+                },
                 Err(_) => return StartFolder::Retry,
             }
         } else {
-            false
+            None
         };
         let (queued, recovery_group, expected) = match work {
             AutomaticWork::Queued(id) => {
@@ -798,7 +806,7 @@ impl Service {
             AutomaticWork::Wait(folder) => (None, None, folder.map(QueuedFolder::Checked)),
         };
         let home =
-            !check_copy_access && expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
+            copy.is_none() && expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
         if home && recovery_group.is_none() {
             return StartFolder::Ready(None);
         }
@@ -808,15 +816,17 @@ impl Service {
             cwd: meta.cwd.clone(),
             queued: queued.map(str::to_owned),
             recovery_group: recovery_group.map(str::to_owned),
-            check_copy_access,
+            copy,
         };
         let result = checked.iter().find(|item| item.start == start).map(|item| &item.result);
         if let Some(result) = result {
-            if check_copy_access
-                && (result.checked_copy.is_none()
-                    || !result
-                        .copy_limits(self)
-                        .is_ok_and(|limits| self.check_copy_harness(limits.as_ref(), &start.instance).is_ok()))
+            if copy.is_some() && (result.checked_copy.is_none() || result.matches().is_none()) {
+                return StartFolder::Changed;
+            }
+            if copy == Some(AutomaticCopy::CheckLimits)
+                && !result
+                    .copy_limits(self)
+                    .is_ok_and(|limits| self.check_copy_harness(limits.as_ref(), &start.instance).is_ok())
             {
                 return StartFolder::Changed;
             }
@@ -833,7 +843,7 @@ impl Service {
             let Ok(roots) = self.recorded().reserved_project_folders() else {
                 return StartFolder::Retry;
             };
-            (check_copy_access
+            (copy.is_some()
                 || !roots.is_empty()
                 || self.has_project_capabilities()
                 || matches!(expected, Some(QueuedFolder::Checked(_))))

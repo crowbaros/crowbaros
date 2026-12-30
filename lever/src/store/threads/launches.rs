@@ -188,7 +188,7 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT coalesce(l.folder_fingerprint,f.folder_fingerprint,s.folder_fingerprint),l.receipt,t.project_id,
+                "SELECT coalesce(s.folder_fingerprint,l.folder_fingerprint,f.folder_fingerprint),l.receipt,t.project_id,
                     coalesce(l.configured_access,0) AND NOT t.mode_named AND t.access_config IS NULL,
                     t.cwd=?2 AND (s.copy_id IS NOT NULL OR t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
@@ -197,7 +197,7 @@ impl Store {
                         SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')
                         AND NOT EXISTS (SELECT 1 FROM draft_sends WHERE thread_id=l.thread),s.copy_id IS NOT NULL
              FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
-             LEFT JOIN shared_copy_folders s ON s.thread=t.id AND s.cwd=t.cwd
+             LEFT JOIN shared_copy_folders s ON s.thread=t.id AND s.cwd=t.cwd AND t.copy_id IS NULL
                 AND (f.thread_id IS NOT NULL OR EXISTS(SELECT 1 FROM thread_sides WHERE child=t.id))
              WHERE t.id=?1 AND (l.thread IS NOT NULL OR t.copy_id IS NOT NULL OR s.copy_id IS NOT NULL)",
                 params![thread, cwd],

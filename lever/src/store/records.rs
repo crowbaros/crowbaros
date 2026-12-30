@@ -1670,6 +1670,7 @@ impl LaunchProject {
 pub(crate) enum SharedCopy {
     Direct,
     Inherited,
+    Delegate,
 }
 
 pub(crate) struct LaunchFolder {

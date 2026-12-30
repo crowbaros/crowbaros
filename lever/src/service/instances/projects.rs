@@ -183,6 +183,12 @@ pub(in super::super) struct ProjectMove {
     pub(in super::super) expected: ProjectSource,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum AutomaticCopy {
+    Direct,
+    CheckLimits,
+}
+
 #[derive(PartialEq, Eq)]
 pub(in super::super) struct AutomaticStart {
     pub(in super::super) thread: String,
@@ -190,7 +196,7 @@ pub(in super::super) struct AutomaticStart {
     pub(in super::super) cwd: String,
     pub(in super::super) queued: Option<String>,
     pub(in super::super) recovery_group: Option<String>,
-    pub(in super::super) check_copy_access: bool,
+    pub(in super::super) copy: Option<AutomaticCopy>,
 }
 
 pub(in super::super) enum DirectoryRequest {
@@ -449,7 +455,9 @@ impl ProjectCheck {
 
     fn copy_message_cwd(&self, service: &Service) -> Result<Option<&str>, String> {
         let cwd = match self {
-            Self::Automatic { start, .. } if start.check_copy_access => return Ok(Some(&start.cwd)),
+            Self::Automatic { start, .. } if start.copy == Some(AutomaticCopy::CheckLimits) => {
+                return Ok(Some(&start.cwd));
+            }
             Self::Destination { cwd, request, .. } if request.send_thread().is_some() => cwd,
             Self::Capture { cwd, .. } => cwd,
             Self::SendDelegate { folders, .. } => &folders.cwd,
@@ -511,6 +519,9 @@ impl ProjectCheck {
 
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
+            Self::Automatic { start, .. } if start.copy == Some(AutomaticCopy::Direct) => {
+                (Some(PathBuf::from(&start.cwd)), Vec::new())
+            }
             Self::Destination { .. }
             | Self::Automatic { .. }
             | Self::ReportFolder { .. }
@@ -1588,7 +1599,7 @@ impl Service {
     ) -> RequestOutcome {
         let retry_job = self.retry_job(&check);
         let process_cwd = match &check {
-            ProjectCheck::Automatic { start, .. } if start.check_copy_access => self
+            ProjectCheck::Automatic { start, .. } if start.copy.is_some() => self
                 .thread_harness(&start.thread)
                 .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::LaunchPrompt { thread: child, .. }

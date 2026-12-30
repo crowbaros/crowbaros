@@ -76,15 +76,19 @@ impl Store {
     }
 
     fn returns_to_origin(&self, thread: &str, cwd: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
-        let origin = self.conn.query_row(
-            "SELECT moved_from_folder FROM threads WHERE id=?1 AND moved_from_cwd=?2",
-            params![thread, cwd],
-            |row| row.get::<_, Option<FolderFingerprint>>(0),
-        );
-        Ok(match origin.optional()?.flatten() {
-            Some(saved) => saved == FolderFingerprint::checked(folders),
-            None => true,
-        })
+        let mut query = self.conn.prepare(
+            "SELECT moved_from_cwd,moved_from_folder FROM threads WHERE id=?1 AND moved_from_folder IS NOT NULL
+             UNION ALL SELECT cwd,folder_fingerprint FROM shared_copy_folders WHERE thread=?1",
+        )?;
+        let mut rows = query.query([thread])?;
+        while let Some(row) = rows.next()? {
+            if Path::new(&row.get::<_, String>(0)?) == Path::new(cwd)
+                && row.get::<_, FolderFingerprint>(1)? != FolderFingerprint::checked(folders)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn reset_project_session(
@@ -173,6 +177,7 @@ impl Store {
                     "The destination is outside this project. Choose its folder again.".into(),
                 ));
             }
+            self.move_copy_folder(thread, &request.to.cwd, folders)?;
             None
         };
         let held = self.reset_project_session(thread, &request.to.cwd, turns != 0, old_session, now)?;

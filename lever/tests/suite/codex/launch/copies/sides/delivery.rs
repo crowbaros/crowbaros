@@ -114,17 +114,14 @@ fn direct_person_messages_in_a_copy_follow_the_same_rule_in_and_out_of_the_queue
     assert_eq!(prompts(&dir.0)[1..], [["Queued"], ["After the queue"]]);
 }
 
-#[test]
-fn a_promoted_side_hears_task_notices_only_while_its_copy_and_limits_match() {
-    let mut heard = Vec::new();
-    for change in ["none", "limits", "branch"] {
-        let dir = TempDir::new();
-        let shelf = dir.0.join("Shelf");
-        let root = shelf.join("Book");
-        let desk = dir.0.join("Desk");
-        fs::create_dir(&desk).unwrap();
-        let (lever, mut peer, project, parent, path) =
-            launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
+fn pending_review(dir: &Path, in_side: bool) -> (RunningLever, UnixStream, String, String, PathBuf) {
+    let shelf = dir.join("Shelf");
+    let root = shelf.join("Book");
+    let desk = dir.join("Desk");
+    fs::create_dir(&desk).unwrap();
+    let (lever, mut peer, project, parent, path) =
+        launch_copy_parent(dir, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
+    let recipient = if in_side {
         let mut drawer = handshake(&lever.surface);
         let side = beside(
             &mut drawer,
@@ -133,15 +130,28 @@ fn a_promoted_side_hears_task_notices_only_while_its_copy_and_limits_match() {
         finished(&mut peer, &side);
         let promoted = call(&mut peer, json!({"op":"promote-side","thread":side,"parent":parent}));
         assert_eq!(promoted["reply"], "ok", "{promoted}");
-        let models = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}));
-        assert_eq!(models["reply"], "models");
-        let review = call(
-            &mut peer,
-            delegates::delegate_req(&side, 1, "review", "fixture", "part 1"),
-        );
-        assert_eq!(review["reply"], "delegated", "{review}");
-        let child = review["tasks"][0]["child"].as_str().unwrap();
-        wait_until("the review to start", || dir.0.join("ready-1").exists());
+        side
+    } else {
+        parent
+    };
+    review_models(&mut peer, "fixture", &path);
+    let review = call(
+        &mut peer,
+        delegates::delegate_req(&recipient, 1, "review", "fixture", "part 1"),
+    );
+    assert_eq!(review["reply"], "delegated", "{review}");
+    let child = review["tasks"][0]["child"].as_str().unwrap().to_owned();
+    wait_until("the review to start", || dir.join("ready-1").exists());
+    (lever, peer, recipient, child, path)
+}
+
+#[test]
+fn a_promoted_side_hears_task_notices_only_while_its_copy_and_limits_match() {
+    let mut heard = Vec::new();
+    for change in ["none", "limits", "branch"] {
+        let dir = TempDir::new();
+        let (lever, mut peer, side, child, path) = pending_review(&dir.0, true);
+        let root = dir.0.join("Shelf/Book");
         assert_eq!(follow(&mut peer, &side, "wait")["turn"], 2);
         wait_for_text(&mut peer, &side);
         let denied = json!([{"folder":root,"allowed":["desk"]}]);
@@ -153,7 +163,7 @@ fn a_promoted_side_hears_task_notices_only_while_its_copy_and_limits_match() {
             _ => {}
         }
         fs::write(dir.0.join("release-1"), "").unwrap();
-        finished(&mut peer, child);
+        finished(&mut peer, &child);
         let notices = dir.0.join("notices");
         if change == "none" {
             wait_until("the task notice", || notices.exists());
@@ -182,4 +192,129 @@ fn a_promoted_side_hears_task_notices_only_while_its_copy_and_limits_match() {
         heard,
         [("none", true, true), ("limits", false, false), ("branch", false, false)]
     );
+}
+
+fn withheld_report(in_side: bool, working: bool) {
+    let dir = TempDir::new();
+    let (lever, mut peer, recipient, child, _) = pending_review(&dir.0, in_side);
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    let task: String = db.query_row("SELECT id FROM tasks", [], |r| r.get(0)).unwrap();
+    if working {
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        assert_eq!(follow(&mut peer, &recipient, "until released")["turn"], 2);
+        wait_until("the working prompt", || !prompts(&dir.0).is_empty());
+    }
+    let denied = json!([{"folder":dir.0.join("Shelf/Book"),"allowed":["desk"]}]);
+    set_limits(&mut peer, &json!([]), &denied);
+    fs::write(dir.0.join("release-1"), "").unwrap();
+    finished(&mut peer, &child);
+    if working {
+        fs::write(dir.0.join(format!("release-{recipient}")), "").unwrap();
+        assert_eq!(turn_done(&mut peer, &recipient, 2)["state"], "done");
+    }
+    let status = || {
+        db.query_row(
+            "SELECT g.delivery,t.return_turn,t.notice_turn FROM task_groups g JOIN tasks t ON t.group_id=g.id",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    wait_until("the decision about the report", || {
+        matches!(status().0.as_str(), "held" | "delivered")
+    });
+    assert_eq!(status(), ("held".into(), None, None));
+    assert!(!dir.0.join("notices").exists());
+    let turns = if working { 2 } else { 1 };
+    assert_eq!(turn_count(&mut peer, &recipient), turns);
+    set_limits(&mut peer, &denied, &json!([]));
+    assert_eq!(follow(&mut peer, &recipient, "wait")["turn"], turns + 1);
+    wait_for_text(&mut peer, &recipient);
+    wait_until("the notice on the next allowed turn", || {
+        status().2 == Some((turns + 1) as i64)
+    });
+    let notices = fs::read_to_string(dir.0.join("notices")).unwrap();
+    assert!(notices.contains(&task), "{notices}");
+    stop(&mut peer, &recipient);
+}
+
+#[test]
+fn an_idle_promoted_side_hears_about_a_withheld_review_once_allowed() {
+    withheld_report(true, false);
+}
+
+#[test]
+fn ending_a_promoted_side_turn_while_denied_preserves_the_withheld_review() {
+    withheld_report(true, true);
+}
+
+#[test]
+fn a_copy_owner_hears_about_a_withheld_review_once_allowed() {
+    withheld_report(false, false);
+}
+
+#[test]
+fn a_direct_parent_hears_from_an_allowed_delegate_while_the_persons_harness_is_limited() {
+    let dir = TempDir::new();
+    let (lever, parent, cwd, copy) = direct_parent(&dir.0);
+    let desk = dir.0.join("Desk");
+    let mut peer = handshake(&lever.person);
+    review_models(&mut peer, "desk", &cwd);
+    set_limits(
+        &mut peer,
+        &json!([]),
+        &json!([{"folder":copy["source"]["path"],"allowed":["desk"]}]),
+    );
+    let review = call(
+        &mut peer,
+        delegates::delegate_req(&parent, 1, "review", "desk", "part 1"),
+    );
+    assert_eq!(review["reply"], "delegated", "{review}");
+    wait_until("the allowed review to start", || desk.join("ready-1").exists());
+    assert_eq!(follow(&mut peer, &parent, "wait")["turn"], 2);
+    wait_for_text(&mut peer, &parent);
+    fs::write(desk.join("release-1"), "").unwrap();
+    let child = review["tasks"][0]["child"].as_str().unwrap();
+    assert_eq!(turn_done(&mut peer, child, 1)["state"], "done");
+    wait_until("the direct parent's task notice", || {
+        fs::read_to_string(dir.0.join("notices"))
+            .is_ok_and(|text| text.contains(review["tasks"][0]["task"].as_str().unwrap()))
+    });
+    steer(&mut peer, &parent, "Finish");
+    let report = turn_done(&mut peer, &parent, 3);
+    assert_eq!(report["state"], "done", "{report}");
+    assert!(report["message"].as_str().unwrap().contains("Finding 1"), "{report}");
+}
+
+#[test]
+fn a_promoted_delegate_keeps_a_dot_spelled_copy_busy_after_its_parent_is_deleted() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent, review, cwd) = direct_copy_at(&dir.0, |root| {
+        root.parent().unwrap().join(".").join(root.file_name().unwrap())
+    });
+    review_models(&mut peer, "fixture", &cwd);
+    let assignment = call(
+        &mut peer,
+        delegates::delegate_req(&parent, 1, "review", "fixture", "Check the book"),
+    );
+    assert_eq!(assignment["reply"], "delegated", "{assignment}");
+    let child = assignment["tasks"][0]["child"].as_str().unwrap();
+    let task = &assignment["tasks"][0]["task"];
+    assert_eq!(turn_done(&mut peer, child, 1)["state"], "done");
+    assert_eq!(turn_done(&mut peer, &parent, 2)["state"], "done");
+    assert_eq!(
+        call(&mut peer, json!({"op":"promote","thread":child,"task":task}))["reply"],
+        "ok"
+    );
+    assert_eq!(
+        call(&mut peer, json!({"op":"delete","thread":parent}))["reply"],
+        "deleted"
+    );
+    protects_working_copy(&mut peer, child, review, &cwd);
 }

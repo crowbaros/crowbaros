@@ -4419,9 +4419,12 @@ Lever never redirects that turn to the original folder. `list` and
 optional `copy_branch` for Side and its parent, including a parent
 opened directly in a subfolder. These fields identify the shared copy.
 Opening a thread directly in the folder gives it no claim on the copy.
-In that direct thread, the person can still send and queue their own
-messages when a limit restricts delegation. Side and forks that share
-the copy must meet the limit, including when a queued message goes out.
+A delegation limit still lets the person send and queue messages and
+answer private requests in that direct thread. It also lets the thread
+receive notices and reports from allowed delegates. Side and forks that
+share the copy must meet the limit, including when a queued message goes
+out. Moving a fork within a copy keeps those limits. Moving it to a
+different copy applies the new copy’s limits.
 
 Lever saves the first turn, draft receipt and relationship together.
 A `sent` reply identifies the saved question. Both `list` and `resumed`
@@ -5828,8 +5831,10 @@ the task belong to the same open goal, even after an edit, or when neither
 belongs to a goal. In another turn the parent can still read the result
 as evidence. That reading leaves the report for its original goal or thread.
 In a managed copy Lever checks the working folder, branch, original
-folder and harness limits before sending a notice. If a check fails,
-the task remains available for a report once access permits it.
+folder and applicable harness limits before sending a notice or starting
+a report. If the report cannot start, Lever holds the result. Once access
+returns, the next eligible turn can hear about the task and read its
+result.
 
 | The parent | What it gets |
 | --- | --- |

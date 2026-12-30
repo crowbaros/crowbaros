@@ -1,5 +1,6 @@
 mod access;
 mod delivery;
+mod moves;
 
 use super::*;
 use crate::codex::side::{prompts, stop, wait_for_text};
@@ -248,6 +249,36 @@ fn a_direct_managed_copy_subfolder_must_still_match_after_restart_before_side_op
     assert_eq!(finished(&mut drawer, &side)["cwd"], json!(cwd));
 }
 
+fn review_models(peer: &mut UnixStream, instance: &str, cwd: &Path) {
+    wait_until("the review harness to be ready", || {
+        call(peer, json!({"op":"instances"}))["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == instance && item["state"] == "signed-in")
+    });
+    let models = call(peer, json!({"op":"models","instance":instance,"cwd":cwd}));
+    assert_eq!(models["reply"], "models", "{models}");
+}
+
+fn protects_working_copy(peer: &mut UnixStream, thread: &str, review: Value, cwd: &Path) {
+    let before = call(peer, review.clone());
+    assert!(before["confirmation"].is_string(), "{before}");
+    let sent = follow(peer, thread, "wait");
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_for_text(peer, thread);
+    let during = call(peer, review.clone());
+    let removal = call(
+        peer,
+        json!({"op":"remove-copies","confirmation":before["confirmation"]}),
+    );
+    assert_eq!(during["reply"], "error", "{during}, {removal}");
+    assert_eq!(removal["reply"], "error", "{removal}");
+    assert!(cwd.is_dir());
+    stop(peer, thread);
+    assert!(call(peer, review)["confirmation"].is_string());
+}
+
 #[test]
 fn only_after_promotion_can_side_assign_a_review_in_the_same_managed_copy() {
     let dir = TempDir::new();
@@ -264,8 +295,7 @@ fn only_after_promotion_can_side_assign_a_review_in_the_same_managed_copy() {
     );
     let saved = finished(&mut peer, &side);
     for instance in ["fixture", "desk"] {
-        let models = call(&mut peer, json!({"op":"models","instance":instance,"cwd":path}));
-        assert_eq!(models["reply"], "models");
+        review_models(&mut peer, instance, &path);
     }
     let review = |instance| delegates::delegate_req(&side, 1, instance, instance, "Check the dates");
     let attached = call(&mut peer, review("fixture"));

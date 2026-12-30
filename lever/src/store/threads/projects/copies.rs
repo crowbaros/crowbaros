@@ -522,17 +522,51 @@ impl Store {
             .map(drop)
     }
 
+    pub(super) fn move_copy_folder(&self, thread: &str, cwd: &str, folders: &[Folder]) -> Result<(), ProjectError> {
+        let copy = self.copy_in_path(cwd)?;
+        if !self.copy_folder_path_matches(cwd, folders, copy.is_some())? {
+            return Err(copy_mismatch());
+        }
+        if let Some((copy, _)) = copy {
+            if !folders
+                .iter()
+                .any(|folder| copy.working.is(&folder.path, &folder.identity))
+            {
+                return Err(copy_mismatch());
+            }
+            self.conn
+                .execute("DELETE FROM shared_copy_folders WHERE thread=?1", [thread])?;
+            self.share_copy_folder(thread, cwd, &copy.id, FolderFingerprint::checked(folders))?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::store::threads) fn inherit_copy_folder(&self, thread: &str, parent: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO shared_copy_folders(thread,cwd,copy_id,folder_fingerprint)
+                 SELECT t.id,w.cwd,w.copy_id,w.folder_fingerprint FROM shared_copy_folders w
+                 JOIN threads t ON t.id=?1 AND t.cwd=w.cwd WHERE w.thread=?2",
+                params![thread, parent],
+            )
+            .map(drop)
+    }
+
     pub(crate) fn shared_copy(&self, thread: &str) -> Result<Option<SharedCopy>, String> {
         self.conn
             .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM thread_sides WHERE child=t.id)
-                    OR EXISTS(SELECT 1 FROM thread_forks WHERE thread_id=t.id)
+                    OR EXISTS(SELECT 1 FROM thread_forks WHERE thread_id=t.id),
+                    EXISTS(SELECT 1 FROM tasks WHERE child_thread=t.id)
+                    OR EXISTS(SELECT 1 FROM promotions WHERE child_thread=t.id)
                  FROM shared_copy_folders s JOIN threads t ON t.id=s.thread AND t.cwd=s.cwd WHERE s.thread=?1",
             )
             .and_then(|mut query| {
                 query.query_row([thread], |row| {
                     Ok(if row.get::<_, bool>(0)? {
                         SharedCopy::Inherited
+                    } else if row.get::<_, bool>(1)? {
+                        SharedCopy::Delegate
                     } else {
                         SharedCopy::Direct
                     })
@@ -847,12 +881,14 @@ impl Store {
             if !current || saved != FolderFingerprint::checked(folders) {
                 return Ok(Some(false));
             }
-            if let Some(parent) = &parent && let Some(owned) = self.owned_copy_folder_matches(parent, Some(&copy), folders)? {
-                self.check_direct_folder(folders.iter().skip(1))?;
-                return Ok(Some(owned));
+            if let Some(parent) = &parent {
+                if let Some(owned) = self.owned_copy_folder_matches(parent, Some(&copy), folders)? {
+                    self.check_direct_folder(folders.iter().skip(1))?;
+                    return Ok(Some(owned));
+                }
+                self.check_direct_folder(folders)?;
+                return Ok(Some(true));
             }
-            self.check_direct_folder(folders)?;
-            return Ok(parent.map(|_| true));
         }
         if let Some(delegate) = self.delegate_copy_with_owner(thread)? {
             let working_ok = folders.first().is_some_and(|folder| {

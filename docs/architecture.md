@@ -3177,13 +3177,18 @@ today from the deliveries that establish these guarantees.
   boundary to the adapter. From then on Side is an ordinary session that
   takes the ordinary turn, approval, queue and recovery paths.
   In a managed copy, record the copy ID and the fingerprint of the exact
-  working folder in `shared_copy_folders` for Side and threads opened
-  directly in the copy. Only the owner claims `threads.copy_id`.
+  working folder in `shared_copy_folders` for Side, threads opened
+  directly in the copy and forks and delegates sharing that folder.
+  A move into or within a copy records the verified destination with
+  the move. Check the saved fingerprint even when the same path is
+  spelled differently. Only the owner claims `threads.copy_id`.
   Recheck the copy, branch, source and applicable folder limits at
   Side admission, before each prompt and before steering, including
-  task notices after promotion. A direct thread keeps the ordinary
-  rules for the person’s messages. A Side or fork that inherits the
-  copy checks the original folder’s limits even on queued messages.
+  task notices after promotion. Check before claiming a report so a
+  denied result stays on hold. A direct thread keeps the ordinary
+  rules for the person’s messages, private input and reports from
+  allowed delegates. A Side or fork that inherits the copy checks the
+  original folder’s limits even on queued messages.
   Keep the binding through promotion and parent deletion. Check current
   bindings as well as paths when counting users for claims and removal.
   [One module](../lever/src/service/sides.rs) holds what an attached link
