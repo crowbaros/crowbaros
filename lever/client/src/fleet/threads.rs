@@ -1,7 +1,7 @@
 use super::{Connection, Ended, confirm, identity, io, plain, show};
 use crowbar_protocol::lever::{
     ClientRequest, FleetDestination, FleetMachine, FleetPair, FleetReply, FleetRequest, MachineId,
-    PairedThreadsReply as Answer, PairedThreadsRequest as Request, Reply, ThreadListing,
+    PairedThreadsReply as Answer, PairedThreadsRequest as Request, Reply, ReviewThreadMove, ThreadListing,
 };
 use std::net::SocketAddr;
 
@@ -280,6 +280,7 @@ fn move_thread(lever: &mut Connection, destination: FleetDestination, thread: &s
         "Continue under No project with {} or the local default if unavailable. Choose access on the destination.",
         review.transfer.instance.escape_debug()
     );
+    eprintln!("{}", ReviewThreadMove::UNDO_WARNING);
     let question = if retry {
         "Check the receipt and finish this move if needed?"
     } else {

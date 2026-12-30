@@ -417,6 +417,12 @@ impl Panel<'_, '_> {
                 p,
             ))
             .child(
+                line(ReviewThreadMove::UNDO_WARNING, p.text, p)
+                    .id("paired-undo-warning")
+                    .role(Role::Label)
+                    .aria_label(ReviewThreadMove::UNDO_WARNING),
+            )
+            .child(
                 actions()
                     .child(self.button("cancel", "Cancel", Pick::Back))
                     .child(self.button("confirm", label, Pick::Confirm(serial))),

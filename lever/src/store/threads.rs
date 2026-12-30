@@ -3389,20 +3389,55 @@ impl Store {
     /// the person or a Model wrote leaves the thread where it is in the list.
     pub fn set_thread_title(&self, thread_id: &str, title: &str, by: TitleBy, now: i64) -> Result<bool, String> {
         let safe_title = super::strip_base64_png_payloads(title);
-        let changed = match by {
-            TitleBy::Harness => self.conn.execute(
-                "UPDATE threads SET title = ?1, title_by = 'harness', updated_at = ?2, \
-                     title_through_turn = CASE WHEN ?4 THEN title_through_turn END \
-                 WHERE id = ?3 AND COALESCE(title_by, 'harness') = 'harness'",
-                params![safe_title.as_ref(), now, thread_id, super::can_record_scope(title)],
-            ),
-            TitleBy::Model | TitleBy::Person => self.conn.execute(
+        if by == TitleBy::Harness {
+            return self.all_or_none("save the harness title", || {
+                let recordable = super::can_record_scope(title);
+                let adopted = self
+                    .conn
+                    .query_row(
+                        "SELECT title_through_turn FROM threads WHERE id=?1 AND title=?2 \
+                         AND title_by IS NULL AND NOT needs_history",
+                        params![thread_id, safe_title.as_ref()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("could not read the source of the title: {e}"))?;
+                let changed = self
+                    .conn
+                    .execute(
+                        "UPDATE threads SET title = ?1, title_by = 'harness', updated_at = ?2, \
+                             title_through_turn = CASE WHEN ?4 THEN title_through_turn END \
+                         WHERE id = ?3 AND COALESCE(title_by, 'harness') = 'harness'",
+                        params![safe_title.as_ref(), now, thread_id, recordable],
+                    )
+                    .map_err(|e| format!("could not update thread title: {e}"))?;
+                if changed > 0
+                    && recordable
+                    && let Some(source) = adopted
+                {
+                    self.save_title_source(thread_id, source)?;
+                }
+                Ok(changed > 0)
+            });
+        }
+        let changed = self
+            .conn
+            .execute(
                 "UPDATE threads SET title = ?1, title_by = ?2 WHERE id = ?3",
                 params![safe_title.as_ref(), by.as_str(), thread_id],
-            ),
-        }
-        .map_err(|e| format!("could not update thread title: {e}"))?;
+            )
+            .map_err(|e| format!("could not update thread title: {e}"))?;
         Ok(changed > 0)
+    }
+
+    fn save_title_source(&self, thread: &str, source: Option<i64>) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET title_through_turn=?2 WHERE id=?1",
+                params![thread, source],
+            )
+            .map_err(|e| format!("could not save the source of the title: {e}"))?;
+        Ok(())
     }
 
     pub(crate) fn title_source_known(&self, thread: &str) -> Result<bool, String> {
@@ -3435,12 +3470,7 @@ impl Store {
             let source = previous.unwrap_or_else(|| through_turn.and_then(|turn| i64::try_from(turn).ok()));
             let written = self.set_thread_title(thread, title, TitleBy::Model, now)?;
             if written {
-                self.conn
-                    .execute(
-                        "UPDATE threads SET title_through_turn=?2 WHERE id=?1",
-                        params![thread, source],
-                    )
-                    .map_err(|e| format!("could not save the source of the title: {e}"))?;
+                self.save_title_source(thread, source)?;
             }
             Ok(written)
         })

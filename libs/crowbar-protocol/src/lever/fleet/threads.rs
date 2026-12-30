@@ -90,6 +90,8 @@ pub struct ReviewThreadMove {
 }
 
 impl ReviewThreadMove {
+    pub const UNDO_WARNING: &'static str = "After the move, you can’t use Undo on this thread’s past file changes.";
+
     pub fn counts(&self) -> String {
         let suffix = |n| if n == 1 { "" } else { "s" };
         format!(

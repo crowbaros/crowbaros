@@ -87,9 +87,10 @@ it a title the visitor can see.
    `crowbar-agent fleet move THREAD ID` with the local thread ID and
    the destination machine's public ID.
 3. Check both machines, the thread, the destination harness and the
-   counts of ordinary and withheld turns. **Cancel** or Escape leaves
-   the thread here. Choose **Move thread** or type `yes` at the terminal
-   prompt to authorize that move. A piped or queued answer cannot
+   counts of ordinary and withheld turns. After the move, you can't use
+   **Undo** on this thread's past file changes. **Cancel** or Escape
+   leaves the thread here. Choose **Move thread** or type `yes` at the
+   terminal prompt to authorize that move. A piped or queued answer cannot
    confirm it. Opening, pairing and [linking folders](linked-projects.md)
    never move a thread.
 4. Open the received thread under **No project** on the destination.
