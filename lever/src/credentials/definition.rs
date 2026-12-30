@@ -1,96 +1,20 @@
+mod words;
+
 use super::{basic_auth, explicit_marker, private_field, public_option, user_option};
+use words::{
+    Boundary::{Argument, Field},
+    Word, unwrapped, words,
+};
 
-#[derive(Clone, Copy, Default)]
-struct Wrapping {
-    quote: Option<char>,
-    code: bool,
-}
-
-impl Wrapping {
-    fn through(mut self, text: &str) -> Self {
-        let mut opening = true;
-        for ch in text.chars() {
-            match ch {
-                '\n' | '\r' => self = Self::default(),
-                '`' => self.code = !self.code,
-                '"' | '\'' if self.quote == Some(ch) => self.quote = None,
-                '"' | '\'' if opening && self.quote.is_none() => self.quote = Some(ch),
-                _ => (),
-            }
-            opening = !ch.is_alphanumeric();
-        }
-        self
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Word<'a> {
-    raw: &'a str,
-    source: &'a str,
-    wrapping: Wrapping,
-}
-
-fn separator(c: char) -> bool {
-    c.is_whitespace() || matches!(c, ',' | '[' | ']')
-}
-
-fn list_marker(raw: &str, after: &str) -> bool {
-    let marker = matches!(raw, "*" | "-" | "+")
-        || raw
-            .strip_suffix(['.', ')'])
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    marker
-        && after.starts_with([' ', '\t'])
-        && after
-            .trim_start_matches([' ', '\t'])
-            .chars()
-            .next()
-            .is_some_and(|c| !c.is_whitespace())
-}
-
-fn words(text: &str) -> impl Iterator<Item = Word<'_>> + Clone {
-    let mut rest = text;
-    let mut start = true;
-    let mut context = Wrapping::default();
-    text.split_inclusive(separator).filter_map(move |piece| {
-        let source = rest;
-        let wrapping = context;
-        context = context.through(piece);
-        rest = &rest[piece.len()..];
-        let raw = piece.trim_end_matches(separator);
-        let prefix = start && (raw.trim_matches('>').is_empty() || list_marker(raw, &source[raw.len()..]));
-        let fence = start
-            && raw
-                .strip_prefix("```")
-                .or_else(|| raw.strip_prefix("~~~"))
-                .is_some_and(|language| {
-                    language
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'+'))
-                });
-        start = piece.ends_with(['\n', '\r']) || prefix;
-        (!raw.is_empty() && !prefix && !fence).then_some(Word { raw, source, wrapping })
-    })
-}
-
-fn unwrapped(word: &str) -> &str {
-    let outer = word.trim_end_matches(['\'', '`', '*', '_', '~', ',', '.', ';', '!', '?', ')']);
-    let end = outer.trim_end_matches('}');
-    let word = if end.ends_with('"') { end } else { word };
-    word.trim_matches([
-        '"', '\'', '`', '*', '_', '~', ',', '.', ';', '!', '?', '(', ')', '[', ']',
-    ])
-}
-
-fn environment_reference(value: &str) -> bool {
-    let Some(reference) = value.strip_prefix('$') else {
-        return false;
+fn environment_end(value: &str) -> Option<&str> {
+    let reference = value.strip_prefix('$')?;
+    let (name, rest) = if let Some(body) = reference.strip_prefix('{') {
+        body.split_once('}')?
+    } else {
+        let end = reference.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        reference.split_at(end.unwrap_or(reference.len()))
     };
-    let name = reference
-        .strip_prefix('{')
-        .and_then(|s| s.strip_suffix('}'))
-        .unwrap_or(reference);
-    variable_name(name) || matches!(name.as_bytes(), [b'0'..=b'9'])
+    (variable_name(name) || matches!(name.as_bytes(), [b'0'..=b'9'])).then_some(rest)
 }
 
 fn variable_name(name: &str) -> bool {
@@ -114,12 +38,13 @@ fn reference_end(source: &str) -> Option<&str> {
             .filter(|key| variable_name(key))
             .map(|_| rest);
     }
-    source.strip_prefix("$(gh auth token)")
+    source
+        .strip_prefix("$(gh auth token)")
+        .or_else(|| environment_end(source))
 }
 
 fn reference(value: &str) -> bool {
     value == "..."
-        || environment_reference(value)
         || reference_end(value).is_some_and(str::is_empty)
         || value
             .strip_prefix("op://")
@@ -135,6 +60,14 @@ fn header_reference(value: &str) -> bool {
         || value
             .split_once(' ')
             .is_some_and(|(kind, token)| scheme(kind) && reference(token))
+}
+
+fn header_argument(value: &str) -> bool {
+    value.split_once(':').is_some_and(|(name, body)| {
+        !name.is_empty()
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            && header_reference(body.trim_start())
+    })
 }
 
 struct HeaderReference;
@@ -155,114 +88,15 @@ fn header_references(source: &str) -> bool {
         .is_some_and(|map| map.is_ok())
 }
 
-fn shell_end(rest: &str) -> bool {
-    let tail = rest.strip_prefix(';').unwrap_or(rest);
-    tail.is_empty() || tail.starts_with(char::is_whitespace)
-}
-
-fn field_end(rest: &str) -> bool {
-    shell_end(rest) || rest.starts_with(['}', ']', ','])
-}
-
-fn marked_reference(raw: &str, wrapping: Wrapping) -> bool {
-    if raw
-        .strip_suffix(['.', ';', '?', ')'])
-        .is_some_and(environment_reference)
-    {
-        return true;
-    }
-    let outer = raw.trim_end_matches(['.', ';', '!', '?', ')']);
-    let inner = if wrapping.code {
-        outer.strip_suffix('`').unwrap_or(outer)
-    } else {
-        outer
-    };
-    if let Some(quote) = wrapping.quote
-        && let Some(value) = inner.trim_end_matches('}').strip_suffix(quote)
-    {
-        return reference(value);
-    }
-    if outer != inner {
-        return reference(inner);
-    }
-    ["**", "*", "__", "_", "~~"].iter().any(|marker| {
-        outer
-            .strip_prefix(marker)
-            .and_then(|s| s.strip_suffix(marker))
-            .is_some_and(reference)
-    })
-}
-
-impl<'a> Word<'a> {
-    fn after(self, bytes: usize) -> Self {
-        Self {
-            raw: &self.raw[bytes..],
-            source: &self.source[bytes..],
-            wrapping: self.wrapping.through(&self.raw[..bytes]),
-        }
-    }
-
-    fn ends(self, rest: &str, end: fn(&str) -> bool) -> bool {
-        if self.wrapping.code
-            && let Some(tail) = rest.strip_prefix('`')
-        {
-            return end(tail.trim_start_matches(['.', ';', '!', '?', ')']));
-        }
-        end(rest)
-    }
-
-    fn quoted(self, end: fn(&str) -> bool) -> Option<&'a str> {
-        let quote = self.raw.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
-        let (value, rest) = self.source[1..].split_once(quote)?;
-        let rest = if quote == '`' {
-            rest.trim_start_matches(['.', ';', '!', '?', ')'])
-        } else {
-            rest
-        };
-        (!value.contains(['\r', '\n']) && self.ends(rest, end)).then_some(value)
-    }
-
-    fn literal(self, end: fn(&str) -> bool) -> bool {
-        if self.raw.starts_with(['"', '\'', '`']) {
-            return self
-                .quoted(end)
-                .is_none_or(|value| !value.is_empty() && !reference(value));
-        }
-        if let Some(rest) = reference_end(self.source) {
-            let rest = if self.raw.starts_with('<') {
-                rest.trim_start_matches(['.', '?', ')'])
-            } else {
-                rest
-            };
-            return !self.ends(rest, end);
-        }
-        if let Some((value, next)) = self.raw.split_once('&')
-            && environment_reference(value)
-            && next.split_once('=').is_some_and(|(key, _)| variable_name(key))
-        {
-            return false;
-        }
-        if let Some(tail) = self.source[self.raw.len()..].strip_prefix([',', '[', ']'])
-            && !tail.is_empty()
-            && !tail.starts_with(char::is_whitespace)
-            && !tail.starts_with([',', '.', ';', '!', '?', ')', '}', '`'])
-            && environment_reference(self.raw)
-        {
-            return true;
-        }
-        !matches!(self.raw, "" | "...") && !reference(self.raw) && !marked_reference(self.raw, self.wrapping)
-    }
-}
-
 fn authorization(word: &str, value: Word<'_>) -> bool {
     let scheme = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
     if scheme.eq_ignore_ascii_case("bearer") {
         return !matches!(
             unwrapped(value.raw).to_ascii_lowercase().as_str(),
             "token" | "tokens" | "auth" | "authentication" | "header" | "headers"
-        ) && value.literal(field_end);
+        ) && value.literal(Field);
     }
-    if !scheme.eq_ignore_ascii_case("basic") || !value.literal(field_end) {
+    if !scheme.eq_ignore_ascii_case("basic") || !value.literal(Field) {
         return false;
     }
     let encoded = value
@@ -277,7 +111,8 @@ fn authority(rest: &str) -> &str {
 }
 
 fn url_reference(value: &str) -> bool {
-    environment_reference(value) || (value.starts_with('<') && reference_end(value).is_some_and(str::is_empty))
+    environment_end(value).is_some_and(str::is_empty)
+        || (value.starts_with('<') && reference_end(value).is_some_and(str::is_empty))
 }
 
 fn password_url(word: &str) -> bool {
@@ -348,7 +183,7 @@ fn private_value(name: &str, value: Word<'_>, next: Option<Word<'_>>) -> bool {
         return false;
     }
     if field.eq_ignore_ascii_case("access-control-allow-headers")
-        && (value.raw == "*" || value.quoted(field_end) == Some("*"))
+        && (value.raw == "*" || value.quoted(Field) == Some("*"))
     {
         return false;
     }
@@ -356,16 +191,16 @@ fn private_value(name: &str, value: Word<'_>, next: Option<Word<'_>>) -> bool {
         return !header_references(value.source);
     }
     if field.eq_ignore_ascii_case("authorization") {
-        if value.raw.starts_with(['"', '\'']) {
+        if value.starts_quoted() {
             return value
-                .quoted(field_end)
+                .quoted(Field)
                 .is_none_or(|s| !s.is_empty() && !header_reference(s));
         }
         if scheme(unwrapped(value.raw)) {
-            return next.is_some_and(|v| v.literal(field_end));
+            return next.is_some_and(|v| v.literal(Field));
         }
     }
-    value.literal(field_end)
+    value.literal(Field)
 }
 
 fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item = Word<'a>> + Clone) -> bool {
@@ -403,17 +238,13 @@ fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item 
             && !value.raw.starts_with(['"', '\''])
             && let Some((parameter, _)) = value.raw.split_once(['&', ';', '#'])
         {
-            value = Word {
-                raw: parameter,
-                source: parameter,
-                wrapping: value.wrapping,
-            };
+            value = Word::parameter(parameter);
         }
         if colon {
             if (inline || !heading(previous, name, value.raw)) && private_value(name, value, after.next()) {
                 return true;
             }
-        } else if value.literal(shell_end) {
+        } else if value.literal(Argument) {
             return true;
         }
     }
@@ -437,7 +268,7 @@ pub(crate) fn in_definition(text: &str) -> bool {
         } else {
             current
         };
-        if scheme(unwrapped(label.raw)) && label.quoted(field_end).is_some_and(header_reference) {
+        if scheme(unwrapped(label.raw)) && label.quoted(Field).is_some_and(header_reference) {
             continue;
         }
         if user_option(word, next) || argument.is_some_and(|value| authorization(word, value)) {
@@ -465,7 +296,7 @@ pub(crate) fn in_definition(text: &str) -> bool {
                         if private_value(name, value, following.next()) {
                             return true;
                         }
-                    } else if value.literal(shell_end) {
+                    } else if value.literal(Field) {
                         return true;
                     }
                 }
@@ -473,13 +304,14 @@ pub(crate) fn in_definition(text: &str) -> bool {
                 && !word.contains('=')
                 && !argument.raw.starts_with('-')
                 && !matches!(argument.raw, "on" | "or" | "and" | "in" | "to" | "<" | ">")
-                && argument.literal(if current.raw.starts_with('"') {
-                    field_end
-                } else {
-                    shell_end
-                })
             {
-                return true;
+                let end = if current.starts_quoted() { Field } else { Argument };
+                if word == "--header" && argument.quoted(end).is_some_and(header_argument) {
+                    continue;
+                }
+                if argument.literal(end) {
+                    return true;
+                }
             }
         }
     }
