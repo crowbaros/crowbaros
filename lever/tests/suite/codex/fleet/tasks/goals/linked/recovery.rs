@@ -239,3 +239,40 @@ fn the_whole_start_call_must_fit_before_saving_or_recording_a_contact() {
         assert_eq!(work.owner.tasks().len(), 1);
     }
 }
+
+#[test]
+fn a_cancelled_paired_assignment_is_still_activity_on_an_open_goal() {
+    let mut work = Linked::new();
+    let second = call(
+        &mut work.origin.person,
+        json!({
+            "op":"change-goal","version":1,"key":format!("{:032x}",3),"project":work.read["project"],
+            "thread":work.origin.thread,"change":{"kind":"add","turn":1,"text":"Check the second edition"}
+        }),
+    );
+    assert_eq!(second["reply"], "goal-changed", "{second}");
+    let goal = second["goal"]["goal"].as_str().unwrap();
+    let mut request = work.request("cancel", "wait");
+    request["operation"]["assignment"]["goal"]["goal"] = json!(goal);
+    let saved = call(&mut work.origin.person, request);
+    assert_eq!(saved["result"], "assigned", "{saved}");
+    let task = saved["tasks"][0].as_str().unwrap();
+    let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let (ok, stopped) = terminal(
+        &["stop-group", &work.origin.thread, saved["group"].as_str().unwrap()],
+        "",
+    );
+    assert!(ok, "{stopped}");
+    let page = call(&mut work.origin.person, work.read.clone());
+    let goal = page["goals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["goal"] == goal)
+        .unwrap();
+    assert_eq!(goal["state"], "open");
+    assert!(goal["scope"].is_null(), "{goal}");
+    let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    assert!(ok && status.contains(task), "{status}");
+    assert!(!status.contains("No message or assignment sent"), "{status}");
+}

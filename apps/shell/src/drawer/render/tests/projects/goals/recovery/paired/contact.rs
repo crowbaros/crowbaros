@@ -80,3 +80,50 @@ fn a_missing_link_can_only_check_an_uncertain_start_and_never_offers_to_send_it(
     assert!(has(d.win, Role::Button, "Check assignment"));
     assert!(!has(d.win, Role::Button, "Retry contact"));
 }
+
+#[gpui::test]
+fn disconnecting_during_lookup_lets_the_person_fetch_linked_machines_again(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("l");
+    let (initial, Request::Links { .. }, None) = next(&d) else {
+        panic!()
+    };
+    deliver_event(&d.view, d.win, AgentEvent::Disconnected);
+    let mut connected = connected_before_first_model();
+    let AgentEvent::Connected { preserved_thread, .. } = &mut connected else {
+        panic!()
+    };
+    *preserved_thread = Some("t-1".into());
+    deliver_event(&d.view, d.win, connected);
+    d.receive(1);
+    assert!(has(d.win, Role::Button, "Send to machine"));
+    d.keys("l");
+    let (fresh, Request::Links { .. }, None) = next(&d) else {
+        panic!()
+    };
+    assert_ne!(initial, fresh);
+    deliver_event(&d.view, d.win, response(initial, Ok(PairedAnswer::Links(vec![link()]))));
+    assert!(!has(d.win, Role::Button, "Choose Writer"));
+    deliver_event(&d.view, d.win, response(fresh, Ok(PairedAnswer::Links(vec![link()]))));
+    assert!(has(d.win, Role::Button, "Choose Writer"));
+}
+
+#[gpui::test]
+fn an_offer_for_an_address_the_person_replaced_cannot_be_chosen(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let serial = inspect(&mut d);
+    d.keys("backspace");
+    d.win.simulate_input("8");
+    d.win.run_until_parked();
+    deliver_event(&d.view, d.win, response(serial, Ok(offer())));
+    assert!(!has(d.win, Role::Button, "Choose"));
+    assert!(has(d.win, Role::Button, "Check destination"));
+    d.keys("enter");
+    let (fresh, Request::GoalTask { operation }, None) = next(&d) else {
+        panic!()
+    };
+    assert_ne!(fresh, serial);
+    assert!(matches!(*operation, LinkedGoalTask::Targets { address, .. } if address.to_string() == "127.0.0.1:4568"));
+    deliver_event(&d.view, d.win, response(fresh, Ok(offer())));
+    assert!(has(d.win, Role::Button, "Choose"));
+}

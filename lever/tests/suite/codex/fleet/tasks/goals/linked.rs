@@ -652,6 +652,9 @@ fn deleting_the_remote_child_replaces_its_answer_and_check_on_the_next_contact()
     let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
     let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
     assert!(ok && status.contains("The answer was deleted"), "{status}");
+    let (ok, sync) = terminal(&["fleet", "sync", &work.origin.thread, &task, &address.to_string()], "");
+    assert!(ok && sync.contains("The answer was deleted"), "{sync}");
+    assert!(!sync.contains("No test command confirmed"), "{sync}");
     for stale in ["Read the findings", "Test command finished", "Review the answer."] {
         assert!(!status.contains(stale), "{status}");
     }
