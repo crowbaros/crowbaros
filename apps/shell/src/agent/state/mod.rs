@@ -1088,8 +1088,8 @@ impl AgentState {
         if self.instances.unknown(target_id)
             && self.thread.is_some()
             && self.current_turn().is_some()
-            && self.offer_instance.as_deref() == Some(target_id)
-            && self.steering
+            && self.active_offer_loaded_before()
+            && self.steering()
             && !self.has_pending_follow_up()
         {
             return None;
