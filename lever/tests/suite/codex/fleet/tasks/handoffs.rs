@@ -341,7 +341,12 @@ fn a_full_project_pauses_handoffs_even_when_the_destination_thread_has_room() {
     let (turn, card) = origin.propose(json!([give(&offer, "part 1"), targets()]));
     let replies = origin.respond(turn, &card, "once");
     let task = replies[0]["tasks"][0]["task"].as_str().unwrap();
-    let capacity = origin.status(task, address, false).limits.capacity.unwrap();
+    wait_until("the read-only child to start in the project", || {
+        owner.directory.0.join("ready-1").exists()
+    });
+    let full = origin.status(task, address, false);
+    assert_eq!(full.state, State::Working, "{full:?}");
+    let capacity = full.limits.capacity.unwrap();
     assert_eq!(capacity.available, 2);
     assert_eq!(capacity.project.unwrap().available(), 0);
     assert!(replies[1].get("paired").is_none(), "{replies}");
@@ -351,6 +356,7 @@ fn a_full_project_pauses_handoffs_even_when_the_destination_thread_has_room() {
     let raised = json!({"op":"set-delegation","expected":one,"delegation":{"per_project":2}});
     assert_eq!(call(&mut owner.person, raised)["reply"], "ok");
     let ready = origin.status(task, address, false);
+    assert_eq!(ready.state, State::Working, "{ready:?}");
     assert_eq!(ready.limits.capacity.unwrap().project.unwrap().available(), 1);
     assert_eq!(origin.offer(&owner, &pair), offer);
 }
