@@ -291,6 +291,11 @@ fn a_moved_archive_opens_the_owner_list_without_offering_to_restore_the_thread(c
     );
     win.simulate_keystrokes("ctrl-p up enter");
     assert!(control_bounds(&view, win, "archived-thread:t").is_some());
+    assert!(has(
+        win,
+        Role::Button,
+        "Footnotes, Read only · Check move in Paired threads"
+    ));
     win.simulate_keystrokes("enter");
     deliver_event(
         &view,

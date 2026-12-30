@@ -3,7 +3,7 @@ use crowbar_protocol::lever::ProjectArchivePreview;
 
 fn thread_item(thread: &ThreadSummary, proj: &ProjectFormState) -> ProjectItem {
     let place = if thread.moved_away {
-        "Moved to a paired machine · Read only".to_owned()
+        "Read only · Check move in Paired threads".to_owned()
     } else {
         display_folder_path(&thread.cwd, proj.browse_home.as_deref())
     };
@@ -91,7 +91,7 @@ pub(super) fn items(proj: &ProjectFormState, threads: &[ThreadSummary]) -> Vec<P
             vec![action(
                 "link",
                 "Paired threads",
-                "This archive is read only. Check the move on the original machine.",
+                "This archive is read only. Check whether the move finished.",
                 ThreadAction::PairedThreads,
             )]
         }

@@ -53,7 +53,8 @@ usage: crowbar-agent fleet list                         show this machine and it
 
 For move, THREAD belongs to this machine. Review both IDs and type yes in a terminal.
 Share-threads lets one peer read ordinary messages. Add --accept-moves to receive threads too.
-Use connect with the address shown by share-threads. All marks saved lists offline.
+Use connect with the address from share-threads. Use fleet all to check each owner.
+Offline machines show their last saved threads.
 For project commands, LOCAL is a project ID here. PROJECT and THREAD belong to the folder owner.
 Run link in a terminal. Check the folder and its ID against inspect, then type yes at the prompt.
 Use a new KEY for each message. If a receipt is missing, use resolve with the same KEY.

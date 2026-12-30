@@ -109,11 +109,24 @@ fn a_blank_thread_reaches_the_owner_list_and_review_by_keyboard_at_large_text(cx
         let search = view.read_with(win, |v, _| v.project_search.clone());
         win.update(|w, cx| assert!(search.focus_handle(cx).is_focused(w)));
         assert!(!has(win, Role::Button, "Read"));
+        assert!(has(
+            win,
+            Role::Group,
+            "Check the draft · This machine · No project · t-same · Done"
+        ));
+        let machine = owner().pair.peer.id.0;
+        let remote = format!("Remote edit · Desk · {machine} · Offline · last known · No project · t-same · Done");
+        assert!(has(win, Role::Group, &remote));
         win.simulate_input("Remote edit");
         assert!(!has(win, Role::Button, "Open here"));
         win.simulate_keystrokes("ctrl-a backspace");
         choose(win, "Refresh");
         fill(&view, win, &sent, true);
+        assert!(has(
+            win,
+            Role::Group,
+            &remote.replace("Offline · last known", "Read only")
+        ));
         choose(win, "Read");
         let (
             key,

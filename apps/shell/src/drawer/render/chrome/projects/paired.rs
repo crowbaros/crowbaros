@@ -107,26 +107,39 @@ impl Panel<'_, '_> {
         .flex_none()
     }
 
-    fn row(&mut self, list: &ThreadListing, row: &PairedThread) -> Div {
+    fn row(&mut self, list: &ThreadListing, row: &PairedThread) -> Stateful<Div> {
         let p = self.p;
         let id = &row.thread;
-        let mut body = details(row, p);
+        let (machine_id, place) = match &list.owner {
+            Some(owner) => {
+                let machine = &owner.pair.peer;
+                let state = if list.online {
+                    "Read only"
+                } else {
+                    "Offline · last known"
+                };
+                (
+                    machine.id.0.as_str(),
+                    format!("{} · {state}", self.view.owner_label(machine)),
+                )
+            }
+            None => ("here", "This machine".to_owned()),
+        };
+        let title = rows::row_title_or_untitled(&row.title);
+        let project = row.project.as_deref().unwrap_or("No project");
+        let mut body = details(row, p)
+            .id(SharedString::from(format!("paired-row:{machine_id}:{id}")))
+            .role(Role::Group)
+            .aria_label(format!("{title} · {place} · {project} · {id} · {}", status(row)));
         let mut buttons = actions();
         if let Some(owner) = &list.owner {
-            let machine = &owner.pair.peer;
-            let state = if list.online {
-                "Read only"
-            } else {
-                "Offline · last known"
-            };
-            let name = self.view.owner_label(machine);
-            body = body.child(line(format!("{name} · {state}"), p.muted, p));
+            body = body.child(line(place, p.muted, p));
             if list.online {
                 let read = Pick::Read {
                     pairing: owner.pair.pairing.clone(),
                     thread: id.clone(),
                 };
-                buttons = buttons.child(self.button(&format!("read:{}:{id}", machine.id.0), "Read", read));
+                buttons = buttons.child(self.button(&format!("read:{machine_id}:{id}"), "Read", read));
             } else {
                 return body;
             }
@@ -194,7 +207,7 @@ impl Panel<'_, '_> {
             (machine_id.as_str(), filter(&pair.peer.name) || filter(machine_id))
         } else {
             let name = self.view.local.as_ref().map_or("This machine".to_owned(), |here| {
-                format!("This machine · {}", here.name)
+                format!("This machine · {}", self.view.owner_label(here))
             });
             let all = filter(&name) || self.view.local.as_ref().is_some_and(|local| filter(&local.id.0));
             body = body.child(heading(name, p));
