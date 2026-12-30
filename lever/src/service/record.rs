@@ -4903,6 +4903,16 @@ impl<'a> Recorder<'a> {
         target: super::turns::RequestTarget,
         log: &mut Log,
     ) -> Result<Broadcast, (ErrorCode, &'static str)> {
+        self.request_for_goal(request, target, None, log)
+    }
+
+    pub(super) fn request_for_goal(
+        &mut self,
+        request: &NewRequest<'_>,
+        target: super::turns::RequestTarget,
+        proposed_goal: Option<&str>,
+        log: &mut Log,
+    ) -> Result<Broadcast, (ErrorCode, &'static str)> {
         if matches!(target, super::turns::RequestTarget::Bridge(_))
             && [Some(request.title), request.detail, request.path]
                 .into_iter()
@@ -4921,7 +4931,7 @@ impl<'a> Recorder<'a> {
             path: path.as_deref(),
             ..*request
         };
-        self.hold_request(&safe, target, |_| {}, log)
+        self.keep_request(&safe, target, proposed_goal, |_| {}, log)
             .map(|(_, event)| event)
             .ok_or((ErrorCode::StorageError, "Could not record the request."))
     }
@@ -4933,11 +4943,27 @@ impl<'a> Recorder<'a> {
         show: impl FnOnce(&mut RequestRecord),
         log: &mut Log,
     ) -> Option<(String, Broadcast)> {
+        self.keep_request(request, target, None, show, log)
+    }
+
+    fn keep_request(
+        &mut self,
+        request: &NewRequest<'_>,
+        target: super::turns::RequestTarget,
+        proposed_goal: Option<&str>,
+        show: impl FnOnce(&mut RequestRecord),
+        log: &mut Log,
+    ) -> Option<(String, Broadcast)> {
         let inserted = if matches!(target, super::turns::RequestTarget::Access) {
             self.turns
                 .working_prompt(request.thread_id, request.turn_number)?
                 .access_binding()
-                .and_then(|binding| self.store.insert_waiting_request(request, unix_now(), Some(&binding)))
+                .and_then(|binding| {
+                    self.store
+                        .insert_waiting_request(request, unix_now(), Some(&binding), None)
+                })
+        } else if let Some(goal) = proposed_goal {
+            self.store.insert_waiting_request(request, unix_now(), None, Some(goal))
         } else {
             self.store.insert_request(request, unix_now())
         };

@@ -168,10 +168,11 @@ impl Store {
                       AND EXISTS (SELECT 1 FROM report_harnesses a
                         WHERE s.instance NOT IN (SELECT value FROM json_each(a.runnable)))),
                 EXISTS(SELECT 1 FROM goal_denials r
-                    LEFT JOIN goal_turns x ON x.thread=r.thread_id AND x.turn=r.turn_number AND x.goal=s.goal
+                    LEFT JOIN goal_turns x ON x.thread=r.thread_id AND x.turn=r.turn_number
                     WHERE r.thread_id=?1 AND CASE WHEN s.linked_prior_denials IS NULL
-                        THEN r.turn_number=s.source OR r.turn_number>s.source AND x.id IS NOT NULL
-                        ELSE x.id IS NOT NULL AND r.id NOT IN (SELECT value FROM json_each(s.linked_prior_denials)) END)
+                        THEN r.turn_number=s.source OR r.turn_number>s.source AND x.goal=s.goal
+                        ELSE coalesce(r.proposed_goal,x.goal)=s.goal
+                            AND r.id NOT IN (SELECT value FROM json_each(s.linked_prior_denials)) END)
                 OR EXISTS(SELECT 1 FROM task_groups g JOIN tasks a ON a.group_id=g.id
                     WHERE g.parent_thread=?1 AND g.parent_turn=s.source
                       AND (a.retained_goal_denial OR EXISTS (SELECT 1 FROM declined_assignments WHERE task=a.id))

@@ -888,14 +888,19 @@ impl Service {
                     answers: &answers,
                     questions: &[],
                 };
-                let event =
-                    match self
-                        .record()
-                        .request_waits(&request, super::turns::RequestTarget::Bridge(peer_id), log)
-                    {
-                        Ok(event) => event,
-                        Err((_, message)) => return mcp_error(message),
-                    };
+                let proposed_goal = work
+                    .as_ref()
+                    .and_then(|work| work.goal.as_ref())
+                    .map(|goal| goal.goal.as_str());
+                let event = match self.record().request_for_goal(
+                    &request,
+                    super::turns::RequestTarget::Bridge(peer_id),
+                    proposed_goal,
+                    log,
+                ) {
+                    Ok(event) => event,
+                    Err((_, message)) => return mcp_error(message),
+                };
                 self.mcp.confirmations.insert(
                     peer_id,
                     Confirmation::Action(Box::new(ConfirmedAction {

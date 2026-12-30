@@ -163,8 +163,8 @@ impl Store {
                  VALUES(?1,?2,?3,
                      CASE WHEN ?4 THEN (SELECT coalesce(max(completed),0) FROM goal_turns WHERE thread=?5 AND goal=?2) END,
                      CASE WHEN ?4 THEN (SELECT json_group_array(r.id) FROM goal_denials r
-                         JOIN goal_turns x ON x.thread=r.thread_id AND x.turn=r.turn_number
-                         WHERE r.thread_id=?5 AND x.goal=?2) END)",
+                         LEFT JOIN goal_turns x ON x.thread=r.thread_id AND x.turn=r.turn_number
+                         WHERE r.thread_id=?5 AND coalesce(r.proposed_goal,x.goal)=?2) END)",
                 params![
                     group,
                     work.goal,

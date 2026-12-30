@@ -456,7 +456,11 @@ fn the_store_for_linked_goal_receipts_leaves_the_previous_fleet_database_alone()
     let dir = tempfile::tempdir().unwrap();
     let earlier: String = schema::SCHEMA
         .split_inclusive('\n')
-        .filter(|line| !line.contains("linked_after_completion") && !line.contains("linked_prior_denials"))
+        .filter(|line| {
+            !line.contains("linked_after_completion")
+                && !line.contains("linked_prior_denials")
+                && !line.contains("proposed_goal")
+        })
         .collect();
     assert_ne!(earlier, schema::SCHEMA);
     let previous = dir.path().join(schema::file_name(74, &earlier));
