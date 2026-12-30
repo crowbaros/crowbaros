@@ -4903,11 +4903,11 @@ own room, and work started inside a reservation shares it.
   keeps its jobs and leaves processors idle. When at least a quarter of them
   were idle on average over the last 3 seconds, the first request in line may
   take as many jobs as there were idle processors, up to three jobs for each
-  processor in all. The 3 seconds start after the last build did, so each start
-  shows in the next measurement. Other programs' work counts as busy, and so
-  does waiting for a disk. The measure covers the processors the command may use
-  and the quota of every control group above it. A reading that is missing adds
-  no room.
+  processor in all. A new start, or a change in the processors it may use,
+  begins the 3 seconds again, so each start shows in the next measurement.
+  Other programs' work counts as busy, and so does waiting for a disk. The
+  measure covers the processors the command may use and the quota of every
+  control group above it. A reading that is missing adds no room.
 - **Available memory.** Take the smallest of Linux's `MemAvailable` and the
   room under `memory.high` and `memory.max` in the command's control group and
   each parent. From `memory.current`, discount clean active and inactive file

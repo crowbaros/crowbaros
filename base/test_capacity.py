@@ -271,22 +271,23 @@ class Readings(unittest.TestCase):
 
 
 class Idleness(unittest.TestCase):
-    def test_idle_processors_are_an_average_over_a_window_after_the_last_start(self):
-        busy = {'now': [(8, 0.0)]}
-        idle = capacity.Idle(lambda: busy['now'])
-        self.assertIsNone(idle(10, 0))
-        busy['now'] = [(8, 4.0)]
-        self.assertIsNone(idle(12, 0))
-        busy['now'] = [(8, 6.0)]
-        self.assertEqual(idle(13, 10), 6)
-        self.assertIsNone(idle(13, 10.5))
-        busy['now'] = [(8, 30.0)]
-        self.assertEqual(idle(16, 13), 0)
+    def readings(self, *each):
+        readings = iter(each)
+        return capacity.Idle(lambda: next(readings))
 
-    def test_the_tightest_level_counts_and_a_lost_reading_starts_over(self):
-        readings = iter(([(8, 0.0), (4, 0.0)], [(8, 3.0), (4, 9.0)], None, [(8, 9.0)], [(8, 9.0), (4, 9.0)], [(8, 9.0), (4, 9.0)]))
-        idle = capacity.Idle(lambda: next(readings))
-        self.assertEqual([idle(now, 0) for now in (0, 3, 6, 9, 12, 15)], [None, 1, None, None, None, 4])
+    def test_idle_processors_are_an_average_over_a_whole_window(self):
+        idle = self.readings(*({'all': (8, worked)} for worked in (0, 4, 6, 6, 30)))
+        self.assertEqual([idle(now, ['a']) for now in (10, 12, 13, 16, 19)], [None, None, 6, 8, 0])
+
+    def test_new_work_starts_the_window_again_and_finished_work_does_not(self):
+        idle = self.readings(*({'all': (8, 0.0)} for _ in range(6)))
+        work = (['a', 'b'], ['a', 'b'], ['b'], ['b', 'c'], ['b', 'c'], ['c'])
+        self.assertEqual([idle(3 * n, now) for n, now in enumerate(work)], [None, 8, 8, None, 8, 8])
+
+    def test_the_tightest_bound_counts_and_changed_bounds_start_over(self):
+        idle = self.readings({'all': (8, 0.0), 'group': (4, 0.0)}, {'all': (8, 3.0), 'group': (4, 9.0)}, None,
+                             {'all': (8, 9.0)}, {'fewer': (7, 1.0)}, {'fewer': (7, 22.0)}, {'fewer': (6, 22.0)})
+        self.assertEqual([idle(3 * n, []) for n in range(7)], [None, 1, None, None, None, 0, None])
 
     def test_busy_time_is_read_for_the_processors_this_process_may_use(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -301,19 +302,18 @@ class Idleness(unittest.TestCase):
         def read(affinity):
             return capacity.read_busy(proc, root / 'cgroup', affinity)
 
-        self.assertEqual(read({0, 2}), [(2, 6.0)])
+        self.assertEqual(read({0, 2}), {frozenset({0, 2}): (2, 6.0)})
         (group / 'cpu.max').write_text('300000 100000\n')
         self.assertIsNone(read({0, 2}))
         (group / 'cpu.stat').write_text('usage_usec 2500000\nuser_usec 1\n')
-        self.assertEqual(read({0, 2}), [(2, 6.0), (3, 2.5)])
+        self.assertEqual(read({0, 2}), {frozenset({0, 2}): (2, 6.0), group: (3, 2.5)})
         self.assertIsNone(read({0, 9}))
         (proc / 'stat').write_text('cpu0 1 x\n')
         self.assertIsNone(read({0}))
 
     def test_this_machine_can_be_read(self):
-        before = capacity.read_busy()
-        self.assertEqual(before[0][0], len(os.sched_getaffinity(0)))
-        self.assertGreaterEqual(capacity.read_busy()[0][1], before[0][1])
+        processors = frozenset(os.sched_getaffinity(0))
+        self.assertEqual(capacity.read_busy()[processors][0], len(processors))
 
 
 class Room(unittest.TestCase):
@@ -383,19 +383,32 @@ class Shared(Room):
         def advance(_):
             now[0] += 0.5
 
-        options = {'idle': capacity.Idle(lambda: [(8, 0.0)]), 'clock': lambda: now[0], 'sleep': advance}
+        options = {'idle': capacity.Idle(lambda: {'all': (8, 0.0)}), 'clock': lambda: now[0], 'sleep': advance}
         with contextlib.ExitStack() as running:
             for number in range(4):
                 space = running.enter_context(self.reserve(place=f'/{number}', wait=60, **options))
                 started.append((now[0], space.jobs))
             with self.assertRaisesRegex(capacity.GaveUp, 'processors'):
-                self.reserve(place='/last', wait=60, **options)
+                self.reserve(place='/last', wait=6, **options)
         self.assertEqual(started, [(100, 8), (100, 2), (103, 8), (106, 6)])
+
+    def test_a_start_by_a_checkout_that_measures_nothing_also_starts_the_window_again(self):
+        now, unmeasured = [100.0], []
+
+        def advance(_):
+            now[0] += 0.5
+            if now[0] == 102.5:
+                unmeasured.append(self.enterContext(self.reserve('guest')))
+
+        with self.reserve(jobs=10), self.reserve(place='/a', wait=60, idle=capacity.Idle(lambda: {'all': (8, 0.0)}),
+                                                 clock=lambda: now[0], sleep=advance):
+            self.assertEqual(now[0], 105.5)
+        self.assertEqual(len(unmeasured), 1)
 
     def test_builds_wait_as_long_as_the_processors_are_busy(self):
         now = [100.0]
         with self.reserve(jobs=10), self.assertRaisesRegex(capacity.GaveUp, 'processors'):
-            self.reserve(wait=60, idle=capacity.Idle(lambda: [(8, 7 * now[0])]), clock=lambda: now[0],
+            self.reserve(wait=6, idle=capacity.Idle(lambda: {'all': (8, 7 * now[0])}), clock=lambda: now[0],
                          sleep=lambda _: now.__setitem__(0, now[0] + 0.5))
 
     def test_giving_up_and_cancelling_leave_nothing_reserved(self):

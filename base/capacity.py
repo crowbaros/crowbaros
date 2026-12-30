@@ -176,30 +176,27 @@ def read_limits(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup"), affinity=None
 
 
 def read_busy(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup"), affinity=None):
-    """The processors at each level this process is under, and the seconds they have worked.
+    """Map each set of processors that bounds this process to its size and the seconds it has worked.
 
     Time spent waiting for a disk counts as work. `None` is a reading that could not be taken."""
-    chosen = {f"cpu{number}" for number in (affinity or os.sched_getaffinity(0))}
-    levels = []
+    chosen = frozenset(affinity or os.sched_getaffinity(0))
+    ticks = {}
     try:
-        ticks = 0
         for line in (proc / "stat").read_text().splitlines():
             name, *fields = line.split()
-            if name in chosen:
+            if name.startswith("cpu") and name[3:].isdecimal() and int(name[3:]) in chosen:
                 times = [int(field) for field in fields[:8]]
-                ticks += sum(times) - times[3]
-                chosen.remove(name)
-                levels.append(name)
-        if chosen or not levels:
+                ticks[int(name[3:])] = sum(times) - times[3]
+        if ticks.keys() != chosen:
             return None
-        levels = [(len(levels), ticks / os.sysconf("SC_CLK_TCK"))]
+        busy = {chosen: (len(chosen), sum(ticks.values()) / os.sysconf("SC_CLK_TCK"))}
         for folder in _cgroups(proc, cgroup):
             if (cpus := _cgroup_cpus(folder)) is not None:
                 usage = dict(line.split() for line in (folder / "cpu.stat").read_text().splitlines())
-                levels.append((cpus, int(usage["usage_usec"]) / 1e6))
+                busy[folder] = (cpus, int(usage["usage_usec"]) / 1e6)
     except (OSError, ValueError, IndexError, KeyError):
         return None
-    return levels
+    return busy
 
 
 class Idle:
@@ -208,22 +205,25 @@ class Idle:
     def __init__(self, busy=read_busy):
         self._busy = busy
         self._seen = collections.deque()
+        self._bounds = self._work = None
 
-    def __call__(self, now, since):
-        """`None` until the whole window is measured and lies after `since`, when work last started."""
-        levels = self._busy()
-        if levels is None or self._seen and len(self._seen[-1][1]) != len(levels):
+    def __call__(self, now, work):
+        """`None` until a whole window has passed with the same bounds and nothing new in `work`."""
+        busy, work = self._busy(), frozenset(work)
+        bounds = busy and {name: cpus for name, (cpus, _) in busy.items()}
+        if bounds != self._bounds or self._work is None or work - self._work:
             self._seen.clear()
-        if levels is None:
+        self._bounds, self._work = bounds, work
+        if busy is None:
             return None
-        self._seen.append((now, levels))
+        self._seen.append((now, busy))
         while len(self._seen) > 1 and self._seen[1][0] <= now - IDLE_WINDOW:
             self._seen.popleft()
         began, before = self._seen[0]
-        if began > now - IDLE_WINDOW or began < since:
+        if began > now - IDLE_WINDOW:
             return None
-        return max(0, min(cpus - (after - was) / (now - began)
-                          for (cpus, after), (_, was) in zip(levels, before)))
+        return max(0, min(cpus - (worked - before[name][1]) / (now - began)
+                          for name, (cpus, worked) in busy.items()))
 
 
 def share(cpus):
@@ -511,8 +511,7 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
                 reading = limits()
                 others = [other for other in live if other["active"] and not (held and other["id"] == held["id"])]
                 if idle:
-                    started = max((other.get("started", 0) for other in others), default=0)
-                    reading = replace(reading, cpus_idle=idle(clock(), started))
+                    reading = replace(reading, cpus_idle=idle(clock(), [other["id"] for other in others]))
                 answer = decide(kind, place, jobs, reading, others, memory)
                 if held and answer.reason != SAME_CHECKOUT:
                     answer = replace(answer, outside=answer.jobs is None)
@@ -529,7 +528,7 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
                     needs = NEEDS[kind].fixed + NEEDS[kind].each * count
                     answer = Answer(count, needs if memory is None else memory, answer.reason)
                 entry.update(active=answer.jobs is not None, jobs=answer.jobs or 0, memory=answer.memory,
-                             reason=answer.reason, blocks=answer.reason != SAME_CHECKOUT, started=now)
+                             reason=answer.reason, blocks=answer.reason != SAME_CHECKOUT)
                 ledger.write(file, entry)
             if answer.jobs is not None:
                 if forced:
