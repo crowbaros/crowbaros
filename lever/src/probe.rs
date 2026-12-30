@@ -358,7 +358,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     match (spec.detect_local_signin)(&env, &sensitive_env_set) {
         Some(who) => ProbeResult {
-            local_signin_only: probe_account.is_some() && spec.tracks_signin,
+            local_signin_only: spec.probe_account.is_some() && spec.tracks_signin,
             account: None,
             installed: true,
             state: InstanceState::SignedIn,

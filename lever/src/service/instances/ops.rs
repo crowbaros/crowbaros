@@ -125,7 +125,7 @@ impl Service {
         }
         if was_locked {
             let settings_probe_queued = !added.is_empty() || removed.is_some();
-            if self.instances.mark_sign_in_after_unlock(&inst)
+            if self.instances.mark_sign_in_check(&inst)
                 && !settings_probe_queued
                 && let Some(runner) = self.instances.probe_runner.as_mut()
             {

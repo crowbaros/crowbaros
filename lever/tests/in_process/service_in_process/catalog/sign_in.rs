@@ -842,6 +842,55 @@ fn replacing_a_launch_secret_makes_an_unanswered_check_forget_the_old_sign_in() 
 }
 
 #[test]
+fn a_keyring_change_cannot_keep_an_old_sign_in_or_restore_it_from_a_session() {
+    for observed in ["notification", "check", "unlock", "addition"] {
+        let keyring = MemoryKeyring::unlocked();
+        if observed != "addition" {
+            keyring.seed("work", "API_KEY", "example");
+        }
+        let mut rig = codex_with_account(keyring, true);
+        assert_eq!(rig.settled()["signed_in_as"], "work@example.org");
+        let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":rig.dir.0});
+        let sent = rig.ask(&send);
+        assert_eq!(sent["reply"], "sent", "{}", sent["code"]);
+        let thread = sent["thread"].as_str().unwrap();
+        drive_harness_start(&mut rig.svc, &mut rig.log, thread);
+        let marker = rig.dir.0.join("codex.no-answer");
+        std::fs::write(&marker, "").unwrap();
+        rig.svc.on_keyring_changed(&mut rig.log);
+        assert_eq!(rig.settled()["signed_in_as"], "work@example.org");
+        if observed == "unlock" {
+            rig.keyring.set_locked(true);
+            rig.svc.on_keyring_changed(&mut rig.log);
+            assert_eq!(rig.settled()["state"], "locked");
+            rig.keyring.set_locked(false);
+        }
+        if observed == "addition" {
+            rig.keyring.seed("work", "API_KEY", "example");
+        } else {
+            rig.keyring.remove("work", "API_KEY").unwrap();
+        }
+        if observed != "check" {
+            rig.svc.on_keyring_changed(&mut rig.log);
+            let changed = rig.settled();
+            assert!(changed["signed_in_as"].is_null(), "{observed}");
+            assert_eq!(changed["state"], "sign-in-unknown", "{observed}");
+        }
+        let missed = rig.check();
+        assert_eq!(missed["state"], "sign-in-unknown", "{observed}");
+        assert!(missed["signed_in_as"].is_null(), "{observed}");
+        rig.handle.set_signed_in_as("work@example.org");
+        drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, thread, "old", "read-only");
+        let after_session = rig.settled();
+        assert_eq!(after_session["state"], "sign-in-unknown", "{observed}");
+        assert!(after_session["signed_in_as"].is_null(), "{observed}");
+        assert_eq!(rig.ask(&send)["code"], "refused", "{observed}");
+        std::fs::remove_file(marker).unwrap();
+        assert_eq!(rig.check()["signed_in_as"], "work@example.org");
+    }
+}
+
+#[test]
 fn rotating_a_secret_just_after_unlock_checks_the_account_once() {
     let keyring = MemoryKeyring::locked();
     keyring.seed("work", "API_KEY", "example");

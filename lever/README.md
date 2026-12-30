@@ -729,10 +729,11 @@ Harness instances are never passed on Lever's command line.
   `checking-sign-in` during the first account check. This can also
   happen after unlocking the keyring. A routine refresh keeps the last
   answer while it runs. If the check returns no answer, Lever keeps a
-  known sign-in for the same launch settings and set of keys. This includes
-  the account name when local credentials give no name. Changing
-  how the instance starts, including replacing a keyring value in Lever
-  Settings, calls for a fresh check. An older session cannot answer it.
+  known sign-in for the same launch settings and set of keys. A local file
+  cannot replace a name the harness reported or supply one it left out.
+  Changing how the instance starts, adding or removing a key in the keyring,
+  or replacing a keyring value in Lever Settings calls for a fresh check.
+  An older session cannot answer it.
   Without a known sign-in or local evidence of one, a check that gets no
   answer gives `sign-in-unknown`. Choose **Check harnesses** in Lever
   Settings to ask again. Lever holds off on new work for this instance.

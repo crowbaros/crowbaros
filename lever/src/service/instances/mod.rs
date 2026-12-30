@@ -360,7 +360,20 @@ impl InstanceCoordinator {
         self.first_checks.contains(id)
     }
 
-    fn mark_sign_in_after_unlock(&mut self, inst: &HarnessInstanceConfig) -> bool {
+    fn reconcile_sign_in_keys(&self, id: &str, locked: bool, keys: &mut Vec<String>) -> bool {
+        let Some(previous) = self.probe_of(id).filter(|probe| probe.keyring_probed) else {
+            return false;
+        };
+        if !self.settings().instance(id).is_some_and(checks_sign_in) {
+            return false;
+        }
+        if locked {
+            keys.clone_from(&previous.sensitive_env_set);
+        }
+        previous.sensitive_env_set != *keys
+    }
+
+    fn mark_sign_in_check(&mut self, inst: &HarnessInstanceConfig) -> bool {
         self.probe_runner.is_some()
             && checks_sign_in(inst)
             && self
@@ -422,6 +435,7 @@ impl InstanceCoordinator {
             return false;
         }
         let next_who = Some(who.to_string());
+        probe.local_signin_only = false;
         if probe.state == InstanceState::SignedIn && probe.signed_in_as == next_who {
             return false;
         }
@@ -769,6 +783,12 @@ impl Service {
                 ProbeBatchResults::Full(results) => {
                     for (id, mut res) in results {
                         let first = self.instances.first_checks.remove(&id);
+                        let keys_changed =
+                            self.instances
+                                .reconcile_sign_in_keys(&id, res.keyring_locked, &mut res.sensitive_env_set);
+                        if keys_changed {
+                            self.forget_catalogs(&id, log);
+                        }
                         if let Some(config) = self.instances.settings().instance(&id) {
                             let version_changed = config.enabled
                                 && self.instances.settings_error().is_none()
@@ -788,13 +808,15 @@ impl Service {
                                         },
                                     );
                             let known = self.instances.probed.get(&id);
-                            if (res.state == InstanceState::SignInUnknown
-                                || res.local_signin_only && res.signed_in_as.is_none())
-                                && let Some(active) = known
+                            if let Some(active) = known
                                 && active.state == InstanceState::SignedIn
                                 && active.sensitive_env_set == res.sensitive_env_set
+                                && (res.state == InstanceState::SignInUnknown
+                                    || res.local_signin_only
+                                        && (!active.local_signin_only || res.signed_in_as.is_none()))
                             {
                                 res.state = InstanceState::SignedIn;
+                                res.local_signin_only = active.local_signin_only;
                                 res.signed_in_as.clone_from(&active.signed_in_as);
                                 res.account.clone_from(&active.account);
                                 res.state_detail = None;
@@ -808,23 +830,34 @@ impl Service {
                             }
                             let previous = self.background_compaction_for(&id);
                             self.instances.probed.insert(id.clone(), res);
-                            if version_changed || previous != self.background_compaction_for(&id) {
+                            if keys_changed || version_changed || previous != self.background_compaction_for(&id) {
                                 self.mark_instance_slots_stale(&id, log);
                             }
                         }
                     }
                 }
                 ProbeBatchResults::KeyringOnly(results) => {
-                    for (id, kr) in results {
+                    for (id, mut kr) in results {
                         let Some(inst) = self.instance_config(&id).cloned() else {
                             continue;
                         };
                         let was_locked = self.instances.probed.get(&id).is_some_and(|p| p.keyring_locked);
+                        let keys_changed =
+                            self.instances
+                                .reconcile_sign_in_keys(&id, kr.keyring_locked, &mut kr.sensitive_env_set);
                         if let Some(existing) = self.instances.probed.get_mut(&id) {
                             let prev_entry = existing.clone();
                             existing.keyring_locked = kr.keyring_locked;
                             existing.keyring_probed = kr.keyring_probed;
                             existing.sensitive_env_set = kr.sensitive_env_set;
+                            if keys_changed {
+                                existing.account = None;
+                                existing.signed_in_as = None;
+                                if matches!(existing.state, InstanceState::SignedIn | InstanceState::SignInUnknown) {
+                                    existing.state = InstanceState::NotSignedIn;
+                                    existing.state_detail = None;
+                                }
+                            }
                             if inst.enabled {
                                 if kr.keyring_locked
                                     && !inst.sensitive_env.is_empty()
@@ -844,6 +877,7 @@ impl Service {
                                     } else if let Some(who) = kr.local_signin.clone() {
                                         if existing.signed_in_as.is_none() {
                                             existing.signed_in_as = who;
+                                            existing.local_signin_only = checks_sign_in(&inst);
                                         }
                                         InstanceState::SignedIn
                                     } else if existing.signed_in_as.is_some()
@@ -866,6 +900,7 @@ impl Service {
                                     if let Some(who) = kr.local_signin.clone() {
                                         if existing.signed_in_as.is_none() {
                                             existing.signed_in_as = who;
+                                            existing.local_signin_only = checks_sign_in(&inst);
                                         }
                                         existing.state = InstanceState::SignedIn;
                                     } else if crate::probe::sensitive_env_implies_signin(
@@ -883,13 +918,19 @@ impl Service {
                                 changed = true;
                             }
                         }
-                        if was_locked && !kr.keyring_locked {
-                            if self.instances.mark_sign_in_after_unlock(&inst)
+                        if keys_changed {
+                            self.forget_catalogs(&id, log);
+                            self.mark_instance_slots_stale(&id, log);
+                        }
+                        if keys_changed || was_locked && !kr.keyring_locked {
+                            if self.instances.mark_sign_in_check(&inst)
                                 || inst.enabled && factory::describe(inst.kind).signin_in_keyring
                             {
                                 unasked_signins.push(inst);
                             }
-                            unlocked_ids.push(id);
+                            if was_locked {
+                                unlocked_ids.push(id);
+                            }
                         }
                     }
                 }

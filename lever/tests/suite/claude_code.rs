@@ -242,6 +242,37 @@ fn a_claude_refresh_without_an_account_reply_keeps_a_known_identity_with_local_c
 }
 
 #[test]
+fn a_claude_refresh_without_an_account_reply_cannot_name_an_anonymous_account_from_a_local_file() {
+    let dir = TempDir::new();
+    let env = [
+        ("ANTHROPIC_API_KEY", "example"),
+        ("ANTHROPIC_AUTH_TOKEN", ""),
+        ("CLAUDE_CODE_OAUTH_TOKEN", ""),
+    ];
+    let (_lever, mut peer) = configured_parent_in(&dir.0, json!({}), &dir.0, &[], &env);
+    peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let account = dir.0.join("account");
+    std::fs::write(
+        account.join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"old@example.org"}}"#,
+    )
+    .unwrap();
+    std::fs::write(account.join("account.json"), r#"{"apiKeySource":"environment"}"#).unwrap();
+    let refresh = |peer: &mut UnixStream| call(peer, json!({"op":"check-instances"}))["instances"][0].clone();
+    let anonymous = refresh(&mut peer);
+    assert_eq!(anonymous["state"], "signed-in");
+    assert!(anonymous["signed_in_as"].is_null());
+    let gate = account.join("hold-account");
+    std::fs::write(&gate, "").unwrap();
+    let missed = refresh(&mut peer);
+    std::fs::remove_file(gate).unwrap();
+    assert_eq!(missed["state"], "signed-in");
+    assert_eq!(missed["signed_in_as"], Value::Null);
+    write_stub_account(&account, "new@example.org");
+    assert_eq!(refresh(&mut peer)["signed_in_as"], "new@example.org");
+}
+
+#[test]
 fn a_session_started_before_a_launch_edit_cannot_answer_the_new_sign_in_check() {
     let dir = TempDir::new();
     let (_lever, mut peer) = configured_parent_in(&dir.0, json!({}), &dir.0, &[], NO_CLAUDE_SIGN_IN);
