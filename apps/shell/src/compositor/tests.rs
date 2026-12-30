@@ -779,6 +779,10 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (Some(Event::MediaKey(a)), Some(Event::MediaKey(b))) => a == b,
         (Some(Event::Lock(a)), Some(Event::Lock(b))) => a == b,
         (Some(Event::Snapshot(a)), Some(Event::Snapshot(b))) => a == b,
+        (Some(Event::WorkspacePreviewEnded(a)), Some(Event::WorkspacePreviewEnded(b))) => a == b,
+        (Some(Event::WorkspacePreviewVisibility(a, av)), Some(Event::WorkspacePreviewVisibility(b, bv))) => {
+            a == b && av == bv
+        }
         (Some(Event::Displays(a)), Some(Event::Displays(b))) => a == b,
         (Some(Event::DisplayScale(a)), Some(Event::DisplayScale(b))) => a == b,
         (Some(Event::SharesChanged(a)), Some(Event::SharesChanged(b))) => a == b,
@@ -939,6 +943,17 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ),
         ("shares_changed.event.json", Event::SharesChanged(pinned_shares())),
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
+        (
+            "workspace_preview_ended.event.json",
+            Event::WorkspacePreviewEnded(PreviewEnd {
+                preview: 1,
+                unavailable: false,
+            }),
+        ),
+        (
+            "workspace_preview_visibility.event.json",
+            Event::WorkspacePreviewVisibility(1, false),
+        ),
         ("stop_agent.event.json", Event::StopAgent),
         ("terminal.event.json", Event::Terminal),
         ("browser.event.json", Event::Browser),
@@ -986,6 +1001,22 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         .filter(|name| name.ends_with(".event.json"))
         .collect();
     assert_eq!(covered, actual_files);
+}
+
+#[test]
+fn workspace_preview_ended_distinguishes_a_refusal_from_a_closed_grant() {
+    for (field, unavailable) in [("", false), (r#","unavailable":true"#, true)] {
+        let (event, closed) = pump_frame(&format!(r#"{{"event":"workspace_preview_ended","preview":2{field}}}"#));
+        assert!(!closed);
+        assert_event_eq(
+            event,
+            Some(Event::WorkspacePreviewEnded(PreviewEnd {
+                preview: 2,
+                unavailable,
+            })),
+            field,
+        );
+    }
 }
 
 #[test]
@@ -1555,4 +1586,82 @@ fn the_window_followed_is_the_one_asked_for_last() {
         client.follow_window(address);
     }
     peer.join().unwrap();
+}
+
+#[test]
+fn workspace_preview_frames_match_the_grant_and_exact_requested_size_before_decoding() {
+    use super::protocol::PreviewReply;
+    use serde_json::{Value, json};
+
+    let decode = |frame: Value, width: u32| -> anyhow::Result<PreviewFrame> {
+        serde_json::from_value::<PreviewReply>(frame)?.frame(3, width)
+    };
+    let paused = json!({"reply":"workspace_preview_paused","preview":3});
+    assert_eq!(decode(paused.clone(), 192).unwrap(), PreviewFrame::Paused);
+    for (field, value) in [("preview", json!(4)), ("rgb", json!("123456"))] {
+        let mut invalid = paused.clone();
+        invalid[field] = value;
+        assert!(decode(invalid, 192).is_err());
+    }
+    for width in 8..=192 {
+        let height = (width * 5 + 4) / 8;
+        let count = (width * height) as usize;
+        let valid = json!({
+            "reply":"workspace_preview","preview":3,"width":width,"height":height,"rgb":"12abef".repeat(count)
+        });
+        assert_eq!(
+            decode(valid, width).unwrap(),
+            PreviewFrame::Pixels([0x12, 0xab, 0xef, 255].repeat(count))
+        );
+    }
+    let valid = json!({"reply":"workspace_preview","preview":3,"width":8,"height":5,"rgb":"000000".repeat(40)});
+    for (field, value) in [
+        ("reply", json!("ok")),
+        ("preview", json!(2)),
+        ("width", json!(9)),
+        ("height", json!(4)),
+        ("other", json!(0)),
+        ("rgb", json!("000000".repeat(39))),
+        ("rgb", json!("000000".repeat(41))),
+        ("rgb", json!("+10000".repeat(40))),
+        ("rgb", json!("é0000".repeat(40))),
+        ("rgb", json!("GG0000".repeat(40))),
+    ] {
+        let mut frame = valid.clone();
+        frame[field] = value;
+        assert!(decode(frame, 8).is_err(), "{field}");
+    }
+    for width in [0, 7, 193, u32::MAX] {
+        let mut frame = valid.clone();
+        frame["width"] = json!(width);
+        assert!(decode(frame, width).is_err());
+    }
+}
+
+#[test]
+fn a_hidden_tile_cancels_a_queued_frame_before_it_reaches_fulcrum() {
+    let (ours, mut peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(PATIENCE)).unwrap();
+    let client = CompositorClient::from_adapter(Arc::new(patient(ours, None)));
+    exchange_versions(&mut peer);
+    let mut preview = client.preview_workspace("one".into(), "0x1".into()).unwrap();
+    let number = preview.number;
+    let next = |peer: &mut UnixStream| serde_json::from_str::<serde_json::Value>(&read_frame(peer)).unwrap();
+    assert_eq!(
+        next(&mut peer),
+        serde_json::json!({"op":"open_workspace_preview","preview":number,"thread":"one","window":"0x1"})
+    );
+    let queued = preview.frame();
+    preview.cancel_frame();
+    assert!(queued.is_closed());
+    client.follow_window(None);
+    peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+    assert_eq!(next(&mut peer), serde_json::json!({"op":"follow_window","id":null}));
+    peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+    drop(preview);
+    assert_eq!(
+        next(&mut peer),
+        serde_json::json!({"op":"close_workspace_preview","preview":number})
+    );
+    peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
 }

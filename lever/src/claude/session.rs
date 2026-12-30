@@ -9,12 +9,88 @@ use super::switches::{command, settings, typed_switch};
 use super::transport::{self, ClaudeTransport, prepare_spawn_env, thread_args, unsaved_args, write_private_mcp_config};
 use super::{ClaudeHarness, PendingControl, PendingSessionSpawn};
 use crate::harness::{
-    EffortSelector, EffortTarget, HarnessEvent, HarnessSpawnError, ModelCatalog, SwitchInfo, Switches,
+    EffortSelector, EffortTarget, HarnessEvent, HarnessSpawnError, InstructionPrefix, ModelCatalog, SwitchInfo,
+    Switches,
 };
 use crate::mcp;
-use crowbar_protocol::lever::ProjectCopy;
+use crowbar_protocol::lever::{MAX_SESSION_INSTRUCTION_BYTES, ProjectCopy};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+
+const VISIBLE_REPLY: &str = "Text before a tool call can be hidden. Put anything the person needs to read in full in your final answer or, if they need it to answer a question, in the question itself.";
+
+#[derive(Default)]
+struct PromptArgs<'a> {
+    file: Option<&'a str>,
+    text: Option<&'a str>,
+    other: Vec<&'a String>,
+}
+
+fn prompt_args(args: &[String]) -> PromptArgs<'_> {
+    let mut prompt = PromptArgs::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            prompt.other.push(arg);
+            prompt.other.extend(args);
+            break;
+        }
+        let (flag, value) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(flag, value)| (flag, Some(value)));
+        let slot = match flag {
+            "--append-system-prompt" => &mut prompt.text,
+            "--append-system-prompt-file" => &mut prompt.file,
+            _ => {
+                prompt.other.push(arg);
+                continue;
+            }
+        };
+        if let Some(value) = value.or_else(|| args.next().map(String::as_str)) {
+            *slot = Some(value);
+        } else {
+            prompt.other.push(arg);
+        }
+    }
+    prompt
+}
+
+pub(super) fn appended_prompt(args: &[String], cwd: &str) -> Option<InstructionPrefix> {
+    let prompt = prompt_args(args);
+    if prompt.file.is_none() && prompt.text.is_none() {
+        return None;
+    }
+    let file = prompt.file.map(|path| Path::new(cwd).join(path));
+    let text = prompt.text.map(str::to_owned);
+    Some(Box::new(move || {
+        let mut parts = Vec::new();
+        if let Some(file) = file {
+            let contents = crowbar_fs::read_regular_bounded(&file, MAX_SESSION_INSTRUCTION_BYTES as u64)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .ok_or("Lever couldn’t read Claude Code’s prompt file. Check that --append-system-prompt-file names a UTF-8 text file of at most 128 KiB.")?;
+            parts.push(contents);
+        }
+        parts.extend(text);
+        Ok(parts.join("\n\n"))
+    }))
+}
+
+fn add_reply_instruction(args: &mut Vec<String>, start: usize) {
+    for index in (start..args.len()).rev() {
+        if let Some(text) = args[index].strip_prefix("--append-system-prompt=") {
+            args[index] = format!("--append-system-prompt={VISIBLE_REPLY}\n\n{text}");
+            return;
+        }
+        if args[index] == "--append-system-prompt" {
+            if let Some(text) = args.get_mut(index + 1) {
+                *text = format!("{VISIBLE_REPLY}\n\n{text}");
+            }
+            return;
+        }
+    }
+    args.insert(start, format!("--append-system-prompt={VISIBLE_REPLY}"));
+}
 
 impl ClaudeHarness {
     pub(super) fn depart(&mut self, transport: ClaudeTransport) {
@@ -101,8 +177,23 @@ impl ClaudeHarness {
                 ]);
                 if unsaved {
                     args.extend(unsaved_args());
+                } else if !self
+                    .config
+                    .args
+                    .iter()
+                    .any(|arg| arg == "--thinking-display" || arg.starts_with("--thinking-display="))
+                {
+                    args.push("--thinking-display=summarized".into());
                 }
-                args.extend(self.config.args.iter().cloned());
+                if !unsaved && self.instructions.is_some() {
+                    args.extend(prompt_args(&self.config.args).other.into_iter().cloned());
+                } else {
+                    let start = args.len();
+                    args.extend(self.config.args.iter().cloned());
+                    if !unsaved {
+                        add_reply_instruction(&mut args, start);
+                    }
+                }
                 super::settings::turn_off(&mut args, &servers_off).map_err(HarnessSpawnError::Harness)?;
             }
             let program = sandbox
@@ -150,7 +241,14 @@ impl ClaudeHarness {
         let mut request = initialize_request(&req_id);
         request["request"]["promptSuggestions"] = serde_json::Value::Bool(self.options.prompt_suggestions && !unsaved);
         if let Some(text) = &self.instructions {
-            request["request"]["appendSystemPrompt"] = text.as_str().into();
+            let text = if unsaved {
+                text.clone()
+            } else {
+                format!("{VISIBLE_REPLY}\n\n{text}")
+            };
+            request["request"]["appendSystemPrompt"] = text.into();
+        }
+        if !unsaved || self.instructions.is_some() {
             request["request"]["systemPromptSnapshot"] = false.into();
         }
         let requested_hooks = !unsaved && spawn.mcp_servers.iter().any(|s| s.name == mcp::MCP_SERVER_NAME);

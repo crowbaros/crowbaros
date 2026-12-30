@@ -132,14 +132,22 @@ impl Stage {
         self.discard_on_failure = false;
     }
 
-    pub(super) fn publish(&mut self) -> Result<()> {
+    pub(super) fn publish(
+        &mut self,
+        permit: impl Fn() -> Result<()>,
+        verify_source: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        permit()?;
         let path = Path::new(&self.working.path);
         let target = path.file_name().ok_or_else(|| failure("Missing copy name."))?;
         self.directory.sync_all()?;
+        let staging_path = self.staging_path();
+        verify_source(&staging_path)?;
         verify(&CopyFolder {
-            path: self.staging_path().to_string_lossy().into_owned(),
+            path: staging_path.to_string_lossy().into_owned(),
             identity: self.working.identity.clone(),
         })?;
+        permit()?;
         renameat_with(
             &self.parent,
             self.name.as_str(),
@@ -162,8 +170,13 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         if self.discard_on_failure
-            && let Ok(SetAside::Moved(folder)) =
-                Leftover::set_aside(&self.parent, &self.name, &self.id, &self.working.identity)
+            && let Ok(SetAside::Moved(folder)) = Leftover::set_aside(
+                &self.parent,
+                &self.name,
+                &self.id,
+                &self.working.identity,
+                File::sync_all,
+            )
         {
             let _ = folder.remove();
         }
@@ -200,7 +213,13 @@ impl SetAside {
 }
 
 impl Leftover {
-    fn set_aside(parent: &File, name: &str, id: &str, expected: &str) -> Result<SetAside> {
+    fn set_aside(
+        parent: &File,
+        name: &str,
+        id: &str,
+        expected: &str,
+        sync_parent: impl FnOnce(&File) -> std::io::Result<()>,
+    ) -> Result<SetAside> {
         let Some(directory) = folder_in(parent, OsStr::new(name))? else {
             return Ok(SetAside::Gone);
         };
@@ -209,6 +228,7 @@ impl Leftover {
         }
         let parent = parent.try_clone()?;
         rename_within(&parent, name, &format!("{REMOVING}{id}"))?;
+        sync_parent(&parent)?;
         Ok(SetAside::Moved(Self {
             parent,
             id: id.to_owned(),
@@ -235,12 +255,19 @@ impl Leftover {
 }
 
 pub(crate) fn set_aside(copy: &ProjectCopy) -> Result<SetAside> {
+    set_aside_with(copy, File::sync_all)
+}
+
+pub(crate) fn set_aside_with(
+    copy: &ProjectCopy,
+    sync_parent: impl Fn(&File) -> std::io::Result<()>,
+) -> Result<SetAside> {
     let path = Path::new(&copy.working.path);
     let parent = path.parent().ok_or_else(|| failure("Missing copy folder."))?;
     let Some(parent) = copies_folder(parent)? else {
         return Ok(SetAside::Gone);
     };
-    let take = |name: &str| Leftover::set_aside(&parent, name, &copy.id, &copy.working.identity);
+    let take = |name: &str| Leftover::set_aside(&parent, name, &copy.id, &copy.working.identity, &sync_parent);
     match take(&format!("{PREPARED}{}", copy.id)) {
         Ok(SetAside::Gone) => take(&copy.id),
         staged => staged,
@@ -259,6 +286,13 @@ pub(in crate::project) fn present(copies: &Path, id: &str) -> bool {
 }
 
 pub(crate) fn leftovers(copies: &Path) -> Result<Vec<Leftover>> {
+    leftovers_with(copies, File::sync_all)
+}
+
+pub(super) fn leftovers_with(
+    copies: &Path,
+    sync_parent: impl FnOnce(&File) -> std::io::Result<()>,
+) -> Result<Vec<Leftover>> {
     let Some(parent) = copies_folder(copies)? else {
         return Ok(Vec::new());
     };
@@ -283,6 +317,9 @@ pub(crate) fn leftovers(copies: &Path) -> Result<Vec<Leftover>> {
             id: id.to_owned(),
             directory,
         });
+    }
+    if !found.is_empty() {
+        sync_parent(&parent)?;
     }
     Ok(found)
 }

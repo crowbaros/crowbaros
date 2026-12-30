@@ -992,3 +992,33 @@ fn private_fjord_playback() {
     compositor.chord(&[1]);
     assert_eq!(screens(), before);
 }
+
+#[test]
+fn workspace_preview_pauses_for_the_screensaver_until_the_picture_is_visible_again() {
+    use super::{
+        agent_workspaces::{id_of, open_drawer, open_threads_window_and_toplevel, reply, snapshot},
+        workspace_preview::{check_pixels, frame, open, paused, press, visibility},
+    };
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = crate::common::agent_ops::LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _owner = open_threads_window_and_toplevel(&mut harness, "one", "Page");
+    let _drawer = open_drawer(&compositor, &mut control);
+    let id = id_of(&snapshot(&mut control), "Page");
+    press(&compositor, InputSource::Human);
+    assert_eq!(reply(&mut control, &open(1, "one", &id)), r#"{"reply":"ok"}"#);
+    check_pixels(&mut control, 1, "d06010", &[]);
+    let path = compositor.dir.join("idle");
+    let listener = UnixListener::bind(&path).unwrap();
+    compositor.with(move |state| state.offer_idle_art(path, Duration::from_secs(120)));
+    assert_eq!(reply(&mut control, START), r#"{"reply":"ok"}"#);
+    let (permission, stream) = manual_invitation(&listener);
+    let mut player = Client::new(stream).unwrap();
+    display(&mut player, 0, SEA);
+    visibility(&mut control, 1, false);
+    paused(&mut control, &frame(1));
+    compositor.chord(&[1]);
+    ended(permission);
+    visibility(&mut control, 1, true);
+    check_pixels(&mut control, 1, "d06010", &[]);
+}

@@ -459,17 +459,22 @@ impl AgentSurface {
         p: Palette,
     ) -> E {
         if req.gives_work() {
+            let warning = if req.title == crowbar_protocol::lever::HANDOFF_TITLE {
+                "A Model on the other machine can receive the brief and files it reads there. You can’t recall them."
+            } else {
+                "A Model can receive the brief and files it reads. You can’t recall them."
+            };
             container = container.child(
                 div()
                     .id(SharedString::from(format!("delegation-effect-{}", req.id)))
                     .role(Role::Label)
-                    .aria_label("A Model can receive the brief and files it reads. You can’t recall them.")
+                    .aria_label(warning)
                     .flex_none()
                     .w_full()
                     .text_size(p.interface.px(style::UI))
                     .line_height(p.interface.line(19.))
                     .text_color(rgb(p.warning()))
-                    .child("A Model can receive the brief and files it reads. You can’t recall them."),
+                    .child(warning),
             );
         }
         if let Some(action) = self.action_request(req) {
@@ -1218,7 +1223,7 @@ impl AgentSurface {
                             .flex_1()
                             .min_w_0()
                             .when_else(compact, gpui::Styled::text_ellipsis, |d| d.line_clamp(2))
-                            .child(prompt.clone()),
+                            .child(crate::drawer::thread_list::one_line(prompt)),
                     )
                     .child(
                         div()
@@ -1798,7 +1803,7 @@ impl AgentSurface {
                         label: "Question".to_string(),
                         topic,
                         collapsed: pq.collapsed,
-                        collapsed_summary: Some(q.prompt.clone()),
+                        collapsed_summary: pq.collapsed.then(|| crate::drawer::thread_list::one_line(&q.prompt)),
                         badges,
                         dismiss,
                     },
@@ -1825,6 +1830,12 @@ impl AgentSurface {
             .gap(px(if tight { 2. } else { 8. }))
             .child(
                 div()
+                    .id(SharedString::from(format!("pending-question-text:{}", pq.request_id)))
+                    .debug_selector(|| "pending-question-text".into())
+                    .role(Role::Label)
+                    .aria_label(q.prompt.clone())
+                    .aria_value(q.prompt.clone())
+                    .flex_none()
                     .w_full()
                     .text_size(p.interface.px(if tight { style::UI } else { style::BODY }))
                     .line_height(p.interface.line(if tight { 18. } else { style::BODY_LINE }))

@@ -319,8 +319,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   Work on another machine may still be running. If Stop is pending,
   the receipt and `--status` name each local thread to check. Run
-  `crowbar-agent tasks THREAD` for each one. Use `fleet sync` on each
-  task marked “Stop requested” to send Stop and check the outcome.
+  `crowbar-agent tasks THREAD` for each one. Keep handoffs open for
+  the Agent’s tasks. Otherwise use `fleet sync` on each task marked
+  “Stop requested” to send Stop and check the outcome.
   Resume leaves these requests in place.
 
   To check a lost reply to a message, repeat the same send with its
@@ -1118,6 +1119,16 @@ IP:PORT` opens a route until Ctrl+C. At the other terminal,
 [fleet guide](../fleet.md) for cancellation, reconnecting and the decisions
 that stay on their own machine.
 
+For [read-only work](../fleet-tasks.md), open
+`crowbar-agent fleet accept ID THREAD IP:PORT` on the destination.
+On the parent machine run
+`crowbar-agent fleet handoffs PARENT ID IP:PORT THREAD` with its
+verified address and thread. Keep both terminals open. The Agent in
+the parent can propose one brief at a time. Review each one in the parent
+before sending. The open route follows results and Stop. Reopening it
+checks existing work without resending a brief. Use `fleet decide` for
+an ordinary question. Protected decisions stay on the owning machine.
+
 For [linked projects](../linked-projects.md), the owner opens
 `crowbar-agent fleet share-project ID PROJECT IP:PORT`. On the visitor,
 use `fleet inspect ID IP:PORT` to check the folder, then
@@ -1181,7 +1192,13 @@ and global scopes. The other paths show whether the text matches or
 conflicts. Omit a flag to leave out that scope. Append `--json` to any
 definition command to read its result as JSON. These commands do not
 start a thread, edit repository guidance or change a harness's access.
-A saved instruction reaches a thread [when its harness starts](../README.md#what-a-session-is-given).
+Saved instructions and personal skills reach a thread
+[when its harness starts](../README.md#what-a-session-is-given). Codex,
+Claude Code and OpenCode get each applicable skill's name and description
+and can ask Lever for that version. To distinguish it from a repository
+skill with the same name, say “Use my personal check skill.” Removing a
+skill affects the next start. Antigravity and generic ACP commands have
+no channel for this list.
 
 ## Generating and editing images
 

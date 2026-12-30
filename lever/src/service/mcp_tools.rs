@@ -15,6 +15,7 @@ mod notes;
 mod project_actions;
 mod removal;
 mod secrets;
+mod skills;
 mod task_workspace;
 mod tasks;
 mod thread_request;
@@ -22,7 +23,7 @@ mod thread_search;
 
 use super::decode::McpCall;
 use super::delegation::Card;
-use super::instances::ProjectCaller;
+use super::instances::{ProjectCaller, ProjectCheck};
 use super::proposed::Proposed;
 use super::record::ReadScope;
 use super::secrets::boottime;
@@ -118,6 +119,20 @@ struct ConfirmedAction {
     arguments: Value,
 }
 
+struct ActionReview {
+    action: Box<ConfirmedAction>,
+    title: String,
+    detail: String,
+    answers: Vec<(String, String)>,
+}
+
+fn mcp_error(text: &str) -> RequestOutcome {
+    RequestOutcome {
+        reply: Some(mcp_result(false, text.to_string(), None)),
+        ..Default::default()
+    }
+}
+
 pub(super) struct McpTools {
     discussions: HashMap<u64, Box<super::decode::DiscussionCall>>,
     waiting_lists: HashMap<u64, String>,
@@ -128,6 +143,7 @@ pub(super) struct McpTools {
     actions: HashMap<u64, actions::Action>,
     project_actions: HashMap<u64, project_actions::PendingProjectAction>,
     project_runs: HashMap<u64, project_actions::ActiveRun>,
+    handoff_reviews: HashMap<u64, ActionReview>,
     confirmations: HashMap<u64, Confirmation>,
     deferred_secrets: BTreeMap<String, Box<secrets::PendingSecret>>,
     integrations: project_actions::Integrations,
@@ -160,6 +176,7 @@ impl McpTools {
             actions: HashMap::new(),
             project_actions: HashMap::new(),
             project_runs: HashMap::new(),
+            handoff_reviews: HashMap::new(),
             confirmations: HashMap::new(),
             deferred_secrets: BTreeMap::new(),
             integrations: project_actions::Integrations::default(),
@@ -179,6 +196,7 @@ impl McpTools {
         self.lookups.remove(&peer);
         self.searches.remove(&peer);
         self.launches.remove(&peer);
+        self.handoff_reviews.remove(&peer);
         self.project_actions.remove(&peer);
         if let Some(active) = self.project_runs.get_mut(&peer)
             && !active.detach_check()
@@ -351,7 +369,14 @@ impl Service {
     pub(super) fn expire_confirmations(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let now = boottime();
         let mut events = self.expire_private_requests(now, log);
-        let due = |held: &Confirmation| held.deadline().is_some_and(|at| at <= now);
+        let due = |held: &Confirmation| match held {
+            Confirmation::Action(action) if action.tool == mcp::TOOL_DELEGATE => action
+                .arguments
+                .get("paired")
+                .and_then(Value::as_str)
+                .is_some_and(|offer| !self.handoff_open(offer)),
+            _ => held.deadline().is_some_and(|at| at <= now),
+        };
         let held = self.mcp.confirmations.iter();
         let expired: Vec<_> = held.filter_map(|(&peer, held)| due(held).then_some(peer)).collect();
         for peer in expired {
@@ -360,6 +385,10 @@ impl Service {
                 Some(Confirmation::Thread(_)) => events.extend(self.expire_thread_request(peer, log)),
                 Some(Confirmation::Search(_)) => events.extend(self.withdraw_search(peer, log)),
                 Some(Confirmation::Note(_)) => events.extend(self.expire_note(peer, log)),
+                Some(Confirmation::Action(_)) => events.extend(self.withdraw_requests(
+                    |waiting| waiting.target == super::turns::RequestTarget::Bridge(peer),
+                    log,
+                )),
                 _ => {}
             }
         }
@@ -485,6 +514,9 @@ impl Service {
     fn thread_tools(&mut self, thread: &str, limit: Result<Option<ProjectCapabilityRule>, ()>) -> Vec<Value> {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
+        if self.takes_personal_skills(thread) {
+            tools.push(mcp::skills::definition());
+        }
         if self.offers_main_tools(thread) {
             let child = self.began_as_delegate(thread);
             tools.extend(
@@ -619,6 +651,65 @@ impl Service {
         Some(result.broadcasts)
     }
 
+    pub(super) fn checked_handoff_review(
+        &mut self,
+        peer: u64,
+        thread: &str,
+        checked: Result<(), RequestOutcome>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let Some(review) = self.mcp.handoff_reviews.remove(&peer) else {
+            return task_reply(stale_caller());
+        };
+        if let Err(outcome) = checked {
+            return self.receipt_reply(peer, outcome);
+        }
+        if !super::requests::public_scope(self.secret_files(), thread, &review.action.arguments) {
+            return mcp_error("The action cannot be shown for confirmation.");
+        }
+        self.ask_action_review(peer, thread, None, review, log)
+    }
+
+    fn ask_action_review(
+        &mut self,
+        peer: u64,
+        thread: &str,
+        subagent: Option<&str>,
+        review: ActionReview,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        if !super::requests::can_record_scope(&review.detail)
+            || self.mcp.confirmations.contains_key(&peer)
+            || self.pending_thread_calls().any(|other| other == peer)
+        {
+            return mcp_error("The action cannot be shown for confirmation.");
+        }
+        let request = crate::store::NewRequest {
+            thread_id: thread,
+            turn_number: review.action.approval.turn,
+            act: None,
+            subagent,
+            kind: "other",
+            title: &review.title,
+            detail: Some(&review.detail),
+            path: None,
+            answers: &review.answers,
+            questions: &[],
+        };
+        let event = match self
+            .record()
+            .request_waits(&request, super::turns::RequestTarget::Bridge(peer), log)
+        {
+            Ok(event) => event,
+            Err((_, message)) => return mcp_error(message),
+        };
+        self.mcp.confirmations.insert(peer, Confirmation::Action(review.action));
+        RequestOutcome {
+            broadcasts: vec![event],
+            ..Default::default()
+        }
+    }
+
     fn dispatch_bridge_call(
         &mut self,
         peer_id: u64,
@@ -627,11 +718,6 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let confirmed = approval.as_ref().map(|approval| approval.turn);
-        let mcp_error = |text: &str| RequestOutcome {
-            reply: Some(mcp_result(false, text.to_string(), None)),
-            subscribe: None,
-            broadcasts: Vec::new(),
-        };
         let McpCall {
             auth,
             session,
@@ -698,6 +784,9 @@ impl Service {
         }
         if tool == mcp::TOOL_KEEP_NOTE {
             return self.suggest_note(peer_id, &owner_tid, &call, log);
+        }
+        if tool == mcp::TOOL_READ_PERSONAL_SKILL {
+            return self.read_personal_skill(peer_id, owner_tid, &call);
         }
         if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             return self.agent_change_project(peer_id, owner_tid, &call);
@@ -870,35 +959,11 @@ impl Service {
                         "Shorten the request. The complete arguments must fit in 16 KiB of JSON for confirmation."
                     });
                 }
-                if !super::requests::can_record_scope(&detail)
-                    || self.mcp.confirmations.contains_key(&peer_id)
-                    || self.pending_thread_calls().any(|other| other == peer_id)
-                {
-                    return mcp_error("The action cannot be shown for confirmation.");
-                }
-                let request = crate::store::NewRequest {
-                    thread_id: &thread_id,
-                    turn_number: turn,
-                    act: None,
-                    subagent: subagent.as_deref(),
-                    kind: "other",
-                    title: &title,
-                    detail: Some(&detail),
-                    path: None,
-                    answers: &answers,
-                    questions: &[],
-                };
-                let event =
-                    match self
-                        .record()
-                        .request_waits(&request, super::turns::RequestTarget::Bridge(peer_id), log)
-                    {
-                        Ok(event) => event,
-                        Err((_, message)) => return mcp_error(message),
-                    };
-                self.mcp.confirmations.insert(
-                    peer_id,
-                    Confirmation::Action(Box::new(ConfirmedAction {
+                let review = ActionReview {
+                    title,
+                    detail,
+                    answers,
+                    action: Box::new(ConfirmedAction {
                         approval: Approval {
                             turn,
                             arrived,
@@ -911,13 +976,23 @@ impl Service {
                         meta: meta_session.map(str::to_string),
                         tool: tool.into(),
                         arguments: arguments.clone(),
-                    })),
-                );
-                return RequestOutcome {
-                    reply: None,
-                    subscribe: None,
-                    broadcasts: vec![event],
+                    }),
                 };
+                if let Some((caller, tasks::TaskTool::Give(proposal))) = task
+                    && proposal.request.is_outgoing()
+                {
+                    let check = ProjectCheck::Handoff {
+                        folders: self.folder_rules(proposal.parent.cwd),
+                        caller,
+                        request: Box::new(proposal.request),
+                    };
+                    let outcome = self.check_project_folders(peer_id, check);
+                    if outcome.reply.is_none() {
+                        self.mcp.handoff_reviews.insert(peer_id, review);
+                    }
+                    return self.receipt_reply(peer_id, outcome);
+                }
+                return self.ask_action_review(peer_id, &thread_id, subagent.as_deref(), review, log);
             }
         }
 

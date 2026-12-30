@@ -511,6 +511,32 @@ impl State {
         (pixel_scene.size.0 > 0 && pixel_scene.size.1 > 0).then_some(pixel_scene)
     }
 
+    pub(crate) fn workspace_preview_scene(&self, workspace: u32, width: i32) -> Option<Scene> {
+        let area = self.agent_workspace(workspace)?;
+        let bounds = Rect::new(0, 0, area.size.0, area.size.1);
+        let mut elements = Vec::new();
+        for window in self.preview_windows(workspace) {
+            let client = self.surface(window.surface)?.client;
+            let start = elements.len();
+            self.push_window(window, None, area.origin, bounds, Audience::Person, &mut elements);
+            if elements[start..].iter().any(|element| match element {
+                Element::Surface { surface, .. } => self.surface(*surface).is_none_or(|s| s.client != client),
+                _ => false,
+            }) {
+                return None;
+            }
+        }
+        Some(
+            Scene {
+                output: None,
+                size: area.size,
+                background: self.theme_colors.background(),
+                elements,
+            }
+            .fitted((width, width)),
+        )
+    }
+
     /// The pixels of an output a recording of it, or of a region of it in its
     /// logical coordinates, holds. `None` where the region is wholly outside.
     pub(crate) fn recorded_area(&self, number: u64, region: Option<Rect>) -> Option<Rect> {
@@ -1139,6 +1165,10 @@ impl State {
     /// Returns `true` when every visible on-screen pixel of `surface` is
     /// covered by mapped windows stacked above it on the active workspace.
     pub(crate) fn is_window_fully_covered(&self, surface: SurfaceId) -> bool {
+        self.window_area_covered(surface, None)
+    }
+
+    pub(crate) fn window_area_covered(&self, surface: SurfaceId, area: Option<Rect>) -> bool {
         let showing: Vec<&crate::model::windows::Window> = self
             .windows
             .iter()
@@ -1147,13 +1177,19 @@ impl State {
         let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
             return true;
         };
-        let rect = showing[pos].tile().unwrap_or_else(|| self.window_rect(showing[pos]));
-        if rect.width <= 0 || rect.height <= 0 {
+        let window = showing[pos];
+        let mut rect = window.tile().unwrap_or_else(|| self.window_rect(window));
+        if let Some(area) = area {
+            let (x, y) = self.window_origin(window);
+            rect = rect.intersection(&area.translated(x, y));
+        }
+        if rect.is_empty() {
             return true;
         }
         let mut remaining: Vec<Rect> = self
             .outputs()
             .iter()
+            .filter(|o| self.workspace_on_output(o.number) == window.workspace)
             .filter_map(|o| {
                 let clipped = rect.intersection(&o.rect());
                 (!clipped.is_empty()).then_some(clipped)
@@ -1164,7 +1200,9 @@ impl State {
         }
         // Match `logical_scene` paint order: every window after `pos` in `showing` paints above `showing[pos]`.
         for cover in &showing[pos + 1..] {
-            if !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some()) {
+            if cover.workspace != window.workspace
+                || !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some())
+            {
                 continue;
             }
             let cover_rect = if cover.mode == Mode::Fullscreen {

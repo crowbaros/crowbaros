@@ -35,7 +35,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
 | [Delegates in copies](#review-delegates-in-copies) | `lab/void/desktop_check.py --only delegate-copies` | The `drawer-copies-*.png` frames cover keyboard selection, cancellation, the applied result, a combined check, recovery, removal, a refused copy and Stop |
-| [Visiting an assigned child](#visit-a-childs-workspace) | `lab/void/desktop_check.py --only task-workspace` | Five `drawer-workspace-*.png` frames, two children, a workspace visit, a return and **Bring here** |
+| [Visiting an assigned child](#visit-a-childs-workspace) | `lab/void/desktop_check.py --only task-workspace` | Six `drawer-workspace-*.png` frames, two live previews, a workspace visit, a return and **Bring here** |
 | [Comparing versions](#compare-versions) | `lab/void/desktop_check.py --only alternatives` | Twenty-four `drawer-alternatives-*.png` frames, three visits, a revision, restart, correction, a choice of two and a check in the project |
 | [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
@@ -585,7 +585,7 @@ and `desktop.log` for the checks on saved selection and each destination.
 Run `lab/void/project_gallery.py --paired-tasks` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
 The records are synthetic. This route uses no pairing or network.
-Inspect the 40 numbered captures in sets of five. In Dark and then Light,
+Inspect the 56 numbered captures in sets of seven. In Dark and then Light,
 check the 360 px drawer at default and large text, then the 760 px split
 view and 1024 px window at large text.
 
@@ -596,8 +596,13 @@ view and 1024 px window at large text.
    move focus to a local control and preserve the draft.
 3. In the fourth frame, check that the result remains and both unfinished
    tasks say **Stop requested**. The group should still say **Stopping group**.
-4. In the last frame, check the source machine in the assigned thread
+4. In the fifth frame, check the source machine in the assigned thread
    and its read-only access. Check that longer labels fit or wrap.
+5. In the handoff card, check the destination ID, thread, exact scope,
+   Model and warning. The full brief and conditions should be reachable.
+   Check **Allow once** and **Decline**.
+6. The last frame should direct the person to answer on the assigned
+   machine, without offering local answers. Stop should remain available.
 
 ### Review delegated work
 
@@ -911,11 +916,12 @@ It needs no account or live Model. Open `drawer-workspace-*.png` in order.
 
 | Input | Frame | What to look for |
 | --- | --- | --- |
-| Type **Keep the notes** and scroll up one step. | 01 | Draft and Sources each have their own app, **Visit** and **Bring here**. The draft is unsent. |
-| Choose **Visit** under Sources. | 02 | Files appears beside the parent. The row offers a way back to the numbered workspace. Editor stays out of sight. |
-| Choose **Back** with the workspace number. | 03 | The same rows are at the same heights. The message box still holds the draft. |
-| Type ** here**, visit Sources again and choose **Bring here** beside Files. | 04 | Files arrives on the personal workspace. Draft still offers **Visit**. Both rows still open their conversations. |
-| Open the Sources row. | 05 | The child shows the result of opening Files. Escape takes you back to the parent and the continued draft. |
+| Type **Keep the notes**. | 01 | Draft and Sources each show **Visit**, **Preview** and **Bring here**. The draft is unsent. |
+| Choose **Preview** in each row. Scroll both rows out of view and back down to the latest reply. | 02 | Draft shows Editor and Sources shows Files. Each has its own **Hide preview**. There are no shares on the draft. |
+| Choose the picture under Sources. | 03 | Files appears beside the parent. The row offers a way back to the numbered workspace. Editor stays in its own preview. |
+| Choose **Back** with the workspace number. | 04 | The same rows are at the same heights. The message box still holds the draft. |
+| Hide both previews, scroll up a step and use **Visit** and **Back**. Type ** here**, visit Sources again and choose **Bring here** beside Files. | 05 | Files arrives on the personal workspace. Draft still offers **Visit**. Both rows still open their conversations. |
+| Open the Sources row. | 06 | The child shows the result of opening Files. Escape takes you back to the parent and the continued draft. |
 
 The check compares live window IDs, owners and workspace numbers with the
 assignment receipts. The parent and child read `desktop_context` after the

@@ -263,6 +263,8 @@ pub struct GivenInstructions {
     pub changed: bool,
 }
 
+pub type InstructionPrefix = Box<dyn FnOnce() -> Result<String, String> + Send>;
+
 /// Per-launch options passed when spawning a harness instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
@@ -1429,6 +1431,10 @@ pub trait Harness {
     fn prepare_copy(&mut self, _copy: &ProjectCopy) {}
 
     fn prepare_fork(&mut self, _history: Option<NativeFork>) {}
+
+    fn instruction_prefix(&self, _cwd: &str) -> Option<InstructionPrefix> {
+        None
+    }
 
     fn prepare_instructions(&mut self, _given: GivenInstructions) -> Result<(), String> {
         Ok(())

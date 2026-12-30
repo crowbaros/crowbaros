@@ -1295,29 +1295,45 @@ runs no commands and grants no access.
 
 #### What a session is given
 
-Lever gives the person's instructions to each session it opens for an
-ordinary thread. It reads them at one saved revision, off the event loop,
+Lever gives each ordinary session the person's instructions and a list of
+personal skills. It reads them at one saved revision, off the event loop,
 when a session is new, when its harness starts again and after a move.
-A thread with none gets no added text. Skills in the Agent's home stay
-there for now.
+Without instructions or a skill list, only Claude Code gets an extra
+note on where to put text the person needs to read.
 
-- **Which files.** The [resolved](#personal-instructions-and-skills) file
-  for each name, from the general scopes to the specific ones. Different
+- **Instructions** come first, with the [resolved](#personal-instructions-and-skills)
+  file for each name, from the general scopes to the specific ones. Different
   names add up. Each file follows a heading with its path, in the person's
-  own words. One session takes up to 128 KiB, headings included. The more
-  specific files come first when that is not enough. A file that does not
-  fit is left out whole. The text names as many of those as 1 KiB holds and
+  own words. One session takes up to 128 KiB of personal guidance,
+  including headings and the skill list. More specific instructions have
+  priority when space runs out.
+  Lever leaves out whole files, names as many of those as 1 KiB holds and
   counts the rest.
+- **Personal skills** use the same scopes. Lever lists each selected name
+  and description that fits in the remaining space, most specific scope
+  first. An unreadable or invalid skill is left out. A more general file
+  with that name stays replaced. The other skills and instructions still
+  apply.
 - **Codex** gets them as developer instructions, after any the person set
   in Codex's own configuration. A resumed or forked Codex thread keeps
   what its history says, so Lever adds a developer message when the text
   has changed or no longer applies. A fork from an earlier reply is compared
   with what the thread had been told by then. The session opens only once
   Codex has taken the message.
-- **Claude Code** gets them as `appendSystemPrompt` at initialization.
-  Claude Code records a session's system prompt and sends the recorded one
-  on resume. Lever turns that off for a session with instructions, so a
-  change reaches it.
+- **Claude Code** gets `appendSystemPrompt` at initialization. It starts
+  with a short note about where to put text the person needs to read,
+  then the instance’s `--append-system-prompt-file` and
+  `--append-system-prompt` text, then the personal instructions and
+  skill list. A relative file path starts in the thread’s working folder.
+  Lever can include a UTF-8 prompt file of up to 128 KiB, separate from
+  the personal guidance limit. If it can’t read that file, it leaves
+  the instance’s own additions to Claude Code and explains in the thread
+  why it withheld personal guidance. When there are no instructions or
+  skills to send, Lever puts the note in `--append-system-prompt`,
+  keeping the instance’s own text and file.
+  Claude Code records a session's system prompt
+  and sends the recorded one on resume. Lever turns that off for threads
+  so a change or removal reaches the session.
 - **OpenCode** reads them from a private file in Lever's runtime folder
   that its `instructions` setting names. Lever writes the file just before
   the session opens and removes it with the harness. OpenCode keeps
@@ -1326,16 +1342,37 @@ there for now.
   different instructions. This happens when you make a thread's folder its
   own project, or send the first message to a session from a terminal whose
   history Lever has read.
-- **Antigravity and other ACP commands** have no channel for them. Lever
-  leaves the person's message as it is and says so in the thread's details.
+- **Antigravity and generic ACP commands** have no channel for this text.
+  Lever leaves the person's message alone, withholds the skill reader
+  and explains why in the thread's details.
 
-A running session keeps what it started with. [Side](#ask-side) follows the
-person's instructions as any thread does. A child with its [parent's
+Ask for a skill by name, for example “Use my personal check skill.” The
+Agent can call `read_personal_skill` with `{"name":"check"}` to get the
+source `path` and saved `text` of that `SKILL.md`. Each reply fits in
+24,000 bytes of JSON. If a reply includes `next`, the Agent uses that
+byte position as `offset` with the same name until it has all the text.
+Every page reads the same saved version. Only the main session that
+received the list can read it. A harness's native helpers cannot use
+their parent's list. Lever checks the calling turn and session before
+and after each read. The tool accepts only a listed name and an optional
+offset. It cannot choose another project, path or revision. Lever keeps
+the text out of its record of the tool call.
+The harness may retain it in its own history.
+
+Personal skills from the Agent's home have their own list. Lever leaves
+the harness's own skill picker, [shipped skills](#shipped-os-skills) and
+same-named files in your project or harness folders alone.
+
+A running session keeps what it started with, including the version it
+can read of each listed skill. An edit or removal reaches the next start.
+[Side](#ask-side) gets instructions and personal skills as any thread does.
+A child with its [parent's
 access](#access-of-a-delegate) gets them too, in its parent's project. A
 read-only child follows its brief. Titles and image runs get none. If the
 Agent's home cannot be read, the session starts without them and a note in the
 thread gives the reason. A Codex session that continues still has what its
-history says, and the thread's details go on naming it. What Lever records for
+history says, and the thread's details go on naming it. An earlier list
+alone gives no access to a skill. What Lever records for
 a start is what that session holds, so the next start adds text only when it
 differs.
 
@@ -1364,7 +1401,10 @@ An Agent cannot ask.
 ```
 
 - `harnesses` says what the next session gets. In `instructions`, each
-  source has a `path` and a `state` of `applies`, `replaced` or `too-long`.
+  instruction or personal skill has a `path` and a `state` of `applies`,
+  `replaced`, `too-long` or `invalid`. For a skill, `applies` means its name
+  and description fit on the list. `invalid` means Lever could not read
+  a valid skill at that path, even if a more specific one replaces it.
   `withheld` gives the reason a harness gets none of them.
 - `repository` lists `AGENTS.md`, `CLAUDE.md` and similar files in the
   working folder and the folders above it, up to the project's. Above that,
@@ -1376,7 +1416,8 @@ An Agent cannot ask.
   when there is none.
 - `started` is what the thread's latest session holds. With `withheld`, its
   `sources` name what the session's history still has. `changed` says
-  that the next one would get something else. It is absent for a thread
+  that the next one would get something else, including an edit to a listed
+  skill's body alone. It is absent for a thread
   with no recorded start. A `thread-updated` event follows a start that was
   given something else than the last, so a client that shows this can ask
   again.
@@ -1384,7 +1425,9 @@ An Agent cannot ask.
   `personal` or `missing`, and the tools Lever's bridge offers the thread. A
   skill counts only in a folder that kind of harness was seen to read: its
   own skills folder, `~/.agents/skills` for Codex and OpenCode, and
-  `~/.claude/skills` for OpenCode. `unavailable` says what the thread cannot
+  `~/.claude/skills` for OpenCode. While the harness is idle, this list
+  still shows whether it supports `read_personal_skill`. Only an active
+  session can read a skill. `unavailable` says what the thread cannot
   have now and why. A harness that is off or removed offers nothing.
 
 When Lever cannot answer, the reply is `guidance-refused` with the same
@@ -1948,6 +1991,12 @@ ACP today:
     `preview`, answering via `updatedInput.answers` keyed by verbatim question
     text). A [check with two hosted Models](../docs/development/lever-claude-drafts-2026-12-26.md)
     found the full draft in the answer while the question waited.
+    [After a command](../docs/development/lever-claude-drafts-2026-12-30.md),
+    the draft could go missing. Lever asks Claude Code to put text the
+    person needs to read in the final answer or, when needed for a choice,
+    in the question itself. For ordinary threads Lever requests summaries
+    with `--thinking-display=summarized` unless the instance already sets
+    that option. Summaries stay separate from the answer.
     `ExitPlanMode` surfaces as `kind: "plan"` (`Approve plan` / `Refuse`).
 - **Lever tools over MCP (stdio, no network port).** On every thread session
   Lever starts or loads (and never on probe sessions), Lever gives the ACP
@@ -2628,6 +2677,15 @@ ACP today:
   The thread keeps the Model, mode, effort and switches its record shows, and
   its next message starts a fresh harness on them. A turn that still works has
   no limit: the person can stop it.
+  When a change needs a separate list of Models, such as for a thread
+  with no running session or a move to another harness, each lookup has
+  the catalog's 24 seconds. If it expires, Lever refuses that change with
+  `harness-error` and releases the thread. Other requests on the same
+  process, including a session deletion, can finish before Lever stops
+  the stalled process. Background reads alone do not keep it running.
+  A late list cannot apply the refused change. If no other request needs
+  the list, Lever discards it and a retry asks for a fresh one. A retry
+  during startup can ask for the list once the process is ready.
 - **Lever reads at most 256 KiB from the harness each time it wakes**, so a
   harness that never stops writing holds back neither Lever's peers nor a stop
   signal. A harness that writes more than 16 MiB with no line end is stopped,
@@ -4070,7 +4128,8 @@ gives the limit. The child has already started and keeps its link.
 A local task can end while Stop still needs confirmation on another
 machine. Its `delegates.pending_stops` lists the local threads with
 paired assignments to sync. Use `crowbar-agent tasks THREAD` on each
-one to find the assignment and its `fleet sync` command. A confirmed
+one to find the assignment. Open handoff routes carry Stop automatically.
+For other pending tasks use the listed `fleet sync` command. A confirmed
 Stop or an independent child drops out of that list. If the local wait
 ends without an answer, `delegates.stop_unconfirmed` is true on the
 stopped branch. Work may still be running on the other machine. Deleting
@@ -4939,6 +4998,8 @@ even after a restart. Adding a subfolder to the project leaves the source
 and the paths you excluded unchanged. If a place fills while Lever is making
 or checking the copy, Lever releases the unused copy and its branch name.
 It makes a fresh copy even if the place reopens before that work ends.
+If a task waiting for a project place needs a branch still held by a
+copy Lever is removing, Lever checks again after the removal.
 A copy of current work includes the files in the source folder at that
 time. You can still
 [withdraw the task](#withdraw-task) while Lever makes its copy. Lever removes
@@ -6106,6 +6167,13 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    [`delegate-targets`](#delegate-targets). Use an instance, Model and effort
    exactly as listed.
 
+   With no instance filter an ordinary main session also sees `paired`
+   when the person has [offered a destination](fleet-tasks.md#let-the-agent-hand-off-a-task)
+   to this parent. Each entry gives a temporary `offer`, the machine's
+   name and public ID, the destination `thread`, its last checked
+   `capacity` and read-only `targets`. Reopening gives a new offer.
+   A pairing or linked project alone adds no targets.
+
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
    person. If Lever can't confirm the parent's access, the message says so
@@ -6147,6 +6215,35 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    ]}
    ```
 
+   For a handoff, give the exact offer in `paired` and one read-only
+   assignment. Copy the instance, Model, effort and access from the same
+   target. The brief may include a purpose, `done_when` and `stop_when`.
+   Leave out messages, context, files, workspaces, continuations and
+   dependencies. Group purpose and any project goal stay local.
+
+   ```json
+   {"key":"citations","paired":"offer-from-delegate-targets","assignments":[
+     {"instance":"review","model":"example","effort":"high",
+      "access":"commands","brief":"Check the references."}
+   ]}
+   ```
+
+   The person reviews every handoff in the parent. Lever checks the
+   caller, live offer, folder and limits before review and again after
+   approval. Lever saves the group before contact. Its `delegated`
+   receipt has one task with `access` and `fleet`. Read the machine,
+   destination thread, state and any child from `fleet`. When
+   `unconfirmed` is true the last known state may be stale.
+   Keep the task ID. Do not create a second task.
+   If no child is confirmed, check with the owner before asking the
+   person to use `fleet sync`. It can send the brief and start work.
+   If the reply gets lost, repeat the identical call on the same turn
+   with the original key and offer. Even after the offer closes this
+   returns the saved receipt without resending the brief.
+   The open route collects the assigned answer for one group report.
+   For a question ask the person to use `fleet decide`. A protected
+   decision stays on the machine that requires it.
+
    The call takes as long as [the copies](#where-a-delegate-works) it asks for.
    The receipt is the same `delegated` reply. If every choice is
    unavailable, the bridge suggests checking Lever Settings, choosing another
@@ -6186,9 +6283,11 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    work given under it. To stop the whole group, pass
    `{"group":"group-a"}` with the group ID from the receipt. This also
    cancels the group's pending automatic return. Give exactly one ID.
-   The person uses `fleet stop` to cancel a single paired assignment.
-   A group Stop remains pending for work already sent to another machine
-   until the person uses `fleet sync` and that machine confirms the outcome.
+   Either ID stops an Agent handoff's one-member group and cancels
+   its report. Only the person can stop one member of a terminal
+   assignment with `fleet stop`. Stop remains pending for work sent
+   elsewhere until the assigned machine confirms the outcome. An open
+   handoff route sends it automatically. Otherwise use `fleet sync`.
    Lever checks the live main session, parent and folder. It leaves
    independent threads alone, even when every child is independent and
    only the report can be cancelled. A question the person queued for a child
@@ -7957,8 +8056,9 @@ omit live counts.
 
 A paired assignment can keep running until the other machine gets
 Stop. A current listing includes `pending_stops` on each affected goal.
-The field names the local threads where a person can send or confirm
-Stop with `fleet sync`. A change receipt gives the same current list
+The field names the local threads where a person can check each Stop.
+An open handoff route sends Stop automatically. Otherwise use
+`fleet sync`. A change receipt gives the same current list
 outside the saved revision, including on replay. The list survives
 Resume and is omitted when no Stop needs confirmation. Use the task
 record to check the outcome, including any lost contact.
@@ -8460,7 +8560,8 @@ common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
 paths such as `build`, `target` and `node_modules`. What is committed comes
 along whatever its name. A generated name leaves out only files that Git
 doesn't track. A committed file with a sensitive name, or in a folder with
-one, comes as it was committed. An edit to it stays out of the working
+one, comes as it was committed. To compare it to the commit, Lever reads
+the working file up to 64 KiB at a time. An edit stays out of the working
 file, the index and every Git object of the copy, staged or not. So does a
 change of its executable bit, unless `core.fileMode` is `false`. The reason
 `sensitive-edit` names up to 16 such files. Local `.gitignore` files and Git's
@@ -8513,19 +8614,35 @@ as `key`, without a prefix. For example, to cancel the launch of
 An Agent's request IDs belong to its calling thread. Use Stop on that
 thread to cancel its pending launch.
 
-An `ok` accepts cancellation and the original request gets `cancelled`.
-Disconnecting the creator also cancels preparation. Once Lever has
-recorded the copy for publication, cancellation returns `refused`.
+An `ok` accepts cancellation. The original request gets `cancelled` when
+the worker finishes or its two-minute deadline arrives, whichever comes
+first. A worker waiting for a filesystem flush still counts toward the
+limit of four, even after that reply. When the flush returns, the worker
+discards the staging folder without publishing it. Disconnecting the
+creator also cancels preparation. Once Lever has recorded the copy for
+publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
-If publication fails after that, Lever forgets the record and removes the
-folder, and the key can be used again. This also holds when Lever ends
-during the removal: its next start finishes it. If Lever can't rename the
-folder for its removal, it deletes nothing and keeps the record. Repeat the
-request to publish that copy.
+
+If publication fails after that, a worker gives the folder a removal
+name and syncs its parent directory. The key stays reserved while the
+worker waits. If the deadline arrives during this wait, Lever reports
+the publication error. After the sync succeeds, Lever deletes the
+database record and flushes that deletion to disk before removing the
+folder. The key can be used again.
+
+If Lever stops during removal, its next start syncs the directory before
+finishing the removal. If either directory sync fails, Lever keeps the
+record and the folder under its removal name. The key stays unavailable
+until Lever finishes the removal on a later start. If the rename itself
+fails, the folder keeps its prepared name. Repeat the request to publish
+that copy.
+
 If Lever stopped after recording a copy but before publishing it, the
 list can show the working folder as unavailable. Repeat the request to
-finish publication. Lever checks the original staging folder, source
-and Git branch and keeps any edits. A replacement or an occupied
+finish publication. Lever flushes the record again and checks the original
+staging folder, source and Git branch. If the five-second folder check
+expires before the final rename, the prepared copy stays available for
+another retry. Lever keeps any edits. A replacement or an occupied
 destination blocks recovery. If the copy's folder is gone, the refusal names
 where it was. Put it back there, or use a new key for another copy. Lever never overwrites another folder. It
 never deletes a published copy by itself either, except a copy made for a
@@ -8534,13 +8651,17 @@ delegate that no task took.
 A copy made for a delegate is held for its task from the moment it is
 recorded. Until the task takes it, no launch, direct start, fork or project
 action can use it, and its setup can't be trusted. If no task takes it,
-Lever removes the copy and its record, published or not: at once when the
-work is cancelled or its caller is lost, otherwise at Lever's next start.
+Lever queues the copy for removal when the work is cancelled or its
+caller is lost. Otherwise cleanup runs at Lever's next start. This
+applies to both prepared and published copies.
 Lever first checks that no thread or launch uses the copy and that its
 folder is still the one it made. If one of these checks fails, or Lever
 can't rename the folder for its removal, Lever keeps the folder and ends the
-hold, so the copy is then like any other. A copy that a task took is never
-removed this way.
+hold, so the copy is then like any other. Before the delegate can work,
+Lever saves the task and its claim on the copy together and flushes them
+to disk. This also applies to a task that waited to start. You can
+inspect the copy by `id` as soon as the task takes it, even if Lever is
+still removing another copy. Lever never removes a claimed copy this way.
 
 Lever prepares at most four copies at a time, also of one project. A fifth
 creation returns `working`, and so does a `key` whose copy is still being made or cancelled.
@@ -11172,7 +11293,15 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `copies/.removing-<copy-id>` one set aside after a failed start. Lever's
   next start clears these two kinds of unfinished work. A copy under
   `copies/.preparing-<copy-id>` is complete and waits to be published.
-  Lever keeps it unless it was made for a delegate and no task took it.
+  Lever flushes the files before marking the copy prepared and its
+  database record before giving the copy its final name. To publish
+  the copy, the worker syncs the prepared directory, checks the source
+  and the prepared folder's identity, then checks permission to publish
+  just before the rename. See the
+  [copy measurements](../docs/development/lever-project-copies-2026-12-30.md)
+  and [recovery and task start checks](../docs/development/lever-copy-recovery-2026-12-30.md).
+  Lever keeps a prepared copy unless it was made for a delegate and no
+  task took it.
   Lever can clear an unused delegate’s copy under either its prepared or
   its published name.
   For [removal on request](#review-copies-remove-copies), Lever first records
@@ -11282,7 +11411,12 @@ The first start with a new name therefore lists no earlier threads, projects,
 copies or waits. The folders beside the database and each thread's own files
 stay, with any work in them that is saved nowhere else.
 
-Two unfinished steps are forgotten as well:
+Unfinished work can still need attention.
+
+- **A [paired assignment](fleet-tasks.md) without a confirmed outcome**
+  can still be running on its owner. Pairings live outside the database.
+  The assignment, receipt and any pending Stop stay in the database that
+  recorded them. Check the owner before sending the same work again.
 
 - **A Provider's key that was waiting for removal** stays in the keyring, and
   Lever no longer reports it. With the keyring unlocked, the person can remove

@@ -4,6 +4,7 @@
 `capacity.py run -- <command>` waits for room, tells Cargo how many jobs it may
 start, and gives the room back when the command ends. `capacity.py status`
 shows who holds room and who is waiting. Requests start in the order they came.
+When running builds leave processors idle, the next one starts on those.
 A guest goes ahead of queued builds once its checkout is free, leaving
 the first build its place if none is running. A request is a locked file, so
 the kernel frees it when its owner dies. A command that outlives its owner
@@ -11,6 +12,7 @@ keeps the reservation until the command ends. `--deadline` also limits how long
 the command may run, and ends every process it started before the room comes back.
 """
 import argparse
+import collections
 import contextlib
 from dataclasses import dataclass, replace
 import fcntl
@@ -40,6 +42,8 @@ STALLED_PERCENT = 10
 OUTSIDE_GRACE = 60
 REPEAT_NOTICE = 60
 POLL = 0.5
+IDLE_WINDOW = 3
+MOST_JOBS = 3
 GAVE_UP = 75
 TIMED_OUT = 124
 GRACE = 5
@@ -66,6 +70,7 @@ class Limits:
     cpus: int
     memory_free: int | None
     memory_stalled: float | None
+    cpus_idle: float | None = None
 
 
 @dataclass(frozen=True)
@@ -170,6 +175,57 @@ def read_limits(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup"), affinity=None
                   _memory_stalled(proc))
 
 
+def read_busy(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup"), affinity=None):
+    """Map each set of processors that bounds this process to its size and the seconds it has worked.
+
+    Time spent waiting for a disk counts as work. `None` is a reading that could not be taken."""
+    chosen = frozenset(affinity or os.sched_getaffinity(0))
+    ticks = {}
+    try:
+        for line in (proc / "stat").read_text().splitlines():
+            name, *fields = line.split()
+            if name.startswith("cpu") and name[3:].isdecimal() and int(name[3:]) in chosen:
+                times = [int(field) for field in fields[:8]]
+                ticks[int(name[3:])] = sum(times) - times[3]
+        if ticks.keys() != chosen:
+            return None
+        busy = {chosen: (len(chosen), sum(ticks.values()) / os.sysconf("SC_CLK_TCK"))}
+        for folder in _cgroups(proc, cgroup):
+            if (cpus := _cgroup_cpus(folder)) is not None:
+                usage = dict(line.split() for line in (folder / "cpu.stat").read_text().splitlines())
+                busy[folder] = (cpus, int(usage["usage_usec"]) / 1e6)
+    except (OSError, ValueError, IndexError, KeyError):
+        return None
+    return busy
+
+
+class Idle:
+    """The processors left idle over the last `IDLE_WINDOW` seconds."""
+
+    def __init__(self, busy=read_busy):
+        self._busy = busy
+        self._seen = collections.deque()
+        self._bounds = self._work = None
+
+    def __call__(self, now, work):
+        """`None` until a whole window has passed with the same bounds and nothing new in `work`."""
+        busy, work = self._busy(), frozenset(work)
+        bounds = busy and {name: cpus for name, (cpus, _) in busy.items()}
+        if bounds != self._bounds or self._work is None or work - self._work:
+            self._seen.clear()
+        self._bounds, self._work = bounds, work
+        if busy is None:
+            return None
+        self._seen.append((now, busy))
+        while len(self._seen) > 1 and self._seen[1][0] <= now - IDLE_WINDOW:
+            self._seen.popleft()
+        began, before = self._seen[0]
+        if began > now - IDLE_WINDOW:
+            return None
+        return max(0, min(cpus - (worked - before[name][1]) / (now - began)
+                          for name, (cpus, worked) in busy.items()))
+
+
 def share(cpus):
     """The extra jobs allowed across builds sharing the processors."""
     return max(1, cpus // 4)
@@ -187,7 +243,9 @@ def decide(kind, place, explicit, limits, active, memory=None):
     """Answer one request, given the other reservations that are active.
 
     The first build may use every processor. A quarter more jobs than there are
-    processors are allowed in all, so a second one can start beside it."""
+    processors are allowed in all, so a second one can start beside it. When a
+    quarter of the processors are measured idle, a build may take as many jobs
+    as are idle, up to `MOST_JOBS` jobs for each processor in all."""
     guests = [entry for entry in active if entry["kind"] == "guest"]
     work = [entry for entry in active if entry["kind"] != "guest"]
     free = limits.memory_free
@@ -206,7 +264,10 @@ def decide(kind, place, explicit, limits, active, memory=None):
         return Answer(0, need)
 
     least = explicit or 1
-    room = limits.cpus + share(limits.cpus) - sum(entry["jobs"] for entry in work)
+    held = sum(entry["jobs"] for entry in work)
+    room = limits.cpus + share(limits.cpus) - held
+    if limits.cpus_idle is not None and limits.cpus_idle >= share(limits.cpus):
+        room = max(room, min(int(limits.cpus_idle), MOST_JOBS * limits.cpus - held))
     if work and room < least:
         return Answer(None, 0, f"{_holders(work)} hold the processors")
     jobs = explicit or min(limits.cpus, room)
@@ -409,14 +470,15 @@ def _first_in_line(live):
 
 
 def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
-            limits=read_limits, clock=time.monotonic, sleep=time.sleep):
+            limits=read_limits, idle=None, clock=time.monotonic, sleep=time.sleep):
     """Wait for room for `kind` of work and return its `Reservation`.
 
     `jobs` and `memory` are used as given. `wait` is the longest wait in
     seconds, after which `GaveUp` is raised. Work inside a reservation shares
     it, and a guest inside one waits a minute at most for memory, since its
     parent cannot end first. Nothing is reserved on a hosted CI runner, which
-    has one job, or with `CROWBAR_CAPACITY=off`."""
+    has one job, or with `CROWBAR_CAPACITY=off`. `idle` measures idle
+    processors, by default only beside this machine's own `limits`."""
     off = os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("CROWBAR_CAPACITY") == "off"
     if off and folder is None:
         return Reservation(jobs)
@@ -436,6 +498,8 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
              "active": False, "blocks": True, "jobs": 0, "memory": 0, "reason": "it has just asked"}
     path, file = ledger.add(entry)
     reservation = Reservation(None, ledger, path, file)
+    if idle is None and limits is read_limits:
+        idle = Idle()
     began = clock()
     outside_since = told = None
     said = ""
@@ -446,6 +510,8 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
                 first = None if held else _first_in_line(live)
                 reading = limits()
                 others = [other for other in live if other["active"] and not (held and other["id"] == held["id"])]
+                if idle:
+                    reading = replace(reading, cpus_idle=idle(clock(), [other["id"] for other in others]))
                 answer = decide(kind, place, jobs, reading, others, memory)
                 if held and answer.reason != SAME_CHECKOUT:
                     answer = replace(answer, outside=answer.jobs is None)

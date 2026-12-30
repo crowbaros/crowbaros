@@ -34,7 +34,6 @@ impl State {
         self.workspace = workspace;
         log::debug!("workspace shown workspace={workspace}");
         self.workspace_changed();
-        self.shares_agent_surface_check();
     }
 
     /// Moves a window to another workspace: one of the nine, or its
@@ -140,6 +139,10 @@ impl State {
             window.mode,
             crate::model::modes::Mode::Left | crate::model::modes::Mode::Right
         );
+        self.end_workspace_previews_where(|preview| preview.window == surface);
+        if agent {
+            self.check_workspace_preview_window(surface);
+        }
         if snapped {
             self.join_tile_split(surface);
         }
@@ -184,6 +187,7 @@ impl State {
         }
         self.refresh_pointer_focus();
         self.queue_redraw_all();
+        self.shares_agent_surface_check();
     }
 
     /// Shows a window's workspace, unminimizes it if minimized, raises the
@@ -248,7 +252,6 @@ impl State {
         }
         log::debug!("agent workspace shown thread={thread} workspace={id} output={output}");
         self.workspace_changed();
-        self.shares_agent_surface_check();
         Ok(())
     }
 
@@ -262,7 +265,6 @@ impl State {
         self.forget_agent_workspace_if_empty(visit.workspace);
         log::debug!("agent workspace left workspace={}", visit.workspace);
         self.workspace_changed();
-        self.shares_agent_surface_check();
         true
     }
 

@@ -1,11 +1,10 @@
 use crate::agent_home;
-use crate::harness::{GuidanceFiles, HarnessKindSpec};
+use crate::harness::{GuidanceFiles, HarnessKindSpec, InstructionPrefix};
 use crate::skills::SkillsSync;
 use crowbar_protocol::lever::{
-    DefinitionContext, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig, RepositoryGuidance,
-    SessionInstructions, StartedInstructions, ThreadCapabilities,
+    DefinitionContext, DefinitionKind, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig,
+    InstructionState, RepositoryGuidance, SessionInstructions, StartedInstructions, ThreadCapabilities,
 };
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -34,11 +33,7 @@ pub(crate) fn project_inputs(kinds: &[&HarnessKindSpec]) -> BTreeSet<&'static st
 }
 
 pub(crate) fn no_channel(name: &str) -> String {
-    format!("{name} has no way to take instructions from Lever.")
-}
-
-pub(crate) fn digest(text: Option<&str>) -> String {
-    text.map_or_else(String::new, |text| format!("{:x}", Sha256::digest(text)))
+    format!("{name} has no way to take instructions or personal skills from Lever.")
 }
 
 fn repository(cwd: &Path, top: &Path, reads: GuidanceFiles) -> Vec<RepositoryGuidance> {
@@ -86,6 +81,42 @@ pub(crate) struct Held {
     pub(crate) digest: String,
 }
 
+impl Held {
+    pub(crate) fn lists_skills(&self) -> bool {
+        self.given
+            .sources
+            .iter()
+            .any(|source| source.path.kind() == DefinitionKind::Skill && source.state == InstructionState::Applies)
+    }
+}
+
+pub(crate) type InstructionsRead = Result<SessionPrompt, String>;
+
+#[derive(Default)]
+pub(crate) struct SessionPrompt {
+    pub(crate) text: Option<String>,
+    pub(crate) held: Held,
+    pub(crate) skills: agent_home::Skills,
+}
+
+impl SessionPrompt {
+    pub(crate) fn prepare(read: agent_home::Instructions, prefix: Option<InstructionPrefix>) -> InstructionsRead {
+        let digest = read.digest();
+        let text = match (prefix, read.text) {
+            (Some(load), Some(text)) => Some(format!("{}\n\n{text}", load()?)),
+            (_, text) => text,
+        };
+        Ok(Self {
+            text,
+            held: Held {
+                given: read.summary,
+                digest,
+            },
+            skills: read.skills,
+        })
+    }
+}
+
 pub(crate) struct Inspection {
     pub(crate) target: GuidanceTarget,
     pub(crate) harnesses: Vec<Harness>,
@@ -109,8 +140,11 @@ impl Inspection {
                 );
                 let instructions = match read {
                     Ok(read) => {
-                        let text = read.text.filter(|_| harness.withheld.is_none());
-                        next = Some(digest(text.as_deref()));
+                        next = Some(if harness.withheld.is_none() {
+                            read.digest()
+                        } else {
+                            String::new()
+                        });
                         SessionInstructions {
                             withheld: harness.withheld,
                             ..read.summary
@@ -130,7 +164,9 @@ impl Inspection {
             })
             .collect();
         let started = self.started.map(|started| StartedInstructions {
-            changed: next.is_some_and(|next| next != started.digest),
+            changed: next.is_some_and(|next| {
+                next != started.digest || started.given.withheld.is_some() && started.lists_skills()
+            }),
             given: started.given,
         });
         let mut capabilities = self.capabilities;
