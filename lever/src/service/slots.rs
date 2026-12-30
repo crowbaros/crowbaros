@@ -1869,7 +1869,7 @@ impl Service {
     fn keep_for_retired_group(&self, thread: &str) -> Vec<u32> {
         let key = HarnessKey::Thread(thread.to_owned());
         let mut keep = self.active_harness_pids(Some(&key));
-        keep.extend(self.thread_harness(thread).and_then(|harness| harness.pid()));
+        keep.extend(self.thread_harness(thread).and_then(Harness::pid));
         keep
     }
 
