@@ -127,9 +127,16 @@ def exercise(stub, project, original, remote):
     present('linked-message')
     session.type(FIRST)
     frame('03-destination')
-    session.key('ctrl', 'ret')
-    thread = session.wait('only the owner starts the requested thread',
-                          lambda: (rows := there(op='list')['threads']) and len(rows) == 1 and rows[0]['thread'])
+    side.fixture_file(stub, 'Writer/hold-open', '')
+    try:
+        session.key('ctrl', 'ret')
+        thread = session.wait('only the owner starts the requested thread',
+                              lambda: (rows := there(op='list')['threads']) and len(rows) == 1 and rows[0]['thread'])
+        present('linked-stop')
+        session.check('the owner is still working', there(op='resume', thread=thread)['turns'][0]['state'] == 'working')
+        frame('03-working')
+    finally:
+        side.fixture_file(stub, 'Writer/hold-open')
     session.wait('the owner records the first turn', lambda: owned(there(op='resume', thread=thread), remote['folder'], [FIRST]))
     click('linked-refresh')
     present('linked-reply')

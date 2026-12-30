@@ -31,7 +31,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 51 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
 | [Project capacity](#review-project-capacity) | `lab/void/desktop_check.py --only project-capacity` | Six `drawer-capacity-*.png` frames, two goals sharing one place with another parent, Stop, correction and terminal status |
 | [Paired threads](#review-paired-threads) | `lab/void/desktop_check.py --only paired-threads` | Seven `drawer-paired-*.png` frames covering read, review, move, offline rows and return focus |
-| [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Eight `drawer-linked-*.png` frames, owner, search, incomplete results and the original draft |
+| [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Nine `drawer-linked-*.png` frames, working and finished turns, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
@@ -246,7 +246,7 @@ is fetched. Inspect `drawer-linked-*.png` in order.
 | Input | Frames | What to check |
 | --- | --- | --- |
 | Type in the local thread, press Ctrl+Shift+P and Alt+M, choose Writer and enter its address | 01–02 | Both folders and the Git suggestion appear for review. The machine list keeps the destinations distinct. |
-| Open Writer, type in New thread and press Ctrl+Enter | 03–04 | The folder, harness and access belong to Writer. The local draft stays in place. |
+| Open Writer, type in New thread and press Ctrl+Enter | 03–04 | The folder, harness and access belong to Writer. While the turn works, Stop is available and a message explains why the text waits. Refresh shows the finished turn. The local draft stays in place. |
 | Reply with the pointer, return to search and press Enter | 05–06 | The second turn belongs to the same thread. The match names Writer. |
 | Close the route, search again, unlink and return | 07–08 | Results are incomplete. The local thread and its draft remain, with no new local work. |
 
