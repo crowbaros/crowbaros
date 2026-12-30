@@ -80,11 +80,6 @@ struct ManagedHarness {
     deferred_fork_discard: Option<String>,
 }
 
-struct HeldKill {
-    tree: crate::sys::HeldTree,
-    harness: Box<dyn Harness>,
-}
-
 /// What a harness sent since Lever last read it.
 pub(super) struct HarnessBatch {
     pub(super) events: Vec<HarnessEvent>,
@@ -165,7 +160,7 @@ pub(super) struct HarnessSlots {
     lost_connection_for_test: Option<HarnessKey>,
     session_clock: super::later::SessionClock,
     departures: Vec<Departure>,
-    held_kills: Vec<HeldKill>,
+    held_kills: Vec<crate::sys::HeldTree>,
     held: BTreeMap<String, Held>,
     disputed_sessions: HashSet<(String, String)>,
     pending_orphan_archives: Vec<PendingOrphanArchive>,
@@ -626,7 +621,7 @@ impl HarnessSlots {
             .iter()
             .filter(move |(k, _)| exclude != Some(*k))
             .filter_map(|(_, s)| s.harness.pid())
-            .chain(self.held_kills.iter().map(|kill| kill.tree.root))
+            .chain(self.held_kills.iter().map(|tree| tree.root))
             .chain(
                 self.departures
                     .iter()
@@ -2410,7 +2405,7 @@ impl Service {
         self.harnesses
             .held_kills
             .iter()
-            .map(|kill| kill.tree.next)
+            .map(|tree| tree.next)
             .chain(self.cgroups.next_fallback_check())
             .min()
     }
@@ -2419,32 +2414,24 @@ impl Service {
         let Some((pid, started)) = harness.pid().zip(harness.start_time()) else {
             return harness.kill_tree(keep);
         };
-        match crate::sys::HeldTree::begin(pid, started, keep) {
-            Some(mut tree) if in_cgroup => {
+        let mut pending = false;
+        if let Some(mut tree) = crate::sys::HeldTree::begin(pid, started, keep) {
+            if in_cgroup || tree.ready(keep) {
                 tree.kill();
-                harness.finish_kill(keep);
+            } else {
+                self.harnesses.held_kills.push(tree);
+                pending = true;
             }
-            Some(tree) => self.advance_fallback_kill(HeldKill { tree, harness }, keep),
-            None => {
-                harness.kill_tree(keep);
-                if !in_cgroup {
-                    self.cgroups.check_after_kill(pid, started, keep);
-                }
-            }
+            harness.finish_kill(keep);
+        } else {
+            harness.kill_tree(keep);
         }
         if !in_cgroup {
+            if !pending {
+                self.cgroups.check_after_kill(pid, started, keep);
+            }
             keep.push(pid);
         }
-    }
-
-    fn advance_fallback_kill(&mut self, mut kill: HeldKill, keep: &[u32]) {
-        if !kill.tree.ready(keep) {
-            self.harnesses.held_kills.push(kill);
-            return;
-        }
-        kill.tree.kill();
-        kill.harness.finish_kill(keep);
-        self.cgroups.check_after_kill(kill.tree.root, kill.tree.started, keep);
     }
 
     fn advance_fallback_kills(&mut self, began: Instant) {
@@ -2454,13 +2441,19 @@ impl Service {
         }
         let mut i = 0;
         while i < self.harnesses.held_kills.len() {
-            if self.harnesses.held_kills[i].tree.next > began {
+            if self.harnesses.held_kills[i].next > began {
                 i += 1;
                 continue;
             }
-            let kill = self.harnesses.held_kills.swap_remove(i);
+            let mut tree = self.harnesses.held_kills.swap_remove(i);
             let keep = self.active_harness_pids(None);
-            self.advance_fallback_kill(kill, &keep);
+            if tree.ready(&keep) {
+                tree.kill();
+                crate::sys::reap_orphans(&keep);
+                self.cgroups.check_after_kill(tree.root, tree.started, &keep);
+            } else {
+                self.harnesses.held_kills.push(tree);
+            }
         }
     }
 
@@ -3296,7 +3289,7 @@ mod tests {
         let script = match ending {
             LateFork::Archive => r#"sleep 30 & echo $! > "$CHILD"; while read line; do :; done"#,
             LateFork::NewGroup => r#"setsid sh -c 'echo $$ > "$CHILD"; exec sleep 30' & wait"#,
-            LateFork::Probe => r#"sleep 30 & echo $! > "$CHILD""#,
+            LateFork::Probe => r#"printf partial; sleep 30 & echo $! > "$CHILD""#,
             _ => r#"sleep 30 & echo $! > "$CHILD"; wait"#,
         };
         let config = HarnessConfig {
@@ -3372,12 +3365,17 @@ mod tests {
         if refused {
             sys::REFUSE_SIGNALS_TO.set(Some(child));
         }
+        let mut tail = None;
         if matches!(ending, LateFork::Probe) {
             while !service.harnesses.has_exited(&key) {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
             }
-            service.reap_exited_slot(&key, &mut log);
+            service.harnesses.harness_mut(&key).unwrap().on_readable();
+            tail = service
+                .reap_exited_slot(&key, &mut log)
+                .off_protocol
+                .map(|said| said.tail);
         } else if matches!(ending, LateFork::Ephemeral) {
             let run = service.harnesses.slots.remove(&key).unwrap();
             service.kill_ephemeral_harness(run.harness);
@@ -3438,6 +3436,9 @@ mod tests {
             assert_eq!(pending, usize::from(cgroup.is_none()));
         } else {
             assert!(!survived, "a child forked after the shared scan survived teardown");
+        }
+        if matches!(ending, LateFork::Probe) {
+            assert_eq!(tail.as_deref(), Some("partial"));
         }
         if !matches!(ending, LateFork::Archive | LateFork::RefusesInCgroup) {
             assert!((0..=1000).contains(&poll_timeout));
