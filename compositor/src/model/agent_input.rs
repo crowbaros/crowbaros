@@ -99,6 +99,7 @@ pub(crate) enum PacedAction {
         serial: u32,
         receiver: Receiver,
         preparing: Option<(TreeAct, TreeTarget)>,
+        bridge: Option<Box<BridgeSelections>>,
         drawn: bool,
         closed: bool,
     },
@@ -187,7 +188,15 @@ pub(crate) enum Selection {
 enum SerialOrigin {
     Input,
     Press,
+    Release,
     AppAct,
+}
+
+pub(crate) struct BridgeSelections {
+    pub(crate) client: ClientId,
+    events: [Option<u32>; 2],
+    pub(crate) clipboard: Option<(u32, Option<SourceId>)>,
+    pub(crate) primary: Option<(u32, Option<PrimarySourceId>)>,
 }
 
 #[derive(Default)]
@@ -245,21 +254,24 @@ impl AgentInput {
         let origin = if pressed {
             SerialOrigin::Press
         } else {
-            SerialOrigin::Input
+            SerialOrigin::Release
         };
         self.record_agent_serial(client, serial, thread, origin);
     }
 
     fn record_agent_serial(&mut self, client: ClientId, serial: u32, thread: &str, origin: SerialOrigin) {
-        if self.agent_serials.len() >= MAX_AGENT_SERIALS {
-            self.agent_serials.pop_front();
+        if self.agent_serials.len() >= MAX_AGENT_SERIALS
+            && let Some(previous) = self.agent_serials.pop_front()
+        {
+            self.selection_boundaries.entry(previous.client).or_default();
         }
+        let writable = !self.bridge_in_use(client);
         self.agent_serials.push_back(AgentSerial {
             value: serial,
             client,
             thread: thread.to_string(),
             origin,
-            writable: [true; 2],
+            writable: [writable; 2],
         });
     }
 
@@ -477,7 +489,7 @@ impl AgentInput {
 
     /// Clients currently holding `thread`'s isolated selection (either explicitly
     /// or via Agent keyboard focus without an explicit human selection holder).
-    pub(crate) fn clients_holding_agent_selection(&self, thread: &str) -> Vec<ClientId> {
+    pub(crate) fn clients_holding_agent_selection(&mut self, thread: &str) -> Vec<ClientId> {
         let mut clients: Vec<ClientId> = self
             .client_selection_holder
             .iter()
@@ -487,6 +499,7 @@ impl AgentInput {
         for (cid, (_, holder)) in &self.client_keyboard_focus {
             if matches!(holder, FocusHolder::Agent(t) if t == thread) && !self.client_selection_holder.contains_key(cid)
             {
+                self.client_selection_holder.insert(*cid, holder.clone());
                 clients.push(*cid);
             }
         }
@@ -502,31 +515,82 @@ impl AgentInput {
             .collect()
     }
 
-    pub(crate) fn note_tree_selection(&mut self, client: ClientId, thread: &str, serial: u32, receiver: Receiver) {
+    pub(crate) fn bridge_in_use(&self, client: ClientId) -> bool {
+        self.pending_paced.values().any(
+            |op| matches!(&op.action, PacedAction::TreeReply { bridge: Some(bridge), .. } if bridge.client == client),
+        )
+    }
+
+    pub(crate) fn pending_bridge_write(&mut self, client: ClientId, serial: u32) -> Option<&mut BridgeSelections> {
+        self.pending_paced.values_mut().find_map(|op| match &mut op.action {
+            PacedAction::TreeReply {
+                bridge: Some(bridge), ..
+            } if bridge.client == client && bridge.events.contains(&Some(serial)) => Some(bridge.as_mut()),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn note_tree_selection(
+        &mut self,
+        client: ClientId,
+        thread: &str,
+        serial: u32,
+        receiver: Receiver,
+    ) -> Option<Box<BridgeSelections>> {
         let boundary = self.selection_boundaries.entry(client).or_default();
         boundary.last_human = self.human_serials.back().copied();
-        match receiver {
-            Receiver::Bridge(..) => {
-                let mut press = None;
-                for (index, event) in self.agent_serials.iter_mut().enumerate() {
-                    if event.client != client || matches!(event.origin, SerialOrigin::AppAct) {
-                        continue;
-                    }
-                    if matches!(event.origin, SerialOrigin::Press) {
-                        press = (event.thread == thread).then_some(index);
-                        event.origin = SerialOrigin::Input;
-                    }
-                    if event.thread != thread {
-                        event.writable = [false; 2];
-                    }
-                }
-                if let Some(mut event) = press.and_then(|index| self.agent_serials.remove(index)) {
-                    event.writable = [true; 2];
-                    event.origin = SerialOrigin::Press;
-                    self.agent_serials.push_back(event);
-                }
+        if matches!(receiver, Receiver::App(..)) {
+            self.record_agent_serial(client, serial, thread, SerialOrigin::AppAct);
+            return None;
+        }
+        let mut events = [None; 2];
+        let mut latest = true;
+        for event in self
+            .agent_serials
+            .iter_mut()
+            .rev()
+            .filter(|event| event.client == client)
+        {
+            if matches!(event.origin, SerialOrigin::AppAct) {
+                continue;
             }
-            Receiver::App(..) => self.record_agent_serial(client, serial, thread, SerialOrigin::AppAct),
+            if event.thread != thread {
+                event.writable = [false; 2];
+            }
+            if !matches!(event.origin, SerialOrigin::Press | SerialOrigin::Release) {
+                continue;
+            }
+            if !latest || event.thread != thread {
+                event.origin = SerialOrigin::Input;
+                latest = false;
+            } else if matches!(event.origin, SerialOrigin::Press) {
+                events[0] = Some(event.value);
+                latest = false;
+            } else if events[1].is_none() {
+                events[1] = Some(event.value);
+            } else {
+                event.origin = SerialOrigin::Input;
+            }
+        }
+        Some(Box::new(BridgeSelections {
+            client,
+            events,
+            clipboard: None,
+            primary: None,
+        }))
+    }
+
+    pub(crate) fn accept_bridge_selection(&mut self, bridge: &BridgeSelections, thread: &str) {
+        for serial in bridge.events.into_iter().flatten() {
+            if let Some(index) = self
+                .agent_serials
+                .iter()
+                .rposition(|event| event.client == bridge.client && event.thread == thread && event.value == serial)
+                && let Some(mut event) = self.agent_serials.remove(index)
+            {
+                event.writable = [true; 2];
+                self.agent_serials.push_back(event);
+            }
         }
     }
 
@@ -1291,5 +1355,36 @@ impl AgentInput {
                 pending.target.thread = to.to_string();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_evicted_agent_serial_cannot_reach_the_persons_selections() {
+        let mut input = AgentInput::default();
+        input.record_button_or_key(1, 1, "first", true);
+        for value in 2..=u32::try_from(MAX_AGENT_SERIALS).unwrap() + 1 {
+            input.record_serial(2, value, "other");
+        }
+        input.forget_thread_serials("first");
+        input.record_human_serial(42_000);
+        for selection in [Selection::Clipboard, Selection::Primary] {
+            assert_eq!(input.selection_writer(1, 1, selection), None);
+            assert_eq!(input.selection_writer(1, 42_000, selection), Some(FocusHolder::Human));
+        }
+    }
+
+    #[test]
+    fn a_broadcast_through_keyboard_focus_remains_withdrawable_after_window_closure() {
+        let mut input = AgentInput::default();
+        input.set_keyboard_focus(1, 2, FocusHolder::Agent("first".into()));
+        input.set_selection_holder(1, FocusHolder::Agent("second".into()));
+        input.remove_selection_holder(1);
+        assert_eq!(input.clients_holding_agent_selection("first"), [1]);
+        input.remove_surface_focus(2);
+        assert_eq!(input.clients_with_agent_selection_holder("first"), [1]);
     }
 }

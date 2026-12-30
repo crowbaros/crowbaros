@@ -56,6 +56,9 @@ impl State {
         if is_input && self.is_process_held_by_human(pkey) {
             return Err(("stepped_in", "the person stepped in to this window".into()));
         }
+        if is_input && self.agent_input.bridge_in_use(client_id) {
+            return Err(("in_use", "another action is using this app".into()));
+        }
         if is_input && !self.is_program_told(surface) {
             return Err((PROGRAM_NOT_TOLD.0, PROGRAM_NOT_TOLD.1.into()));
         }

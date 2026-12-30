@@ -184,6 +184,12 @@ impl State {
 
     pub(super) fn abort_paced_op(&mut self, pending: PendingPacedOp, reply: Option<(&str, &str)>) {
         self.cancel_timer(pending.timer);
+        if let PacedAction::TreeReply {
+            bridge: Some(bridge), ..
+        } = &pending.action
+        {
+            self.finish_bridge_selections(bridge, &pending.target.thread, false);
+        }
         if let PacedAction::Drag {
             button,
             grabbed_surface,
@@ -310,6 +316,9 @@ impl State {
         let pkey = self.process_key_for_client(client_id);
         if self.is_process_held_by_human(pkey) {
             return Err(("stepped_in", "the person stepped in to this window"));
+        }
+        if self.agent_input.bridge_in_use(client_id) {
+            return Err(("in_use", "another action is using this app"));
         }
         if !self.agent_input.is_window_owned_by(paced.surface, &paced.thread) {
             return Err(("in_use", "another thread is currently using this window"));
@@ -510,7 +519,15 @@ impl State {
         pace_id: u64,
     ) -> Option<(PacedTarget, TreeAct, TreeTarget, Option<u32>)> {
         let mut pending = self.agent_input.take_paced(pace_id)?;
-        if matches!(pending.action, PacedAction::TreeReply { preparing: None, .. }) {
+        if let PacedAction::TreeReply {
+            preparing: None,
+            bridge,
+            ..
+        } = &pending.action
+        {
+            if let Some(bridge) = bridge {
+                self.finish_bridge_selections(bridge, &pending.target.thread, false);
+            }
             self.finish_agent_op(pending.target.reply, Err(("unavailable", UNKNOWN_RESULT)));
             return None;
         }

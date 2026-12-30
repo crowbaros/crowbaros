@@ -133,6 +133,14 @@ impl State {
             return;
         };
         let new = source.and_then(|source| self.primary_source_of(client_id, source));
+        if let Some(bridge) = self.agent_input.pending_bridge_write(client_id, serial) {
+            if let Some((_, Some(old))) = bridge.primary.replace((serial, new))
+                && Some(old) != new
+            {
+                self.cancel_primary_source(old);
+            }
+            return;
+        }
         match self.selection_writer(client_id, serial, Selection::Primary) {
             Some(FocusHolder::Agent(thread)) => {
                 self.set_agent_primary_selection(&thread, new);

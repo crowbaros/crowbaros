@@ -434,7 +434,7 @@ fn a_revoked_press_cannot_write_either_of_the_persons_selections() {
     grant(&w.compositor, &mut w.control, "use_window", &w.id);
     w.app.listen_to_pointer().unwrap();
     let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
-    let press = click_serial(&mut ops, &mut w.app, &w.id);
+    let [press, _] = click_serials(&mut ops, &mut w.app, &w.id);
     let (dm, d) = data_device::data_device(&mut w.app);
     let (pm, p) = primary_selection::device(&mut w.app);
     w.lever.revoke_thread_shares(THREAD).unwrap();
@@ -458,38 +458,80 @@ fn a_revoked_press_cannot_write_either_of_the_persons_selections() {
 
 #[test]
 fn a_bridge_copy_cannot_reuse_another_threads_press_for_either_selection() {
-    bridge_selection(false, None);
+    bridge_selection(false, None, BridgeWrite::Press);
 }
 
 #[test]
 fn a_bridge_copy_can_keep_the_requesting_threads_own_press_for_both_selections() {
-    bridge_selection(true, None);
+    bridge_selection(true, None, BridgeWrite::Press);
 }
 
 #[test]
 fn a_bridge_copy_follows_a_newer_native_copy_than_its_press() {
-    bridge_selection(true, Some(false));
+    bridge_selection(true, Some(false), BridgeWrite::Press);
 }
 
 #[test]
 fn a_bridge_copy_precedes_the_late_result_of_an_earlier_native_act() {
-    bridge_selection(true, Some(true));
+    bridge_selection(true, Some(true), BridgeWrite::Press);
 }
 
-fn click_serial(ops: &mut ThreadOpsClient, app: &mut Client, window: &str) -> u32 {
+#[test]
+fn a_bridge_copy_follows_a_newer_native_copy_than_its_release() {
+    bridge_selection(true, Some(false), BridgeWrite::Release);
+}
+
+#[test]
+fn a_bridge_copy_with_a_release_precedes_a_late_native_copy() {
+    bridge_selection(true, Some(true), BridgeWrite::Release);
+}
+
+#[test]
+fn a_bridge_copy_may_arrive_before_the_acceptance() {
+    bridge_selection(true, Some(false), BridgeWrite::During);
+}
+
+#[test]
+fn a_bridge_refusal_cannot_revive_a_superseded_copy() {
+    bridge_selection(true, Some(false), BridgeWrite::Refused);
+}
+
+#[test]
+fn a_bridge_refusal_discards_selection_changes_while_awaiting_a_reply() {
+    bridge_selection(true, Some(false), BridgeWrite::DuringRefusal);
+}
+
+#[test]
+fn a_bridge_copy_excludes_a_sibling_press_until_the_reply() {
+    bridge_selection(true, None, BridgeWrite::Sibling);
+}
+
+#[derive(Clone, Copy)]
+enum BridgeWrite {
+    Press,
+    Release,
+    During,
+    Refused,
+    DuringRefusal,
+    Sibling,
+}
+
+fn click_serials(ops: &mut ThreadOpsClient, app: &mut Client, window: &str) -> [u32; 2] {
     let click = ops.click(window, 20, 20, 0, 1, 0).unwrap();
     assert!(matches!(click, OpOutcome::Done { .. }), "{click:?}");
     app.take_pointer_events()
         .unwrap()
         .into_iter()
-        .find_map(|event| match (event.name, event.args.as_slice()) {
-            ("button", [Arg::Uint(serial), _, _, Arg::Uint(1)]) => Some(*serial),
+        .filter_map(|event| match (event.name, event.args.as_slice()) {
+            ("button", [Arg::Uint(serial), ..]) => Some(*serial),
             _ => None,
         })
+        .collect::<Vec<_>>()
+        .try_into()
         .unwrap()
 }
 
-fn bridge_selection(same_thread: bool, delayed: Option<bool>) {
+fn bridge_selection(same_thread: bool, delayed: Option<bool>, attempt: BridgeWrite) {
     use crate::{data_device, primary_selection};
     use fulcrum_wire::protocol::wayland::wl_data_device;
     let mut w = world();
@@ -513,7 +555,12 @@ fn bridge_selection(same_thread: bool, delayed: Option<bool>) {
         w.lever.create_thread_socket("t-other").unwrap().path
     };
     let mut first = ThreadOpsClient::connect(&path).unwrap();
-    let press = click_serial(&mut first, &mut w.app, &other);
+    let [press, release] = click_serials(&mut first, &mut w.app, &other);
+    let event = if matches!(attempt, BridgeWrite::Release | BridgeWrite::During) {
+        release
+    } else {
+        press
+    };
     let (dm, d) = data_device::data_device(&mut w.app);
     let (pm, p) = primary_selection::device(&mut w.app);
     let write = |client: &mut Client, (dm, d), (pm, p), press| {
@@ -560,22 +607,61 @@ fn bridge_selection(same_thread: bool, delayed: Option<bool>) {
     let (mut ops, op, serial) = prepare_bridge_click(&mut w);
     w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
     wait_for_invoke(&mut w, serial);
+    let sibling = matches!(attempt, BridgeWrite::Sibling).then(|| {
+        let path = w.lever.create_thread_socket("t-sibling").unwrap().path;
+        let mut sibling = ThreadOpsClient::connect(&path).unwrap();
+        let target = w
+            .app
+            .open_toplevel("Third", "org.example.Notes", (300, 200), 0xff00_0000)
+            .unwrap();
+        let id = w
+            .lever
+            .desktop_context()
+            .unwrap()
+            .window_by_title("Third")
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(
+            sibling.click(&id, 20, 20, 0, 1, 0).unwrap().reason_str(),
+            Some("in_use")
+        );
+        (sibling, id, target)
+    });
+    let early = matches!(attempt, BridgeWrite::During | BridgeWrite::DuringRefusal)
+        .then(|| write(&mut w.app, (dm, d), (pm, p), event));
+    let refused = matches!(attempt, BridgeWrite::Refused | BridgeWrite::DuringRefusal);
     w.lever
-        .tree_reply(bridge::Request::Finished { serial, accepted: 1 })
+        .tree_reply(bridge::Request::Finished {
+            serial,
+            accepted: u32::from(!refused),
+        })
         .unwrap();
-    assert_eq!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { drawn: false });
-    let attempted = write(&mut w.app, (dm, d), (pm, p), press);
+    let outcome = ops.wait_op(op, WAIT).unwrap();
+    if refused {
+        assert_eq!(outcome.reason_str(), Some("invalid_request"));
+    } else {
+        assert_eq!(outcome, OpOutcome::Done { drawn: false });
+    }
+    let attempted = early.unwrap_or_else(|| write(&mut w.app, (dm, d), (pm, p), event));
     if let Some((app, clip, primary, serial, saved)) = native.as_mut() {
         let earlier = saved.unwrap_or_else(|| write(app, *clip, *primary, *serial));
         app.roundtrip().unwrap();
         w.app.roundtrip().unwrap();
-        assert_eq!(earlier.map(|id| app.take_event(id, "cancelled").is_some()), [true; 2]);
+        assert_eq!(
+            earlier.map(|id| app.take_event(id, "cancelled").is_some()),
+            [!refused; 2]
+        );
     }
     let mut cancelled = |id| w.app.take_event(id, "cancelled").is_some();
     assert_eq!(
         (original.map(&mut cancelled), attempted.map(cancelled)),
-        ([same_thread; 2], [!same_thread; 2])
+        ([same_thread; 2], [!same_thread || refused; 2])
     );
+    if let Some((mut sibling, id, _target)) = sibling {
+        let click = sibling.click(&id, 20, 20, 0, 1, 0).unwrap();
+        assert!(matches!(click, OpOutcome::Done { .. }), "{click:?}");
+    }
 }
 
 #[test]

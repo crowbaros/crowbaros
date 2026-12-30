@@ -259,11 +259,11 @@ impl State {
         window: &AuthorizedWindow,
         serial: u32,
         receiver: Receiver,
-    ) {
+    ) -> Option<Box<crate::model::agent_input::BridgeSelections>> {
         self.ensure_agent_selection_offer(thread, window.client_id);
-        self.agent_input
-            .note_tree_selection(window.client_id, thread, serial, receiver);
         self.note_agent_press(window.client_id);
+        self.agent_input
+            .note_tree_selection(window.client_id, thread, serial, receiver)
     }
 
     pub(super) fn send_agent_pointer_button(

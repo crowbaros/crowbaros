@@ -112,19 +112,22 @@ impl State {
             }
             self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
             let serial = prepared.unwrap_or_else(|| self.next_serial());
-            if !prepare {
-                self.note_agent_tree_delivery(&paced.thread, &window, serial, target.receiver);
-            }
+            let bridge = if prepare {
+                None
+            } else {
+                self.note_agent_tree_delivery(&paced.thread, &window, serial, target.receiver)
+            };
             self.send_tree_act(window.surface, target, &act, serial, prepared.is_some())?;
-            Ok(serial)
+            Ok((serial, bridge))
         })();
         match result {
-            Ok(serial) => {
+            Ok((serial, bridge)) => {
                 self.schedule_paced_op(
                     paced,
                     Duration::from_secs(if prepare { 5 } else { 2 }),
                     PacedAction::TreeReply {
                         serial,
+                        bridge,
                         receiver: target.receiver,
                         preparing: prepare.then_some((act, target)),
                         drawn: false,
@@ -142,6 +145,7 @@ impl State {
         };
         let PacedAction::TreeReply {
             preparing,
+            bridge,
             drawn,
             closed,
             ..
@@ -150,6 +154,9 @@ impl State {
             return;
         };
         let paced = pending.target;
+        if let Some(bridge) = bridge {
+            self.finish_bridge_selections(&bridge, &paced.thread, accepted == Some(1));
+        }
         match (accepted, preparing) {
             (None, Some((act, target))) => self.schedule_paced_op(
                 paced,

@@ -17,7 +17,7 @@ use fulcrum_wire::{
 use crate::{
     State,
     model::{
-        agent_input::{FocusHolder, SealedKeymap, Selection},
+        agent_input::{BridgeSelections, FocusHolder, SealedKeymap, Selection},
         ids::{ClientId, PrimarySourceId, SourceId, SurfaceId},
     },
 };
@@ -35,8 +35,41 @@ impl State {
 
     /// Returns the Agent thread currently owning `client_id`'s offered
     /// clipboard/primary selection, if any.
-    pub(crate) fn agent_selection_holder_for_client(&self, client_id: ClientId) -> Option<String> {
-        self.agent_input.agent_selection_holder(client_id)
+    pub(crate) fn agent_selection_holder_for_client(&mut self, client_id: ClientId) -> Option<String> {
+        let thread = self.agent_input.agent_selection_holder(client_id)?;
+        if self.agent_input.selection_holder(client_id).is_none() {
+            self.agent_input
+                .set_selection_holder(client_id, FocusHolder::Agent(thread.clone()));
+        }
+        Some(thread)
+    }
+
+    pub(crate) fn finish_bridge_selections(&mut self, bridge: &BridgeSelections, thread: &str, accepted: bool) {
+        if accepted {
+            self.agent_input.accept_bridge_selection(bridge, thread);
+        }
+        if let Some((serial, source)) = bridge.clipboard {
+            if accepted
+                && source.is_none_or(|id| self.data.has_source(id))
+                && matches!(self.selection_writer(bridge.client, serial, Selection::Clipboard),
+                    Some(FocusHolder::Agent(owner)) if owner == thread)
+            {
+                self.set_agent_clipboard(thread, source);
+            } else if let Some(id) = source {
+                self.cancel_source(id);
+            }
+        }
+        if let Some((serial, source)) = bridge.primary {
+            if accepted
+                && source.is_none_or(|id| self.primary.sources.contains_key(&id))
+                && matches!(self.selection_writer(bridge.client, serial, Selection::Primary),
+                    Some(FocusHolder::Agent(owner)) if owner == thread)
+            {
+                self.set_agent_primary_selection(thread, source);
+            } else if let Some(id) = source {
+                self.cancel_primary_source(id);
+            }
+        }
     }
 
     /// Ensures `client_id` holds the person's clipboard and primary selection
@@ -89,7 +122,7 @@ impl State {
         self.agent_input.set_selection_holder(client_id, wanted);
     }
 
-    fn clients_holding_agent_selection(&self, thread: &str) -> Vec<ClientId> {
+    fn clients_holding_agent_selection(&mut self, thread: &str) -> Vec<ClientId> {
         self.agent_input.clients_holding_agent_selection(thread)
     }
 

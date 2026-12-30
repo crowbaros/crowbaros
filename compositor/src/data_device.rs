@@ -175,6 +175,14 @@ impl State {
                     }
                     None => None,
                 };
+                if let Some(bridge) = self.agent_input.pending_bridge_write(client_id, serial) {
+                    if let Some((_, Some(old))) = bridge.clipboard.replace((serial, new))
+                        && Some(old) != new
+                    {
+                        self.cancel_source(old);
+                    }
+                    return Ok(());
+                }
                 match self.selection_writer(client_id, serial, Selection::Clipboard) {
                     Some(FocusHolder::Agent(thread)) => {
                         self.set_agent_clipboard(&thread, new);
