@@ -17,6 +17,71 @@ fn levels(level: &str) -> Vec<EffortOption> {
 }
 
 #[test]
+fn a_model_lookup_with_no_running_session_times_out_without_changing_the_thread() {
+    for shared in [false, true] {
+        let dir = TempDir::new();
+        let thread = {
+            let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+            let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"hello"}), &mut log);
+            let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+            drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "ask-first");
+            handle.push_event(HarnessEvent::PromptFinished {
+                thread_id: thread.clone(),
+                turn: 1,
+                outcome: TurnOutcome::Done,
+            });
+            svc.on_harness_readable(&mut log);
+            svc.shutdown(&mut log).unwrap();
+            thread
+        };
+        let (mut svc, handle, mut log, _) =
+            build_with_stop_timeout(&dir, full_capabilities(), None, fake_config(), Duration::ZERO);
+        let resume = json!({"op":"resume","thread":thread});
+        let before = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+        assert_eq!(before["reply"], "resumed", "{before}");
+        let change = json!({"op":"set-model","thread":thread,"model":"m/wanted"});
+        assert!(svc.handle_request(2, true, false, &change, &mut log).reply.is_none());
+        if shared {
+            assert!(
+                svc.handle_request(3, true, false, &json!({"op":"models"}), &mut log)
+                    .reply
+                    .is_none()
+            );
+            handle.push_event(HarnessEvent::Initialized);
+            svc.on_harness_readable(&mut log);
+        }
+        let next = json!({"op":"send","thread":thread,"text":"continue"});
+        let busy = svc.handle_request(4, true, false, &next, &mut log).reply.unwrap();
+        assert_eq!(busy["code"], "working", "{busy}");
+        assert_eq!(svc.poll_timeout_ms(), 0);
+        let expired = svc.on_wake(&mut log);
+        let [refusal] = expired.replies.as_slice() else {
+            panic!("expected only the change to time out")
+        };
+        assert_eq!(refusal.peer_id, 2);
+        assert_eq!(refusal.message["code"], "harness-error");
+        if shared {
+            assert!(!handle.calls().contains(&RecordedCall::KilledTree));
+            handle.push_event(HarnessEvent::ModelsProbed {
+                cwd: common::home_dir(),
+                result: Ok(one_model_catalog("m/wanted")),
+            });
+            let late = svc.on_harness_readable(&mut log);
+            let [models] = late.replies.as_slice() else {
+                panic!("expected the remaining reader")
+            };
+            assert_eq!(models.peer_id, 3);
+            assert_eq!(models.message["reply"], "models");
+        }
+        let after = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+        assert_eq!(after["model"], before["model"], "{after}");
+        assert_eq!(after["switches"], before["switches"], "{after}");
+        let sent = svc.handle_request(4, true, false, &next, &mut log).reply.unwrap();
+        assert_eq!(sent["reply"], "sent", "{sent}");
+    }
+}
+
+#[test]
 fn simultaneous_effort_requests_and_validation_follow_the_directory() {
     let dir = TempDir::new();
     let project = dir.0.to_str().unwrap();
