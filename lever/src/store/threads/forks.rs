@@ -257,7 +257,8 @@ impl Store {
              WHERE f.thread_id=?1
                AND ((f.before=0 AND f.boundary=?2) OR (f.before=1 AND f.boundary=?2 + 1 AND f.message='\"message\"'))
                AND t.copy_id IS NULL AND s.copy_id IS NULL AND f.native=0
-               AND NOT EXISTS(SELECT 1 FROM shared_copy_folders w WHERE w.thread=s.id AND w.cwd=s.cwd)
+               AND NOT EXISTS(SELECT 1 FROM shared_copy_folders w JOIN thread_sides b ON b.child=w.thread
+                              WHERE w.thread=s.id AND w.cwd=s.cwd)
                AND s.harness_instance=?3 AND s.session_instance=?3 AND t.harness_instance=?3
                AND s.harness_session_id<>'' AND s.session_continuation_key<>''
                AND NOT s.needs_history AND NOT s.needs_handoff AND s.project_choices IS NULL

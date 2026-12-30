@@ -8342,12 +8342,12 @@ each thread independently. If the source owns a managed copy, it keeps
 that copy. The fork starts in the registered folder the copy came from.
 Forking an independent Side in that project also starts there. When
 the source has no project and works directly in a copy, its fork stays
-in the same folder with the same copy checks and limits. Lever uses a
-text handoff for that fork. A removed copy cannot be forked.
+in the same folder with the same copy checks and limits. Forking an
+independent Side there uses a text handoff. A removed copy cannot be forked.
 
 On the first ordinary message, Codex can fork up to 32 plain text turns
 within 64 KiB when both threads share a project choice and working
-folder and neither works in a managed copy. Lever checks the account, folder, turn
+folder and neither owns a copy. Lever checks the account, folder, turn
 references, text, detached session, goal and access. A later answer
 cannot enter the fork. A message from another thread requires a text
 handoff so the sender stays with the message.

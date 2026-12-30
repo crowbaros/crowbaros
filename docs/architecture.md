@@ -3156,8 +3156,10 @@ today from the deliveries that establish these guarantees.
   through the same unique `threads.copy_id`. Save the verified folder
   identity and fingerprint in `thread_forks` for Undo. A move releases
   ownership and keeps this evidence. Recheck the source, copy, Git
-  branch and applicable limits before each prompt. A fork in a copy
-  uses a bounded handoff naming its current working folder.
+  branch and applicable limits before each prompt. A fork that claims a
+  copy or shares an independent Side’s copy uses a bounded handoff naming
+  its current working folder. A fork of a thread opened directly in a
+  copy can continue natively in that folder.
 - **Origin, control and delivery are separate.** A fork and an independent
   launch record their origins. Neither adds a Stop link. Side adds a
   Stop link and no result delivery. An assignment
