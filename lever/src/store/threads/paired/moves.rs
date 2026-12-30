@@ -119,30 +119,32 @@ impl Store {
         review: &ReviewThreadMove,
         check: impl FnOnce(&MovedHistory) -> Result<(), ProjectError>,
     ) -> Result<Vec<u8>, ProjectError> {
-        let id = &review.transfer.thread;
-        let tx = self.conn.unchecked_transaction()?;
-        let (current, body) = self.thread_move_review(&review.destination, id, &review.transfer.instance, check)?;
-        if current != *review {
-            return Err(CHANGED);
-        }
-        let departure = ThreadDeparture {
-            review: review.clone(),
-            received: None,
-        };
-        tx.execute(
-            "INSERT INTO meta(key,value) VALUES('thread_departure:'||?1,?2),('thread_delivery:'||?1,?3)",
-            params![id, encoded(&departure)?, body],
-        )?;
-        if tx.execute(
-            "UPDATE threads SET archived=1,waits_stopped=1 WHERE id=?1 AND NOT archived",
-            [id],
-        )? != 1
-        {
-            return Err(CHANGED);
-        }
-        tx.execute("DELETE FROM project_conversations WHERE thread=?1", [id])?;
-        tx.commit()?;
-        Ok(body.into_bytes())
+        self.with_full_sync(|| {
+            let id = &review.transfer.thread;
+            let tx = self.conn.unchecked_transaction()?;
+            let (current, body) = self.thread_move_review(&review.destination, id, &review.transfer.instance, check)?;
+            if current != *review {
+                return Err(CHANGED);
+            }
+            let departure = ThreadDeparture {
+                review: review.clone(),
+                received: None,
+            };
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES('thread_departure:'||?1,?2),('thread_delivery:'||?1,?3)",
+                params![id, encoded(&departure)?, body],
+            )?;
+            if tx.execute(
+                "UPDATE threads SET archived=1,waits_stopped=1 WHERE id=?1 AND NOT archived",
+                [id],
+            )? != 1
+            {
+                return Err(CHANGED);
+            }
+            tx.execute("DELETE FROM project_conversations WHERE thread=?1", [id])?;
+            tx.commit()?;
+            Ok(body.into_bytes())
+        })
     }
 
     pub(crate) fn pending_delivery(&self, review: &ReviewThreadMove) -> Result<Vec<u8>, ProjectError> {
@@ -165,22 +167,24 @@ impl Store {
     }
 
     pub(crate) fn confirm_departure(&self, transfer: &ThreadTransfer, received: &str) -> Result<(), ProjectError> {
-        let tx = self.conn.unchecked_transaction()?;
-        let id = &transfer.thread;
-        let mut departure = self.departure(id)?.ok_or(CHANGED)?;
-        if departure.review.transfer != *transfer
-            || departure.received.as_deref().is_some_and(|thread| thread != received)
-        {
-            return Err(CHANGED);
-        }
-        departure.received = Some(received.into());
-        tx.execute(
-            "UPDATE meta SET value=?2 WHERE key='thread_departure:'||?1",
-            params![id, encoded(&departure)?],
-        )?;
-        tx.execute("DELETE FROM meta WHERE key='thread_delivery:'||?1", [id])?;
-        tx.commit()?;
-        Ok(())
+        self.with_full_sync(|| {
+            let tx = self.conn.unchecked_transaction()?;
+            let id = &transfer.thread;
+            let mut departure = self.departure(id)?.ok_or(CHANGED)?;
+            if departure.review.transfer != *transfer
+                || departure.received.as_deref().is_some_and(|thread| thread != received)
+            {
+                return Err(CHANGED);
+            }
+            departure.received = Some(received.into());
+            tx.execute(
+                "UPDATE meta SET value=?2 WHERE key='thread_departure:'||?1",
+                params![id, encoded(&departure)?],
+            )?;
+            tx.execute("DELETE FROM meta WHERE key='thread_delivery:'||?1", [id])?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     pub(crate) fn thread_arrival(&self, transfer: &ThreadTransfer) -> Result<Option<String>, ProjectError> {
@@ -200,43 +204,46 @@ impl Store {
         harness: &str,
         now: i64,
     ) -> Result<String, ProjectError> {
-        let tx = self.conn.unchecked_transaction()?;
-        let body = encoded(history)?;
-        if !history.valid() || body.len() > MovedHistory::MAX_BYTES || digest(body.as_bytes()) != transfer.revision {
-            return Err(CHANGED);
-        }
-        if let Some(thread) = self.thread_arrival(transfer)? {
-            return Ok(thread);
-        }
-        let id = format!("t-{}", sys::random_hex(6));
-        tx.execute(
-            "INSERT INTO threads(id,title,title_by,cwd,project_state,harness_instance,harness_name,mode,
+        self.with_full_sync(|| {
+            let tx = self.conn.unchecked_transaction()?;
+            let body = encoded(history)?;
+            if !history.valid() || body.len() > MovedHistory::MAX_BYTES || digest(body.as_bytes()) != transfer.revision
+            {
+                return Err(CHANGED);
+            }
+            if let Some(thread) = self.thread_arrival(transfer)? {
+                return Ok(thread);
+            }
+            let id = format!("t-{}", sys::random_hex(6));
+            tx.execute(
+                "INSERT INTO threads(id,title,title_by,cwd,project_state,harness_instance,harness_name,mode,
                 created_at,updated_at,needs_handoff,handoff_kind)
              VALUES(?1,?2,'person',?3,'chosen',?4,?5,?6,?7,?7,1,'paired')",
-            params![id, history.title, cwd, transfer.instance, harness, CHOOSE_ACCESS, now],
-        )?;
-        {
-            let mut insert = tx.prepare(
-                "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at,from_person)
-                VALUES(?1,?2,?3,?4,?5,?6,?7,1)",
+                params![id, history.title, cwd, transfer.instance, harness, CHOOSE_ACCESS, now],
             )?;
-            for (n, turn) in history.turns.iter().enumerate() {
-                insert.execute(params![
-                    id,
-                    n as i64 + 1,
-                    turn.message,
-                    turn.answer,
-                    turn.state.as_str(),
-                    turn.started,
-                    turn.ended
-                ])?;
+            {
+                let mut insert = tx.prepare(
+                    "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at,from_person)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,1)",
+                )?;
+                for (n, turn) in history.turns.iter().enumerate() {
+                    insert.execute(params![
+                        id,
+                        n as i64 + 1,
+                        turn.message,
+                        turn.answer,
+                        turn.state.as_str(),
+                        turn.started,
+                        turn.ended
+                    ])?;
+                }
             }
-        }
-        tx.execute(
-            "INSERT INTO meta(key,value) VALUES(?1,?2)",
-            params![receipt_key(transfer), encoded(&(transfer, &id))?],
-        )?;
-        tx.commit()?;
-        Ok(id)
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?1,?2)",
+                params![receipt_key(transfer), encoded(&(transfer, &id))?],
+            )?;
+            tx.commit()?;
+            Ok(id)
+        })
     }
 }

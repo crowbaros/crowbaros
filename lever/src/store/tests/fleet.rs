@@ -455,3 +455,68 @@ fn a_moved_archive_and_its_pending_delivery_are_inaccessible_to_a_reader_that_ca
     assert_eq!(std::fs::read(&earlier).unwrap(), untouched);
     discard(fixture);
 }
+
+#[test]
+fn moving_a_thread_syncs_each_commit_before_the_peer_can_rely_on_it() {
+    let source = store_in_temp("paired-source");
+    let target = store_in_temp("paired-target");
+    let turn = begin_thread(&source, "t-book", "Book");
+    source.finish_turn("t-book", turn, &TurnState::Done, None, 12).unwrap();
+    let level = |store: &Store| -> i64 {
+        store
+            .conn
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap()
+    };
+    let usual = level(&source);
+    for store in [&source, &target] {
+        assert_eq!(level(store), usual);
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TABLE commits(stage TEXT,level INTEGER);
+             CREATE TEMP TRIGGER record_move BEFORE INSERT ON main.meta
+             WHEN NEW.key GLOB 'thread_departure:*' OR NEW.key GLOB 'thread_arrival:*'
+             BEGIN
+                INSERT INTO commits SELECT substr(NEW.key,8,instr(NEW.key,':')-8),synchronous FROM pragma_synchronous;
+             END;
+             CREATE TEMP TRIGGER record_receipt BEFORE UPDATE ON main.meta WHEN NEW.key GLOB 'thread_departure:*'
+             BEGIN
+                INSERT INTO commits SELECT 'confirmation',synchronous FROM pragma_synchronous;
+             END;",
+            )
+            .unwrap();
+    }
+    let destination = crowbar_protocol::lever::FleetDestination {
+        pair: pair("B"),
+        address: "127.0.0.1:1234".parse().unwrap(),
+    };
+    let (review, _) = source
+        .thread_move_review(&destination, "t-book", "writer", |_| Ok(()))
+        .unwrap();
+    let mut stale = review.clone();
+    stale.turns += 1;
+    assert!(source.release_thread(&stale, |_| Ok(())).is_err());
+    assert_eq!(level(&source), usual);
+    let bytes = source.release_thread(&review, |_| Ok(())).unwrap();
+    assert_eq!(level(&source), usual);
+    let history = serde_json::from_slice(&bytes).unwrap();
+    let mut changed = review.transfer.clone();
+    changed.revision.clear();
+    let receive = |transfer| target.receive_thread(transfer, &history, "/tmp", "Writer", 13);
+    assert!(receive(&changed).is_err());
+    assert_eq!(level(&target), usual);
+    let imported = receive(&review.transfer).unwrap();
+    assert_eq!(level(&target), usual);
+    source.confirm_departure(&review.transfer, &imported).unwrap();
+    assert_eq!(level(&source), usual);
+    for (store, stage) in [(&source, "departure"), (&target, "arrival"), (&source, "confirmation")] {
+        let sync: i64 = store
+            .conn
+            .query_row("SELECT level FROM commits WHERE stage=?1", [stage], |row| row.get(0))
+            .unwrap();
+        assert!(sync >= 2, "{stage} used synchronous={sync}");
+    }
+    discard(source);
+    discard(target);
+}

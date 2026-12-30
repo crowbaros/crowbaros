@@ -135,7 +135,9 @@ The destination checks for a saved receipt before accepting data. A
 ready response alone cannot complete a move. Lever rechecks the source
 after that response and commits its retirement and pending history
 together before sending the history. The destination checks the history
-and commits the new thread and receipt together. A retry after a crash
+and commits the new thread and receipt together. Lever uses SQLite’s
+`FULL` sync setting for retirement, arrival and receipt confirmation
+before the other machine can rely on each change. A retry after a crash
 or a lost receipt uses that same transfer.
 
 The [loopback checks](tests/suite/codex/fleet/threads.rs) exercise both
