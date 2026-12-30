@@ -1,6 +1,7 @@
 use crate::lever::{DelegateAccess, ResolvedDefinition, mode_can_write};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 pub const ROLE_EXAMPLES: &[(&str, &str)] = &[
     (
@@ -94,7 +95,32 @@ pub struct RoleOffer {
     pub problem: Option<String>,
 }
 
+fn definition_detail(source: Option<&ResolvedDefinition>) -> String {
+    let Some(source) = source else {
+        return "CrowbarOS example".into();
+    };
+    let mut description = source.selected.to_string();
+    for other in &source.shadowed {
+        let label = if other.conflict { "Overrides" } else { "Same as" };
+        let _ = write!(description, " · {label} {}", other.path);
+    }
+    description
+}
+
 impl RoleOffer {
+    pub fn details(&self) -> String {
+        let mut details = definition_detail(self.source.as_ref());
+        match self.requires {
+            RoleRequirement::Commands => details.push_str(" · Needs commands"),
+            RoleRequirement::Edits => details.push_str(" · Needs edits"),
+            RoleRequirement::None => {}
+        }
+        if let Some(problem) = &self.problem {
+            let _ = write!(details, " · {problem}");
+        }
+        details
+    }
+
     pub fn source_label(&self) -> String {
         self.source
             .as_ref()
@@ -123,18 +149,58 @@ impl TaskRole {
             Some(false) => "Not supplied",
             None => "Delivery unconfirmed · Use unknown",
         };
-        let team = self.team.as_ref().map_or_default(|team| format!("Team {team} · "));
-        format!(
-            "{team}Role {} · {} · {status}",
-            self.role.name,
-            self.role.source_label()
-        )
+        let mut text = format!("Role {} · {status} · {}", self.role.name, self.role.details());
+        if let Some(team) = &self.team {
+            let _ = write!(
+                text,
+                " · Team {team} · {}",
+                definition_detail(self.team_source.as_ref())
+            );
+        }
+        if let Some(revision) = &self.revision
+            && let Some(short) = revision.get(..9)
+        {
+            let _ = write!(text, " · Revision {short}");
+        }
+        text
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_distinguishes_the_supplied_definition_from_duplicates_and_overrides() {
+        let mut task: TaskRole = serde_json::from_value(serde_json::json!({
+            "name":"tester", "requires":"commands", "revision":"b".repeat(40),
+            "source":{"selected":"project/p/roles/tester.md","shadowed":[
+                {"path":"harness/h/roles/tester.md","conflict":true},
+                {"path":"global/roles/tester.md","conflict":false}
+            ]},
+            "team":"check", "team_source":{"selected":"machine/m/teams/check.json","shadowed":[]}
+        }))
+        .unwrap();
+        for (supplied, status) in [
+            (None, "Delivery unconfirmed · Use unknown"),
+            (Some(false), "Not supplied"),
+            (Some(true), "Supplied · Use unknown"),
+        ] {
+            task.supplied = supplied;
+            let detail = task.description();
+            for part in [
+                status,
+                "project/p/roles/tester.md",
+                "Overrides harness/h/roles/tester.md",
+                "Same as global/roles/tester.md",
+                "Needs commands",
+                "Team check · machine/m/teams/check.json",
+                "Revision bbbbbbbbb",
+            ] {
+                assert!(detail.contains(part), "{detail}");
+            }
+        }
+    }
 
     #[test]
     fn a_requirement_can_only_rule_out_work() {

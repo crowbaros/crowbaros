@@ -1631,7 +1631,13 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
             let members = team
                 .members
                 .iter()
-                .map(|member| member.role.as_str())
+                .map(|member| match &member.target {
+                    Some(target) => format!(
+                        "{} ({} · {} · {})",
+                        member.role, target.instance, target.model, target.effort
+                    ),
+                    None => member.role.clone(),
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             println!(
@@ -1650,7 +1656,7 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
                     "Role · {} · {} · {}",
                     plain(&instance),
                     plain(&role.name),
-                    plain(&role.source_label())
+                    plain(&role.details())
                 );
             }
         }

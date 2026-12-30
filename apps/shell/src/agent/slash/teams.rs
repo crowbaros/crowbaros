@@ -386,7 +386,7 @@ impl MemberMenu<'_> {
                 let label = format!("{instance} · {}", model.id);
                 let mut row = item(id, label, access.label().into(), effort, self.take(&member));
                 row.current = self.picked.get(self.index) == Some(&member);
-                row.explanation = Some(format!("{} · {}", role.source_label(), access.description()));
+                row.explanation = Some(format!("{} · {}", role.details(), access.description()));
                 menu.items.push(row);
             }
         }

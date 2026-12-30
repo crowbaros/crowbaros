@@ -1,5 +1,5 @@
 use super::{DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, valid_token};
-use crate::lever::{Assignment, DefinitionPath, MemberTarget, SavedDelegates};
+use crate::lever::{Assignment, DefinitionPath, MemberTarget, SavedDelegates, is_definition_revision};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -58,10 +58,7 @@ impl SavedChoice {
                 .team
                 .as_ref()
                 .is_some_and(|team| DefinitionPath::try_from(format!("global/teams/{team}.json")).is_err())
-            || self
-                .revision
-                .as_ref()
-                .is_some_and(|id| id.len() != 40 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            || self.revision.as_ref().is_some_and(|id| !is_definition_revision(id))
         {
             return false;
         }
