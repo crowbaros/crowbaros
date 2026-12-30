@@ -69,7 +69,12 @@ pub(super) struct Goals {
 
 impl Goals {
     pub(super) fn open(book: &mut Book) -> Self {
-        let thread = book.idle();
+        let opening = book.call(book.first(1, "Read the index"));
+        assert_eq!(opening["turn"], 1, "{opening}");
+        let thread = opening["thread"].as_str().unwrap().to_owned();
+        start_writer(book, &thread, "book", 1);
+        finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 1);
+        book.harness.take_calls();
         let mut add = |key, text: &str| {
             let reply = book.call(book.change(&thread, key, json!({"kind":"add","turn":1,"text":text})));
             assert_eq!(reply["reply"], "goal-changed", "{reply}");
@@ -127,8 +132,7 @@ pub(super) fn send_seven(book: &mut Book, goals: Option<&Goals>, manuscript: &Va
             assert!(!threads.values().any(|other| other == thread));
             assert!(goals.is_none_or(|g| g.thread != thread));
             threads.insert(topic, thread.to_owned());
-            drive_init_and_session(&mut book.svc, &book.harness, &mut book.log, thread, thread, "ask-first");
-            wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, 1);
+            start_writer(book, thread, thread, 1);
         } else if receipt["reply"] == "sent" {
             assert_eq!(topic, References, "{receipt}");
             assert_eq!(receipt["turn"], 2);

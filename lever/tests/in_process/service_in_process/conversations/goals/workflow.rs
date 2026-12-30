@@ -5,6 +5,32 @@ use requests::{CORRECTION, Counts, ENDING_TEXT, Goals, NOTES_TEXT, Sent};
 
 use super::*;
 
+fn start_writer(book: &mut Book, thread: &str, session: &str, turn: u64) {
+    book.harness.set_session_effort(
+        session,
+        EffortSelector {
+            current: "high".into(),
+            options: vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+        },
+    );
+    drive_harness_start(&mut book.svc, &mut book.log, thread);
+    book.harness.set_session_mode(session, "ask-first");
+    book.harness.buffer_events(thread, [HarnessEvent::Initialized]);
+    book.svc.on_harness_readable(&mut book.log);
+    book.harness.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.into(),
+        session_id: session.into(),
+        afresh: false,
+        catalog: Some(one_model_catalog("writer")),
+        current_model: Some("writer".into()),
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, turn);
+}
+
 fn repeat_wait(book: &mut Book, thread: &str) -> Value {
     let (auth, session) = mcp_credentials(&book.harness, thread);
     let request = json!({
@@ -364,15 +390,7 @@ fn check_file_change(book: &mut Book, thread: &str, turn: u64, project: bool) {
     };
     let post_sent = book.call_as(TERMINAL, &post_restart);
     assert_eq!(post_sent["turn"], turn, "{post_sent}");
-    drive_init_and_session(
-        &mut book.svc,
-        &book.harness,
-        &mut book.log,
-        thread,
-        "book-reconnect",
-        "ask-first",
-    );
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, turn);
+    start_writer(book, thread, "book-reconnect", turn);
     assert_eq!(
         send_prompts(book, thread),
         [(turn, "Confirm the changed chapter".into())]

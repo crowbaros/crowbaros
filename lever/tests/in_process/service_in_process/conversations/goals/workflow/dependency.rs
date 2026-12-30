@@ -5,34 +5,23 @@ const RESULT: &str = "The river crossing is on page 17.";
 const NOTE: &str = "Write a note citing the page you received.";
 const CITATION: &str = "River crossing (p. 17).";
 
-fn prompt(book: &mut Book, child: &str) -> String {
-    book.harness.set_session_effort(
-        child,
-        EffortSelector {
-            current: "high".into(),
-            options: vec![EffortOption {
-                id: "high".into(),
-                name: "High".into(),
-            }],
-        },
-    );
-    drive_harness_start(&mut book.svc, &mut book.log, child);
-    book.harness.set_session_mode(child, "ask-first");
-    book.harness.buffer_events(child, [HarnessEvent::Initialized]);
-    book.svc.on_harness_readable(&mut book.log);
-    book.harness.push_event(HarnessEvent::SessionReady {
-        thread_id: child.into(),
-        session_id: child.into(),
-        afresh: false,
-        catalog: Some(one_model_catalog("writer")),
-        current_model: Some("writer".into()),
+fn prompt_context(book: &mut Book, child: &str, brief: &str) -> String {
+    start_writer(book, child, child, 1);
+    let mut prompts = book.harness.calls().into_iter().filter_map(|call| match call {
+        RecordedCall::SendPrompt {
+            thread_id,
+            turn,
+            text,
+            context,
+            ..
+        } if thread_id == child => Some((turn, text, context)),
+        _ => None,
     });
-    book.svc.on_harness_readable(&mut book.log);
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, child, 1);
-    let [(1, text)]: [(u64, String); 1] = send_prompts(book, child).try_into().unwrap() else {
-        panic!("expected a first turn")
-    };
-    text
+    let (turn, text, context) = prompts.next().unwrap();
+    assert_eq!(turn, 1);
+    assert_eq!(text, brief);
+    assert!(prompts.next().is_none());
+    context.expect("the child receives its assignment context")
 }
 
 fn tasks(book: &mut Book, thread: &str, id: &Value, ready: impl Fn(&Value) -> bool) -> Value {
@@ -77,7 +66,7 @@ fn assign(book: &mut Book, thread: &str, turn: u64) -> Value {
     assert_eq!(next["after"], json!([first["task"]]), "{given}");
     assert!(next.get("child").is_none(), "{given}");
     let child = first["child"].as_str().unwrap();
-    assert!(prompt(book, child).starts_with(SOURCE));
+    prompt_context(book, child, SOURCE);
     let waiting = tasks(book, thread, &next["task"], |_| true);
     assert_eq!(waiting["state"], "starting", "{waiting}");
     assert_eq!(waiting["after"][0]["task"], first["task"], "{waiting}");
@@ -93,9 +82,12 @@ pub(super) fn complete(book: &mut Book, thread: &str, turn: u64) -> Value {
     end_turn(book, source["child"].as_str().unwrap(), 1, RESULT, TurnOutcome::Done);
     let started = tasks(book, thread, note, |row| row["child"].is_object());
     let child = started["child"]["thread"].as_str().unwrap();
-    let text = prompt(book, child);
-    assert!(text.starts_with(NOTE), "{text}");
-    let results: Vec<Value> = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let context = prompt_context(book, child, NOTE);
+    let evidence = context.split_once("</delegated-task>\n").unwrap().1;
+    let results = evidence
+        .lines()
+        .find_map(|line| serde_json::from_str::<Vec<Value>>(line).ok())
+        .expect("the citation receives the lookup results");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0]["task"], source["task"]);
     assert_eq!(results[0]["answer"], RESULT);
@@ -126,9 +118,9 @@ pub(super) fn held(book: &mut Book, thread: &str, given: &Value) -> Vec<Value> {
 fn g9_a_failed_reference_check_never_starts_the_citation() {
     let mut book = Book::open();
     prepare(&mut book);
-    let thread = book.idle();
-    let [goal, _] = book.two_goals(&thread);
-    let send = book.goal_work(&thread, &goal, "check", requests::CITATION_REQUEST);
+    let goals = Goals::open(&mut book);
+    let thread = goals.thread;
+    let send = book.goal_work(&thread, &goals.citation, "check", requests::CITATION_REQUEST);
     assert_eq!(book.call_as(TERMINAL, &send)["turn"], 2);
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
     let given = assign(&mut book, &thread, 2);
