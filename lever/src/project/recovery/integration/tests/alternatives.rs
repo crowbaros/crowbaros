@@ -134,8 +134,7 @@ fn goal_alternatives_recheck_unselected_files_between_project_writes() {
     }
 }
 
-#[test]
-fn goal_alternatives_recheck_every_chosen_copy_before_the_first_write() {
+fn edit_before_first_write(edit_at: usize) {
     for changed in [1, 0] {
         let kit = compare(["drafts", "drafts"]);
         let apply = kit.apply(vec![kit.compare().changes[0].id.clone()]);
@@ -145,7 +144,7 @@ fn goal_alternatives_recheck_every_chosen_copy_before_the_first_write() {
             .perform(|point| {
                 if point.is_none() {
                     permits += 1;
-                    if permits == 2 {
+                    if permits == edit_at {
                         kit.edit(changed, "note", "A late edit.");
                     }
                 }
@@ -153,13 +152,28 @@ fn goal_alternatives_recheck_every_chosen_copy_before_the_first_write() {
             })
             .unwrap();
         let View::Receipt(receipt) = done.result else { panic!() };
-        assert_eq!(permits, 2);
-        assert_eq!(receipt.state, IntegrationState::Unchanged);
+        assert_eq!(permits, edit_at);
+        assert_eq!(
+            receipt.state,
+            IntegrationState::Unchanged,
+            "edit in copy {changed} at permit {edit_at} left writes to {:?}",
+            receipt.written
+        );
         assert!(receipt.written.is_empty());
         assert_eq!(receipt.left, ["chapter"]);
         assert_eq!(fs::read(kit.root.join("chapter")).unwrap(), b"Start\n");
         assert_eq!(fs::read(kit.copy(changed).join("note")).unwrap(), b"A late edit.");
     }
+}
+
+#[test]
+fn goal_alternatives_recheck_every_chosen_copy_before_the_first_write() {
+    edit_before_first_write(2);
+}
+
+#[test]
+fn goal_alternatives_recheck_every_chosen_copy_after_the_final_permit() {
+    edit_before_first_write(3);
 }
 
 #[test]
