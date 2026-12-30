@@ -27,6 +27,7 @@ struct Lab {
     lever: Option<RunningLever>,
     peer: Option<UnixStream>,
     opening_ms: u64,
+    claude_args: Vec<Value>,
 }
 
 impl Lab {
@@ -43,6 +44,7 @@ impl Lab {
             lever: None,
             peer: None,
             opening_ms: 0,
+            claude_args: Vec::new(),
         }
     }
 
@@ -69,10 +71,12 @@ impl Lab {
         };
         let mut plain = stub("plain", "acp", "Plain", &script);
         plain.as_object_mut().unwrap().remove("config_dir");
+        let mut claude = stub("claude", "claude-code", "Claude", &claude);
+        claude["args"].as_array_mut().unwrap().extend(self.claude_args.clone());
         let settings = json!({"version":1,"machine":"desk","new_thread":{},"instances":[
             {"id":"fixture","kind":"codex","name":"Fixture","enabled":true,
              "program":"/usr/bin/python3","args":[codex],"config_dir":dir},
-            stub("claude", "claude-code", "Claude", &claude),
+            claude,
             stub("opencode", "opencode", "OpenCode", &script),
             plain,
         ]});

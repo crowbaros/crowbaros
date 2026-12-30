@@ -1,8 +1,9 @@
 use super::{HarnessKey, Service};
-use crate::agent_home::{Instructions, Skills};
+use crate::agent_home::Skills;
 use crate::guidance::{Held, no_channel};
 use crate::harness::{GivenInstructions, InstructionChannel};
 use crate::log::Log;
+use crate::service::action_worker::InstructionsRead;
 use crate::service::wire::{Broadcast, NEW_SESSION_SOURCE, ThreadChange, store_failed, thread_updated};
 use crowbar_protocol::lever::SessionInstructions;
 use std::task::Poll;
@@ -12,11 +13,11 @@ pub(in crate::service) enum SessionStart {
     #[default]
     Unread,
     Reading,
-    Read(Box<Result<Instructions, String>>),
+    Read(Box<InstructionsRead>),
 }
 
-impl From<Result<Instructions, String>> for SessionStart {
-    fn from(read: Result<Instructions, String>) -> Self {
+impl From<InstructionsRead> for SessionStart {
+    fn from(read: InstructionsRead) -> Self {
         Self::Read(Box::new(read))
     }
 }
@@ -52,7 +53,7 @@ impl Given {
 }
 
 impl Service {
-    pub(in crate::service) fn awaits_instructions(&mut self, thread: &str, turn: u64) -> bool {
+    pub(in crate::service) fn awaits_instructions(&mut self, thread: &str, turn: u64, cwd: &str) -> bool {
         match self.turns.working_turn(thread).map(|active| &active.instructions) {
             Some(SessionStart::Unread) => {}
             Some(SessionStart::Reading) => return true,
@@ -62,7 +63,10 @@ impl Service {
         let read = match (self.slot_instance_id(&key), self.recorded().meta(thread)) {
             (Some(instance), Ok(Some(meta))) if !self.recorded().follows_brief(thread) => {
                 let context = self.definition_context(&instance, self.recorded().guided_project(thread, &meta.cwd));
-                self.pending_actions.read_instructions(thread, turn, context)
+                let prefix = self
+                    .thread_harness(thread)
+                    .and_then(|harness| harness.instruction_prefix(cwd));
+                self.pending_actions.read_instructions(thread, turn, context, prefix)
             }
             _ => return false,
         };
@@ -125,9 +129,9 @@ impl Service {
         let instance = self.instance_config(&instance)?;
         let channel = crate::factory::describe(instance.kind).instructions;
         let (text, told, skills) = match *read {
-            Ok(Instructions { text, .. }) if channel == InstructionChannel::Missing => {
+            Ok(read) if channel == InstructionChannel::Missing => {
                 let given = SessionInstructions {
-                    withheld: text.map(|_| no_channel(&instance.name)),
+                    withheld: read.text.map(|_| no_channel(&instance.name)),
                     ..Default::default()
                 };
                 (
@@ -139,17 +143,7 @@ impl Service {
                     Skills::new(),
                 )
             }
-            Ok(read) => {
-                let digest = read.digest();
-                (
-                    read.text,
-                    Ok(Held {
-                        given: read.summary,
-                        digest,
-                    }),
-                    read.skills,
-                )
-            }
+            Ok(read) => (read.text, Ok(read.held), read.skills),
             Err(reason) => (None, Err(reason), Skills::new()),
         };
         let continues = continued

@@ -162,9 +162,10 @@ impl PendingActions {
         thread: &str,
         turn: u64,
         context: crowbar_protocol::lever::DefinitionContext,
+        prefix: Option<crate::harness::InstructionPrefix>,
     ) -> std::task::Poll<InstructionsRead> {
         self.definitions
-            .read_for_session(thread, turn, context, self.wake_tx.as_ref())
+            .read_for_session(thread, turn, context, prefix, self.wake_tx.as_ref())
     }
 
     pub(super) fn inspect_guidance(

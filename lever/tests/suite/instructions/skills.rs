@@ -1,6 +1,6 @@
 use super::{CLAUDE_REPLY, Lab, applying};
 use crate::common::{live_log_entries, read_until, resume, text_of, turn_events};
-use crowbar_protocol::lever::MAX_DEFINITION_BYTES;
+use crowbar_protocol::lever::{MAX_DEFINITION_BYTES, MAX_SESSION_INSTRUCTION_BYTES};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -197,6 +197,87 @@ fn personal_skills_load_on_demand_without_changing_same_named_repository_or_harn
         assert_eq!(fs::read_to_string(dir.join("check/SKILL.md")).unwrap(), native);
         assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
     }
+}
+
+#[test]
+fn claude_combines_the_instances_prompt_file_and_text_with_personal_guidance_on_each_start() {
+    let mut lab = Lab::new();
+    lab.claude_args = vec![
+        json!("--append-system-prompt-file=unused.txt"),
+        json!("--append-system-prompt=Unused."),
+        json!("--append-system-prompt-file"),
+        json!("extra notes.txt"),
+        json!("--append-system-prompt=Use plain language."),
+    ];
+    lab.start();
+    let (_, folder) = lab.project("book");
+    let file = folder.join("extra notes.txt");
+    fs::write(&file, "Check dates.").unwrap();
+    let revision = lab.save(SKILL, None, &check("Only on request."));
+    let thread = lab.turn(None, "claude", &folder);
+    let prompt = lab.skill_catalog("claude", &thread);
+    assert!(prompt.starts_with(&format!(
+        "{CLAUDE_REPLY}\n\nCheck dates.\n\nUse plain language.\n\n## Personal skills"
+    )));
+    assert!(prompt.contains(DESCRIPTION) && !prompt.contains("Only on request."));
+    assert_eq!(lab.of(&thread)["started"]["changed"], false);
+
+    let path = "global/instructions/format.md";
+    let edits = lab.save(path, None, "Use Markdown.");
+    fs::write(&file, "Check amounts.").unwrap();
+    lab.restart();
+    lab.turn(Some(&thread), "claude", &folder);
+    let prompt = lab.skill_catalog("claude", &thread);
+    let instructions = super::told(&[(path, "Use Markdown.")]);
+    let prefix =
+        format!("{CLAUDE_REPLY}\n\nCheck amounts.\n\nUse plain language.\n\n{instructions}\n\n## Personal skills");
+    assert!(prompt.starts_with(&prefix), "{prompt}");
+    assert!(prompt.contains(DESCRIPTION) && !prompt.contains("Check dates."));
+    assert_eq!(lab.of(&thread)["started"]["changed"], false);
+    lab.remove(SKILL, &revision);
+    lab.remove(path, &edits);
+    lab.restart();
+    lab.turn(Some(&thread), "claude", &folder);
+    let prompt = lab.skill_catalog("claude", &thread);
+    assert_eq!(
+        prompt,
+        format!("Check amounts.\n\n{CLAUDE_REPLY}\n\nUse plain language.")
+    );
+}
+
+#[test]
+fn claude_keeps_its_own_prompt_when_its_file_is_too_large_to_combine_with_a_skill_list() {
+    let mut lab = Lab::new();
+    lab.claude_args = vec![json!("--append-system-prompt-file=extra.txt")];
+    let claude = json!({"version":"2.1.345","rules":[{"contains":ASK,"steps":[
+        {"step":"call_mcp","id":"read","server":"crowbar","tool":READ,"arguments":{"name":NAME}},
+        {"step":"text","text":"Reviewed"}
+    ]}]});
+    lab.start_with(claude, vec![]);
+    let (_, folder) = lab.project("book");
+    let text = "x".repeat(MAX_SESSION_INSTRUCTION_BYTES + 1);
+    fs::write(folder.join("extra.txt"), &text).unwrap();
+    lab.save("machine/other/skills/check/SKILL.md", None, &check("Elsewhere."));
+    let empty = lab.turn(None, "claude", &folder);
+    assert!(lab.of(&empty)["started"]["withheld"].is_null());
+    lab.save(SKILL, None, &check("Read only if listed."));
+    let (thread, _) = lab.send(None, "claude", &folder, ASK);
+    let prompt = lab.skill_catalog("claude", &thread);
+    assert!(prompt.starts_with(&text) && prompt.ends_with(CLAUDE_REPLY));
+    assert!(!prompt.contains(DESCRIPTION));
+    let started = &lab.of(&thread)["started"];
+    assert!(
+        started["withheld"]
+            .as_str()
+            .unwrap()
+            .contains("--append-system-prompt-file")
+    );
+    assert!(applying(started).is_empty());
+    let log = live_log_entries(&lab.dir.0.join("claude.log"));
+    assert!(
+        log.iter()
+            .any(|event| event["event"] == "mcp" && event["id"] == "read" && event["ok"] == false)
+    );
 }
 
 #[test]

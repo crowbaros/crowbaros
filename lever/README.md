@@ -1320,12 +1320,17 @@ note on where to put text the person needs to read.
   has changed or no longer applies. A fork from an earlier reply is compared
   with what the thread had been told by then. The session opens only once
   Codex has taken the message.
-- **Claude Code** gets the instructions and skill list as
-  `appendSystemPrompt` at initialization, after a short note about
-  where to put text the person needs to read. That field takes
-  precedence over the instance’s own text and prompt file. When there
-  are no instructions or skills to send, Lever puts the note in
-  `--append-system-prompt`, keeping the instance’s own text and file.
+- **Claude Code** gets `appendSystemPrompt` at initialization. It starts
+  with a short note about where to put text the person needs to read,
+  then the instance’s `--append-system-prompt-file` and
+  `--append-system-prompt` text, then the personal instructions and
+  skill list. A relative file path starts in the thread’s working folder.
+  Lever can include a UTF-8 prompt file of up to 128 KiB, separate from
+  the personal guidance limit. If it can’t read that file, it leaves
+  the instance’s own additions to Claude Code and explains in the thread
+  why it withheld personal guidance. When there are no instructions or
+  skills to send, Lever puts the note in `--append-system-prompt`,
+  keeping the instance’s own text and file.
   Claude Code records a session's system prompt
   and sends the recorded one on resume. Lever turns that off for threads
   so a change or removal reaches the session.
