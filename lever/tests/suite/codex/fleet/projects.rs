@@ -300,8 +300,13 @@ fn linked_receipt_survives_a_lost_answer_restart_and_colliding_thread_ids() {
         matches!(&result,ProjectReport::Accepted {target:found,turn:2,..} if found==&target),
         "{result:?}"
     );
-    wait_until("the reply to finish", || {
-        resume(&mut person, &target.thread)["turns"][1]["state"] != "working"
+    wait_until("both turns and their file comparisons to finish", || {
+        let record = resume(&mut person, &target.thread);
+        let turns = record["turns"].as_array().unwrap();
+        turns.len() == 2
+            && turns
+                .iter()
+                .all(|turn| turn["state"] == "done" && turn["changes"].is_object())
     });
     let record = resume(&mut person, &target.thread);
     assert_eq!(record["turns"].as_array().unwrap().len(), 2);
