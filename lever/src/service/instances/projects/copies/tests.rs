@@ -659,6 +659,21 @@ fn failed_publication(desk: &mut Desk) -> ProjectCopy {
     *job.saved.clone().unwrap()
 }
 
+fn hold_removal(desk: &mut Desk) -> (mpsc::Receiver<std::thread::ThreadId>, mpsc::Sender<()>) {
+    let (entered, syncing) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let service = std::thread::current().id();
+    desk.service.instances.sync_copy_removal_for_test = Some(Box::new(move |parent| {
+        let here = std::thread::current().id();
+        entered.send(here).unwrap();
+        if here != service {
+            wait.recv_timeout(LIMIT).map_err(std::io::Error::other)?;
+        }
+        parent.sync_all()
+    }));
+    (syncing, resume)
+}
+
 fn check_stalled_removal(unused: bool) {
     let mut desk = Desk::new();
     let queued = unused.then(|| desk.made("queued"));
@@ -667,17 +682,7 @@ fn check_stalled_removal(unused: bool) {
     } else {
         failed_publication(&mut desk)
     };
-    let (entered, syncing) = mpsc::channel();
-    let (resume, wait) = mpsc::channel();
-    let service = std::thread::current().id();
-    desk.service.instances.sync_copy_removal_for_test = Some(Box::new(move |parent| {
-        let here = std::thread::current().id();
-        entered.send(here).unwrap();
-        if here != service {
-            wait.recv_timeout(LIMIT).unwrap();
-        }
-        parent.sync_all()
-    }));
+    let (syncing, resume) = hold_removal(&mut desk);
     if let Some(next) = queued {
         desk.ends("cleanup", Ok(copy.clone()));
         desk.ends("queued", Ok(next));
@@ -685,7 +690,7 @@ fn check_stalled_removal(unused: bool) {
     let replies = desk.service.on_wake(&mut desk.log).replies;
     assert_ne!(
         syncing.recv_timeout(LIMIT).unwrap(),
-        service,
+        std::thread::current().id(),
         "the service waited for the removal sync"
     );
     assert!(replies.is_empty());
@@ -728,6 +733,108 @@ fn check_stalled_removal(unused: bool) {
     });
     desk.holds_only(&[]);
     assert_eq!(desk.create("cleanup")["reply"], "project-copy");
+}
+
+#[test]
+fn a_stalled_removal_does_not_hide_a_copy_claimed_by_a_new_or_waiting_task() {
+    use crate::project::{Folder, FolderFingerprint};
+    use crate::store::{Admission, BranchLimits, ChosenCopy, CopyRoot, DelegatePlan, TakenCopy};
+    use crowbar_protocol::lever::{DelegateAccess, DelegateRequest, LaunchCopy};
+
+    let mut desk = Desk::new();
+    let [unused, first, second] = ["unused", "first", "second"].map(|key| desk.made(key));
+    desk.sql(&format!(
+        "UPDATE threads SET project_id='{}',project_state='chosen',cwd='{}' WHERE id='{PARENT}';
+         INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('{PARENT}',1,'Go.','working',1)",
+        desk.project, first.source.path
+    ));
+    let (syncing, resume) = hold_removal(&mut desk);
+    desk.ends("unused", Ok(unused));
+    desk.service.advance_unused_copies(&mut desk.log);
+    syncing.recv_timeout(LIMIT).unwrap();
+
+    let assignment = json!({"instance":"fake","model":"example","effort":"high","brief":"Read the page."});
+    let request: DelegateRequest = serde_json::from_value(json!({
+        "thread":PARENT,"turn":1,"key":"work","assignments":[assignment,assignment]
+    }))
+    .unwrap();
+    let request = DelegateGroup::from(request);
+    let folder = CheckedFolder {
+        cwd: first.source.path.clone(),
+        identity: first.source.identity.clone(),
+    };
+    let admission = Admission {
+        by_person: true,
+        limits: BranchLimits { levels: 4, active: 12 },
+        project_limit: 1,
+        now: 2,
+    };
+    let take = |child: &str, copy: &ProjectCopy| DelegatePlan::Parent {
+        child: child.into(),
+        name: "Example".into(),
+        mode: "ask-first".into(),
+        own_mode: "ask-first".into(),
+        session_id: None,
+        why: None,
+        copy: Some(Box::new(TakenCopy {
+            alternative: None,
+            copy: copy.clone(),
+            folder: FolderFingerprint::checked(&[Folder {
+                path: copy.working.path.clone(),
+                identity: copy.working.identity.clone(),
+            }]),
+            read: None,
+            why: None,
+        })),
+    };
+    let later = DelegatePlan::Waits {
+        access: DelegateAccess::Parent,
+        mode: "ask-first".into(),
+        carries_tools: false,
+        allowed: true,
+        why: None,
+        copy: Some(Box::new(ChosenCopy {
+            options: LaunchCopy::default(),
+            root: CopyRoot {
+                project: second.source.clone(),
+                managed: None,
+            },
+            why: None,
+        })),
+    };
+    desk.prepares(1, "work", 2, vec![Slot::Made(Box::new(first.clone()), None)]);
+    let plans = [take("one", &first), later];
+    let started = desk
+        .service
+        .record()
+        .begin_group(&request, &folder, &plans, admission, &mut desk.log)
+        .unwrap();
+    desk.service.end_prepared(&super::super::RequestKey::of(&request));
+    let task = &started.receipt.tasks[1].task;
+    desk.service.prepare_start(StartCopy {
+        task: task.clone(),
+        folder: folder.cwd,
+        others_wrote: false,
+        for_free_parent: false,
+        slot: Slot::Made(Box::new(second.clone()), None),
+    });
+    let started = desk
+        .service
+        .record()
+        .begin_waiting(task, &take("two", &second), 3, 2, &mut desk.log)
+        .unwrap();
+    assert!(started.is_some());
+    desk.service.end_start_copies(|id| id == task);
+    for (copy, child) in [(&second, "two"), (&first, "one")] {
+        assert_eq!(desk.rows()[&copy.id].as_deref(), Some("\"used\""));
+        let shown = desk.ask(&json!({"op":"project-copies","project":desk.project,"id":copy.id}));
+        assert_eq!(shown["copies"][0]["copy"]["id"], copy.id, "{shown}");
+        assert_eq!(shown["copies"][0]["used_by"]["thread"], child, "{shown}");
+        assert!(!desk.service.copy_pending(&desk.project, &copy.key));
+    }
+    assert!(desk.service.copy_pending(&desk.project, "unused"));
+    resume.send(()).unwrap();
+    desk.holds_only(&[&first, &second]);
 }
 
 #[test]

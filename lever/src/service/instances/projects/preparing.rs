@@ -2,6 +2,7 @@ use super::{AssignmentCheck, PendingProject, ProjectCheck, Service};
 use crate::log::{Event, Log};
 use crate::observation::Observation;
 use crate::project::ProjectError;
+use crate::project::actions::CopySetup;
 use crate::service::decode::MainCaller;
 use crate::service::journal::UNSAVED_RETRY;
 use crate::service::wire::{Broadcast, PeerReply, error_reply, mcp_result, note_wire};
@@ -310,8 +311,10 @@ impl Service {
         for slot in slots {
             match slot {
                 Slot::Ordered(key) => self.cancel_task_copy(&key),
-                Slot::Made(copy, _) => self.instances.unused_copies.push(copy),
-                Slot::Failed(_) | Slot::Updated(_) => {}
+                Slot::Made(copy, _) if !matches!(self.recorded().copy_setup(&copy), Ok(Some(CopySetup::Used))) => {
+                    self.instances.unused_copies.push(copy);
+                }
+                Slot::Made(..) | Slot::Failed(_) | Slot::Updated(_) => {}
             }
         }
     }
