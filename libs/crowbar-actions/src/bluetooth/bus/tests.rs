@@ -155,15 +155,20 @@ impl Agents {
 }
 
 fn bus(peer: &Shared) -> Bus {
+    on_open(peer, |_| {})
+}
+
+fn on_open(peer: &Shared, ready: impl Fn(&Connection) + Send + 'static) -> Bus {
     let peer = peer.clone();
     let servers = Mutex::new(Vec::new());
-    Bus::over(Box::new(move |limit| {
+    Bus::over(Box::new(move |limit, agent| {
         let (ours, theirs) = UnixStream::pair()?;
         let mut servers = servers.lock().unwrap();
         let (id, peer) = (servers.len(), peer.clone());
         let server = thread::spawn(move || {
             Builder::async_io_unix_stream(theirs)
                 .server(zbus::Guid::generate())?
+                .method_timeout(QUICK_LIMIT)
                 .p2p()
                 .serve_at("/", ObjectManager)?
                 .serve_at(ADAPTER, Adapter(id, peer.clone()))?
@@ -171,11 +176,10 @@ fn bus(peer: &Shared) -> Bus {
                 .serve_at(bluez::AGENT_MANAGER_PATH, Agents(id, peer))?
                 .build()
         });
-        let client = Builder::async_io_unix_stream(ours)
-            .p2p()
-            .method_timeout(limit)
-            .build()?;
-        servers.push(server.join().unwrap()?);
+        let client = open(Builder::async_io_unix_stream(ours).p2p(), limit, agent)?;
+        let server = server.join().unwrap()?;
+        ready(&server);
+        servers.push(server);
         Ok(client)
     }))
 }
@@ -188,6 +192,26 @@ fn hears(peer: &Shared, expected: &[&str]) {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(peer.lock().unwrap().said, expected);
+}
+
+#[test]
+fn the_pairing_connection_can_answer_as_soon_as_it_opens() {
+    let peer = Shared::default();
+    let mut port = on_open(&peer, |server| {
+        let device = ObjectPath::try_from(DEVICE).unwrap();
+        server
+            .call_method(
+                None::<&str>,
+                AGENT_PATH,
+                Some(bluez::AGENT_INTERFACE),
+                "RequestConfirmation",
+                &(device, 123_456u32),
+            )
+            .unwrap();
+    });
+    port.register_agent(DEVICE).unwrap();
+    port.unregister_agent();
+    hears(&peer, &["no agent"]);
 }
 
 #[test]
