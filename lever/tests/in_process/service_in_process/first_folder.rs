@@ -81,6 +81,15 @@ impl Desk {
     }
 
     fn answer_models(&mut self, peer: u64, model: Option<&str>) -> (Vec<String>, Value) {
+        let catalog = model.map(|model| {
+            let mut catalog = one_model_catalog(model);
+            catalog.efforts.insert(model.into(), vec![high()]);
+            catalog
+        });
+        self.answer_catalog(peer, catalog)
+    }
+
+    fn answer_catalog(&mut self, peer: u64, catalog: Option<ModelCatalog>) -> (Vec<String>, Value) {
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut told = 0;
         let mut read = Vec::new();
@@ -92,20 +101,15 @@ impl Desk {
                     RecordedCall::Spawn { .. } => self.harness.push_event(HarnessEvent::Initialized),
                     RecordedCall::ProbeModels { cwd } => {
                         read.push(cwd.clone());
-                        let result = model.ok_or_else(|| "no answer".to_owned()).map(|model| {
-                            let mut catalog = one_model_catalog(model);
-                            let high = EffortOption {
-                                id: "high".into(),
-                                name: "High".into(),
-                            };
-                            catalog.efforts.insert(model.into(), vec![high]);
-                            catalog
-                        });
                         self.harness.push_event(HarnessEvent::ModelsProbed {
                             cwd: cwd.clone(),
-                            result,
+                            result: catalog.clone().ok_or_else(|| "no answer".to_owned()),
                         });
                     }
+                    RecordedCall::ProbeEfforts { cwd, model } => self.harness.push_event(HarnessEvent::EffortsProbed {
+                        target: EffortTarget::new(cwd.clone(), model.clone()),
+                        result: Ok(vec![high()]),
+                    }),
                     _ => {}
                 }
             }
@@ -350,6 +354,13 @@ fn limits_on_the_original_folder_hold_in_its_copy() {
     }
 }
 
+fn high() -> EffortOption {
+    EffortOption {
+        id: "high".into(),
+        name: "High".into(),
+    }
+}
+
 fn codex(access: &str) -> Value {
     json!({"kind":"exact","access":access,"instance":"review-codex","model":"gpt-5.4","effort":"high"})
 }
@@ -476,6 +487,48 @@ fn a_first_message_in_a_copy_waits_for_the_models_its_delegate_offers_there() {
         assert_eq!(given["reply"], "delegated", "{given}");
         assert!(given["tasks"][0]["child"].is_string(), "{given}");
     }
+}
+
+#[test]
+fn a_team_in_a_new_copy_checks_effort_for_every_selected_model_on_the_same_harness() {
+    let mut desk = Desk::new();
+    let folder = desk.folder("Book");
+    let project = desk.open(&folder);
+    desk.add_codex();
+    let copy = desk.copy(json!({"project":project,"key":"draft"}));
+    let working = copy["working"]["path"].as_str().unwrap();
+    let mut request = first(&project, &folder, json!({"type":"existing_copy","id":copy["id"]}));
+    request["instance"] = json!("review-codex");
+    request["mode"] = json!("unrestricted");
+    let pick = |role: &str, model: &str| {
+        json!({
+            "role": role, "access":"commands",
+            "target":{"instance":"review-codex","model":model,"effort":"high"}
+        })
+    };
+    request["delegate"] = json!({"kind":"saved","choice":{"team":"second-look",
+        "members":[pick("researcher","first"),pick("reviewer","second")]}});
+    let mut catalog = one_model_catalog("first");
+    catalog.models.extend(one_model_catalog("second").models);
+    desk.harness.take_calls();
+    assert!(desk.ask(1, &request).is_none());
+    let (_, sent) = desk.answer_catalog(1, Some(catalog));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let mut probed = desk
+        .harness
+        .calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let RecordedCall::ProbeEfforts { cwd, model } = call {
+                assert_eq!(cwd, working);
+                Some(model)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    probed.sort();
+    assert_eq!(probed, ["first", "second"]);
 }
 
 #[test]
