@@ -101,6 +101,7 @@ use super::{
 use chrome::{HeaderContext, View, action_notice, wait_heading};
 #[cfg(test)]
 use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line};
+use controls::ThreadFade;
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]
@@ -122,21 +123,6 @@ use std::rc::Rc;
 #[cfg(test)]
 use turn::failure_summary;
 use turn::{TurnView, title_adds_to_path};
-
-fn top_fade(p: Palette) -> Div {
-    div()
-        .debug_selector(|| "drawer-top-fade".to_owned())
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h(px(14.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(rgb(p.canvas), 0.46),
-            linear_color_stop(rgba(p.canvas << 8), 1.),
-        ))
-}
 
 impl AgentSurface {
     pub(crate) fn after_next_draw(&self, window: &Window, ready: impl FnOnce(&mut App) + 'static) {
@@ -434,6 +420,33 @@ impl Render for AgentSurface {
         self.clear_selection_frame_for_render();
         self.let_go_of_previews(window, cx);
         let mut previous = self.frame.take();
+        if !self.workspace_previews().active().is_empty() {
+            cx.defer_in(window, |this, window, cx| {
+                let model = this.model.read(cx);
+                let covered = this.has_lightbox()
+                    || this.navigation().choosing_request()
+                    || this.picker_open
+                    || model.agent.header_menu_open()
+                    || model.agent.share_menu_open()
+                    || model.agent.project_form_open()
+                    || model.agent.folder_picker_open()
+                    || (this.popped && super::window::agent_window_minimized(&model.snapshot.clients));
+                this.scroll.workspace_previews.sync(
+                    &this.frame.borrow().preview_tiles,
+                    this.popped,
+                    covered,
+                    |target, cx| {
+                        let assignment = &target.assignment;
+                        target.current(this.model.read(cx))
+                            && [&this.scroll.active, &this.scroll.beside]
+                                .iter()
+                                .any(|reading| reading.virtualized(&assignment.parent, assignment.turn))
+                    },
+                    window,
+                    cx,
+                );
+            });
+        }
         if let Some(ready) = previous.after_draw.take() {
             cx.defer(ready);
         }
@@ -1407,7 +1420,7 @@ impl Render for AgentSurface {
                     )
                     .when(fade_top, |area| {
                         area.child(
-                            top_fade(p)
+                            self.thread_fade(p, ThreadFade::Top)
                                 .when(compact_thread, |fade| {
                                     let reply = if chrome::tiny_display(window, p) {
                                         style::BODY_LINE + bottom_padding
@@ -1423,14 +1436,7 @@ impl Render for AgentSurface {
                         area.child(controls::overflow(reading.clone(), p.canvas, p, true))
                     })
                     .when(show_newest, |area| {
-                        area.child(div().absolute().bottom_0().left_0().w_full().h(px(NEWEST_HEIGHT)).bg(
-                            linear_gradient(
-                                180.,
-                                linear_color_stop(rgba(p.canvas << 8), 0.),
-                                linear_color_stop(rgb(p.canvas), 0.35),
-                            ),
-                        ))
-                        .child(
+                        area.child(self.thread_fade(p, ThreadFade::Newest)).child(
                             div()
                                 .absolute()
                                 .bottom(px(8.))

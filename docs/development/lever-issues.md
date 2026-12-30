@@ -799,6 +799,13 @@ unavailable.
 - Revoke permission or lock the desktop. Clear stale imagery and prevent a
   different thread’s window or a protected surface from appearing.
 
+The [scripted walkthrough](../../lab/void/README.md#visit-a-childs-workspace)
+opens two previews and visits one of them. The [drawer tests](../../apps/shell/src/drawer/render/tests/workspace/preview.rs)
+check the requests and discarded images as visibility changes. The
+[Fulcrum tests](../../compositor/tests/suite/workspace_preview.rs) check
+the actual pixels, permission and ownership, including [programs reserved
+for the person](../../compositor/tests/suite/person_only.rs).
+
 ### L48. Keep uncommon OS actions discoverable as the catalog grows
 
 [#1190](https://github.com/crowbaros/crowbaros/issues/1190) · **Needs** [Crowbar bridge](../../lever/README.md#reviews-through-the-crowbar-bridge)

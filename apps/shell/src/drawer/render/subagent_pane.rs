@@ -358,7 +358,7 @@ impl AgentSurface {
                             .child(inner),
                     )
                     .child(self.subagent_area_tracker())
-                    .when(fade_top, |area| area.child(top_fade(p))),
+                    .when(fade_top, |area| area.child(self.thread_fade(p, ThreadFade::Top))),
             )
             .when(narrow, |pane| pane.children(self.link_notice(column, p, cx)))
             .when_some(waiting_ask, |pane, ask| {

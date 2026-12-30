@@ -541,7 +541,67 @@ pub(super) struct ToggleSpec {
     pub(super) focus_composer: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ThreadFade {
+    Top,
+    Newest,
+}
+
+impl ThreadFade {
+    fn clip(self, bounds: Bounds<Pixels>, stop: f32, tiles: &mut [(u64, Bounds<Pixels>)]) {
+        let line = bounds.top() + bounds.size.height * stop;
+        for (_, tile) in tiles {
+            if !tile.intersects(&bounds) {
+                continue;
+            }
+            let visible = match self {
+                ThreadFade::Top => Bounds::from_corners(point(tile.left(), line), tile.bottom_right()),
+                ThreadFade::Newest => Bounds::from_corners(tile.origin, point(tile.right(), line)),
+            };
+            *tile = tile.intersect(&visible);
+        }
+    }
+}
+
 impl AgentSurface {
+    pub(super) fn thread_fade(&self, p: Palette, edge: ThreadFade) -> Div {
+        let clear = rgba(p.canvas << 8);
+        let solid = rgb(p.canvas);
+        let fade = div().absolute().left_0().w_full();
+        let (fade, stop, background) = match edge {
+            ThreadFade::Top => {
+                let stop = 0.46;
+                (
+                    fade.debug_selector(|| "drawer-top-fade".to_owned()).top_0().h(px(14.)),
+                    stop,
+                    linear_gradient(180., linear_color_stop(solid, stop), linear_color_stop(clear, 1.)),
+                )
+            }
+            ThreadFade::Newest => {
+                let stop = 0.35;
+                (
+                    fade.bottom_0().h(px(NEWEST_HEIGHT)),
+                    stop,
+                    linear_gradient(180., linear_color_stop(clear, 0.), linear_color_stop(solid, stop)),
+                )
+            }
+        };
+        fade.bg(background)
+            .when(!self.workspace_previews().active().is_empty(), |fade| {
+                let frame = self.frame.clone();
+                fade.child(
+                    canvas(
+                        move |bounds, _, _| {
+                            edge.clip(bounds, stop, &mut frame.borrow_mut().preview_tiles);
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+    }
+
     pub(super) fn control(&self, id: String, in_thread: bool) -> impl IntoElement {
         tracked(&self.frame, id, in_thread)
     }
@@ -574,6 +634,23 @@ impl AgentSurface {
     pub(super) fn workspace_control(&self, id: String, focus: FocusHandle) -> impl IntoElement {
         self.frame.borrow_mut().workspace_controls.push(focus);
         self.thread_control(id)
+    }
+
+    pub(super) fn track_workspace_preview(&self, number: u64) -> impl IntoElement {
+        let frame = self.frame.clone();
+        canvas(
+            move |bounds, window, _| {
+                let screen = Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: window.viewport_size(),
+                };
+                let area = bounds.intersect(&window.content_mask().bounds).intersect(&screen);
+                frame.borrow_mut().preview_tiles.push((number, area));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     pub(super) fn visible_control(&self, id: String) -> impl IntoElement {
