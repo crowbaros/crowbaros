@@ -16,16 +16,12 @@ fn ready(pair: &Pair, previous: &[i32]) {
     assert_eq!(waiting[0].revents & libc::POLLNVAL, 0);
 }
 
-#[test]
-fn goal_alternatives_cannot_clear_the_choice_as_its_final_write_is_authorized() {
-    let mut versions = Versions::returned(false);
-    let saved = versions.saved();
+fn reach_final_copy_check(versions: &mut Versions) {
     let (selected, preview) = versions.preview(1);
+    assert_eq!(preview["files"].as_array().unwrap().len(), 1, "{preview}");
     let apply = json!({"op":"integrate-copies","project":versions.project,
         "goal":{"goal":versions.goal,"expected_revision":1},
         "action":{"type":"apply","copies":versions.copies(),"selected":selected,"preview":preview["digest"]}});
-    let clear = json!({"op":"versions","thread":versions.thread,"group":versions.group["group"],
-        "review":saved["review"],"selected":[]});
     let pair = &mut versions.work.pair;
     let idle = pair.service.wait_poll_fds();
     let start = pair.service.handle_request(40, true, false, &apply, &mut pair.log);
@@ -41,6 +37,41 @@ fn goal_alternatives_cannot_clear_the_choice_as_its_final_write_is_authorized() 
         std::thread::yield_now();
     }
     ready(pair, &idle);
+}
+
+#[test]
+fn goal_alternatives_stop_during_the_final_copy_check_leaves_the_project_untouched() {
+    let mut versions = Versions::returned(false);
+    let folder = Path::new(versions.group["tasks"][1]["copy"]["copy_path"].as_str().unwrap());
+    fs::write(folder.join("z-figure"), vec![0; 4 * 1024 * 1024]).unwrap();
+    versions.saved();
+    reach_final_copy_check(&mut versions);
+    let stop = json!({"op":"change-goal","version":1,"project":versions.project,"thread":versions.thread,
+        "key":format!("{:032x}",2),"change":{"kind":"stop","goal":versions.goal,"expected_revision":1}});
+    let pair = &mut versions.work.pair;
+    let wake = pair.service.on_wake(&mut pair.log);
+    assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
+    let stopped = pair
+        .service
+        .handle_request(41, true, false, &stop, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(stopped["goal"]["state"], "stopped", "{stopped}");
+    assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+    let receipt = project_reply(&mut pair.service, &mut pair.log, 40);
+    assert_eq!(receipt["state"], "unchanged", "{receipt}");
+    assert_eq!(receipt["written"], json!([]));
+    assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn goal_alternatives_cannot_clear_the_choice_as_its_final_write_is_authorized() {
+    let mut versions = Versions::returned(false);
+    let saved = versions.saved();
+    reach_final_copy_check(&mut versions);
+    let clear = json!({"op":"versions","thread":versions.thread,"group":versions.group["group"],
+        "review":saved["review"],"selected":[]});
+    let pair = &mut versions.work.pair;
     let applying = pair.service.wait_poll_fds();
     let start = pair.service.handle_request(41, true, false, &clear, &mut pair.log);
     assert_eq!(start.reply, None);
