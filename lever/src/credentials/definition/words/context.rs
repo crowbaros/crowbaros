@@ -85,12 +85,21 @@ fn next_field(rest: &str, frame: Frame) -> bool {
     })
 }
 
+fn method_arguments(rest: &str) -> Option<&str> {
+    variable_end(rest.strip_prefix('.')?)?.strip_prefix('(')
+}
+
 fn expression_end(rest: &str) -> bool {
-    rest.strip_prefix([':', ',']).is_some_and(word_end)
-        || rest
-            .strip_prefix('.')
-            .and_then(variable_end)
-            .is_some_and(|tail| tail.starts_with('('))
+    rest.strip_prefix([':', ',']).is_some_and(word_end) || method_arguments(rest).is_some()
+}
+
+fn after_comment<'a>(rest: &'a str, marker: &str) -> &'a str {
+    if rest.trim_start_matches([' ', '\t']).starts_with(marker)
+        && let Some(at) = rest.find(['\n', '\r'])
+    {
+        return &rest[at..];
+    }
+    rest
 }
 
 fn opens_collection(before: &str, after: &str, outer: Frame, opener: char) -> bool {
@@ -157,7 +166,12 @@ fn separates_arguments(before: &str, at: usize, next: &str, structured: bool) ->
         return structured || prefix.is_empty();
     };
     variable_end(name.trim_end()).is_some_and(str::is_empty)
-        && (next.starts_with(')') || variable_end(next).is_some_and(|tail| tail.trim_start().starts_with('=')))
+        && (next.starts_with(')')
+            || variable_end(next).is_some_and(|tail| tail.trim_start().starts_with('='))
+            || next
+                .strip_prefix("**")
+                .and_then(variable_end)
+                .is_some_and(|tail| tail.trim_start().starts_with([',', ')'])))
 }
 
 fn paragraph_break(text: &str) -> bool {
@@ -346,6 +360,23 @@ impl<'a> Context<'a> {
         None
     }
 
+    fn call_end<'s>(&self, mut rest: &'s str, at: usize, start: usize, structured: bool) -> Option<&'s str> {
+        if structured {
+            while let Some(arguments) = method_arguments(rest) {
+                rest = self.end_of_arguments(arguments)?.strip_prefix(')')?;
+            }
+        }
+        let end = rest.trim_start();
+        if let Some(tail) = end.strip_prefix(',') {
+            let tail = after_comment(tail, "#");
+            if !separates_arguments(&self.text[..start], at, tail.trim_start(), structured) {
+                return None;
+            }
+            return self.end_of_arguments(tail);
+        }
+        end.starts_with(')').then_some(end)
+    }
+
     pub(super) fn ends(&self, source: &str, mut rest: &str, mut closed: Option<Quote>) -> bool {
         let mut start = self.text.len() - source.len();
         let mut structured = false;
@@ -357,18 +388,10 @@ impl<'a> Context<'a> {
                     if let Frame::Parentheses(at) = frame
                         && call(self.text, at)
                     {
-                        let end = rest.trim_start();
-                        if let Some(tail) = end.strip_prefix(',') {
-                            if !separates_arguments(&self.text[..start], at, tail.trim_start(), structured) {
-                                return false;
-                            }
-                            let Some(closer) = self.end_of_arguments(tail) else {
-                                return false;
-                            };
-                            rest = closer;
-                        } else if !end.starts_with(')') {
+                        let Some(closer) = self.call_end(rest, at, start, structured) else {
                             return false;
-                        }
+                        };
+                        rest = closer;
                         start = at - 1;
                     }
                     if let Some(tail) = rest.trim_start().strip_prefix(')') {
@@ -383,6 +406,9 @@ impl<'a> Context<'a> {
                         break;
                     }
                     let closer = if matches!(frame, Frame::List(_)) { ']' } else { '}' };
+                    if matches!(frame, Frame::Object(_)) {
+                        rest = after_comment(rest, "//");
+                    }
                     let trimmed = rest.trim_start();
                     if matches!(frame, Frame::List(_))
                         && trimmed.len() < rest.len()

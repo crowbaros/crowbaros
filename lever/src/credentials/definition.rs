@@ -133,7 +133,7 @@ fn public_header(name: &str, value: &str) -> bool {
         && parts.next().is_none()
 }
 
-fn reference_map(source: &str, headers: bool) -> Option<&str> {
+fn reference_map<'a>(source: &'a str, collection: &str) -> Option<&'a str> {
     let mut rest = source.strip_prefix('{')?.trim_start();
     loop {
         if let Some(tail) = rest.strip_prefix('}') {
@@ -147,7 +147,12 @@ fn reference_map(source: &str, headers: bool) -> Option<&str> {
         };
         let field = after.trim_start().strip_prefix(':')?.trim_start();
         rest = if let Some((value, tail)) = quoted_field(field) {
-            if !header_reference(value) && !(headers && public_header(name, value)) {
+            let public = match collection {
+                "headers" => public_header(name, value),
+                "auth" => name.eq_ignore_ascii_case("type") && value.eq_ignore_ascii_case("bearer"),
+                _ => false,
+            };
+            if !public && !header_reference(value) {
                 return None;
             }
             tail
@@ -163,10 +168,12 @@ fn reference_map(source: &str, headers: bool) -> Option<&str> {
 
 fn assigned_literal(name: &str, value: Word<'_>) -> bool {
     if value.raw.starts_with('{') {
-        let field = unwrapped(name);
-        let headers = field.eq_ignore_ascii_case("headers");
-        if headers || field.eq_ignore_ascii_case("auth") || field.eq_ignore_ascii_case("credentials") {
-            return reference_map(value.source, headers).is_none_or(|rest| !value.ends_at(rest));
+        let field = unwrapped(name).to_ascii_lowercase();
+        if matches!(
+            field.as_str(),
+            "headers" | "auth" | "credentials" | "tokens" | "secrets" | "cookies" | "keys"
+        ) {
+            return reference_map(value.source, &field).is_none_or(|rest| !value.ends_at(rest));
         }
     }
     value.literal()
@@ -355,7 +362,15 @@ pub(crate) fn in_definition(text: &str) -> bool {
         } else {
             current
         };
-        if scheme(unwrapped(label.raw)) && label.quoted().is_some_and(header_reference) {
+        if scheme(unwrapped(label.raw))
+            && label.quoted().is_some_and(|value| {
+                header_reference(value)
+                    || value.eq_ignore_ascii_case("bearer")
+                        && before
+                            .strip_suffix(':')
+                            .is_some_and(|field| unwrapped(field).eq_ignore_ascii_case("type"))
+            })
+        {
             continue;
         }
         if user_option(word, next) || argument.is_some_and(|value| authorization(word, value)) {
