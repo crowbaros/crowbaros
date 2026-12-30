@@ -190,12 +190,38 @@ fn offer(
         return Ok(Ended::Refused);
     }
     eprintln!("Sharing definitions at {address}. Ctrl+C closes this route.");
-    eprintln!(
-        "On the other machine, run crowbar-agent fleet sync-home {} {address}",
-        pair.local.id.0
-    );
+    show_commands(&offer, address);
     request(lever, FleetRequest::Wait {})?;
     Ok(Ended::Failed)
+}
+
+fn show_commands(offer: &HomeOffer, address: SocketAddr) {
+    let mut groups = std::collections::BTreeMap::new();
+    for entry in &offer.selection.definitions {
+        let scope = match entry.path.scope() {
+            DefinitionScope::Project(project) => Some(project),
+            _ => None,
+        };
+        groups
+            .entry(scope)
+            .or_insert_with(Vec::new)
+            .push(entry.path.to_string());
+    }
+    let command = format!("crowbar-agent fleet sync-home {} {address}", offer.owner.local.id.0);
+    let projects = groups.keys().flatten().count();
+    if projects == 0 {
+        eprintln!("On the other machine, run {command}");
+        return;
+    }
+    eprintln!("On the other machine, replace LOCAL with the linked project ID from crowbar-agent fleet links.");
+    if projects == 1 {
+        eprintln!("{command} --project LOCAL");
+    } else {
+        for (project, paths) in groups {
+            let selector = if project.is_some() { " --project LOCAL" } else { "" };
+            eprintln!("{command}{selector} {}", paths.join(" "));
+        }
+    }
 }
 
 fn project_link(lever: &mut Connection, pair: &FleetPair, local: &str) -> io::Result<Option<LinkedProject>> {
@@ -224,6 +250,12 @@ fn receive(
             eprintln!("No matching project link. Check crowbar-agent fleet links {local}.");
             return Ok(Ended::Refused);
         };
+        let available = lever.request(&ClientRequest::Projects { watch: false })?;
+        if !matches!(available, Reply::Projects { projects, .. } if projects.iter().any(|project| project.id == local && project.archive.is_none()))
+        {
+            eprintln!("Choose an available project on this machine. Check crowbar-agent home projects.");
+            return Ok(Ended::Refused);
+        }
         Some(link)
     } else {
         None
@@ -259,6 +291,7 @@ fn receive(
         requests.push((review, target));
     }
     eprintln!("Review each change separately. Earlier saves stay in history if you stop.");
+    let mut preferences = None;
     for (query, path) in requests {
         let action = FleetRequest::ReviewHome(Box::new(query.clone()));
         let Some(FleetReply::HomeReview(review)) = request(lever, action)? else {
@@ -268,15 +301,37 @@ fn receive(
             eprintln!("The source or definition changed. Start a fresh review.");
             return Ok(Ended::Failed);
         }
-        let result = decide(lever, &path, *review)?;
+        let result = decide(lever, &path, *review, &mut preferences)?;
         if result != Ended::Done {
             return Ok(result);
         }
     }
+    if let (Some(link), Some((path, text))) = (link, preferences) {
+        let Some(AgentHomeReply::List {
+            revision: Some(revision),
+            ..
+        }) = home(lever, AgentHomeRequest::List {})?
+        else {
+            return Ok(Ended::Refused);
+        };
+        if read(lever, &path, &revision)?.as_ref() != Some(&text) {
+            eprintln!("The project choices changed. Review {path} again before applying them.");
+            return Ok(Ended::Refused);
+        }
+        eprintln!(
+            "To apply these choices after review, use crowbar-agent fleet use-project {} {} {revision} --from-local",
+            link.local, link.destination.pair.peer.id.0
+        );
+    }
     Ok(Ended::Done)
 }
 
-fn decide(lever: &mut Connection, path: &DefinitionPath, review: HomeReview) -> io::Result<Ended> {
+fn decide(
+    lever: &mut Connection,
+    path: &DefinitionPath,
+    review: HomeReview,
+    preferences: &mut Option<(DefinitionPath, String)>,
+) -> io::Result<Ended> {
     let source = &review.request.file;
     eprintln!("\nFrom  {}  {}", identity(&source.offer.owner.local), source.path);
     eprintln!("Here  {path}");
@@ -332,14 +387,8 @@ fn decide(lever: &mut Connection, path: &DefinitionPath, review: HomeReview) -> 
     {
         let done = if review.incoming.is_some() { "Saved" } else { "Removed" };
         eprintln!("{done} {path} at {revision}.");
-        if review.incoming.is_some()
-            && path.kind() == DefinitionKind::Project
-            && let Some(link) = &review.request.link
-        {
-            eprintln!(
-                "To apply these choices after review, use crowbar-agent fleet use-project {} {} {revision} --from-local",
-                link.local, link.destination.pair.peer.id.0
-            );
+        if path.kind() == DefinitionKind::Project {
+            *preferences = review.incoming.map(|text| (path.clone(), text));
         }
         return Ok(Ended::Done);
     }

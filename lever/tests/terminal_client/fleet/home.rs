@@ -265,29 +265,33 @@ fn reviewed_project_preferences_have_a_separate_local_step_that_carries_no_trust
     let mapped = format!("project/{here}/instructions/style.md");
     edit(&owner, &style, "Check the headings.");
     let before = request(&visitor, &json!({"op":"list-projects"}));
-    let (_sharing, address) = Review::share(
+    let (mut sharing, address) = Review::share(
         &owner,
         &["fleet", "share-home", &peer, "127.0.0.1:0", &source, &style],
-        "make check",
+        "\"name\": \"Book\"",
     );
     assert_eq!(catalog(&visitor)["paths"], json!([]));
-    let mut review = Review::open(&visitor, &["fleet", "sync-home", &id, &address, "--project", &here]);
+    let suggested = sharing.command("sync-home");
+    assert_eq!(suggested, format!("fleet sync-home {id} {address} --project LOCAL"));
+    let command = suggested.replace(" LOCAL", &format!(" {here}"));
+    let mut review = Review::open(&visitor, &command.split_whitespace().collect::<Vec<_>>());
     let text = review.until(CHOICE);
     assert!(
         text.contains(&source) && text.contains(&target) && text.contains("separate step"),
         "{text}"
     );
-    assert!(!text.contains("run_on_copy_create"));
+    assert!(text.contains("make check") && !text.contains("run_on_copy_create"));
     review.answer("yes\n");
     let next = review.until(CHOICE);
     assert!(next.contains(&mapped) && !next.contains("fleet use-project"), "{next}");
     review.answer("yes\n");
     let apply = review.command("use-project");
     assert!(review.child.wait().unwrap().success());
-    let paths = catalog(&visitor)["paths"].take();
-    assert!(paths.as_array().unwrap().contains(&json!(target)) && paths.as_array().unwrap().contains(&json!(mapped)));
-    assert_eq!(request(&visitor, &json!({"op":"list-projects"})), before);
     let tip = catalog(&visitor);
+    let paths = tip["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 2);
+    assert!(paths.contains(&json!(target)) && paths.contains(&json!(mapped)));
+    assert_eq!(request(&visitor, &json!({"op":"list-projects"})), before);
     assert_eq!(
         apply,
         format!(
