@@ -9438,11 +9438,9 @@ folders, prepared folders, review backups and removals in progress.
 A missing folder uses no space even if it still has a record.
 
 Send the period you saw in `expected` and your choice in `retention`.
-
-```json
-{"op":"set-copy-retention","expected":"forever","retention":"seven-days"}
-```
-
+For example, send
+`{"op":"set-copy-retention","expected":"forever","retention":"seven-days"}`
+to keep integrated copies for a week.
 Both take `forever`, `one-day`, `seven-days`, `thirty-days` or `ninety-days`.
 An `ok` reply means the setting was saved. If it changed elsewhere, refresh
 and choose again. Lever omits `copy_retention` from `lever.json` for

@@ -80,19 +80,29 @@ pub(crate) fn expire(lever: &RunningLever, point: &Value) {
 
 #[test]
 fn only_the_person_sets_retention_and_storage_counts_what_remains_even_outside_the_list() {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
+    let example = |op: &str| {
+        readme
+            .split('`')
+            .filter_map(|sample| serde_json::from_str::<Value>(sample).ok())
+            .find(|request| request["op"] == op)
+            .unwrap_or_else(|| panic!("Missing {op} example"))
+    };
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
     let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     let mut drawer = handshake(&lever.surface);
-    let empty = storage(&mut peer);
+    let empty = ask_lever(&mut peer, example("copy-storage"));
+    assert_eq!(empty["reply"], "copy-storage");
+    assert_eq!(empty["incomplete"], false);
     assert_eq!(empty["retention"], "forever");
     assert_eq!(empty["bytes"], 0);
-    assert_eq!(ask_lever(&mut drawer, json!({"op":"copy-storage"}))["reply"], "error");
-    let change = json!({"op":"set-copy-retention","expected":"forever","retention":"seven-days"});
+    assert_eq!(ask_lever(&mut drawer, example("copy-storage"))["reply"], "error");
+    let change = example("set-copy-retention");
     assert_eq!(ask_lever(&mut drawer, change.clone())["reply"], "error");
-    choose(&mut peer, "forever", "seven-days");
+    assert_eq!(ask_lever(&mut peer, change.clone())["reply"], "ok");
     assert_eq!(ask_lever(&mut peer, change)["reply"], "error");
     let invalid = json!({"op":"set-copy-retention","expected":"seven-days","retention":0});
     assert_eq!(ask_lever(&mut peer, invalid)["reply"], "error");
