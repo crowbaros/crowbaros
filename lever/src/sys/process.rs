@@ -184,11 +184,12 @@ impl ProcessTree {
         let Some(stat) = read_stat(pid) else { return };
         let Some((_, rest)) = stat.rsplit_once(')') else { return };
         let mut fields = rest.split_ascii_whitespace();
-        let state = fields.next();
+        let live = live_process(fields.clone());
+        fields.next();
         if let Some(parent) = fields.next().and_then(|p| p.parse::<u32>().ok()) {
             self.children.entry(parent).or_default().push(pid);
         }
-        if !matches!(state, None | Some("Z" | "X"))
+        if live
             && let Some(group) = fields.next().and_then(|p| p.parse::<u32>().ok())
             && let Some(started) = crowbar_ipc::process::start_time_from(&stat)
         {
@@ -793,6 +794,32 @@ pub(super) fn process_state(pid: u32) -> Option<char> {
     stat_fields(pid)?.first()?.chars().next()
 }
 
+fn live_process<'a>(mut fields: impl Iterator<Item = &'a str>) -> bool {
+    match fields.next() {
+        None | Some("X") => false,
+        Some("Z") => fields
+            .nth(16)
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n > 1),
+        Some(_) => true,
+    }
+}
+
+fn is_live(pid: u32) -> bool {
+    read_stat(pid).is_some_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| live_process(rest.split_ascii_whitespace()))
+    })
+}
+
+fn stopped_or_gone(pid: u32) -> bool {
+    match process_state(pid) {
+        None | Some('T' | 't' | 'X') => true,
+        Some('Z') => !has_other_threads(pid),
+        Some(_) => false,
+    }
+}
+
 /// Returns `true` when `pid` is Lever's own `crowbar-lever mcp-bridge` helper
 /// process, so its lifecycle never falsely triggers an unfiltered
 /// `process_exited` wait.
@@ -910,7 +937,7 @@ fn live_in_process_group(tree: &ProcessTree, pgid: u32, started: u64, excluded: 
             found.extend(tree.descendants(pid));
         }
     }
-    found.retain(|pid| !excluded.contains(pid) && !matches!(process_state(*pid), None | Some('Z' | 'X')));
+    found.retain(|pid| !excluded.contains(pid) && is_live(*pid));
     found.sort_unstable();
     found.dedup();
     found
@@ -949,7 +976,7 @@ pub(crate) fn original_group_remains(pgid: u32, started: u64, keep: &[u32]) -> b
 fn live_session(pid: u32) -> Option<(u32, u64)> {
     let stat = read_stat(pid)?;
     let fields = stat_fields_from(&stat)?;
-    if matches!(*fields.first()?, "Z" | "X") {
+    if !live_process(fields.iter().copied()) {
         return None;
     }
     Some((
@@ -996,16 +1023,13 @@ pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Ve
     let workers: Vec<u32> = worker_children().clone();
     let tree = ProcessTree::for_harness(harness, keep_harnesses, &workers);
     let excluded = excluded_pids(&tree, Some(harness), keep_harnesses, &workers);
-    if !excluded.contains(&harness)
-        && start_time(harness) == Some(started)
-        && !matches!(process_state(harness), None | Some('Z' | 'X'))
-    {
+    if !excluded.contains(&harness) && start_time(harness) == Some(started) && is_live(harness) {
         found.push(harness);
         found.extend(tree.descendants(harness));
         include_adopted_children(&tree, &mut found, started, &excluded);
     }
     found.extend(live_in_process_group(&tree, harness, started, &excluded));
-    found.retain(|pid| !excluded.contains(pid) && !matches!(process_state(*pid), None | Some('Z' | 'X')));
+    found.retain(|pid| !excluded.contains(pid) && is_live(*pid));
     found.sort_unstable();
     found.dedup();
     found
@@ -1018,6 +1042,7 @@ pub(crate) struct HeldTree {
     deadline: Instant,
     delay: Duration,
     held: HashSet<(u32, u64)>,
+    stopped_before_scan: bool,
 }
 
 impl HeldTree {
@@ -1033,9 +1058,11 @@ impl HeldTree {
             deadline: began + Duration::from_millis(200),
             delay: Duration::from_millis(10),
             held: HashSet::new(),
+            stopped_before_scan: false,
         };
         tree.hold_new(keep);
         if needs_fresh_scan() {
+            tree.stopped_before_scan = tree.stopped();
             tree.schedule(began);
         }
         Some(tree)
@@ -1049,16 +1076,18 @@ impl HeldTree {
         let workers = worker_children().clone();
         let excluded = ProcessTree::current(|tree| excluded_pids(tree, None, keep, &workers));
         self.held.retain(|(pid, _)| !excluded.contains(pid));
-        let stopped = self
-            .held
-            .iter()
-            .all(|&(pid, _)| matches!(process_state(pid), None | Some('T' | 't' | 'Z' | 'X')));
+        let stopped = self.stopped();
         let new = self.hold_new(keep);
-        if stopped && !new || began >= self.deadline {
+        if stopped && !new && (self.stopped_before_scan || !needs_fresh_scan()) || began >= self.deadline {
             return true;
         }
+        self.stopped_before_scan = stopped && !new;
         self.schedule(began);
         false
+    }
+
+    fn stopped(&self) -> bool {
+        self.held.iter().all(|&(pid, _)| stopped_or_gone(pid))
     }
 
     fn schedule(&mut self, began: Instant) {
@@ -1105,11 +1134,7 @@ fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>) {
         }
         // Wait for newly found descendants to enter stopped state ('T'/'t') before killing so mid-fork children cannot escape.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
-        while new
-            .iter()
-            .any(|&pid| matches!(process_state(pid), Some(state) if !matches!(state, 'T' | 't' | 'Z' | 'X')))
-            && std::time::Instant::now() < deadline
-        {
+        while new.iter().any(|&pid| !stopped_or_gone(pid)) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         held.extend(new);

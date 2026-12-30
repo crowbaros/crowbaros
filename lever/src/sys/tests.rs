@@ -116,6 +116,118 @@ fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
 }
 
 #[test]
+fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() {
+    if !in_reaper_test() {
+        return;
+    }
+    let mut harness = spawn_harness(
+        "python3",
+        &[
+            "-I".into(),
+            "-c".into(),
+            "import ctypes, threading, time; threading.Thread(target=time.sleep, args=(30,)).start(); ctypes.CDLL(None).pthread_exit(None)".into(),
+        ],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let pid = harness.id();
+    let started = start_time(pid).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_state(pid) != Some('Z') {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(has_other_threads(pid));
+    assert!(harness.try_wait().unwrap().is_none());
+    let mut held = {
+        let _pass = cleanup_pass();
+        HeldTree::begin(pid, started, &[]).unwrap()
+    };
+    loop {
+        std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
+        let _pass = cleanup_pass();
+        if held.ready(&[]) {
+            held.kill();
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline && harness.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let survived = harness.try_wait().unwrap().is_none();
+    if survived {
+        harness.kill().unwrap();
+    }
+    harness.wait().unwrap();
+    assert!(!survived, "the worker survived its main thread");
+}
+
+#[test]
+fn one_cleanup_pass_requires_a_scan_after_the_parent_stops_forking() {
+    use std::io::{BufRead, BufReader, Write};
+
+    if !in_reaper_test() {
+        return;
+    }
+    disable_child_lists_for_test();
+    let mut harness = spawn_harness(
+        "sh",
+        &[
+            "-c".into(),
+            r#"read line; setsid sh -c 'echo $$; exec sleep 30' & kill -STOP $$; wait"#.into(),
+        ],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let pid = harness.id();
+    let started = start_time(pid).unwrap();
+    REFUSE_SIGNALS_TO.set(Some(pid));
+    let mut held = {
+        let _pass = cleanup_pass();
+        HeldTree::begin(pid, started, &[]).unwrap()
+    };
+    REFUSE_SIGNALS_TO.set(None);
+    std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
+    let pass = cleanup_pass();
+    assert!(descendants(pid).is_empty());
+    writeln!(harness.stdin.as_mut().unwrap(), "go").unwrap();
+    let mut line = String::new();
+    BufReader::new(harness.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let child = line.trim().parse().unwrap();
+    assert_eq!(process_group(child), Some(child));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_state(pid) != Some('T') {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let too_soon = held.ready(&[]);
+    drop(pass);
+    if !too_soon {
+        loop {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
+            let _pass = cleanup_pass();
+            if held.ready(&[]) {
+                break;
+            }
+        }
+    }
+    held.kill();
+    harness.wait().unwrap();
+    if too_soon {
+        signal_pid(child, libc::SIGKILL);
+    }
+    wait_until_gone(child);
+    assert!(!too_soon, "the latest scan missed the fork before SIGSTOP");
+}
+
+#[test]
 fn one_cleanup_pass_can_find_stop_and_reap_a_non_utf8_process() {
     use std::io::{BufRead, BufReader};
 
