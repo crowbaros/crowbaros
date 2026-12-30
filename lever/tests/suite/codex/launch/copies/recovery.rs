@@ -131,6 +131,12 @@ fn a_recovery_point_launch_interrupted_before_the_receipt_keeps_the_published_co
     fs::write(path.join("text"), "unique work").unwrap();
     let restarted = start(&dir.0);
     let mut peer = handshake(&restarted.person);
+    let review = call(
+        &mut peer,
+        json!({"op":"review-copies","type":"copy","project":project,"id":copy["id"]}),
+    );
+    assert_eq!(review["reply"], "error", "{review}");
+    assert!(review.to_string().contains("launch"), "{review}");
     let receipt = call(&mut peer, work.clone());
     assert_eq!(receipt["copy_id"], copy["id"], "{receipt}");
     assert_eq!(receipt["copy_start"]["recovery-point"], point);
@@ -172,7 +178,23 @@ fn an_unpublished_saved_copy_checks_ignored_files_in_its_commit_on_retry() {
 
 #[test]
 fn an_unpublished_saved_copy_can_be_reviewed_and_removed_without_publication() {
-    retry_saved_publication(false, Retry::Remove);
+    for launch in [false, true] {
+        retry_saved_publication(launch, Retry::Remove);
+    }
+}
+
+#[test]
+fn an_unpublished_saved_copy_checks_access_after_waiting_for_the_index() {
+    for launch in [false, true] {
+        retry_saved_publication(launch, Retry::ArchiveDuring);
+    }
+}
+
+#[test]
+fn an_unpublished_saved_copy_checks_project_boundaries_after_waiting_for_the_index() {
+    for launch in [false, true] {
+        retry_saved_publication(launch, Retry::SeparateDuring);
+    }
 }
 
 enum Retry {
@@ -180,13 +202,15 @@ enum Retry {
     Separate,
     Ignore,
     Remove,
+    ArchiveDuring,
+    SeparateDuring,
 }
 
 fn retry_saved_publication(launch: bool, retry: Retry) {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     let nested = root.join("Appendix");
-    if matches!(retry, Retry::Ignore) {
+    if matches!(retry, Retry::Ignore | Retry::ArchiveDuring | Retry::SeparateDuring) {
         repo(&root);
     }
     fs::create_dir_all(&nested).unwrap();
@@ -266,10 +290,46 @@ fn retry_saved_publication(launch: bool, retry: Retry) {
             }
             assert!(!path.exists());
         }
+        if launch {
+            assert_eq!(call(&mut peer, archive(false))["reply"], "archived");
+            let retired = call(&mut peer, work);
+            assert_eq!(retired["reply"], "error", "{retired}");
+            assert!(retired.to_string().contains("no longer available"), "{retired}");
+            assert!(!dir.0.join("parent-prompts").exists());
+        }
         assert_eq!(fs::read(root.join("text")).unwrap(), b"later");
         return;
     }
     assert_eq!(call(&mut peer, archive(false))["reply"], "archived");
+    if matches!(retry, Retry::ArchiveDuring | Retry::SeparateDuring) {
+        let mut other = handshake(&restarted.surface);
+        let lock = root.join(".git/index.lock");
+        fs::write(&lock, "").unwrap();
+        write_frame(&mut peer, &work).unwrap();
+        wait_until("the retry to open the prepared folder", || {
+            fs::read_dir(format!("/proc/{}/fd", restarted.pid()))
+                .unwrap()
+                .flatten()
+                .any(|fd| fs::read_link(fd.path()).is_ok_and(|dir| dir == staged))
+        });
+        let review = call(
+            &mut other,
+            json!({"op":"review-copies","type":"copy","project":project,"id":copy["id"]}),
+        );
+        assert_eq!(review["reply"], "error", "{review}");
+        if matches!(retry, Retry::ArchiveDuring) {
+            assert_eq!(call(&mut other, archive(true))["reply"], "archived");
+        } else {
+            assert_ne!(open(&mut other, &nested), project);
+        }
+        fs::remove_file(lock).unwrap();
+        let refused = read_until(&mut peer, |v| v.get("reply").is_some());
+        assert!(!path.exists(), "{refused}");
+        assert_eq!(refused["reply"], "error", "{refused}");
+        assert_eq!(fs::read(staged.join("unique")).unwrap(), b"keep");
+        assert!(!dir.0.join("parent-prompts").exists());
+        return;
+    }
     match retry {
         Retry::Separate => {
             assert_ne!(open(&mut peer, &nested), project);
