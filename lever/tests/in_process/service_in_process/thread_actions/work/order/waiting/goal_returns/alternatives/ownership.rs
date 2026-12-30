@@ -149,19 +149,34 @@ fn goal_alternatives_an_older_group_remains_available_after_nine_later_assignmen
         let (child, _) = work.child_of(&versions.thread, &format!("later-{i}"), &assign("fake"));
         work.done(&child, 1);
     }
-    let page = by_person(
-        &mut work.pair,
-        &json!({"op":"project-goals","version":1,
-        "project":versions.project,"thread":versions.thread}),
-    );
+    let query = json!({"op":"project-goals","version":1,
+        "project":versions.project,"thread":versions.thread});
+    let page = by_person(&mut work.pair, &query);
     let status = &page["status"][&versions.goal];
     let tasks = status["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 8);
     assert_eq!(status["more_tasks"], true);
     assert!(tasks.iter().all(|task| task["group"] != versions.group["group"]));
-    assert_eq!(
-        status["version_groups"],
-        json!([{"thread":versions.thread,"turn":2,"group":versions.group["group"]}])
-    );
+    let mut groups = vec![json!({"thread":versions.thread,"turn":2,"group":versions.group["group"]})];
+    assert_eq!(status["version_groups"], json!(groups));
+    for i in 1..=8 {
+        let mut pair = alternatives(&format!("pair-{i}"));
+        pair["assignments"].as_array_mut().unwrap().pop();
+        let next = receipt(&work.calls_tool(&versions.thread, "delegate", pair));
+        for task in next["tasks"].as_array().unwrap() {
+            let child = task["child"].as_str().unwrap();
+            work.opens(child, 1, MODEL);
+            work.done(child, 1);
+        }
+        groups.push(json!({"thread":versions.thread,"turn":2,"group":next["group"]}));
+        let page = by_person(&mut work.pair, &query);
+        let visible = &page["status"][&versions.goal];
+        let newest = groups.iter().rev().take(8).collect::<Vec<_>>();
+        assert_eq!(visible["version_groups"], json!(newest));
+        assert_eq!(
+            visible.get("more_version_groups"),
+            (groups.len() > 8).then_some(&Value::Bool(true))
+        );
+    }
     assert_eq!(versions.review()["group"], versions.group["group"]);
 }
