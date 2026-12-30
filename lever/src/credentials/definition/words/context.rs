@@ -102,6 +102,23 @@ fn after_comment<'a>(rest: &'a str, marker: &str) -> &'a str {
     rest
 }
 
+fn after_argument_comment<'a>(before: &str, tail: &'a str) -> &'a str {
+    if before.trim_end().ends_with(':') && tail.starts_with(char::is_whitespace) {
+        let line = tail.trim_start_matches([' ', '\t']);
+        let line = line
+            .strip_prefix("\r\n")
+            .or_else(|| line.strip_prefix(['\n', '\r']))
+            .unwrap_or(line);
+        let comment = line.trim_start_matches([' ', '\t']);
+        if (comment.starts_with("//") || comment.starts_with('#'))
+            && let Some(at) = comment.find(['\n', '\r'])
+        {
+            return &comment[at..];
+        }
+    }
+    after_comment(tail, "#")
+}
+
 fn opens_collection(before: &str, after: &str, outer: Frame, opener: char) -> bool {
     if before.ends_with('/') {
         return false;
@@ -169,11 +186,10 @@ fn separates_arguments(before: &str, at: usize, next: &str, structured: bool) ->
     variable_end(name.trim_end()).is_some_and(str::is_empty)
         && (next.starts_with(')')
             || variable_end(next).is_some_and(|tail| tail.trim_start().starts_with(separator))
-            || separator == "="
-                && next
-                    .strip_prefix("**")
-                    .and_then(variable_end)
-                    .is_some_and(|tail| tail.trim_start().starts_with([',', ')'])))
+            || next
+                .strip_prefix("**")
+                .and_then(variable_end)
+                .is_some_and(|tail| tail.trim_start().starts_with([',', ')'])))
 }
 
 fn paragraph_break(text: &str) -> bool {
@@ -349,6 +365,7 @@ impl<'a> Context<'a> {
     }
 
     fn end_of_arguments<'s>(&self, mut rest: &'s str) -> Option<&'s str> {
+        let arguments = rest;
         let mut nested = Self::new(self.text);
         while let Some((part, tail)) = rest.split_once(')') {
             if paragraph_break(&rest[..=part.len()]) {
@@ -359,7 +376,9 @@ impl<'a> Context<'a> {
             if nested.frames[0] == Frame::Root {
                 let before = &self.text[..self.text.len() - tail.len()];
                 let line = before.rsplit(['\n', '\r']).next()?.trim_start_matches([' ', '\t', '>']);
-                return (!super::list_marker(line, tail)).then_some(closer);
+                let number_with_comment = tail.trim_start_matches([' ', '\t']).starts_with('#')
+                    && arguments[..arguments.len() - tail.len()].trim_start() == line;
+                return (!super::list_marker(line, tail) || number_with_comment).then_some(closer);
             }
             nested = nested.through(closer, 1);
             rest = tail;
@@ -375,7 +394,7 @@ impl<'a> Context<'a> {
         }
         let end = rest.trim_start();
         if let Some(tail) = end.strip_prefix(',') {
-            let tail = after_comment(tail, "#");
+            let tail = after_argument_comment(&self.text[at..start], tail);
             if !separates_arguments(&self.text[..start], at, tail.trim_start(), structured) {
                 return None;
             }

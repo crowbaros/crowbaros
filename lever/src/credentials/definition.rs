@@ -181,6 +181,8 @@ fn assigned_literal(name: &str, value: Word<'_>) -> bool {
 
 fn bearer_type(before: &str, label: Word<'_>) -> bool {
     before
+        .strip_prefix('{')
+        .unwrap_or(before)
         .strip_suffix(':')
         .is_some_and(|name| unwrapped(name).eq_ignore_ascii_case("type"))
         && quoted_field(label.source).is_some_and(|(value, rest)| {
