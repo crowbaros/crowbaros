@@ -646,8 +646,10 @@ fn a_stalled_removal_of_an_unused_task_copy_allows_other_cancellation_replies() 
     check_stalled_removal(true);
 }
 
-fn failed_publication(desk: &mut Desk, task: bool) -> ProjectCopy {
-    assert_eq!(desk.order(1, desk.request("cleanup"), task, None), None);
+fn failed_publication(desk: &mut Desk, task: bool, branch: Option<&str>) -> ProjectCopy {
+    let mut request = desk.request("cleanup");
+    request.branch = branch.map(str::to_owned);
+    assert_eq!(desk.order(1, request, task, None), None);
     until("the copy is prepared", || {
         desk.folders().iter().any(|name| name.starts_with(".preparing-"))
     });
@@ -687,7 +689,7 @@ fn check_stalled_removal(unused: bool) {
     let copy = if unused {
         desk.made("cleanup")
     } else {
-        failed_publication(&mut desk, false)
+        failed_publication(&mut desk, false, None)
     };
     let (syncing, resume) = hold_removal(&mut desk);
     if let Some(next) = queued {
@@ -749,7 +751,7 @@ fn check_stalled_removal(unused: bool) {
 #[test]
 fn a_task_reports_the_publication_failure_even_if_its_removal_runs_past_the_deadline() {
     let mut desk = Desk::new();
-    let copy = failed_publication(&mut desk, true);
+    let copy = failed_publication(&mut desk, true, None);
     let (syncing, resume) = hold_removal(&mut desk);
     let mut ended = Ended::new();
     desk.advance(&mut ended);
@@ -764,6 +766,56 @@ fn a_task_reports_the_publication_failure_even_if_its_removal_runs_past_the_dead
     resume.send(()).unwrap();
     desk.settle(&mut ended);
     desk.holds_only(&[]);
+}
+
+#[test]
+fn a_waiting_task_can_take_the_branch_of_a_failed_copy_after_removal() {
+    for task in [true, false] {
+        let mut desk = Desk::new();
+        git(&desk.source, &["init", "-q", "-b", "main"]);
+        git(&desk.source, &["add", "text"]);
+        git(&desk.source, &["commit", "-q", "-m", "First"]);
+        let mut next = desk.request("waiting");
+        next.branch = Some("draft".into());
+        assert!(matches!(
+            desk.service.recorded().copy_plan(&next),
+            Ok(CopyPlan::New { .. })
+        ));
+        let copy = failed_publication(&mut desk, task, next.branch.as_deref());
+        let (syncing, resume) = hold_removal(&mut desk);
+        let mut ended = Ended::new();
+        desk.advance(&mut ended);
+        syncing.recv_timeout(LIMIT).unwrap();
+        let releasing = |desk: &Desk| {
+            desk.service
+                .releasing_copy_branch(&desk.project, "draft", Some(&copy.source))
+        };
+        let before = releasing(&desk);
+        desk.service.expire_pending_copies_for_test();
+        desk.advance(&mut ended);
+        let reply = &ended[if task { "cleanup" } else { "peer 1" }];
+        assert_eq!(said(reply), desk.missing_source());
+        assert!(!desk.job("cleanup").unwrap().cancelled());
+        assert!(matches!(
+            desk.service.recorded().copy_plan(&next),
+            Err(ProjectError::Invalid(reason)) if reason == copies::BRANCH_TAKEN
+        ));
+        assert_eq!([before, releasing(&desk)], [true, true]);
+        assert!(
+            !desk
+                .service
+                .releasing_copy_branch(&desk.project, "other", Some(&copy.source))
+        );
+        resume.send(()).unwrap();
+        desk.settle(&mut ended);
+        assert!(!releasing(&desk));
+        assert_eq!(desk.order(2, next, true, None), None);
+        desk.settle(&mut ended);
+        let made = ended["waiting"].as_ref().unwrap();
+        assert_eq!(made.git.as_ref().unwrap().branch, "draft");
+        assert_eq!(git(at(made), &["branch", "--show-current"]).trim_end(), "draft");
+        desk.holds_only(&[made]);
+    }
 }
 
 #[test]
@@ -871,7 +923,7 @@ fn a_stalled_removal_does_not_hide_a_copy_claimed_by_a_new_or_waiting_task() {
 #[test]
 fn a_failed_removal_sync_keeps_the_copy_record_and_key_until_restart() {
     let mut desk = Desk::new();
-    let copy = failed_publication(&mut desk, false);
+    let copy = failed_publication(&mut desk, false, None);
     desk.service.instances.sync_copy_removal_for_test = Some(Box::new(|_| Err(std::io::ErrorKind::Other.into())));
     let mut ended = Ended::new();
     desk.settle(&mut ended);

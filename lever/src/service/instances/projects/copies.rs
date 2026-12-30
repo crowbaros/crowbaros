@@ -200,6 +200,10 @@ impl PendingCopy {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    fn publication_error(&self) -> Option<&ProjectError> {
+        self.worker.as_ref()?.discarding.as_ref().map(|(error, _)| error)
+    }
+
     fn awaited(&self) -> bool {
         match &self.task {
             Some(task) => !task.answered,
@@ -383,7 +387,7 @@ impl Service {
         self.instances
             .copies
             .iter()
-            .filter(|job| job.cancelled())
+            .filter(|job| job.cancelled() || job.publication_error().is_some())
             .filter_map(|job| job.saved.as_deref())
             .chain(self.instances.unused_copies.iter())
             .any(|copy| {
@@ -621,7 +625,7 @@ impl Service {
         if job.awaited() && job.deadline().is_some_and(|end| end <= Instant::now()) {
             let error = if job.cancelled() {
                 ProjectError::Cancelled
-            } else if let Some((failure, _)) = job.worker.as_ref().and_then(|worker| worker.discarding.as_ref()) {
+            } else if let Some(failure) = job.publication_error() {
                 failure.clone()
             } else if job.cancel() {
                 job.late()
