@@ -900,6 +900,53 @@ fn a_bearer_value_or_url_password_cannot_use_the_commit_exception() {
 }
 
 #[test]
+fn role_prose_never_saves_labeled_credentials_as_instructions() {
+    let path = "global/roles/reviewer.md";
+    for prose in [
+        "Explain Basic authentication to the reviewer.",
+        "Check why the password field is required.",
+        "Review notes about tokens, expiry dates and key=value syntax.",
+        "Check whether token == expected after a refresh.",
+    ] {
+        Home::new().request(edit(path, None, prose)).unwrap();
+    }
+    let refused = [
+        "Authorization: Basic ZXhhbXBsZTpleGFtcGxl",
+        "Use the header Authorization:  Basic\tZXhhbXBsZTpleGFtcGxl.",
+        "Use `password=example123` for this check.",
+        "Set API_KEY=example123 for this check.",
+        "Visit https://example.org/?token=example123.",
+    ]
+    .map(|text| {
+        Home::new()
+            .request(edit(path, None, text))
+            .is_err_and(|error| error.message.contains("credentials"))
+    });
+    assert_eq!(refused, [true; 5]);
+}
+
+#[test]
+fn team_targets_cannot_save_credentials_in_plain_or_escaped_fields() {
+    let path = "global/teams/check.json";
+    let refused = [
+        "https://example:example@example.org/",
+        "https://example.org/?token=example123",
+        "Authorization: Basic ZXhhbXBsZTpleGFtcGxl",
+        "password=example123",
+        r"api_key\u003dexample123",
+    ]
+    .map(|model| {
+        let text = format!(
+            r#"{{"members":[{{"role":"reviewer","target":{{"instance":"work","model":"{model}","effort":"high"}}}}]}}"#
+        );
+        Home::new()
+            .request(edit(path, None, &text))
+            .is_err_and(|error| error.message.contains("credentials"))
+    });
+    assert_eq!(refused, [true; 5]);
+}
+
+#[test]
 fn escaped_team_fields_cannot_hide_credentials_or_private_values_in_the_agent_home() {
     let home = Home::new();
     let path = "global/teams/check.json";

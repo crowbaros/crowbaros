@@ -81,8 +81,20 @@ fn url_credentials(text: &str) -> bool {
     })
 }
 
+fn credential_assignment(lower: &str) -> bool {
+    lower.match_indices('=').any(|(at, _)| {
+        let field = lower[..at]
+            .trim_end()
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+            .next()
+            .unwrap_or_default();
+        let value = lower[at + 1..].trim_start();
+        !value.is_empty() && !value.starts_with('=') && field != "key" && private_field(field)
+    })
+}
+
 pub(crate) fn credential_in_prose(lower: &str) -> bool {
-    if known_key(lower) || url_credentials(lower) {
+    if known_key(lower) || url_credentials(lower) || credential_assignment(lower) {
         return true;
     }
     let mut previous = "";
@@ -92,7 +104,7 @@ pub(crate) fn credential_in_prose(lower: &str) -> bool {
         if value.is_empty() {
             continue;
         }
-        if previous == "authorization" && value == "bearer" {
+        if previous == "authorization" && matches!(value, "basic" | "bearer") {
             return true;
         }
         if (previous == "bearer" || after_bearer_token)
