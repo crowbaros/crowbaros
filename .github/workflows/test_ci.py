@@ -2131,9 +2131,15 @@ class SuiteTimes(unittest.TestCase):
             lines.append('')
         return '\n'.join(lines), 0
 
-    def lever_program(self, target, passed=(), failed=()):
-        lines = [f'     Running {self.LEVER_PROGRAMS[target]} (target/debug/deps/program-0a1b)']
+    COPY_ENDED = ('test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; '
+                  '9 filtered out; finished in 0.33s')
+
+    def lever_program(self, target, passed=(), failed=(), copies=False):
+        lines = [f'     Running {self.LEVER_PROGRAMS[target]} (target/debug/deps/program-0a1b)',
+                 f'running {len(passed) + len(failed)} tests']
         lines += [f'test {name} ... FAILED' for name in failed]
+        for name in failed if copies else ():
+            lines += [f'---- {name} stdout ----', 'running 1 test', f'test {name} ... FAILED', self.COPY_ENDED]
         word = 'FAILED' if failed else 'ok'
         lines.append(f'test result: {word}. {len(passed)} passed; {len(failed)} failed; 0 ignored; 0 measured; '
                      '0 filtered out; finished in 2.00s\n')
@@ -2204,8 +2210,17 @@ class SuiteTimes(unittest.TestCase):
         broken = self.lever_program(lib, failed=['three::c'])
         self.assertEqual(self.lever(library, broken, alone)[1][2], f'{self.LEVER} --lib -- --exact three::c')
 
+        copied = self.lever_program(lib, failed=['three::c'], copies=True)
+        result, asked, summary = self.lever(library, copied, alone)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(asked[1:], [f'{self.LEVER} --lib --no-fail-fast -- --exact three::c',
+                                     f'{self.LEVER} --lib -- --exact three::c'])
+        self.assertIn('- `three::c`', summary)
+
         many = [f'm::t{n}' for n in range(6)]
         for reason, runs in {
+            'a copy fails twice': [library, copied, copied],
+            'a copy died': [library, (copied[0].replace(self.COPY_ENDED, '', 1), 101)],
             'fails twice': [two_tests, *failed, alone, self.lever_program(suite, failed=['two::b'])],
             'matches no test': [library, broken, self.lever_program(lib)],
             'too many': [self.lever_listing([(suite, name) for name in many]), self.lever_program(suite, failed=many)],
