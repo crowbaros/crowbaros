@@ -362,7 +362,7 @@ impl<'a> Replay<'a> {
             return children;
         }
         let mut remaining = MAX_TRANSCRIPT;
-        self.load_workflows(root, dir, &mut remaining, &mut children);
+        workflows::load(self, root, dir, &mut remaining, &mut children);
         if read_sidecars(root, dir, &mut remaining, &self.calls, &mut self.agents).is_err() {
             return children;
         }

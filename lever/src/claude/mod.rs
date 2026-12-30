@@ -660,7 +660,7 @@ impl Harness for ClaudeHarness {
         for msg in raw_messages {
             self.handle_message(msg, &mut events);
         }
-        self.poll_workflows(&mut events);
+        workflow::poll_due(self, &mut events);
         self.schedule.expire(jiff::Timestamp::now().as_millisecond());
         let retried_during_messages = !retried_before && self.retried_fresh;
         if eof && self.transport.is_some() && !retried_during_messages {

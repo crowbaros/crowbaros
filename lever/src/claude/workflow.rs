@@ -49,57 +49,56 @@ struct Reader {
     confirming: bool,
 }
 
-impl ClaudeHarness {
-    pub(super) fn bind_workflow(&mut self, thread: &str, launcher: &str, value: &Value) {
-        let result = &value["tool_use_result"];
-        let Some(run) = folder(result) else { return };
-        let Some(session) = self
-            .thread_to_session
-            .get(thread)
-            .filter(|id| is_valid_uuid(id) && value["session_id"] == **id)
-        else {
-            return;
-        };
-        let Some(parent) = self.launcher_to_task.get(launcher) else {
-            return;
-        };
-        if !self.task_to_thread.get(parent).is_some_and(|owner| {
-            owner.thread == thread && owner.state == RunState::Working && result["taskId"] == owner.native_task
-        }) || self.workflows.values().filter(|w| w.watch.is_some()).count() >= 16
-        {
-            return;
-        }
-        let Some(workflow) = self.workflows.get_mut(parent).filter(|w| w.watch.is_none()) else {
-            return;
-        };
-        workflow.watch = Watch::start(
-            configured_dir(&self.config).join("projects"),
-            self.home.clone(),
-            session.clone(),
-            run.into(),
-        );
-        if workflow.watch.is_some() {
-            self.thread_subagent_ids
-                .entry(thread.into())
-                .or_default()
-                .insert(run.into());
-            workflow.next = Some(Instant::now());
-        }
+pub(super) fn bind(harness: &mut ClaudeHarness, thread: &str, launcher: &str, value: &Value) {
+    let result = &value["tool_use_result"];
+    let Some(run) = folder(result) else { return };
+    let Some(session) = harness
+        .thread_to_session
+        .get(thread)
+        .filter(|id| is_valid_uuid(id) && value["session_id"] == **id)
+    else {
+        return;
+    };
+    let Some(parent) = harness.launcher_to_task.get(launcher) else {
+        return;
+    };
+    if !harness.task_to_thread.get(parent).is_some_and(|owner| {
+        owner.thread == thread && owner.state == RunState::Working && result["taskId"] == owner.native_task
+    }) || harness.workflows.values().filter(|w| w.watch.is_some()).count() >= 16
+    {
+        return;
     }
+    let Some(workflow) = harness.workflows.get_mut(parent).filter(|w| w.watch.is_none()) else {
+        return;
+    };
+    workflow.watch = Watch::start(
+        configured_dir(&harness.config).join("projects"),
+        harness.home.clone(),
+        session.clone(),
+        run.into(),
+    );
+    if workflow.watch.is_some() {
+        harness
+            .thread_subagent_ids
+            .entry(thread.into())
+            .or_default()
+            .insert(run.into());
+        workflow.next = Some(Instant::now());
+    }
+}
 
-    pub(super) fn poll_workflows(&mut self, events: &mut Vec<HarnessEvent>) {
-        let due = self
-            .workflows
-            .iter()
-            .filter(|(_, w)| w.timeout() == Some(Duration::ZERO))
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        for id in due {
-            if let Some(mut workflow) = self.workflows.remove(&id)
-                && !workflow.poll(self, &id, events)
-            {
-                self.workflows.insert(id, workflow);
-            }
+pub(super) fn poll_due(harness: &mut ClaudeHarness, events: &mut Vec<HarnessEvent>) {
+    let due = harness
+        .workflows
+        .iter()
+        .filter(|(_, w)| w.timeout() == Some(Duration::ZERO))
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    for id in due {
+        if let Some(mut workflow) = harness.workflows.remove(&id)
+            && !workflow.poll(harness, &id, events)
+        {
+            harness.workflows.insert(id, workflow);
         }
     }
 }

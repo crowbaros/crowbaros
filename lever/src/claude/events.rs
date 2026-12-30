@@ -1679,7 +1679,7 @@ impl ClaudeHarness {
             }
             self.step_work.answered(call_id);
             if !is_replay && !is_error && blocks.len() == 1 {
-                self.bind_workflow(&thread_id, call_id, value);
+                workflow::bind(self, &thread_id, call_id, value);
             }
             if self.pending_subagent_launches.contains_key(call_id) || self.launcher_to_task.contains_key(call_id) {
                 continue;
