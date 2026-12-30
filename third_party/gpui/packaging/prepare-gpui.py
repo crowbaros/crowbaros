@@ -56,6 +56,7 @@ PATCHES = [
     "gpui-pre-0.3.15-key-composition.patch",
     "gpui-pre-0.3.15-modifier-press.patch",
     "gpui-pre-0.3.15-tree-acts.patch",
+    "gpui-pre-0.3.15-clipboard-sources.patch",
     "gpui-component-0.12.0-named-inputs.patch",
 ]
 MARKER = ".crowbaros-generated"

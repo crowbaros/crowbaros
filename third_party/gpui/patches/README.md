@@ -110,11 +110,11 @@ neither ask for nor receive its PNG (#362).
 
 The clipboard now offers each image's own MIME type and sends its encoded bytes
 when that type is asked for. It still offers the three text aliases for text,
-joins text entries as before, and keeps the process-local MIME marker GPUI uses
-to keep clipboard metadata. Mixed items offer both kinds, without duplicate
-types. Paths offer their text, as GPUI does. The primary selection keeps its
-text behavior. Nothing is encoded or decoded in the clipboard callback. The
-choice is in `gpui_linux/src/linux/wayland/clipboard/data.rs`, which
+joins text entries as before, and keeps clipboard metadata local to GPUI.
+Mixed items offer both kinds, without duplicate types. Paths offer their
+text, as GPUI does. The primary selection keeps its text behavior.
+Nothing is encoded or decoded in the clipboard callback. The choice is in
+`gpui_linux/src/linux/wayland/clipboard/data.rs`, which
 `libs/crowbar-ui/tests/gpui_copy/clipboard.rs` compiles.
 
 ### file-clipboard: file selections on Wayland
@@ -405,6 +405,27 @@ press without treating a focus report or a key release as a press. Num Lock
 can leave GPUI's modifier state unchanged, and Caps Lock can turn off on
 release. Only the press wakes the card. The usual modifier reports still
 drive the Caps Lock indicator.
+
+### clipboard-sources
+
+A person and several Agent threads can each have a copy from the same
+Wayland connection. Each clipboard or primary selection source carries a
+fresh random MIME marker. GPUI uses that marker to find the original item
+when Wayland asks it to send a format or offers the item back to the app.
+A local offer must match the source's formats. Cancelling a source releases
+its item. A connection can hold 128 live sources of each kind, enough for
+the person, all 64 threads and pending replacements. At the limit GPUI
+refuses a new copy until a source is cancelled.
+
+For an image or frame that takes time to encode, call
+`App::clipboard_writer` during the input and use its writer once the
+bytes are ready. It keeps the initiating Wayland serial and a weak reference
+to the connection. The writer reports whether it submitted the request.
+Only the compositor knows whether it accepted it.
+
+The [clipboard tests](../../../libs/crowbar-ui/tests/gpui_copy/clipboard.rs)
+use socket pairs for delayed sends, restored offers and cancellation.
+They also check a delayed write across a change of input.
 
 ### named-inputs
 
