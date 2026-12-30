@@ -10248,10 +10248,15 @@ a new `recovery-preview` that has `"stale":true`. It writes every file beside
 its place first, so a full disk changes nothing either, then swaps them in one
 at a time. A file that someone changes at that very moment is put straight back
 and named in `left`. If it changes twice, the newest version is in its place
-and `left` also names the hidden file beside it that has the other. Permissions
-that someone changed since the turn stay. After an unfinished turn Lever can't
-tell who changed them, so a file keeps the ones it has now. To take a restore
-back, keep the same selection and give its ID as `restore` in both requests.
+and `left` also names the hidden file beside it that has the other.
+
+Even when the selected turns leave the original text, undo can put back
+permissions the person chose between turns. Permissions changed after
+the last turn stay. After an unfinished turn Lever can't tell who changed
+them, so a file keeps the ones it has now.
+
+To take a restore back, keep the same selection and give its ID as
+`restore` in both requests.
 A preview lists up to 32 earlier restores for that selection as `restores`,
 omitting the one being reviewed. Lever allows five seconds for a preview
 and two minutes to put files back. If a client loses the reply, review
@@ -10270,6 +10275,8 @@ inode, creation time where available and group, so a new device number
 after a remount does not hide a completed swap. Lever keeps a file it
 cannot identify, even an empty one, and reports its path in
 `not_covered`. A late edit to a displaced file is kept there too.
+If the turn that changed a copy has expired, the undo receipt still
+identifies the folder. Lever verifies it before listing the saved edit.
 
 Restoring is refused with `working` while the thread works. Only the person
 can use these requests, for a thread in its original project and outside the
