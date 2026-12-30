@@ -356,17 +356,6 @@ impl HarnessProcess {
             keep_said(&self.said, &self.read_buf);
         }
         let pid = self.child.id();
-        if sys::needs_fresh_scan() {
-            for member in sys::live_of_harness(pid, self.started, keep_pids) {
-                sys::signal_pid(member, libc::SIGKILL);
-            }
-            if !self.exited {
-                let _ = self.child.kill();
-                let _ = self.child.try_wait();
-            }
-            sys::reap_orphans(keep_pids);
-            return;
-        }
         sys::kill_all_of_harness(pid, self.started, keep_pids);
         self.stdin.take();
         if self.exited_at.is_none() {
@@ -383,6 +372,16 @@ impl HarnessProcess {
             sys::kill_all_of_harness(pid, self.started, keep_pids);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    pub(crate) fn finish_kill(mut self, keep_pids: &[u32]) {
+        if !self.read_buf.is_empty() {
+            keep_said(&self.said, &self.read_buf);
+        }
+        if self.exited_at.is_none() {
+            let _ = self.child.try_wait();
+        }
+        sys::reap_orphans(keep_pids);
     }
 
     /// Closes the child's stdin pipe without stopping the process yet.

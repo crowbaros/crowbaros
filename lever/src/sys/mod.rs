@@ -32,8 +32,9 @@ use process::{
     parse_proc_events, process_state,
 };
 pub(crate) use process::{
-    CleanupPass, HeldTree, boot_ticks, cleanup_pass, command_arguments, is_harness_helper, is_mcp_bridge_process,
-    limit_allocator_arenas, needs_fresh_scan, original_group_remains, parent_group_session, pid_is_dead, retry_process_group,
+    CleanupPass, HeldTree, boot_ticks, cleanup_pass, cleanup_started, command_arguments, is_harness_helper,
+    is_mcp_bridge_process, limit_allocator_arenas, original_group_remains, parent_group_session, pid_is_dead,
+    retry_process_group,
 };
 pub use process::{
     PidFd, ProcEvent, ProcEventBatch, ProcEvents, ProcessExitStatus, ReapedOrphan, become_subreaper,
@@ -42,7 +43,9 @@ pub use process::{
     reap_orphans, reap_orphans_with_info, signal_label, signal_pid, start_time,
 };
 #[cfg(test)]
-pub(crate) use process::{disable_child_lists_for_test, in_reaper_test, take_process_scans_for_test};
+pub(crate) use process::{
+    REFUSE_SIGNALS_TO, REFUSED_STOPS, disable_child_lists_for_test, in_reaper_test, take_process_scans_for_test,
+};
 pub use signals::{SignalPipe, signal_name};
 #[cfg(test)]
 pub(crate) use spawn::spawn_harness;

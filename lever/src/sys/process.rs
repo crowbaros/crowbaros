@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 thread_local! {
     static PROCESS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CHILD_LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static REFUSE_SIGNALS_TO: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    pub(crate) static REFUSED_STOPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static NO_CHILD_LISTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -82,7 +84,11 @@ pub(crate) fn cleanup_pass() -> CleanupPass {
     })
 }
 
-pub(crate) fn needs_fresh_scan() -> bool {
+pub(crate) fn cleanup_started() -> Option<Instant> {
+    CLEANUP.with_borrow(|pass| pass.as_ref().map(|pass| pass.began))
+}
+
+fn needs_fresh_scan() -> bool {
     CLEANUP.with_borrow(|pass| {
         pass.as_ref().is_some_and(|pass| {
             *pass.missing_lists.get_or_init(|| {
@@ -1016,28 +1022,48 @@ pub(crate) struct HeldTree {
 
 impl HeldTree {
     pub(crate) fn begin(root: u32, started: u64, keep: &[u32]) -> Option<Self> {
-        if !needs_fresh_scan() || !original_group_remains(root, started, keep) {
+        let began = cleanup_started()?;
+        if !original_group_remains(root, started, keep) {
             return None;
         }
-        let now = Instant::now();
         let mut tree = Self {
             root,
             started,
-            next: now,
-            deadline: now + Duration::from_millis(200),
+            next: began,
+            deadline: Instant::now() + Duration::from_millis(200),
             delay: Duration::from_millis(10),
             held: HashSet::new(),
         };
         tree.hold_new(keep);
+        if needs_fresh_scan() {
+            tree.schedule(began);
+        }
         Some(tree)
     }
 
     pub(crate) fn ready(&mut self, keep: &[u32]) -> bool {
+        let began = cleanup_started().unwrap_or_else(Instant::now);
+        if self.next > began {
+            return false;
+        }
         let workers = worker_children().clone();
         let excluded = ProcessTree::current(|tree| excluded_pids(tree, None, keep, &workers));
         self.held.retain(|(pid, _)| !excluded.contains(pid));
+        let stopped = self
+            .held
+            .iter()
+            .all(|&(pid, _)| matches!(process_state(pid), None | Some('T' | 't' | 'Z' | 'X')));
         let new = self.hold_new(keep);
-        Instant::now() >= self.deadline || !new
+        if stopped && !new || Instant::now() >= self.deadline {
+            return true;
+        }
+        self.schedule(began);
+        false
+    }
+
+    fn schedule(&mut self, began: Instant) {
+        self.next = (began + self.delay).min(self.deadline);
+        self.delay *= 2;
     }
 
     fn hold_new(&mut self, keep: &[u32]) -> bool {
@@ -1047,23 +1073,23 @@ impl HeldTree {
             if self.held.insert((pid, birth)) {
                 signal_pid(pid, libc::SIGSTOP);
                 changed = true;
-            } else if !matches!(process_state(pid), None | Some('T' | 't' | 'Z' | 'X')) {
-                changed = true;
             }
         }
-        self.next = (Instant::now() + self.delay).min(self.deadline);
-        self.delay *= 2;
         changed
+    }
+
+    pub(crate) fn kill(&mut self) {
+        for (pid, started) in self.held.drain() {
+            if start_time(pid) == Some(started) {
+                signal_pid(pid, libc::SIGKILL);
+            }
+        }
     }
 }
 
 impl Drop for HeldTree {
     fn drop(&mut self) {
-        for &(pid, started) in &self.held {
-            if start_time(pid) == Some(started) {
-                signal_pid(pid, libc::SIGKILL);
-            }
-        }
+        self.kill();
     }
 }
 
@@ -1127,6 +1153,13 @@ pub(crate) fn retry_process_group(pgid: u32, started: u64, keep: &[u32]) {
 
 /// Sends a signal to a child process.
 pub fn signal_pid(pid: u32, sig: libc::c_int) {
+    #[cfg(test)]
+    if REFUSE_SIGNALS_TO.get() == Some(pid) {
+        if sig == libc::SIGSTOP {
+            REFUSED_STOPS.set(REFUSED_STOPS.get() + 1);
+        }
+        return;
+    }
     let Some(pid) = single_process(pid) else {
         return;
     };

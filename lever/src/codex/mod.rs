@@ -909,6 +909,9 @@ impl Harness for Codex {
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
         self.process.kill_tree(keep_pids);
     }
+    fn finish_kill(self: Box<Self>, keep_pids: &[u32]) {
+        self.process.finish_kill(keep_pids);
+    }
     fn prepare_stop(&mut self) {
         if self.process.stdin_fd().is_none() {
             return;

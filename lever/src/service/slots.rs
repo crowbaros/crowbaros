@@ -2419,7 +2419,7 @@ impl Service {
         let identity = harness.pid().zip(harness.start_time());
         if !in_cgroup && let Some((pid, started)) = identity {
             if let Some(tree) = crate::sys::HeldTree::begin(pid, started, keep) {
-                self.harnesses.held_kills.push(HeldKill { tree, harness });
+                self.advance_fallback_kill(HeldKill { tree, harness }, keep);
             } else {
                 harness.kill_tree(keep);
                 self.cgroups.check_after_kill(pid, started, keep);
@@ -2428,6 +2428,16 @@ impl Service {
         } else {
             harness.kill_tree(keep);
         }
+    }
+
+    fn advance_fallback_kill(&mut self, mut kill: HeldKill, keep: &[u32]) {
+        if !kill.tree.ready(keep) {
+            self.harnesses.held_kills.push(kill);
+            return;
+        }
+        kill.tree.kill();
+        kill.harness.finish_kill(keep);
+        self.cgroups.check_after_kill(kill.tree.root, kill.tree.started, keep);
     }
 
     fn advance_fallback_kills(&mut self, began: Instant) {
@@ -2441,16 +2451,9 @@ impl Service {
                 i += 1;
                 continue;
             }
-            let mut kill = self.harnesses.held_kills.swap_remove(i);
+            let kill = self.harnesses.held_kills.swap_remove(i);
             let keep = self.active_harness_pids(None);
-            if !kill.tree.ready(&keep) {
-                self.harnesses.held_kills.push(kill);
-                continue;
-            }
-            let (pid, started) = (kill.tree.root, kill.tree.started);
-            drop(kill.tree);
-            kill.harness.kill_tree(&keep);
-            self.cgroups.check_after_kill(pid, started, &keep);
+            self.advance_fallback_kill(kill, &keep);
         }
     }
 
@@ -3219,35 +3222,41 @@ mod tests {
 
     #[test]
     fn one_cleanup_pass_revisits_a_late_fork_without_task_child_lists() {
-        late_fork_without_child_lists(LateFork::Stop);
+        late_fork(LateFork::Stop);
     }
 
     #[test]
     fn one_cleanup_pass_revisits_a_late_fork_at_shutdown() {
-        late_fork_without_child_lists(LateFork::Shutdown);
+        late_fork(LateFork::Shutdown);
     }
 
     #[test]
     fn one_cleanup_pass_keeps_a_late_fork_at_idle_exit_for_archive() {
-        late_fork_without_child_lists(LateFork::Archive);
+        late_fork(LateFork::Archive);
     }
 
     #[test]
     fn one_cleanup_pass_follows_a_late_child_into_its_own_group() {
-        late_fork_without_child_lists(LateFork::NewGroup);
+        late_fork(LateFork::NewGroup);
     }
 
     #[test]
     fn one_cleanup_pass_revisits_a_probe_after_unexpected_exit() {
-        late_fork_without_child_lists(LateFork::Probe);
+        late_fork(LateFork::Probe);
     }
 
     #[test]
     fn one_cleanup_pass_revisits_a_title_or_image_harness() {
-        late_fork_without_child_lists(LateFork::Ephemeral);
+        late_fork(LateFork::Ephemeral);
+    }
+
+    #[test]
+    fn one_cleanup_pass_never_waits_again_for_a_child_that_cannot_stop() {
+        late_fork(LateFork::RefusesSignals);
     }
 
     enum LateFork {
+        RefusesSignals,
         Stop,
         Shutdown,
         Archive,
@@ -3256,14 +3265,16 @@ mod tests {
         Ephemeral,
     }
 
-    fn late_fork_without_child_lists(ending: LateFork) {
+    fn late_fork(ending: LateFork) {
         use crate::harness::HarnessFactory;
         use crate::sys;
 
         if !sys::in_reaper_test() {
             return;
         }
-        sys::disable_child_lists_for_test();
+        if !matches!(ending, LateFork::RefusesSignals) {
+            sys::disable_child_lists_for_test();
+        }
         let (mut service, dir) = test_service("late-fork");
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let start = dir.join("start");
@@ -3331,6 +3342,9 @@ mod tests {
             pid
         };
         assert_eq!(sys::process_group(child), Some(group));
+        if matches!(ending, LateFork::RefusesSignals) {
+            sys::REFUSE_SIGNALS_TO.set(Some(child));
+        }
         if matches!(ending, LateFork::Probe) {
             while !service.harnesses.has_exited(&key) {
                 assert!(Instant::now() < deadline);
@@ -3360,6 +3374,7 @@ mod tests {
         drop(pass);
         assert!(sys::take_process_scans_for_test() <= 1);
         let poll_timeout = service.poll_timeout_ms();
+        let pending = service.harnesses.held_kills.len();
         let mut replacement = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         service
             .cgroups
@@ -3368,7 +3383,10 @@ mod tests {
             service.shutdown(&mut log).unwrap();
         } else {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while (!sys::pid_is_dead(child) || service.next_departure_wait().is_some()) && Instant::now() < deadline {
+            while (service.next_departure_wait().is_some()
+                || !matches!(ending, LateFork::RefusesSignals) && !sys::pid_is_dead(child))
+                && Instant::now() < deadline
+            {
                 std::thread::sleep(Duration::from_millis(10));
                 service.frames_on_wake(&mut log);
                 assert!(sys::take_process_scans_for_test() <= 1);
@@ -3376,6 +3394,7 @@ mod tests {
             assert!(service.next_departure_wait().is_none());
         }
         let survived = !sys::pid_is_dead(child);
+        sys::REFUSE_SIGNALS_TO.set(None);
         if survived {
             sys::signal_pid(child, libc::SIGKILL);
         }
@@ -3384,7 +3403,13 @@ mod tests {
         sibling.wait().unwrap();
         replacement.wait().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
-        assert!(!survived, "a child forked after the shared scan survived teardown");
+        if matches!(ending, LateFork::RefusesSignals) {
+            assert!(survived);
+            assert_eq!(sys::REFUSED_STOPS.get(), 1);
+            assert_eq!(pending, 1);
+        } else {
+            assert!(!survived, "a child forked after the shared scan survived teardown");
+        }
         if !matches!(ending, LateFork::Archive) {
             assert!((0..=1000).contains(&poll_timeout));
         }

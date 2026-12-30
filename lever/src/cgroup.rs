@@ -286,7 +286,7 @@ impl CgroupManager {
             self.stopping.push(StoppingGroup {
                 pgid,
                 started,
-                next: Instant::now() + delay,
+                next: sys::cleanup_started().unwrap_or_else(Instant::now) + delay,
                 delay,
             });
         }
@@ -304,7 +304,7 @@ impl CgroupManager {
             }
             sys::retry_process_group(group.pgid, group.started, keep);
             group.delay *= 2;
-            group.next = Instant::now() + group.delay;
+            group.next = now + group.delay;
             group.delay < Duration::from_secs(1) && sys::original_group_remains(group.pgid, group.started, keep)
         });
     }

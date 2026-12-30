@@ -978,6 +978,9 @@ impl Harness for AcpHarness {
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
         self.transport.process.kill_tree(keep_pids);
     }
+    fn finish_kill(self: Box<Self>, keep_pids: &[u32]) {
+        self.transport.process.finish_kill(keep_pids);
+    }
 
     fn stop(self: Box<Self>) -> Vec<Departing> {
         self.transport.process.stop().into_iter().collect()

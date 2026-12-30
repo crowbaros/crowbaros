@@ -390,6 +390,13 @@ impl ClaudeTransport {
         }
     }
 
+    pub(crate) fn finish_kill(self, keep_pids: &[u32]) {
+        self.process.finish_kill(keep_pids);
+        if let Some(file) = self.mcp_config {
+            file.remove();
+        }
+    }
+
     pub(crate) fn stop(self) -> Option<Departing> {
         let departing = self.process.stop();
         if let Some(file) = self.mcp_config {
