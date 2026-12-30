@@ -107,6 +107,7 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
             }
             if let Some(state) = state
                 && !state.ended()
+                && !paired.independent()
             {
                 if paired.offer_group_stop(goal.revision) {
                     println!(

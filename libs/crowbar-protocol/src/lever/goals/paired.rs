@@ -17,6 +17,10 @@ pub struct PairedGoalTask {
 }
 
 impl PairedGoalTask {
+    pub fn independent(&self) -> bool {
+        matches!(self.view, FleetTaskView::Outgoing { independent: true, .. })
+    }
+
     pub fn start_blocked(&self, revision: u64) -> bool {
         (self.unlinked || self.revision < revision)
             && matches!(self.view, FleetTaskView::Outgoing { goal: Some(_), .. })
@@ -31,7 +35,8 @@ impl PairedGoalTask {
     }
 
     pub fn offer_group_stop(&self, revision: u64) -> bool {
-        self.start_blocked(revision)
+        !self.independent()
+            && self.start_blocked(revision)
             && matches!(
                 self.view.status(),
                 Some(FleetTaskState::Unsent | FleetTaskState::Unconfirmed)
@@ -54,6 +59,9 @@ impl PairedGoalTask {
 
     pub fn next(&self, revision: u64) -> &'static str {
         use FleetTaskState::*;
+        if self.independent() {
+            return "This thread is independent. Follow it on the assigned machine. Stopping this goal cannot stop that thread.";
+        }
         match self.view.status() {
             Some(Unsent) if self.unlinked => {
                 "The original project link is missing. Use Stop group to cancel this saved assignment."

@@ -9,7 +9,11 @@ fn action(pick: Pick) -> ThreadAction {
 
 fn heading(paired: &PairedGoalTask) -> String {
     let state = paired.view.status().map_or("Status unavailable", FleetTaskState::label);
-    format!("{} · {state}", paired.view.location())
+    if paired.independent() {
+        format!("{} · Independent · {state}", paired.view.location())
+    } else {
+        format!("{} · {state}", paired.view.location())
+    }
 }
 
 pub(super) fn details(

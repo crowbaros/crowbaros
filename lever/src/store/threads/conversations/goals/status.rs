@@ -385,10 +385,11 @@ impl<'a> Activity<'a> {
                        AND p.thread NOT IN (SELECT value FROM json_each(?3))))
                AND NOT EXISTS (SELECT 1 FROM fleet_inbox f WHERE f.task=t.id)
                AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
-               AND NOT coalesce(f.summary->>'$.independent',0)
-             ORDER BY f.task IS NOT NULL AND t.ended_at IS NULL AND (t.stop_scope IS NOT NULL
-                      OR f.summary->>'$.state' IN ('local-decision','question')) DESC,
-                      w.revision>?4 AND t.ended_at IS NULL DESC,g.seq DESC,t.position LIMIT ?5"
+               AND (f.binding->'$.goal' IS NOT NULL OR NOT coalesce(f.summary->>'$.independent',0))
+             ORDER BY f.task IS NOT NULL AND t.ended_at IS NULL AND NOT (f.summary->>'$.independent')
+                      AND (t.stop_scope IS NOT NULL OR f.summary->>'$.state' IN ('local-decision','question')) DESC,
+                      w.revision>?4 AND t.ended_at IS NULL AND NOT coalesce(f.summary->>'$.independent',0) DESC,
+                      g.seq DESC,t.position LIMIT ?5"
             ))?
             .query_map(
                 params![goal, self.project, self.unavailable, closed as i64, TASKS as i64 + 1],

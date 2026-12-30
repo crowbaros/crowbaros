@@ -96,6 +96,9 @@ fn observations(thread: &str, status: &GoalStatus) -> Value {
                     "copy":goal.as_ref().and_then(|g|g.copy.as_ref()).map(|c|&c.id),
                     "thread":thread,"child":child,"state":paired.view.status(),"check_on_owner":check,
                 });
+                if paired.independent() {
+                    item["paired"]["independent"] = json!(true);
+                }
             }
             item
         })
@@ -240,7 +243,7 @@ mod tests {
             "origin":{"id":"local","name":"hidden-reader"},"revision":2,"instance":"hidden-instance",
             "model":"hidden-model","effort":"high","access":"commands","excerpt":"hidden-result",
             "view":{"direction":"outgoing","machine":{"id":"remote","name":"hidden-writer"},
-                "thread":"remote-parent","child":{"thread":"book","turn":1},"state":"done","check":"failed",
+                "thread":"remote-parent","child":{"thread":"book","turn":1},"state":"done","check":"failed","independent":true,
                 "goal":{"project":"p-book","goal":"g-0","revision":2,
                     "place":{"owner":"remote","project":"p-peer","folder":"/hidden-place","identity":"hidden-primary"},
                     "copy":{"id":"draft","folder":"/hidden-draft","identity":"hidden-copy"}}}
@@ -255,7 +258,7 @@ mod tests {
             task["paired"],
             json!({
                 "revision":2,"origin":"local","owner":"remote","project":"p-peer","copy":"draft",
-                "thread":"remote-parent","child":{"thread":"book","turn":1},"state":"done","check_on_owner":"failed"
+                "thread":"remote-parent","child":{"thread":"book","turn":1},"state":"done","check_on_owner":"failed","independent":true
             })
         );
         assert!(!prompt.contains("hidden-"));

@@ -47,7 +47,7 @@ pub(super) fn attention(status: &GoalStatus, closed: u64, revision: u64) -> Opti
         .filter_map(|task| {
             let paired = task.paired.as_ref()?;
             let state = paired.view.status()?;
-            if paired.revision <= closed {
+            if paired.independent() || paired.revision <= closed {
                 return None;
             }
             let kind = match state {
