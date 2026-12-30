@@ -940,7 +940,7 @@ pub(crate) fn show_request(
                 }
             } else if request.kind == "question" {
                 let heading = plain(&request.title);
-                if heading == "Question" {
+                if heading == "Question" || request.questions.first().is_some_and(|q| q.prompt == request.title) {
                     eprintln!("{tag} Question");
                 } else {
                     eprintln!("{tag} Question: {heading}");

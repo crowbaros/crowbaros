@@ -77,6 +77,7 @@ mod virtual_input;
 mod window_actions;
 mod window_frames;
 mod windows;
+mod workspace_preview;
 mod workspaces;
 mod xdg_foreign;
 mod yolo;

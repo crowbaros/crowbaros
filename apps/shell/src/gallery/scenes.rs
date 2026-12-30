@@ -295,8 +295,12 @@ pub(super) fn scene(name: &str) -> Scene {
                 Vec::new()
             },
         },
-        "delegate-ask" | "delegate-ask-group" => {
-            let group = name == "delegate-ask-group";
+        "delegate-ask" | "delegate-ask-group" | "delegate-paired-ask" => {
+            let (title, detail) = match name {
+                "delegate-paired-ask" => (crowbar_protocol::lever::HANDOFF_TITLE.to_owned(), paired::card()),
+                "delegate-ask-group" => (crowbar_protocol::lever::give_work_title(2), GROUP_CARD.into()),
+                _ => (crowbar_protocol::lever::give_work_title(1), WORK_CARD.into()),
+            };
             let mut t = turn(
                 1,
                 "Fix the retry limit and have it checked.",
@@ -312,8 +316,8 @@ pub(super) fn scene(name: &str) -> Scene {
                 act: None,
                 subagent: None,
                 kind: "other".into(),
-                title: crowbar_protocol::lever::give_work_title(if group { 2 } else { 1 }),
-                detail: if group { GROUP_CARD } else { WORK_CARD }.into(),
+                title,
+                detail,
                 path: None,
                 answers: [("once", "Allow once"), ("no", "Decline")]
                     .map(|(answer, name)| RequestAnswer {
@@ -2039,6 +2043,7 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegates-done"
         | "delegates-paired"
         | "delegates-paired-stop"
+        | "delegate-paired-decision"
         | "delegate-paired-child"
         | "delegates-failed"
         | "delegates-retrying"
@@ -2418,7 +2423,9 @@ fn delegates(name: &str) -> Scene {
         } else {
             "Check the retry limit before we ship. Look at recovery and test coverage too."
         },
-        if work {
+        if name == "delegate-paired-decision" {
+            "I asked Desk to check the restart test. A decision is waiting there."
+        } else if work {
             "I gave the fix and the test to separate threads. I’ll check their changes together when they finish."
         } else {
             "I split this into three checks. I’ll bring the findings together here when everyone finishes."
@@ -2454,7 +2461,7 @@ fn delegates(name: &str) -> Scene {
     .into_iter()
     .enumerate()
     {
-        if name == "delegate-paired-child" && id != "restart" {
+        if name == "delegate-paired-child" && id != "restart" || name == "delegate-paired-decision" && id != "tests" {
             continue;
         }
         let (instance, harness, model) = if id == "limit" {
@@ -2669,8 +2676,11 @@ fn delegates(name: &str) -> Scene {
             project_limit: None,
             needs: None,
         };
-        if matches!(name, "delegates-paired" | "delegates-paired-stop") {
-            paired::assignment(&mut task, name == "delegates-paired-stop");
+        if matches!(
+            name,
+            "delegates-paired" | "delegates-paired-stop" | "delegate-paired-decision"
+        ) {
+            paired::assignment(&mut task, name);
             ask.tasks.push(task);
             continue;
         }

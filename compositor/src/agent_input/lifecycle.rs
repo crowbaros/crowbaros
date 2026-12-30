@@ -55,6 +55,7 @@ impl State {
     /// preserving active shares and allowances.
     pub(crate) fn stop_all_agent_input(&mut self) {
         let was_stopped = self.agent_input.set_stopped(true);
+        self.end_workspace_previews_where(|_| true);
         self.refuse_thread_asks("stopped");
         self.shares.recordings_mut().end_where(RecordingEnd::Stopped, |_| true);
         self.cancel_pending_paced_ops(|_| true, "stopped", "the person stopped the Agent's hands");
@@ -99,6 +100,7 @@ impl State {
             .collect();
         for window in windows {
             self.shares.end_use_of(window);
+            self.check_workspace_preview_window(window);
         }
         self.withdraw_agent_selection(client);
         self.agent_input_reconcile_owners();
@@ -517,9 +519,14 @@ impl State {
             .end_where(RecordingEnd::Turn, |recording| recording.wanted.thread == thread);
     }
 
+    pub(crate) fn revoke_thread_access(&mut self, thread: &str) {
+        self.shares.revoke_thread(thread);
+        self.end_workspace_previews_where(|preview| preview.thread == thread);
+    }
+
     /// Revokes all shares, allowances, and Agent input state for `thread`.
     pub(crate) fn revoke_thread_shares_for_thread(&mut self, thread: &str) {
-        self.shares.revoke_thread(thread);
+        self.revoke_thread_access(thread);
         self.end_recordings_of(thread);
         self.end_root_allowance(thread, true);
         self.agent_input_thread_ended(thread);

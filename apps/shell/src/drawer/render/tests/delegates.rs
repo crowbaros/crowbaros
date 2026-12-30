@@ -981,10 +981,10 @@ fn evidence_that_cannot_be_read_says_so_unless_the_task_can_have_none(cx: &mut T
     }
 }
 
-fn card(threads: usize, detail: &str) -> Value {
+fn card(title: &str, detail: &str) -> Value {
     json!({"reply":"resumed","thread":"parent","title":"Fix the limit","working":true,
         "turns":[{"turn":1,"state":"working","message":"Fix the limit",
-        "requests":[{"request":"give","title":give_work_title(threads),"kind":"other","detail":detail,
+        "requests":[{"request":"give","title":title,"kind":"other","detail":detail,
             "state":"waiting","answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Decline"}]}]}]})
 }
 
@@ -1003,7 +1003,11 @@ fn the_card_for_giving_work_fits_every_width_and_keeps_the_whole_brief() {
     let detail =
         format!("Codex · gpt-5.4 · high\n/work/tide\nAccess: Full access\n\n{lines}\nExpected to change: a.rs");
     for large in [false, true] {
-        for threads in [1, 3] {
+        for title in [
+            give_work_title(1),
+            give_work_title(3),
+            crowbar_protocol::lever::HANDOFF_TITLE.into(),
+        ] {
             let (mut cx, model) = if large {
                 large_text_drawer(child_drawer)
             } else {
@@ -1012,8 +1016,7 @@ fn the_card_for_giving_work_fits_every_width_and_keeps_the_whole_brief() {
                 (cx, model)
             };
             model.update(&mut cx, |m, _| {
-                m.agent
-                    .handle_event(parse_agent_event(&card(threads, &detail)).unwrap());
+                m.agent.handle_event(parse_agent_event(&card(&title, &detail)).unwrap());
             });
             let (view, win) = cx.add_window_view(|_, cx| {
                 super::super::AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx)
@@ -1028,7 +1031,7 @@ fn the_card_for_giving_work_fits_every_width_and_keeps_the_whole_brief() {
             ] {
                 win.simulate_resize(size(px(width), px(height)));
                 win.run_until_parked();
-                let place = format!("{width} by {height}, {threads} threads, large text {large}");
+                let place = format!("{width} by {height}, {title}, large text {large}");
                 let brief = shown(win, Role::Label, &detail);
                 let [brief] = brief.as_slice() else {
                     panic!("{place}: {brief:?}")
@@ -1048,13 +1051,17 @@ fn the_card_for_giving_work_fits_every_width_and_keeps_the_whole_brief() {
                         );
                     }
                 });
-                let title = format!("Collapse {}", give_work_title(threads));
-                assert_eq!(shown(win, Role::Button, &title).len(), 1, "{place}");
+                let collapse = format!("Collapse {title}");
+                assert_eq!(shown(win, Role::Button, &collapse).len(), 1, "{place}");
                 assert_eq!(
                     shown(
                         win,
                         Role::Label,
-                        "A Model can receive the brief and files it reads. You can’t recall them."
+                        if title == crowbar_protocol::lever::HANDOFF_TITLE {
+                            "A Model on the other machine can receive the brief and files it reads there. You can’t recall them."
+                        } else {
+                            "A Model can receive the brief and files it reads. You can’t recall them."
+                        }
                     )
                     .len(),
                     1,

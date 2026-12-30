@@ -167,6 +167,8 @@ pub(crate) const SCENES: &[&str] = &[
     "delegates",
     "delegates-paired",
     "delegates-paired-stop",
+    "delegate-paired-ask",
+    "delegate-paired-decision",
     "delegate-paired-child",
     "delegates-done",
     "delegates-failed",
@@ -1262,6 +1264,21 @@ mod tests {
                         assert!(tasks[2].waiting && tasks[2].can_stop_group());
                     }
                 }
+                "delegate-paired-decision" => {
+                    use crowbar_protocol::lever::{FleetTaskState, FleetTaskView};
+                    let tasks = &state.turns()[1].tasks;
+                    assert_eq!(tasks.len(), 1);
+                    let task = &tasks[0];
+                    assert!(task.waiting && task.can_stop_group() && task.child.is_none());
+                    assert!(matches!(
+                        task.fleet.as_deref(),
+                        Some(FleetTaskView::Outgoing {
+                            handoff: true,
+                            state: FleetTaskState::LocalDecision,
+                            ..
+                        })
+                    ));
+                }
                 "delegate-paired-child" => {
                     let parent = state.task_parent().unwrap();
                     assert_eq!(parent.fleet.as_deref().unwrap().location(), "From Book · CCCCCCCC");
@@ -1302,7 +1319,7 @@ mod tests {
                         assert_eq!(access[2], "Read-only commands · Can’t match Ask first");
                     }
                 }
-                "delegate-ask" | "delegate-ask-group" => {
+                "delegate-ask" | "delegate-ask-group" | "delegate-paired-ask" => {
                     let ask = controller.pending_ask().unwrap();
                     let crate::agent::PendingAskKind::Request { request, .. } = &ask.kind else {
                         panic!("{name}")

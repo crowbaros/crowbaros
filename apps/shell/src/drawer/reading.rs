@@ -90,6 +90,7 @@ pub(super) struct ScrollState {
     pub(super) retry_question: Option<FocusHandle>,
     pub(super) closing: Option<super::focus::ClosingNotice>,
     pub(super) workspace_feedback: super::WorkspaceFeedback,
+    pub(super) workspace_previews: super::workspace_preview::Previews,
     pub(super) keyboard: bool,
     pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,
     pub(super) header_menu: Option<Rc<super::focus::HeaderMenuFocus>>,
@@ -153,6 +154,12 @@ impl Reading {
 
     pub(super) fn is_list(&self) -> bool {
         self.list.is_some()
+    }
+
+    pub(super) fn virtualized(&self, thread: &str, turn: u64) -> bool {
+        self.thread.as_deref() == Some(thread)
+            && self.is_list()
+            && !self.turns.borrow().iter().any(|(number, _)| *number == turn)
     }
 
     pub(super) fn rows(

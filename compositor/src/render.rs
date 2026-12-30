@@ -116,6 +116,7 @@ impl Renderer {
             keys.clear();
             keys
         });
+        let mut offscreen_frames = std::collections::HashSet::new();
         let mut seen_glyphs = std::collections::HashSet::new();
         let mut has_ask = false;
         for element in &scene.elements {
@@ -125,6 +126,8 @@ impl Renderer {
                     let key = (*tile, size);
                     if let Some(keys) = &mut visible {
                         keys.insert(key);
+                    } else {
+                        offscreen_frames.insert(key);
                     }
                     if let std::collections::hash_map::Entry::Vacant(entry) = self.frames.entry(key) {
                         let piece = tile.image(size);
@@ -195,8 +198,9 @@ impl Renderer {
                 _ => {}
             }
         }
-        self.frames
-            .retain(|key, _| self.output_frames.values().any(|keys| keys.contains(key)));
+        self.frames.retain(|key, _| {
+            offscreen_frames.contains(key) || self.output_frames.values().any(|keys| keys.contains(key))
+        });
         self.glyphs
             .retain(|key, _| seen_glyphs.contains(key) || self.output_glyphs.values().any(|keys| keys.contains(key)));
         // Keep the cached ask card texture until the ask closes, even when drawing outputs without it.
@@ -546,6 +550,43 @@ pub fn render_output_offscreen(state: &State, output: u64, renderer: &mut Render
 mod tests {
     use super::*;
     use crate::model::{frame::HEIGHT, scene::FrameStyle};
+
+    #[test]
+    fn a_workspace_preview_draws_rounded_frames_without_an_output_and_releases_them_after_use() {
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let state = State::new().unwrap();
+        let mut scene = Scene {
+            output: None,
+            size: (400, 300),
+            background: 0xffdd_dddd,
+            elements: Vec::new(),
+        };
+        FrameStyle {
+            border: 1,
+            radius: 10,
+            shadow: 8,
+        }
+        .decorate(
+            Rect::new(40, 40, 200, 100),
+            HEIGHT,
+            0xff49_d7e8,
+            0xff21_262c,
+            &mut scene.elements,
+        );
+        let mut preview = scene.fitted((192, 120));
+        let image = renderer.draw_to_image(&state, &preview).unwrap();
+        assert!(!renderer.frames.is_empty());
+        assert!(renderer.output_frames.is_empty());
+        assert_ne!(image.pixel(16, 16), Some(0xff21_262c));
+        assert_ne!(image.pixel(15, 40), Some(preview.background));
+        assert_eq!(image.pixel(40, 20), Some(0xff21_262c));
+        preview.elements.clear();
+        renderer.draw_to_image(&state, &preview).unwrap();
+        assert!(renderer.frames.is_empty());
+    }
 
     #[test]
     fn a_live_draw_keeps_the_mirrors_scaled_window_frames() {

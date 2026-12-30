@@ -10,7 +10,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use client::{CompositorClient, WorkspaceOutcome};
+pub(crate) use client::{CompositorClient, WorkspaceOutcome, WorkspacePreview};
 #[cfg(test)]
 use client::{adapter_for, wait_for_a_display_on};
 #[cfg(test)]
@@ -21,8 +21,9 @@ pub(crate) use protocol::DisplayBounds;
 pub(crate) use protocol::Workspace;
 pub(crate) use protocol::{
     AGENT_WORKSPACE, ActiveCaptureStream, ActiveWindowUse, Adapter, Client, DisplayScale, Event, Kind, MediaKey,
-    PlacementTarget, QuoteGesture, Request, RootState, ShareAllowance, ShareKind, ShareScope, ShareTake,
-    SharesGrantRequest, SharesSnapshot, Snapshot, Summon, Target, WindowBounds, YoloDuration, update_minimized_order,
+    PlacementTarget, PreviewEnd, PreviewFrame, QuoteGesture, Request, RootState, ShareAllowance, ShareKind, ShareScope,
+    ShareTake, SharesGrantRequest, SharesSnapshot, Snapshot, Summon, Target, WindowBounds, YoloDuration,
+    update_minimized_order,
 };
 
 #[cfg(test)]
