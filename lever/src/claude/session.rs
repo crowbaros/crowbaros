@@ -18,6 +18,22 @@ use std::path::{Path, PathBuf};
 
 const VISIBLE_REPLY: &str = "Text before a tool call can be hidden. Put anything the person needs to read in full in your final answer or, if they need it to answer a question, in the question itself.";
 
+fn add_reply_instruction(args: &mut Vec<String>, start: usize) {
+    for index in (start..args.len()).rev() {
+        if let Some(text) = args[index].strip_prefix("--append-system-prompt=") {
+            args[index] = format!("--append-system-prompt={VISIBLE_REPLY}\n\n{text}");
+            return;
+        }
+        if args[index] == "--append-system-prompt" {
+            if let Some(text) = args.get_mut(index + 1) {
+                *text = format!("{VISIBLE_REPLY}\n\n{text}");
+            }
+            return;
+        }
+    }
+    args.insert(start, format!("--append-system-prompt={VISIBLE_REPLY}"));
+}
+
 impl ClaudeHarness {
     pub(super) fn depart(&mut self, transport: ClaudeTransport) {
         self.departing.extend(transport.stop());
@@ -111,7 +127,11 @@ impl ClaudeHarness {
                 {
                     args.push("--thinking-display=summarized".into());
                 }
+                let start = args.len();
                 args.extend(self.config.args.iter().cloned());
+                if !unsaved && self.instructions.is_none() {
+                    add_reply_instruction(&mut args, start);
+                }
                 super::settings::turn_off(&mut args, &servers_off).map_err(HarnessSpawnError::Harness)?;
             }
             let program = sandbox
@@ -158,13 +178,15 @@ impl ClaudeHarness {
         }
         let mut request = initialize_request(&req_id);
         request["request"]["promptSuggestions"] = serde_json::Value::Bool(self.options.prompt_suggestions && !unsaved);
-        let prompt = match (unsaved, &self.instructions) {
-            (true, instructions) => instructions.clone(),
-            (false, None) => Some(VISIBLE_REPLY.to_owned()),
-            (false, Some(text)) => Some(format!("{VISIBLE_REPLY}\n\n{text}")),
-        };
-        if let Some(text) = prompt {
+        if let Some(text) = &self.instructions {
+            let text = if unsaved {
+                text.clone()
+            } else {
+                format!("{VISIBLE_REPLY}\n\n{text}")
+            };
             request["request"]["appendSystemPrompt"] = text.into();
+        }
+        if !unsaved || self.instructions.is_some() {
             request["request"]["systemPromptSnapshot"] = false.into();
         }
         let requested_hooks = !unsaved && spawn.mcp_servers.iter().any(|s| s.name == mcp::MCP_SERVER_NAME);

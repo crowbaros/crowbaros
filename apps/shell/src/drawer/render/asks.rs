@@ -1218,7 +1218,7 @@ impl AgentSurface {
                             .flex_1()
                             .min_w_0()
                             .when_else(compact, gpui::Styled::text_ellipsis, |d| d.line_clamp(2))
-                            .child(prompt.clone()),
+                            .child(crate::drawer::thread_list::one_line(prompt)),
                     )
                     .child(
                         div()
@@ -1798,7 +1798,7 @@ impl AgentSurface {
                         label: "Question".to_string(),
                         topic,
                         collapsed: pq.collapsed,
-                        collapsed_summary: Some(q.prompt.clone()),
+                        collapsed_summary: pq.collapsed.then(|| crate::drawer::thread_list::one_line(&q.prompt)),
                         badges,
                         dismiss,
                     },
@@ -1829,6 +1829,7 @@ impl AgentSurface {
                     .debug_selector(|| "pending-question-text".into())
                     .role(Role::Label)
                     .aria_label(q.prompt.clone())
+                    .aria_value(q.prompt.clone())
                     .flex_none()
                     .w_full()
                     .text_size(p.interface.px(if tight { style::UI } else { style::BODY }))

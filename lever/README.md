@@ -1298,7 +1298,8 @@ runs no commands and grants no access.
 Lever gives the person's instructions to each session it opens for an
 ordinary thread. It reads them at one saved revision, off the event loop,
 when a session is new, when its harness starts again and after a move.
-A thread with none gets no added text. Skills in the Agent's home stay
+Without personal instructions, only Claude Code gets a note on where
+to put text the person needs to read. Skills in the Agent's home stay
 there for now.
 
 - **Which files.** The [resolved](#personal-instructions-and-skills) file
@@ -1316,7 +1317,11 @@ there for now.
   Codex has taken the message.
 - **Claude Code** gets them as `appendSystemPrompt` at initialization.
   The person's words follow a short instruction about where to put text
-  the person needs to read. Claude Code records a session's system prompt
+  the person needs to read. Without personal instructions Lever puts
+  that note in `--append-system-prompt`, keeping the instance’s own
+  text and prompt file. Personal instructions use Claude Code’s
+  initialization field, which takes precedence over both flags.
+  Claude Code records a session's system prompt
   and sends the recorded one on resume. Lever turns that off for threads
   so a change or removal reaches the session.
 - **OpenCode** reads them from a private file in Lever's runtime folder
