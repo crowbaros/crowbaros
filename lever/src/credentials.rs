@@ -125,6 +125,54 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
+    fn shared_prose_references_and_public_identifiers_are_not_credentials() {
+        let blocked: Vec<_> = [
+            "Headers: use level-2 headings.",
+            "Shortcut keys: Ctrl+K",
+            "Secrets: keep them in the password manager.",
+            "Never put a bearer token in a URL.",
+            "A standard-bearer for the team.",
+            "Never pass --password on the command line.",
+            "gh auth login --with-token < \"$file\"",
+            "KEY=op://vault/item/field op run -- program",
+            "TOKEN=$TOKEN",
+            "Use --password <password>.",
+            "Use --no-auth or --no-headers.",
+            "Usage: --token-limit 10 --max-tokens 100 --header-row 1 --primary-key user_id",
+            "ssh://git@example.org/org/repo.git",
+            "https://example.org/commit/0123456789abcdef0123456789abcdef01234567",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "machine/agent1234567890123456789012345678900/instructions/style.md",
+            "0123456789012345678901234567890123456789012",
+            r#"{"switches": {"show_headers": true, "fast_pass": false}}"#,
+        ]
+        .into_iter()
+        .filter(|text| in_definition(text))
+        .collect();
+        assert!(blocked.is_empty(), "{blocked:?}");
+    }
+
+    #[test]
+    fn shared_prose_still_rejects_values_and_password_urls() {
+        for text in [
+            "Bearer example-private",
+            "Set password: example-private",
+            "email: private; password=example-private",
+            "Use --password example-private",
+            "Use --user=person:example-private",
+            "Use --token-limit example-private",
+            "https://example.org/#access_token=example-private",
+            "https://example-private@example.org/repo",
+            "ssh://git:example-private@example.org/org/repo.git",
+            "Authorization: Bearer example-private",
+            "alias deploy='TOKEN=example-private ./deploy'",
+            "TOKEN = 0123456789abcdef0123456789abcdef01234567",
+        ] {
+            assert!(in_definition(text), "{text}");
+        }
+    }
+
+    #[test]
     fn shared_basic_credentials_stay_private_in_prose_and_markdown() {
         for text in [
             "Use Basic YTpi.",

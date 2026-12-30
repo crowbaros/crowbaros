@@ -443,3 +443,46 @@ fn a_private_definition_is_identified_by_its_public_path_without_echoing_the_tex
     assert!(refusal.contains(STYLE), "{refusal}");
     assert!(!refusal.contains("example-private") && !refusal.contains(PERSONAL));
 }
+
+#[test]
+fn routine_skill_examples_switches_and_long_public_ids_can_be_offered_and_read() {
+    let m = Machines::new();
+    let mut examples = Vec::new();
+    for (name, body) in [
+        (
+            "github",
+            include_str!("../../../../../base/desktop/skills/crowbaros/github.md"),
+        ),
+        (
+            "software",
+            include_str!("../../../../../base/desktop/skills/crowbaros/software.md"),
+        ),
+    ] {
+        examples.push((
+            format!("global/skills/{name}/SKILL.md"),
+            format!("---\nname: {name}\ndescription: Reference.\n---\n{body}"),
+        ));
+    }
+    examples.push(("machine/agent1234567890123456789012345678900/instructions/style.md".into(),
+        "Headers: use level-2 headings.\nSecrets: keep them in the password manager.\nShortcut keys: Ctrl+K\nSee commit 0123456789abcdef0123456789abcdef01234567 at ssh://git@example.org/org/repo.git".into()));
+    for (path, text) in &examples {
+        save(&m.owner, path, text, None);
+    }
+    let project = "project/guide/project.json";
+    let preferences =
+        json!({"name":"Guide","icon":"pencil","pinned":false,"switches":{"fast_pass":true,"show_headers":false}});
+    let revision = save(
+        &m.owner,
+        project,
+        &serde_json::to_string_pretty(&preferences).unwrap(),
+        None,
+    );
+    let mut paths: Vec<_> = examples.iter().map(|(path, _)| path.as_str()).collect();
+    paths.push(project);
+    let (_control, offer, remote) = m.share(selection(&revision, &paths));
+    for (path, text) in &examples {
+        let (mut peer, review) = m.preview(&review_file(&remote, &offer, path));
+        assert_eq!(review.incoming.as_ref(), Some(text));
+        assert_eq!(request(&mut peer, FleetRequest::Cancel {}), FleetReply::Cancelled {});
+    }
+}
