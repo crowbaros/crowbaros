@@ -1574,14 +1574,18 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
         Some(&log_two),
         Some(&cfg_two),
     );
-    first["args"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("--thinking-display=omitted"));
-    second["args"]
-        .as_array_mut()
-        .unwrap()
-        .extend([json!("--thinking-display"), json!("omitted")]);
+    let extra = dir.0.join("extra.txt");
+    std::fs::write(&extra, "Use short words.").unwrap();
+    first["args"].as_array_mut().unwrap().extend([
+        json!("--thinking-display=omitted"),
+        json!("--append-system-prompt"),
+        json!("Use short lines."),
+    ]);
+    second["args"].as_array_mut().unwrap().extend([
+        json!("--thinking-display"),
+        json!("omitted"),
+        json!(format!("--append-system-prompt-file={}", extra.display())),
+    ]);
     let settings = write_claude_settings(&dir.0, json!([first, second]));
     let lever = RunningLever::start_raw(
         &dir.0,
@@ -1602,7 +1606,10 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
     let (t2, turn2) = send_to(&mut person, None, Some("claude-work"), "hi two", &workdir);
     assert_eq!(turn_events(&mut person, &t2, turn2).last().unwrap()["event"], "done");
 
-    for (log, expected) in [(&log_one, &cfg_one), (&log_two, &cfg_two)] {
+    for (log, expected, custom) in [
+        (&log_one, &cfg_one, "Use short lines."),
+        (&log_two, &cfg_two, "Use short words."),
+    ] {
         let spawns = live_log_entries(log);
         let session = spawns
             .iter()
@@ -1611,6 +1618,12 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
         assert_eq!(session["claude_config_dir"], expected.to_str().unwrap());
         let args = session["argv"].to_string();
         assert!(args.contains("omitted") && !args.contains("summarized"), "{args}");
+        let told = live_log_entries(&expected.join("instructions.jsonl"));
+        let text = told[0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("in the question itself") && text.contains(custom),
+            "{text}"
+        );
     }
 }
 

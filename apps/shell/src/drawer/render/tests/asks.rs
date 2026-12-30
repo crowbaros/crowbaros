@@ -2925,6 +2925,47 @@ fn a_focused_option_has_room_for_its_description_above_the_answer_box(cx: &mut T
     });
 }
 
+#[gpui::test]
+fn a_draft_in_a_question_takes_one_line_when_collapsed(cx: &mut TestAppContext) {
+    let heights = [
+        "Dear gardeners, bring seeds.",
+        "Dear gardeners,\n\nBring seeds.\n\nThe volunteers",
+    ]
+    .map(|prompt| {
+        let model = child_drawer(cx);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","working":true,
+                    "turns":[{"turn":1,"state":"working","message":"Draft an invitation.",
+                        "requests":[{"request":"review","kind":"question","state":"waiting","title":prompt,
+                            "questions":[{"id":"q-1","header":"Draft","prompt":prompt,"options":[
+                                {"id":"option-1","label":"Keep the draft"},{"id":"option-2","label":"Make it shorter"}
+                            ]}]}]}]
+                }))
+                .unwrap(),
+            );
+            m.agent.handle_intent(AgentIntent::AskToggleCollapsed);
+            assert!(m.agent.pending_question().unwrap().collapsed);
+        });
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 760., false, cx));
+        win.simulate_resize(size(px(760.), px(820.)));
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(id, _, _)| id == "pending-question-toggle:review")
+                .unwrap()
+                .1
+                .size
+                .height
+        })
+    });
+    assert_eq!(heights[0], heights[1]);
+}
+
 #[test]
 fn a_draft_in_a_question_can_be_read_in_full_before_choosing() {
     use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
@@ -2966,7 +3007,7 @@ fn a_draft_in_a_question_can_be_read_in_full_before_choosing() {
         assert!(
             tree.nodes
                 .iter()
-                .any(|(_, n)| n.role() == Role::Label && n.label() == Some(&prompt)),
+                .any(|(_, n)| n.role() == Role::Label && n.label() == Some(&prompt) && n.value() == Some(&prompt)),
             "the complete question is available to a reader"
         );
         let area = tree
