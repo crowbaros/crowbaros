@@ -2097,6 +2097,30 @@ fn wait_capture(svc: &mut Service, log: &mut Log) -> crowbar_lever::service::Eff
     svc.on_capture_ready(log)
 }
 
+fn until_draw_answers(
+    svc: &mut Service,
+    peer_id: u64,
+    out: crowbar_lever::service::RequestOutcome,
+) -> (Option<serde_json::Value>, Vec<crowbar_lever::service::Broadcast>) {
+    let (mut reply, mut broadcasts) = (out.reply, out.broadcasts);
+    let deadline = std::time::Instant::now() + LIMIT;
+    while reply.is_none() && broadcasts.is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the wait for a draw got no answer"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        let woken: crowbar_lever::service::Effects = svc.frames_on_wait_fds_ready().into();
+        broadcasts.extend(woken.broadcasts);
+        reply = woken
+            .replies
+            .into_iter()
+            .find(|r| r.peer_id == peer_id)
+            .map(|r| r.message);
+    }
+    (reply, broadcasts)
+}
+
 /// Sends a request to `svc`; when it triggers an off-loop capture (returns
 /// `reply: None` and no inline `share-request` broadcast), waits on the worker
 /// wake pipe and returns `peer_id`'s completed reply + broadcasts.
@@ -10547,7 +10571,8 @@ fn clipboard_read_discards_bytes_if_desktop_locks_mid_read_and_wait_defaults_to_
         }),
         &mut log,
     );
-    assert_eq!(wait_out.reply.unwrap()["ok"], true);
+    let (waited, _) = until_draw_answers(&mut svc, 901, wait_out);
+    assert_eq!(waited.unwrap()["ok"], true);
     let reqs = fulcrum.state.lock().unwrap().input_requests.clone();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0]["op"], "input_wait");
@@ -11627,9 +11652,9 @@ fn draw_wait_enforces_eight_wait_limit_before_socket_allocation() {
         }),
         &mut log,
     );
-    assert!(paused.reply.is_none());
-    let req_id = paused
-        .broadcasts
+    let (reply, broadcasts) = until_draw_answers(&mut svc, paused_draw_peer, paused);
+    assert!(reply.is_none());
+    let req_id = broadcasts
         .iter()
         .find_map(|b| {
             (b.message["event"] == "share-request").then(|| b.message["request"].as_str().unwrap().to_string())
