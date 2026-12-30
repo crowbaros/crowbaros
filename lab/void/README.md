@@ -30,6 +30,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Ten `drawer-recovery-*.png` frames, a visit from another project's draft, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 51 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
 | [Project capacity](#review-project-capacity) | `lab/void/desktop_check.py --only project-capacity` | Six `drawer-capacity-*.png` frames, two goals sharing one place with another parent, Stop, correction and terminal status |
+| [A goal on a paired machine](#review-a-linked-goal) | `lab/void/desktop_check.py --only linked-goals` | Five `drawer-linked-goal-*.png` frames, remote check, unconfirmed Stop and reconnect |
 | [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Eight `drawer-linked-*.png` frames, owner, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
@@ -234,6 +235,23 @@ is fetched. Inspect `drawer-linked-*.png` in order.
 | Open Writer, type in New thread and press Ctrl+Enter | 03–04 | The folder, harness and access belong to Writer. The local draft stays in place. |
 | Reply with the pointer, return to search and press Enter | 05–06 | The second turn belongs to the same thread. The match names Writer. |
 | Close the route, search again, unlink and return | 07–08 | Results are incomplete. The local thread and its draft remain, with no new local work. |
+
+### Review a linked goal
+
+Run `lab/void/desktop_check.py --only linked-goals` in a fresh disposable
+guest. It uses the same two scripted services and refuses an existing
+fleet identity. The test command is a scripted event. No test suite runs
+in the guest. Inspect `drawer-linked-goal-*.png` in order.
+
+| Input | Frames | What to check |
+| --- | --- | --- |
+| Open goals with Ctrl+Shift+G, press L, choose Writer and enter the offered address | 01 | The folder, thread, available places and exact read-only choices appear before sending. |
+| Choose a harness, type the brief and press Ctrl+Enter. Reconnect to read the answer | 02–03 | The draft and brief are separate. Only Writer has a test command for this task. |
+| Send a waiting task, close its route, press S and follow up Stop | 04 | Work on Writer is unconfirmed. The goal is stopped here. |
+| Offer the same thread again, follow up Stop and return | 05 | The earlier answer remains. The waiting task stopped on Writer. The local draft is intact. |
+
+The check reads terminal status at the result, while disconnected and
+after confirmation. It checks both task IDs and the original goal.
 
 ### Review a project launch
 
