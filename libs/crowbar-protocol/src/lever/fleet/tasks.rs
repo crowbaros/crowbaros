@@ -503,6 +503,7 @@ impl FleetTaskCall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetTaskReport {
+    Busy {},
     Targets {
         thread: String,
         capacity: Option<DelegateCapacity>,

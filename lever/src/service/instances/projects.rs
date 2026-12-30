@@ -1594,10 +1594,10 @@ impl Service {
         }
         if !PendingProject::has_room(pending, peer, evidence) {
             return error_outcome(
-                if matches!(check, ProjectCheck::Folders(_) | ProjectCheck::Destination { .. }) {
-                    ErrorCode::ProjectError
-                } else {
-                    ErrorCode::Refused
+                match &check {
+                    ProjectCheck::Folders(_) | ProjectCheck::Destination { .. } => ErrorCode::ProjectError,
+                    ProjectCheck::Fleet { .. } => ErrorCode::Working,
+                    _ => ErrorCode::Refused,
                 },
                 "Project folders are being checked. Try again shortly.",
             );

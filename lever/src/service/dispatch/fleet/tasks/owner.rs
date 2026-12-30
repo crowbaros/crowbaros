@@ -1,11 +1,15 @@
+#[cfg(test)]
+mod tests;
+
 use super::{FolderRules, ProjectCheck, ProjectResult, Service, TaskCheck, wire};
 use crate::fleet::{IncomingTask, Route};
 use crate::log::Log;
 use crate::service::delegation::TargetsQuery;
 use crate::store::{DelegateGroup, FleetGroup, IncomingAssignment, IncomingResult, TaskEvidence, fleet_digest};
 use crowbar_protocol::lever::{
-    DelegateCapacity, DelegateStatus, DelegateTarget, FleetChild, FleetLimits, FleetReport, FleetResultNotice,
-    FleetTarget, FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, Reply, TaskState, TaskSummary,
+    DelegateCapacity, DelegateStatus, DelegateTarget, ErrorCode, FleetChild, FleetLimits, FleetReport,
+    FleetResultNotice, FleetTarget, FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, Reply, TaskState,
+    TaskSummary,
 };
 
 #[derive(Default)]
@@ -177,8 +181,12 @@ impl Service {
                 check: Box::new(TaskCheck::Inspect(incoming)),
             },
         );
-        if outcome.reply.is_some() {
-            let _ = reply.send(FleetReport::Invalid {});
+        if let Some(refusal) = outcome.reply {
+            let report = match refusal.refusal_code() {
+                Some(ErrorCode::Working) => FleetReport::Task(Box::new(FleetTaskReport::Busy {})),
+                _ => FleetReport::Invalid {},
+            };
+            let _ = reply.send(report);
         }
     }
 

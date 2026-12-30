@@ -18,6 +18,18 @@ struct Owner {
     _dir: tempfile::TempDir,
 }
 
+pub(in crate::service::dispatch::fleet) fn task_target() -> (Service, Log, Route, tempfile::TempDir) {
+    let owner = Owner::new();
+    let mut route = fixture().0;
+    route.thread = "t-first".into();
+    let connection = rusqlite::Connection::open(owner._dir.path().join("lever.sqlite")).unwrap();
+    connection.execute(
+        "INSERT INTO turns (thread_id,turn_number,message,state,created_at) VALUES (?1,1,'Check the draft','done',1)",
+        [&route.thread],
+    ).unwrap();
+    (owner.service, owner.log, route, owner._dir)
+}
+
 impl Owner {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();

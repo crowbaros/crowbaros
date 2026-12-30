@@ -97,10 +97,7 @@ impl Failure {
                 InvalidRequest,
                 "This choice no longer matches the request. Start again on the same connection.",
             ),
-            Self::Busy => (
-                Working,
-                "Lever is busy with other fleet connections. Try again when one finishes.",
-            ),
+            Self::Busy => (Working, "Lever is busy checking other requests. Try again shortly."),
             Self::Size => (
                 InvalidRequest,
                 "This request is too large. Answer it on the machine that asked.",

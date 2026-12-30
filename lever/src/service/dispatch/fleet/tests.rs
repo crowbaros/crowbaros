@@ -1,4 +1,4 @@
-mod projects;
+pub(super) mod projects;
 
 use super::*;
 use crate::store::RequestRecord;
