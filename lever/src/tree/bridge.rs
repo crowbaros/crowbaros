@@ -609,7 +609,7 @@ impl<B: Bus> BridgeCore<B> {
             if node.states.focused() {
                 walk.focus = id;
             }
-            if out_node.actions != 0 && node.actions.len() <= 32 && node.actions.iter().all(|name| name.len() <= 128) {
+            if out_node.actions & vocab::INVOKABLE != 0 {
                 walk.bindings.insert(id, (node.role, node.actions));
             }
             walk.nodes.insert(id, out_node);

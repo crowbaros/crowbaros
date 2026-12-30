@@ -3154,7 +3154,9 @@ lock rules apply whichever way the window gives its tree.
   delivery is uncertain, check the result before another act. Lever never
   replays a tree act on another socket or after a share card.
 - **Acts on the bus** use the toolkit's `org.a11y.atspi.Action.DoAction`.
-  Lever keeps the original action names and order with the offer. For
+  Lever reads the machine names by index with `NActions` and `GetName`.
+  The labels in `GetActions` are localized and may be empty. Lever keeps
+  the original names and order with the offer. For
   `prepare` it matches the live process and frame, then follows the exact
   path of children on the same bus connection and checks their identities,
   visibility and contents, including the control's box and state. Exactly
