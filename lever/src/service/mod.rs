@@ -2443,6 +2443,10 @@ impl Service {
         self.fulcrum.shutdown();
     }
 
+    fn schedule_checkpoint(&mut self) {
+        self.store.schedule_checkpoint();
+    }
+
     /// Saves what the record has yet to take, marks what still works or
     /// waits as closed, and closes the store.
     fn close_record(mut self, log: &mut Log) -> Result<(), String> {

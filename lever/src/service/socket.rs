@@ -122,7 +122,9 @@ impl Service {
     /// timeout.
     pub fn frames_on_wake(&mut self, log: &mut Log) -> channel::Effects {
         let _cleanup = crate::sys::cleanup_pass();
-        self.wake(log)
+        let effects = self.wake(log);
+        self.schedule_checkpoint();
+        effects
     }
 
     /// Rechecks saved matches for peers ready to receive a page after

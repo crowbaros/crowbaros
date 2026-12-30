@@ -7,6 +7,7 @@
 //! real SQLite.
 
 mod catalogs;
+mod checkpoints;
 mod connection;
 mod folders;
 mod patches;
@@ -544,6 +545,7 @@ fn trailing_magic_prefix_len(s: &str) -> usize {
 pub struct Store {
     path: PathBuf,
     state_identity: DirectoryIdentity,
+    checkpoints: Option<checkpoints::Checkpoints>,
     conn: connection::StoreConnection,
 }
 
@@ -618,6 +620,7 @@ impl Store {
         let store = Self {
             path: database,
             state_identity,
+            checkpoints: None,
             conn,
         };
         store.retire_scheduled_sessions(None)?;
@@ -643,6 +646,7 @@ impl Store {
     pub fn close(self) -> Result<(), String> {
         self.save_text(None)?;
         let path = self.path;
+        drop(self.checkpoints);
         self.conn
             .close()
             .map_err(|e| format!("could not close database {}: {e}", path.display()))?;

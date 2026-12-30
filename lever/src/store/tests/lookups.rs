@@ -266,6 +266,7 @@ fn a_disk_too_full_for_the_lookups_leaves_the_database_open_without_them_until_a
     let full = Store {
         path: path.clone(),
         state_identity,
+        checkpoints: None,
         conn,
     };
     assert!(!full.has_lookups().unwrap());

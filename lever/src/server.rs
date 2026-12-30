@@ -651,7 +651,10 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         ensure_private_dir(parent)?;
     }
 
-    let store = Store::open(&database_in(&options.state), unix_now())?;
+    let mut store = Store::open(&database_in(&options.state), unix_now())?;
+    if let Err(err) = store.start_checkpoints() {
+        let _ = log.write(Event::Error, &err);
+    }
     if store
         .reconcile_thread_pairings(|| crate::fleet::saved_pairs(&options.state))
         .is_err()
