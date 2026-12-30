@@ -394,6 +394,8 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
         r#"tool '--password' "$TOKEN","example-private""#,
         "export PASSWORD=${TOKEN}}",
         "export PASSWORD=$(gh auth token)]",
+        r#"{"password":"$TOKEN"}!example-private"#,
+        r#"Run: "PASSWORD=$TOKEN",mode=example-private"#,
         "export PASSWORD=$TOKEN[!example-private]",
         "PASSWORD=$TOKEN,.example-private",
         "Password: $(gh auth token),example-private",

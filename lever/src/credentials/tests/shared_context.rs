@@ -223,3 +223,66 @@ fn a_command_substitution_has_its_own_quotes() {
         assert!(in_definition(&text.replace("$TOKEN", "$TOKEN!")), "{text}");
     }
 }
+
+#[test]
+fn a_closing_bracket_does_not_discard_appended_text() {
+    let missed: Vec<_> = [
+        r#"TOKEN = "$TOKEN"}example-private"#,
+        r#"TOKEN = "$TOKEN"]example-private"#,
+        r#"{"command":"export PASSWORD=$TOKEN"}!example-private"#,
+        r#"Run: "PASSWORD=$TOKEN"}!example-private"#,
+        r#"Run: "PASSWORD=$TOKEN",mode=example-private"#,
+        r#"Password: "$(gh auth token)"}example-private"#,
+        r#"TOKEN: "${{ secrets.KEY }}"]example-private"#,
+        r#"{"password":"$TOKEN"}!example-private"#,
+        r#"["--token","$TOKEN"]example-private"#,
+        r#"{"args":["-H","Authorization: Bearer $TOKEN"]}example-private"#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn an_argument_list_can_span_lines_and_use_a_trailing_comma() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"["curl", "-H", "Authorization: Bearer $TOKEN"]"#,
+        r#"{"args": ["-H", "Authorization: Bearer $TOKEN"]}"#,
+        r#"{
+            "args": [
+                "-H",
+                "Authorization: Bearer $TOKEN",
+                "https://example.org"
+            ]
+        }"#,
+        r#"{"args": ["-d", "client_secret=$CLIENT_SECRET"]}"#,
+        r#"args = ["-H", "Authorization: Bearer $TOKEN", "https://example.org"]"#,
+        r#"environment: ["API_KEY=$API_KEY"]"#,
+        "args = ['--header', 'Authorization: Bearer $TOKEN']",
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        let literal = text
+            .replace("$TOKEN", "$TOKEN!")
+            .replace("$CLIENT_SECRET", "$CLIENT_SECRET!")
+            .replace("$API_KEY", "$API_KEY!");
+        assert!(in_definition(&literal), "{literal}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+proptest! {
+    #[test]
+    fn an_unbroken_suffix_must_be_checked_past_the_last_container(
+        punctuation in r"[,!?.;)}\[\]]{0,8}",
+        suffix in "[a-zA-Z0-9_-]{3,20}",
+    ) {
+        for prefix in [r#"{"password":"$TOKEN"}"#, r#"["--password","$TOKEN"]"#, r#"{"command":"export PASSWORD=$TOKEN"}"#] {
+            let text = format!("{prefix}{punctuation}{suffix}");
+            prop_assert!(in_definition(&text), "{}", text);
+        }
+    }
+}
