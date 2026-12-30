@@ -86,6 +86,8 @@ pub(crate) fn complete_act(
         assert!(Instant::now() < deadline, "no act");
         app.wait_for_events(Duration::from_millis(30)).unwrap();
     }
+    let delivery = app.events.iter().position(|event| event.name == "act").unwrap();
+    assert!(app.events.range(delivery..).all(|event| event.name != "selection"));
     let event = app.take_event(tree, "act").unwrap();
     let Arg::Uint(serial) = event.args[1] else { panic!() };
     app.request(tree, Request::Finished { serial, accepted: 1 }).unwrap();

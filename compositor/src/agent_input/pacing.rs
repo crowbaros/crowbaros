@@ -505,6 +505,10 @@ impl State {
         pace_id: u64,
     ) -> Option<(PacedTarget, TreeAct, TreeTarget, Option<u32>)> {
         let mut pending = self.agent_input.take_paced(pace_id)?;
+        if matches!(pending.action, PacedAction::TreeReply { preparing: None, .. }) {
+            self.finish_agent_op(pending.target.reply, Err(("unavailable", UNKNOWN_RESULT)));
+            return None;
+        }
         let (target, auth) = match self.revalidate_paced_target(&pending.target) {
             Ok(ok) => ok,
             Err((code, msg)) => {
@@ -542,13 +546,11 @@ impl State {
                     return Some((pending.target, act, destination, prepared));
                 }
             }
-            PacedAction::TreeReply { preparing, .. } => {
-                let message = if preparing.is_some() {
-                    "The app took too long to check the control."
-                } else {
-                    UNKNOWN_RESULT
-                };
-                self.finish_agent_op(pending.target.reply, Err(("unavailable", message)));
+            PacedAction::TreeReply { .. } => {
+                self.finish_agent_op(
+                    pending.target.reply,
+                    Err(("unavailable", "The app took too long to check the control.")),
+                );
             }
             PacedAction::PointerGlide { points, index, .. } => {
                 if !still_paced {

@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     State,
     model::{
+        agent_input::PacedAction,
         human_holds::HumanInput,
         ids::{ClientId, SurfaceId},
         shares::{UseAuthorization, recordings::RecordingEnd},
@@ -125,7 +126,12 @@ impl State {
     /// Releases window ownership and cancels waits when a window closes.
     pub(crate) fn agent_input_window_closed(&mut self, surface: SurfaceId, was_shown: bool) {
         self.redraws.take_nudge(surface);
-        self.cancel_pending_paced_ops(|p| p.target.surface == surface, "not_found", "window closed");
+        self.agent_input.note_tree_close(surface);
+        self.cancel_pending_paced_ops(
+            |p| p.target.surface == surface && !matches!(p.action, PacedAction::TreeReply { closed: true, .. }),
+            "not_found",
+            "window closed",
+        );
         let mut changed = self.agent_input.release_window(surface).is_some();
         self.agent_input_surface_removed(surface);
         let cancel_drag_threads = self
@@ -145,6 +151,9 @@ impl State {
 
     fn cancel_unauthorized_paced(&mut self, thread_filter: Option<&str>, message: &str) {
         let unauthorized_paced = self.agent_input.paced_ids_where(|p| {
+            if matches!(p.action, PacedAction::TreeReply { closed: true, .. }) {
+                return false;
+            }
             if let Some(tid) = thread_filter
                 && p.target.thread != tid
             {

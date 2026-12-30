@@ -100,6 +100,7 @@ pub(crate) enum PacedAction {
         receiver: Receiver,
         preparing: Option<(TreeAct, TreeTarget)>,
         drawn: bool,
+        closed: bool,
     },
     PointerGlide {
         points: Vec<(i32, i32)>,
@@ -627,6 +628,20 @@ impl AgentInput {
                 } = &mut op.action
             {
                 *drawn = true;
+            }
+        }
+    }
+
+    pub(crate) fn note_tree_close(&mut self, surface: SurfaceId) {
+        for op in self.pending_paced.values_mut() {
+            if op.target.surface == surface
+                && let PacedAction::TreeReply {
+                    preparing: None,
+                    closed,
+                    ..
+                } = &mut op.action
+            {
+                *closed = true;
             }
         }
     }

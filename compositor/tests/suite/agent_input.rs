@@ -865,6 +865,10 @@ fn isolated_selection(tree_control: Option<bool>) {
     if let Some(control) = tree_control {
         agent.harness.thread("t-good");
         let serial = super::trees::complete_act(&mut app, &win, &mut agent.harness, "t-good", &win_id, control);
+        let before_write = app
+            .take_event(dd.0, "selection")
+            .expect("isolated selection before the app writes");
+        assert!(matches!(before_write.args.as_slice(), [Arg::Object(None)]));
         app.request(dd.0, wl_data_device::Request::SetSelection { source: None, serial })
             .unwrap();
         app.roundtrip().unwrap();

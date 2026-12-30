@@ -98,6 +98,7 @@ impl State {
         target: TreeTarget,
         prepared: Option<u32>,
     ) {
+        let prepare = prepared.is_none() && matches!(target.receiver, Receiver::Bridge(..));
         let result = (|| {
             let (window, auth) = self
                 .revalidate_paced_target(&paced)
@@ -111,12 +112,16 @@ impl State {
             }
             self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
             let serial = prepared.unwrap_or_else(|| self.next_serial());
+            if !prepare {
+                self.ensure_agent_selection_offer(&paced.thread, window.client_id);
+                self.note_agent_press(window.client_id);
+                self.agent_input.record_serial(serial, &paced.thread);
+            }
             self.send_tree_act(window.surface, target, &act, serial, prepared.is_some())?;
             Ok(serial)
         })();
         match result {
             Ok(serial) => {
-                let prepare = prepared.is_none() && matches!(target.receiver, Receiver::Bridge(..));
                 self.schedule_paced_op(
                     paced,
                     Duration::from_secs(if prepare { 5 } else { 2 }),
@@ -125,6 +130,7 @@ impl State {
                         receiver: target.receiver,
                         preparing: prepare.then_some((act, target)),
                         drawn: false,
+                        closed: false,
                     },
                 );
             }
@@ -136,7 +142,13 @@ impl State {
         let Some(pending) = self.take_pending_tree_reply(receiver, serial, accepted.is_none()) else {
             return;
         };
-        let PacedAction::TreeReply { preparing, drawn, .. } = pending.action else {
+        let PacedAction::TreeReply {
+            preparing,
+            drawn,
+            closed,
+            ..
+        } = pending.action
+        else {
             return;
         };
         let paced = pending.target;
@@ -146,6 +158,7 @@ impl State {
                 Duration::ZERO,
                 PacedAction::TreeArrived(act, target, Some(serial)),
             ),
+            (Some(1), None) if closed => self.finish_agent_op(paced.reply, Ok(false)),
             (Some(1), None) => self.finish_tree_act(paced, drawn),
             (Some(0), _) => self.finish_agent_op(
                 paced.reply,
