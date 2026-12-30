@@ -234,3 +234,81 @@ fn a_shell_assignment_cannot_be_a_positional_argument_of_an_old_call() {
         assert!(!in_definition(&text), "{text}");
     }
 }
+
+#[test]
+fn reference_only_examples_can_include_a_named_argument_spread_or_comment() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"Client(api_key="$TOKEN", **kwargs)"#,
+        "Client(\n  api_key=\"$TOKEN\", # set in the environment\n  timeout=30,\n)",
+        "{\n  \"token\": \"$TOKEN\" // set in the environment\n}",
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+        assert!(
+            in_definition(&text.replace("$TOKEN", "$TOKEN-example-private")),
+            "{text}"
+        );
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"Client(api_key="$TOKEN", **kwargs-example-private)"#,
+        "Client(api_key=\"$TOKEN\", # comment\n password=\"example-private\")",
+        "{\n  \"token\": \"$TOKEN\" // comment\n example-private\n}",
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn reference_only_examples_can_chain_methods_in_an_outer_call() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"print(Client(api_key="$TOKEN").run())"#,
+        r#"print(Client(api_key="$TOKEN").run().read())"#,
+        r#"console.log(fetch(url, { headers: { "Authorization": "Bearer $TOKEN" } }).then(r => r.json()))"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+        assert!(in_definition(&format!("{text}example-private")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"print(Client(api_key="$TOKEN").run()example-private)"#,
+        r#"print(Client(api_key="$TOKEN").login(password="example-private"))"#,
+        r#"print(Client(api_key="$TOKEN") + "example-private")"#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn reference_only_examples_can_name_an_authentication_scheme_or_collection() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"auth: { type: "bearer", token: "$TOKEN" }"#,
+        r#"secrets: { api_key: "$TOKEN" }"#,
+        r#"tokens: { github: "$TOKEN" }"#,
+        r#"cookies: { session: "$TOKEN" }"#,
+        r#"keys: { app: "$TOKEN" }"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+        assert!(in_definition(&format!("{text}example-private")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"auth: { type: "example-private", token: "$TOKEN" }"#,
+        r#"auth: { type: "bearer", value: "example-private" }"#,
+        r#"secrets: { app: "example-private" }"#,
+        r#"secrets: { type: "bearer" }"#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
