@@ -368,7 +368,9 @@ impl<'a> Activity<'a> {
                      THEN edits.file_count END,
                 f.summary AS fleet,f.pair AS pairing,link.link AS saved_link,substr(f.answer,1,512) AS excerpt,
                 w.revision,t.instance,t.model,t.effort,t.limited_to,
-                t.ended_at IS NULL AND t.stop_scope IS NOT NULL AS stopping
+                t.ended_at IS NULL AND t.stop_scope IS NOT NULL AS stopping,
+                CASE WHEN g.delivery='held' AND w.revision>?4 AND f.binding->'$.goal' IS NOT NULL
+                     AND t.ended_at IS NOT NULL THEN coalesce((SELECT held FROM goal_wakes WHERE group_id=g.id),'') END AS held_report
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
              JOIN tasks t ON t.group_id=g.id
              LEFT JOIN fleet_outbox f ON f.task=t.id
@@ -389,13 +391,18 @@ impl<'a> Activity<'a> {
              ORDER BY f.task IS NOT NULL AND t.ended_at IS NULL AND NOT (f.summary->>'$.independent')
                       AND (t.stop_scope IS NOT NULL OR f.summary->>'$.state' IN ('local-decision','question')) DESC,
                       w.revision>?4 AND t.ended_at IS NULL DESC,
+                      held_report IS NOT NULL DESC,
                       g.seq DESC,t.position LIMIT ?5"
             ))?
             .query_map(
                 params![goal, self.project, self.unavailable, closed as i64, TASKS as i64 + 1],
                 |row| {
+                    let group = row.get::<_, String>(1)?;
+                    let thread = row.get::<_, String>(2)?;
                     let state = TaskState::from(row.get::<_, String>(4)?);
-                    let waiting = if state == TaskState::Starting {
+                    let waiting = if let Some(held) = row.get::<_, Option<String>>("held_report")? {
+                        Some(paired::held_report(self.db, &thread, &group, &held)?)
+                    } else if state == TaskState::Starting {
                         let need = row.get::<_, Option<String>>(9)?.map(StartNeed::from);
                         let reason = task_start_status(need.as_ref(), row.get(10)?, row.get(12)?);
                         if reason.is_none() && row.get::<_, bool>(11)? {
@@ -416,8 +423,8 @@ impl<'a> Activity<'a> {
                     Ok(GoalTask {
                         paired: paired::assignment(row)?,
                         id: row.get(0)?,
-                        group: row.get(1)?,
-                        thread: row.get(2)?,
+                        group,
+                        thread,
                         turn: row.get::<_, i64>(3)? as u64,
                         state,
                         purpose: preview(row.get(5)?),

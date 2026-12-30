@@ -102,6 +102,9 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
                 state.map_or("Status unavailable", |s| s.label()),
                 plain(&task.group)
             );
+            if let Some(reason) = &task.waiting {
+                println!("  {}", plain(reason));
+            }
             for line in paired.details(goal.revision) {
                 println!("  {}", plain(&line));
             }

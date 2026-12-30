@@ -112,6 +112,12 @@ It cannot establish that every test passed or that anything was checked in
 the local project. No files are copied back. The person decides whether
 the result meets the goal.
 
+The assigned machine can finish even when the conversation cannot take
+its report. For example, you might decline a request on a later message
+for this goal. Look for **Report on hold** beside the answer and check
+the reason. Open the original conversation or run
+`crowbar-agent tasks PARENT` for [recovery choices](README.md#recover-tasks).
+
 After a lost acknowledgment, choose **Reconnect** and enter the current
 address from `fleet accept`. Press **Enter** for **Check assignment** or
 run `crowbar-agent fleet receipt PARENT TASK IP:PORT`. Both actions only

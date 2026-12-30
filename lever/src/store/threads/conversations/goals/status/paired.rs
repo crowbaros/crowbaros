@@ -1,7 +1,19 @@
 use super::preview;
 use crate::store::threads::{from_json, limited_to};
-use crowbar_protocol::lever::{FleetPair, FleetTaskState, FleetTaskView, GoalAttention, GoalStatus, PairedGoalTask};
-use rusqlite::Row;
+use crate::store::{GoalWake, Store};
+use crowbar_protocol::lever::{
+    FleetPair, FleetTaskState, FleetTaskView, GoalAttention, GoalStatus, PairedGoalTask, goal_hold_reason,
+};
+use rusqlite::{Connection, Row};
+
+pub(super) fn held_report(db: &Connection, thread: &str, group: &str, saved: &str) -> rusqlite::Result<String> {
+    let current = Store::goal_wake_hold_on(db, thread, GoalWake::Group(group))?;
+    let reason = current
+        .or((saved == "goal-retries").then_some(saved))
+        .and_then(goal_hold_reason)
+        .unwrap_or("Review the saved result in Tasks before returning it.");
+    Ok(format!("Report on hold. {reason}"))
+}
 
 pub(super) fn assignment(row: &Row<'_>) -> rusqlite::Result<Option<Box<PairedGoalTask>>> {
     let Some(summary) = row.get::<_, Option<String>>("fleet")? else {
