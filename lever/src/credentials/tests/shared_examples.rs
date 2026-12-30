@@ -303,7 +303,10 @@ fn a_reference_can_be_in_a_table_inside_an_array() {
             blocked.push(text);
         }
         assert!(in_definition(&text.replace("$API_KEY", "example-private")), "{text}");
-        assert!(in_definition(&text.replace("$API_KEY", "$API_KEY-example-private")), "{text}");
+        assert!(
+            in_definition(&text.replace("$API_KEY", "$API_KEY-example-private")),
+            "{text}"
+        );
     }
     assert!(blocked.is_empty(), "{blocked:?}");
 }

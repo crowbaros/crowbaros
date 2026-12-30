@@ -1,6 +1,6 @@
 mod command;
 
-use super::super::{bare_key_end, starts_assignment, variable_end};
+use super::super::{bare_key_end, reference_end, starts_assignment, variable_end};
 use command::{Content, content, continued, form_option, list_form};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,9 +101,11 @@ fn opens_collection(before: &str, after: &str, outer: Frame, opener: char) -> bo
     if let Some(mark) = Quote::at(inner) {
         return !matches!(outer, Frame::Quoted(active, _) if active == mark);
     }
+    let before = before.trim_end();
+    let table = before.ends_with('=') || (matches!(outer, Frame::List(_)) && before.ends_with(['[', ',']));
     inner.starts_with(['{', '['])
         || (opener == '[' && inner.starts_with("--"))
-        || (opener == '{' && mapping_start(inner, before.trim_end().ends_with('=')))
+        || (opener == '{' && mapping_start(inner, table))
 }
 
 fn list_option(prefix: &str) -> bool {
@@ -112,6 +114,19 @@ fn list_option(prefix: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })
+}
+
+fn usage_continues(rest: &str) -> bool {
+    if rest.starts_with("--") || rest.starts_with('|') {
+        return true;
+    }
+    let tail = if rest.starts_with('<') {
+        reference_end(rest)
+    } else {
+        rest.strip_prefix('-')
+            .and_then(|flag| flag.strip_prefix(|c: char| c.is_ascii_alphanumeric()))
+    };
+    tail.is_some_and(|tail| tail.starts_with([']', '|']) || tail.starts_with(char::is_whitespace))
 }
 
 fn member(before: &str, frame: Frame) -> bool {
@@ -137,12 +152,11 @@ fn call(before: &str, at: usize) -> bool {
 }
 
 fn named_argument(before: &str, at: usize) -> bool {
-    call(before, at)
-        && before[at..]
-            .rsplit(',')
-            .next()
-            .and_then(|argument| argument.trim_end().strip_suffix('='))
-            .is_some_and(|name| variable_end(name.trim()).is_some_and(str::is_empty))
+    before[at..]
+        .rsplit(',')
+        .next()
+        .and_then(|argument| argument.trim_end().strip_suffix('='))
+        .is_some_and(|name| variable_end(name.trim()).is_some_and(str::is_empty))
 }
 
 impl<'a> Context<'a> {
@@ -262,7 +276,9 @@ impl<'a> Context<'a> {
                     }
                     ']' if matches!(top, Frame::List(_)) => self.pop(),
                     '}' if matches!(top, Frame::Object(_)) => self.pop(),
-                    '(' if !matches!(top, Frame::Quoted(..)) => self.push(Frame::Parentheses(before.len() + 1)),
+                    '(' if !matches!(top, Frame::Quoted(Quote::Single | Quote::Double | Quote::Escaped, _)) => {
+                        self.push(Frame::Parentheses(before.len() + 1));
+                    }
                     ')' if matches!(top, Frame::Parentheses(_) | Frame::Substitution(_)) => self.pop(),
                     _ => (),
                 }
@@ -314,13 +330,15 @@ impl<'a> Context<'a> {
                 Frame::Root => break,
                 Frame::Parentheses(_) | Frame::Substitution(_) => {
                     if let Frame::Parentheses(at) = frame
-                        && named_argument(&self.text[..start], at)
+                        && call(self.text, at)
                     {
                         let end = rest.trim_start();
                         if let Some(tail) = end.strip_prefix(',') {
                             rest = tail.trim_start();
                             if !rest.starts_with(')') {
-                                return variable_end(rest).is_some_and(|tail| tail.trim_start().starts_with('='));
+                                return !rest.is_empty()
+                                    && (!named_argument(&self.text[..start], at)
+                                        || variable_end(rest).is_some_and(|tail| tail.trim_start().starts_with('=')));
                             }
                         } else if !end.starts_with(')') {
                             return false;
@@ -333,7 +351,7 @@ impl<'a> Context<'a> {
                     }
                     break;
                 }
-                Frame::List(_) | Frame::Object(_) => {
+                Frame::List(at) | Frame::Object(at) => {
                     if !structured && !member(&self.text[..start], frame) {
                         break;
                     }
@@ -341,7 +359,7 @@ impl<'a> Context<'a> {
                     let trimmed = rest.trim_start();
                     if matches!(frame, Frame::List(_))
                         && trimmed.len() < rest.len()
-                        && (trimmed.starts_with("--") || trimmed.starts_with('|'))
+                        && usage_continues(trimmed)
                         && self.text[..start]
                             .rsplit_once('[')
                             .is_some_and(|(_, prefix)| list_option(prefix.trim()))
@@ -360,6 +378,7 @@ impl<'a> Context<'a> {
                         return false;
                     };
                     rest = tail;
+                    start = at;
                     structured = true;
                 }
                 Frame::Quoted(mark, at) => {

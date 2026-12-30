@@ -54,6 +54,7 @@ fn command_prefix(arg: &str) -> bool {
             | "sudo"
             | "$"
             | ">"
+            | ">>"
             | "-"
             | "*"
             | "+"
@@ -68,6 +69,8 @@ fn command_prefix(arg: &str) -> bool {
             | "until"
             | "!"
             | "time"
+            | "exec"
+            | "nohup"
     ) || arg
         .strip_suffix(['.', ')'])
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -113,7 +116,7 @@ pub(super) fn form_option(before: &str) -> bool {
 
 #[derive(serde::Deserialize)]
 struct Invocation<'a> {
-    command: &'a str,
+    command: Option<&'a str>,
 }
 
 pub(super) fn list_form(text: &str, start: usize, end: usize, outer: Frame) -> bool {
@@ -136,10 +139,15 @@ pub(super) fn list_form(text: &str, start: usize, end: usize, outer: Frame) -> b
             .strip_suffix(':')
             .is_some_and(|key| key.trim_end().ends_with(r#""args""#))
     {
-        return serde_json::Deserializer::from_str(&text[at..])
+        let Some(Ok(invocation)) = serde_json::Deserializer::from_str(&text[at..])
             .into_iter::<Invocation<'_>>()
             .next()
-            .is_some_and(|entry| entry.is_ok_and(|invocation| form_program(invocation.command)));
+        else {
+            return false;
+        };
+        if let Some(program) = invocation.command {
+            return form_program(program);
+        }
     }
     words.first().is_some_and(|word| form_program(word))
 }
