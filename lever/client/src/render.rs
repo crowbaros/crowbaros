@@ -1361,7 +1361,10 @@ fn sender_label(sender: &MessageSender) -> String {
 }
 
 fn delegate_label(delegate: &TurnDelegate) -> String {
-    format!("{} · {}", plain(&delegate.label()), delegate.access.label())
+    match &delegate.saved {
+        Some(choice) => plain(&choice.details()).into_owned(),
+        None => format!("{} · {}", plain(&delegate.label()), delegate.access.label()),
+    }
 }
 
 /// Prints a queued message's state change to standard error.

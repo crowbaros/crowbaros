@@ -95,6 +95,69 @@ fn a_message_with_a_team_checks_the_whole_pick_and_keeps_the_persons_limits() {
 }
 
 #[test]
+fn a_secret_cannot_follow_a_team_with_a_read_only_member_in_either_position() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    for index in [0, 1] {
+        let mut pick = choice();
+        pick["choice"]["members"][index]["access"] = json!("parent");
+        let request = json!({"op":"send","thread":parent.thread,"text":"Check the sum.",
+            "delegate":pick,"secrets":{"Example":"synthetic-field"}});
+        let blocked = parent.ask(&request);
+        assert_eq!(blocked["code"], "refused");
+        assert_eq!(
+            blocked["message"],
+            "Remove the secret before sending to a read-only delegate."
+        );
+        assert_eq!(turn_count(&parent.db, &parent.thread), 1);
+        assert_eq!(task_count(&parent.db), 0);
+    }
+}
+
+#[test]
+fn a_queued_team_is_rechecked_when_a_personal_role_changes_before_the_message_starts() {
+    for change in [false, true] {
+        let dir = TempDir::new();
+        let mut parent = Parent::new(&dir);
+        parent.svc.use_agent_home_for_test(dir.0.clone());
+        parent.begins(2, None);
+        let path = "global/roles/reviewer.md";
+        let save = json!({"op":"agent-home","action":"edit","path":path,"text":"Check footnotes."});
+        let saved = parent.ask(&save);
+        assert_eq!(saved["result"], "saved", "{saved}");
+        let mut pick = choice();
+        pick["choice"]["members"][1]["source"] = json!(path);
+        pick["choice"]["revision"] = saved["revision"].clone();
+        let queued =
+            parent.ask(&json!({"op":"send","thread":parent.thread,"text":"Review the change.","delegate":pick}));
+        assert_eq!(queued["reply"], "queued", "{queued}");
+        if change {
+            let newer = json!({"op":"agent-home","action":"edit","path":path,"expected":saved["revision"],"text":"Check calculations."});
+            assert_eq!(parent.ask(&newer)["result"], "saved");
+        }
+        parent.ends(2);
+        let start = std::time::Instant::now();
+        loop {
+            parent.svc.on_wake(&mut parent.log);
+            let record = parent.ask(&json!({"op":"resume","thread":parent.thread}));
+            if change && record.to_string().contains("The saved role or team changed.") {
+                assert_eq!(turn_count(&parent.db, &parent.thread), 2);
+                break;
+            }
+            if !change && turn_count(&parent.db, &parent.thread) == 3 {
+                assert_eq!(record["turns"][2]["delegate"]["saved"], pick["choice"], "{record}");
+                parent.prompted(3);
+                break;
+            }
+            assert!(start.elapsed() < LIMIT, "{record}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(task_count(&parent.db), 0);
+        parent.svc.shutdown(&mut parent.log).unwrap();
+    }
+}
+
+#[test]
 fn a_substitute_role_on_the_same_model_still_needs_confirmation() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path, thread, auth) = setup_delegate_environment(&dir);

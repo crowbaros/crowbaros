@@ -1108,10 +1108,10 @@ impl Service {
                     };
                     let needs_checked_folder = match self.recorded().queued_folder(&queued.id) {
                         Ok(Some(QueuedFolder::Checked(_))) => true,
-                        Ok(Some(QueuedFolder::Unchecked)) => {
-                            let dir = self.models_dir(&delegate.instance, Some(&query_cwd));
-                            !self.uses_unscoped_catalog(&delegate.instance, &dir)
-                        }
+                        Ok(Some(QueuedFolder::Unchecked)) => delegate.instances().any(|instance| {
+                            let dir = self.models_dir(instance, Some(&query_cwd));
+                            !self.uses_unscoped_catalog(instance, &dir)
+                        }),
                         Ok(None) => false,
                         Err(_) => {
                             self.retry_delegate_drain(thread_id, person_retry);
@@ -2362,7 +2362,7 @@ impl Service {
             && request
                 .resolved_delegate
                 .as_ref()
-                .is_some_and(|delegate| delegate.access.limited())
+                .is_some_and(TurnDelegate::has_limited_member)
         {
             return error_outcome(
                 ErrorCode::Refused,

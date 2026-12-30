@@ -590,7 +590,7 @@ impl Store {
             && let Some(target) = self.turn_delegate(thread, source)?
         {
             limits.retain(|other| !target.matches_assignment(&other.instance, &other.model, &other.effort));
-            if target.access.limited() {
+            if target.has_limited_member() {
                 limits.push(target);
             }
         }

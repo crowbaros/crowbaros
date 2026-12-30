@@ -143,7 +143,7 @@ impl ReadOnlyTarget {
     }
 }
 
-/// Delegation target requested by the person on a `send` message for one assignment.
+/// Delegation choice requested by the person on a `send` message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SendDelegate {
@@ -163,7 +163,7 @@ pub enum SendDelegate {
     },
 }
 
-/// Resolved delegate target persisted with a person's message for one assignment.
+/// Resolved delegation choice persisted with a person's message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnDelegate {
@@ -190,18 +190,37 @@ impl TurnDelegate {
         }
     }
 
+    pub fn instances(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.instance.as_str()).chain(
+            self.saved
+                .iter()
+                .flat_map(|saved| saved.members.iter().skip(1))
+                .map(|member| member.target.instance.as_str()),
+        )
+    }
+
+    pub fn has_limited_member(&self) -> bool {
+        self.access.limited()
+            || self
+                .saved
+                .as_ref()
+                .is_some_and(|choice| choice.members.iter().any(|member| member.access.limited()))
+    }
+
     pub fn chosen_access(&self, assignment: &super::Assignment) -> Option<DelegateAccess> {
         if let Some(saved) = &self.saved {
-            return saved
-                .members
-                .iter()
-                .find(|member| {
-                    assignment.role.as_ref() == Some(&member.role)
-                        && member
-                            .target
-                            .matches(&assignment.instance, &assignment.model, &assignment.effort)
-                })
-                .map(|member| member.access);
+            let matching = saved.members.iter().filter(|member| {
+                member
+                    .target
+                    .matches(&assignment.instance, &assignment.model, &assignment.effort)
+            });
+            if let Some(chosen) = matching
+                .clone()
+                .find(|member| assignment.role.as_ref() == Some(&member.role))
+            {
+                return Some(chosen.access);
+            }
+            return matching.map(|member| member.access).min_by_key(|access| access.rank());
         }
         self.matches_assignment(&assignment.instance, &assignment.model, &assignment.effort)
             .then_some(self.access)
@@ -224,9 +243,15 @@ impl TurnDelegate {
         format!("{} · {} · {}", self.harness_label(), self.model, self.effort)
     }
 
-    /// Whether a `delegate` assignment targets this exact instance, Model and effort.
+    /// Whether a `delegate` assignment targets a selected instance, Model and effort.
     pub fn matches_assignment(&self, instance: &str, model: &str, effort: &str) -> bool {
         self.instance == instance && self.model == model && self.effort == effort
+            || self.saved.as_ref().is_some_and(|saved| {
+                saved
+                    .members
+                    .iter()
+                    .any(|member| member.target.matches(instance, model, effort))
+            })
     }
 
     /// Whether all required fields are non-empty and free of control characters.
@@ -704,6 +729,14 @@ mod tests {
                 if let Ok(turn) = choice {
                     assert!(turn.is_valid());
                     assert_eq!(turn.request(), send);
+                    assert_eq!(turn.has_limited_member(), first.limited() || second.limited());
+                    let unnamed =
+                        serde_json::from_value(json!({"instance":"one","model":"m","effort":"high","brief":"Check."}))
+                            .unwrap();
+                    assert_eq!(
+                        turn.chosen_access(&unnamed),
+                        Some(if first.exceeds(second) { second } else { first })
+                    );
                     for member in &picks.members {
                         let assignment = serde_json::from_value(
                             json!({"instance":"one","model":"m","effort":"high","brief":"Check.","role":member.role}),
