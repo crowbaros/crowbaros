@@ -41,7 +41,7 @@ fn status(row: &PairedThread) -> &str {
             ThreadState::Failed => "Failed",
             ThreadState::Stopped => "Stopped",
             ThreadState::Interrupted => "Interrupted",
-            _ => "Unknown",
+            ThreadState::Other(_) => "Unknown",
         }
     }
 }

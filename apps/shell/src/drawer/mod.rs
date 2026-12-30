@@ -2166,9 +2166,9 @@ impl AgentSurface {
             "pageup" | "pagedown" if plain => return self.scroll_project_review(key, cx),
             "up" | "down" if plain => {
                 if key == "down" {
-                    window.focus_next(cx)
+                    window.focus_next(cx);
                 } else {
-                    window.focus_prev(cx)
+                    window.focus_prev(cx);
                 }
             }
             "enter"

@@ -22,7 +22,7 @@ impl PairedView {
                     .find(|row| row.owner.as_ref().is_some_and(|peer| peer.pair == destination.pair))
                     .ok_or(CHANGED)?;
                 owner.loading = None;
-                owner.owner = list.owner.clone();
+                owner.owner.clone_from(&list.owner);
                 owner.error = None;
                 owner.list = Some(Arc::new(list));
                 self.page = PairedPage::Index;
