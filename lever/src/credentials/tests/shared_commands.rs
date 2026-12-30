@@ -266,7 +266,7 @@ fn a_header_assignment_must_have_a_reference_in_every_field() {
             blocked.push(text);
         }
     }
-    for text in [
+    let missed: Vec<_> = [
         r#"requests.get(url, headers={"Authorization": "Bearer example-private"})"#,
         r#"const headers = { Authorization: `Bearer ${TOKEN}`, "X-Custom": "example-private" };"#,
         r#"headers = {"X-Custom":"example-private","X-Custom":"$TOKEN"}"#,
@@ -274,10 +274,26 @@ fn a_header_assignment_must_have_a_reference_in_every_field() {
         r#"headers: { X-API-Key: "example-private", Accept: "application/json" }"#,
         r#"headers: { Accept: "example-private", Authorization: "Bearer $TOKEN" }"#,
         r#"headers: { Authorization: "Bearer $TOKEN", X-Custom: "example-private" }"#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty() && blocked.is_empty(), "{missed:?} {blocked:?}");
+}
+
+#[test]
+fn a_map_of_custom_header_references_must_still_end_the_value() {
+    for assignment in [
+        r#"headers={"X-Example":"$TOKEN"}"#,
+        r#"headers: { X-Example: "$TOKEN" }"#,
+        r#"const headers = { "X-Example": `${TOKEN}` }"#,
     ] {
-        assert!(in_definition(text), "{text}");
+        assert!(!in_definition(assignment), "{assignment}");
+        for suffix in ["example-private", "!example-private", "+example-private"] {
+            let text = format!("{assignment}{suffix}");
+            assert!(in_definition(&text), "{text}");
+        }
     }
-    assert!(blocked.is_empty(), "{blocked:?}");
 }
 
 #[test]
