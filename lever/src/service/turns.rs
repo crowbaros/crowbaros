@@ -5435,7 +5435,7 @@ mod tests {
                 db.query_row(
                     "SELECT max(owner_turn) FROM subagents WHERE harness_session_id='reader'",
                     [],
-                    |row| row.get::<_, Option<u64>>(0),
+                    |row| row.get::<_, Option<i64>>(0),
                 )
                 .unwrap()
             };
