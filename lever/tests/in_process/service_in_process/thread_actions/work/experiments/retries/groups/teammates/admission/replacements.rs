@@ -163,6 +163,15 @@ fn two_approved_reviewers_replace_both_chains_when_one_retry_finished() {
         assert_eq!(given["tasks"][1]["access"], "parent", "{given}");
         assert!(given["tasks"][2]["system_copy"].is_object(), "{given}");
         assert_eq!(standing_limits(&work), 0, "{}", card["detail"]);
+        assert_eq!(
+            work.pair.count(
+                "tasks original JOIN meta retry ON retry.key='task_retry:'||original.id
+                 JOIN tasks failed ON failed.id=retry.value AND failed.state='failed'
+                 JOIN meta first ON first.key='task_replaced_by:'||original.id
+                 JOIN meta next ON next.key='task_replaced_by:'||failed.id AND next.value=first.value"
+            ),
+            1
+        );
     }
 }
 
@@ -898,12 +907,15 @@ fn replacing_one_kept_reader_clears_the_limits_of_both_refused_members() {
     }
 }
 
-fn overlapping_reader_replacement(during_checks: bool, replacement_first: bool) {
+fn overlapping_reader_replacement(during_checks: bool, replacement_first: bool, with_copy: bool) {
     for has_role in [false, true] {
         for access in ["files-only", "parent"] {
             let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
-            let copy = as_reviewer(experiment(), has_role);
-            let mut work = failed_group(&[reader, copy]);
+            let mut initial = vec![reader];
+            if with_copy {
+                initial.push(as_reviewer(experiment(), has_role));
+            }
+            let mut work = failed_group(&initial);
             let replacement = as_reviewer(asking::asks("opencode", access), has_role);
             let first = group_card(&mut work, "reader", &[replacement, asking::assign("fake")]);
             let other = named(asking::asks("opencode", "files-only"), "researcher");
@@ -912,32 +924,14 @@ fn overlapping_reader_replacement(during_checks: bool, replacement_first: bool) 
                 has_role,
             );
             let pair = &mut work.pair;
-            let mut request = asking::request("partial", &[other, missing]);
-            request["report"] = json!("group");
-            let call = tool(pair, "main", "delegate", request);
             let peer = TOOL + 1;
-            let outcome = pair
-                .service
-                .handle_request_from(peer, false, true, Some(pair.peer), &call, &mut pair.log);
-            assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
-            let second = pair.wait_for_request_card();
+            let second = overlaps::teammate_card(pair, &[other, missing]);
             let (early, late) = if replacement_first {
                 ((TOOL, &first), (peer, &second))
             } else {
                 ((peer, &second), (TOOL, &first))
             };
-            let release = during_checks.then(|| {
-                assert_eq!(pair.answer(late.1, "once")["reply"], "ok");
-                let deadline = Instant::now() + LIMIT;
-                loop {
-                    if let Some(release) = pair.service.hold_assignment_for_test(late.0, false) {
-                        break release;
-                    }
-                    assert!(Instant::now() < deadline, "waiting for the folder check");
-                    let wake = pair.service.on_wake(&mut pair.log);
-                    assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
-                }
-            });
+            let release = during_checks.then(|| overlaps::hold_approval(pair, late.0, late.1));
             assert_eq!(pair.answer(early.1, "once")["reply"], "ok");
             let earlier = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, early.0));
             let limits = "tasks t JOIN meta m ON m.key='message_member:'||t.id
@@ -965,22 +959,31 @@ fn overlapping_reader_replacement(during_checks: bool, replacement_first: bool) 
 
 #[test]
 fn replacing_a_reader_also_retires_its_limit_saved_while_the_card_was_open() {
-    overlapping_reader_replacement(false, false);
+    overlapping_reader_replacement(false, false, true);
 }
 
 #[test]
 fn replacing_a_reader_also_retires_its_limit_saved_during_folder_checks() {
-    overlapping_reader_replacement(true, false);
+    overlapping_reader_replacement(true, false, true);
 }
 
 #[test]
 fn a_later_approval_cannot_restore_a_replaced_readers_limit() {
-    overlapping_reader_replacement(false, true);
+    overlapping_reader_replacement(false, true, true);
 }
 
 #[test]
 fn a_later_folder_check_cannot_restore_a_replaced_readers_limit() {
-    overlapping_reader_replacement(true, true);
+    overlapping_reader_replacement(true, true, true);
+}
+
+#[test]
+fn replacing_a_single_reader_retires_its_limit_in_either_order() {
+    for during_checks in [false, true] {
+        for replacement_first in [false, true] {
+            overlapping_reader_replacement(during_checks, replacement_first, false);
+        }
+    }
 }
 
 #[test]

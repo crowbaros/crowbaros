@@ -334,6 +334,11 @@ pub(crate) struct ResolvedRole {
     pub text: String,
 }
 
+pub(crate) struct Replacement {
+    pub index: usize,
+    pub in_place: bool,
+}
+
 #[derive(serde::Serialize)]
 pub(crate) struct DelegateGroup {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -368,11 +373,11 @@ pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub replaces: Vec<String>,
     #[serde(skip)]
-    pub replacements: BTreeMap<String, usize>,
+    pub replacements: BTreeMap<String, Replacement>,
     #[serde(skip)]
     pub retries: BTreeMap<usize, String>,
     #[serde(skip)]
-    pub unapproved: BTreeMap<usize, Option<(String, RefusedLimit)>>,
+    pub unapproved: BTreeMap<usize, Option<RefusedLimit>>,
     #[serde(skip)]
     pub message_choice: Option<(u64, Box<TurnDelegate>)>,
 }
@@ -407,6 +412,18 @@ impl From<DelegateRequest> for DelegateGroup {
 }
 
 impl DelegateGroup {
+    pub(crate) fn admit_replacements(&mut self, plans: &[DelegatePlan]) {
+        self.replaces.retain(|task| {
+            if let Some(replacement) = self.replacements.get(task)
+                && matches!(plans[replacement.index], DelegatePlan::Refused { .. })
+            {
+                self.unapproved.insert(replacement.index, None);
+                return false;
+            }
+            true
+        });
+    }
+
     pub(crate) fn is_outgoing(&self) -> bool {
         matches!(self.fleet, Some(FleetGroup::Outgoing(_) | FleetGroup::Handoff { .. }))
     }

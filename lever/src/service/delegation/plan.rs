@@ -624,6 +624,7 @@ impl Service {
             ));
         }
         let limit = budget.map_or_else(|| self.assignment_limit(None), |capacity| capacity.limit);
+        check.request.admit_replacements(&plans);
         Ok(DelegatePlans::Ready(plans, catalog, limit))
     }
 

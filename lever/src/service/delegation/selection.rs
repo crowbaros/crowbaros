@@ -2,7 +2,7 @@ use super::super::proposed::{Given, Place, Proposed, ReviewedChoices};
 use super::super::record::AssignmentChoices;
 use super::super::wire::RequestOutcome;
 use super::{Service, storage};
-use crate::store::{DelegateGroup, RefusedLimit, StandingChoice};
+use crate::store::{DelegateGroup, RefusedLimit, Replacement, StandingChoice};
 use crowbar_protocol::lever::{Assignment, DelegateAccess, LaunchWorkspace, SavedChoice, SavedMember, TurnDelegate};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -153,7 +153,7 @@ impl Service {
             if !choices.check_refused_limits(request) {
                 return false;
             }
-            choices.reconcile_limits(request, proposed);
+            choices.reconcile_limits(request);
             if !choices.matches_review(review, &request.replaces) {
                 return false;
             }
@@ -260,10 +260,11 @@ fn starts_and_refusals(members: &[Proposed]) -> (Vec<usize>, Vec<usize>) {
     (0..members.len()).partition(|&index| members[index].place().is_some())
 }
 
-fn take_chain<'a>(remaining: &mut Vec<&'a StandingChoice>, choice: &'a StandingChoice, taken: &mut BTreeSet<&'a str>) {
+fn take_chain<'a>(remaining: &mut Vec<&'a StandingChoice>, choice: &'a StandingChoice) -> Vec<&'a str> {
     let mut chain = vec![choice];
+    let mut taken = Vec::new();
     while let Some(link) = chain.pop() {
-        taken.insert(link.task.as_str());
+        taken.push(link.task.as_str());
         remaining.retain(|&other| {
             let linked = link.retried_by(other) || other.retried_by(link);
             if linked {
@@ -272,6 +273,7 @@ fn take_chain<'a>(remaining: &mut Vec<&'a StandingChoice>, choice: &'a StandingC
             !linked
         });
     }
+    taken
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -302,8 +304,7 @@ fn reserve_for_refusals<'a>(
     let mut reserved = BTreeMap::new();
     let mut available = remaining.to_vec();
     let mut reserve = |available: &mut Vec<&'a StandingChoice>, item: &'a StandingChoice, by| {
-        let mut chain = BTreeSet::new();
-        take_chain(available, item, &mut chain);
+        let chain = take_chain(available, item);
         reserved.extend(chain.into_iter().map(|task| (task, by)));
     };
     let mut unmatched = Vec::new();
@@ -364,12 +365,10 @@ fn keep_unassigned_choices(
     let ordinary_limit = |item: &StandingChoice| repeats_copy && !item.system_copy && item.target.access.limited();
     let mut claim = |indices: &[usize], was_refused: bool| {
         let mut claimed = Vec::new();
-        let mut taken = BTreeSet::new();
         let mut changed = Vec::new();
         for &index in indices {
             if let Some(item) = take_retry(&mut remaining, request, index, Some(&members[index])) {
-                take_chain(&mut remaining, item, &mut taken);
-                claimed.push((index, item));
+                claimed.push((index, item, take_chain(&mut remaining, item)));
             } else {
                 changed.push(index);
             }
@@ -414,20 +413,32 @@ fn keep_unassigned_choices(
                     });
                 let Some((at, _)) = best else { return true };
                 let item = remaining.swap_remove(at);
-                take_chain(&mut remaining, item, &mut taken);
-                claimed.push((index, item));
+                claimed.push((index, item, take_chain(&mut remaining, item)));
                 false
             });
         }
-        (claimed, taken)
+        claimed
     };
-    let (started, _) = claim(starts, false);
-    let (kept, mut protected) = claim(refused, true);
+    let started = claim(starts, false);
+    let kept = claim(refused, true);
+    for (index, item, chain) in &started {
+        let index = *index;
+        let in_place = !item.system_copy && matching(item, index) == Some(ChoiceMatch::Placement);
+        for &task in chain {
+            request
+                .replacements
+                .insert(task.to_owned(), Replacement { index, in_place });
+        }
+    }
+    let mut protected: BTreeSet<_> = kept.iter().flat_map(|(_, _, chain)| chain.iter().copied()).collect();
     protected.extend(
         remaining
             .iter()
             .filter(|item| {
                 ordinary_limit(item)
+                    || starts
+                        .iter()
+                        .any(|&index| matching(item, index) == Some(ChoiceMatch::Placement))
                     || !item.system_copy
                         && item.target.access.limited()
                         && refused.iter().any(|&index| same_role(item, index))
@@ -436,26 +447,20 @@ fn keep_unassigned_choices(
     );
     request.replaces.retain(|task| !protected.contains(task.as_str()));
     for &index in refused {
-        let mut shared = started
+        let shared = started
             .iter()
-            .filter(|(start, item)| same_role(item, index) && !same_role(item, *start))
-            .peekable();
-        if shared.peek().is_some()
-            && let Some((_, limit)) = shared
-                .chain(&kept)
-                .filter(|(_, item)| same_role(item, index) && item.target.access.limited())
-                .min_by_key(|(owner, _)| *owner != index)
+            .filter(|(start, item, _)| same_role(item, index) && !same_role(item, *start));
+        if let Some((_, limit, _)) = shared
+            .chain(&kept)
+            .filter(|(_, item, _)| same_role(item, index) && item.target.access.limited())
+            .min_by_key(|(owner, _, _)| *owner != index)
         {
-            let kept = protected.contains(limit.task.as_str()).then(|| limit.task.clone());
             request.unapproved.insert(
                 index,
-                Some((
-                    limit.task.clone(),
-                    RefusedLimit {
-                        target: limit.target.clone(),
-                        kept,
-                    },
-                )),
+                Some(RefusedLimit {
+                    target: limit.target.clone(),
+                    kept: Some(limit.task.clone()),
+                }),
             );
         }
     }
@@ -497,16 +502,16 @@ impl AssignmentChoices {
         } else if request.replaces.is_empty() {
             request.retries = self.retries(request, members);
         } else {
-            if !refused.is_empty() || members.iter().any(|member| member.place() == Some(&Place::SystemCopy)) {
-                keep_unassigned_choices(request, members, self, &starts, &refused);
-            }
-            self.reconcile_limits(request, members);
+            keep_unassigned_choices(request, members, self, &starts, &refused);
+            self.reconcile_limits(request);
         }
     }
 
     fn check_refused_limits(&self, request: &mut DelegateGroup) -> bool {
         for held in request.unapproved.values_mut() {
-            let Some((task, _)) = held else { continue };
+            let Some(task) = held.as_ref().and_then(|limit| limit.kept.as_ref()) else {
+                continue;
+            };
             let Some(source) = self.saved.iter().find(|choice| &choice.task == task) else {
                 return false;
             };
@@ -526,28 +531,15 @@ impl AssignmentChoices {
         true
     }
 
-    fn reconcile_limits(&self, request: &mut DelegateGroup, members: &[Proposed]) {
-        request.replacements.clear();
-        for choice in &self.saved {
-            if !choice.system_copy
-                && choice.remote.is_none()
-                && request.replaces.contains(&choice.task)
-                && let Some(index) = members
-                    .iter()
-                    .zip(&request.assignments)
-                    .position(|(member, assignment)| {
-                        member.place().is_some()
-                            && choice_match(choice, assignment, member) == Some(ChoiceMatch::Placement)
-                    })
-            {
-                request.replacements.insert(choice.task.clone(), index);
-            }
-        }
+    fn reconcile_limits(&self, request: &mut DelegateGroup) {
         for (task, limit) in &self.limits.ordinary {
             if !request.replaces.contains(task)
                 && let Some(choice) = self.kept_choice(limit, &request.replaces)
-                && request.replacements.contains_key(&choice.task)
+                && let Some(&Replacement { index, in_place: true }) = request.replacements.get(&choice.task)
             {
+                request
+                    .replacements
+                    .insert(task.clone(), Replacement { index, in_place: false });
                 request.replaces.push(task.clone());
             }
         }

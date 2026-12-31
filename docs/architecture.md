@@ -3663,9 +3663,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   ordinary access limit in `message_member:`. Only an exact, available
   system-copy retry can set that limit aside. The limit still applies
   to later work. Access limits from the message or report always apply.
-  If the refused member keeps its ordinary choice, save its task ID
-  with the limit. Retire both when a card names that choice and the
-  person approves its replacement for the same member and placement.
+  Save the source task ID with each refused member’s ordinary limit,
+  even if a teammate takes its place. Retire both when a card names
+  that choice and the person approves its replacement for the same
+  member and placement.
   A replacement at the same access carries that limit in its own
   assignment. Ask again before widening access on that turn or
   retrying a failed assignment with wider access.
@@ -3676,7 +3677,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   replaced on that turn can still identify a limit. It cannot authorize
   another retry. Record the replacement task in `task_replaced_by:`
   when the same member starts in the same placement. Only that
-  replacement retires the member’s limit. If another approval has
+  replacement retires the member’s limit. A start can replace only
+  one such chain, even when two members are identical. If a folder
+  or model check refuses the replacement, keep the chain and its
+  linked limits even when a teammate starts. If another approval has
   replaced the source of a refused member’s limit while this card
   still replaces an active choice, ask again.
   Approval for a teammate or a one-time grant that names no

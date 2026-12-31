@@ -1364,7 +1364,7 @@ impl Store {
                     self.record_retry(prior, &id)?;
                 }
                 if !matches!(plan, DelegatePlan::Refused { .. }) {
-                    for (prior, _) in request.replacements.iter().filter(|(_, member)| **member == index) {
+                    for (prior, _) in request.replacements.iter().filter(|(_, member)| member.in_place && member.index == index) {
                         self.conn.execute(
                             "INSERT INTO meta (key,value)
                              SELECT 'task_replaced_by:'||id,?2 FROM tasks WHERE id=?1 AND replaced_turn=?3
