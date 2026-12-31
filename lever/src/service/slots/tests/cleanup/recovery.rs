@@ -1305,3 +1305,42 @@ fn machine_activity_a_retry_keeps_a_late_worker_after_both_group_writes_fail() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn machine_activity_a_failed_batch_marks_every_late_worker_before_restart() {
+    let (mut service, dir, mut log) = fixture();
+    service
+        .store
+        .create_discovered_thread("other", "Draft", "/tmp", "inst", "Stub", "another", "ask-first", 1, 1)
+        .unwrap();
+    let groups = [THREAD, "other"].map(|id| {
+        let group = service.prepare_work_group(id).unwrap().unwrap();
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        (id, group)
+    });
+    recover(&mut service, dir.join("groups"), &mut log);
+    service.release_drained_copies();
+    for (_, group) in &groups {
+        fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    }
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER skip_observation BEFORE UPDATE ON meta
+         WHEN NEW.key GLOB 'process_group:*' AND json_extract(NEW.value,'$.absent')=1
+         BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    fail_recovery(&mut service, &dir, &mut log);
+    db.execute_batch("DROP TRIGGER skip_observation").unwrap();
+    for (id, group) in &groups {
+        fs::rename(group, dir.join(id)).unwrap();
+        fs::create_dir(group).unwrap();
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    }
+    recover(&mut service, dir.join("groups"), &mut log);
+    for (id, _) in &groups {
+        assert!(service.processes_using_copy(id), "{id}");
+        assert!(service.prepare_work_group(id).is_err(), "{id}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

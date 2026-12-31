@@ -1250,7 +1250,9 @@ that takes no other program's word for who is asking.
   disappears, a replacement cannot inherit its placement even if the
   device and inode match.
   Before inspecting the groups, recovery marks their records in the
-  store. It clears those marks when it commits the results. If a nested
+  store. Use the same record for startup and for each retry. A failed
+  write for one group must leave Lever free to save what it learned
+  about the others. Clear the marks when the results commit. If a nested
   action ends while other work continues, retrying the release of its
   copy can complete recovery for that thread only while its original
   group and project are still verified. If Lever cannot mark the records,

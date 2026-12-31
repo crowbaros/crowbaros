@@ -111,13 +111,15 @@ impl Store {
             }
         };
         let updates = inspect(&saved).into_iter().collect::<HashMap<_, _>>();
+        let mut observations_saved = true;
         for (owner, update) in &updates {
             let Some(mark) = update.as_ref().and_then(recovery_mark) else {
                 continue;
             };
-            if !self.mark_group(&format!("process_group:{owner}"), mark) {
-                return Err("Could not preserve a control group observation.".into());
-            }
+            observations_saved &= self.mark_group(&format!("process_group:{owner}"), mark);
+        }
+        if !observations_saved {
+            return Err("Could not preserve a control group observation.".into());
         }
         let failed = |e| format!("could not finish control group recovery: {e}");
         let finish = self.conn.unchecked_transaction().map_err(failed)?;
