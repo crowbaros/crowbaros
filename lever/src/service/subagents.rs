@@ -86,14 +86,7 @@ impl Service {
             log,
         ));
         effects.broadcasts.extend(self.stop_subagent_images(thread, id));
-        if !self.recorded().subagent_stop_asked(id) {
-            self.turns.note_individual_stop(id, run);
-            self.record().save_subagent_stop(id, log);
-        }
-        let saved = self
-            .recorded()
-            .working_subagent(id)
-            .is_some_and(|sub| sub.stop_saved == Some(true));
+        let saved = self.record().confirm_subagent_stop(id, run, log);
         RequestOutcome {
             reply: Some(if saved {
                 ok_reply()

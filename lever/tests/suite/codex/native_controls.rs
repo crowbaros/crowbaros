@@ -63,42 +63,51 @@ fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
 
 #[test]
 fn a_subagents_stop_is_only_acknowledged_after_the_selected_run_is_saved() {
-    let dir = TempDir::new();
-    let hold = dir.0.join("hold-interrupt");
-    std::fs::write(&hold, "").unwrap();
-    let mut lever = start(&dir.0);
-    let mut peer = handshake(&lever.person);
-    let (thread, _) = send(&mut peer, None, "network: helper starts, sibling starts, parent says");
-    read_until(&mut peer, |v| v["event"] == "text");
-    let before = resume(&mut peer, &thread);
-    let helper = &before["turns"][0]["subagents"][0];
-    let stop =
-        json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":helper["controls"]["run"]});
-    let db = rusqlite::Connection::open(lever.database()).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'
+    for block_update in [false, true] {
+        let dir = TempDir::new();
+        let hold = dir.0.join("hold-interrupt");
+        std::fs::write(&hold, "").unwrap();
+        let mut lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let (thread, _) = send(&mut peer, None, "network: helper starts, sibling starts, parent says");
+        read_until(&mut peer, |v| v["event"] == "text");
+        let before = resume(&mut peer, &thread);
+        let helper = &before["turns"][0]["subagents"][0];
+        let stop =
+            json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":helper["controls"]["run"]});
+        let db = rusqlite::Connection::open(lever.database()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'
          BEGIN SELECT RAISE(ABORT,'full'); END",
-    )
-    .unwrap();
-    let reply = call(&mut peer, stop);
-    assert_eq!(reply["code"], "storage-error", "{reply}");
-    db.execute_batch("DROP TRIGGER full").unwrap();
-    wait_until("the selected Stop to be saved before confirmation", || {
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='stopping_subagent:'||?1)",
-            [helper["subagent"].as_str().unwrap()],
-            |row| row.get::<_, bool>(0),
         )
-        .unwrap()
-    });
-    lever.kill_and_wait();
-    std::fs::remove_file(hold).unwrap();
-    let restarted = start(&dir.0);
-    let after = resume(&mut handshake(&restarted.surface), &thread);
-    let turn = &after["turns"][0];
-    assert_eq!(turn["state"], "interrupted");
-    assert_eq!(turn["subagents"][0]["state"], "stopped");
-    assert_eq!(turn["subagents"][1]["state"], "interrupted");
+        .unwrap();
+        if block_update {
+            db.execute_batch(
+                "CREATE TRIGGER untouchable BEFORE UPDATE ON subagents BEGIN SELECT RAISE(ABORT,'busy'); END",
+            )
+            .unwrap();
+        }
+        let reply = call(&mut peer, stop);
+        assert_eq!(reply["code"], "storage-error", "{reply}");
+        db.execute_batch("DROP TRIGGER full; DROP TRIGGER IF EXISTS untouchable")
+            .unwrap();
+        wait_until("the selected Stop to be saved before confirmation", || {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM meta WHERE key='stopping_subagent:'||?1)",
+                [helper["subagent"].as_str().unwrap()],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        });
+        lever.kill_and_wait();
+        std::fs::remove_file(hold).unwrap();
+        let restarted = start(&dir.0);
+        let after = resume(&mut handshake(&restarted.surface), &thread);
+        let turn = &after["turns"][0];
+        assert_eq!(turn["state"], "interrupted");
+        assert_eq!(turn["subagents"][0]["state"], "stopped");
+        assert_eq!(turn["subagents"][1]["state"], "interrupted");
+    }
 }
 
 #[test]

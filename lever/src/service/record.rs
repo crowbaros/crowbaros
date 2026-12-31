@@ -4829,6 +4829,18 @@ impl<'a> Recorder<'a> {
         self.turns.hold_working_subagent(subagent.subagent_id.clone(), subagent);
     }
 
+    pub(super) fn confirm_subagent_stop(&mut self, id: &str, run: u64, log: &mut Log) -> bool {
+        if let Some(sub) = self.turns.working_subagent(id)
+            && !sub.is_stopping()
+        {
+            self.turns.note_individual_stop(id, run);
+            self.save_subagent_stop(id, log);
+        }
+        self.turns
+            .working_subagent(id)
+            .is_some_and(|sub| sub.stop_saved == Some(true))
+    }
+
     pub(super) fn save_subagent_stop(&mut self, subagent_id: &str, log: &mut Log) {
         let Some(subagent) = self.turns.working_subagent(subagent_id) else {
             return;
