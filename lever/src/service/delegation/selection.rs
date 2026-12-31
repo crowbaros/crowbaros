@@ -447,7 +447,8 @@ fn keep_unassigned_choices(
         remaining
             .iter()
             .filter(|item| {
-                ordinary_limit(item)
+                retired(item)
+                    || ordinary_limit(item)
                     || starts
                         .iter()
                         .any(|&index| matching(item, index) == Some(ChoiceMatch::Placement))
