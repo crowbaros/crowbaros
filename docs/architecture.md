@@ -4219,10 +4219,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   happens last saves the release in the same transaction. Look back
   to the turn the assignment began on, even when a later report
   continues it. Count a person's message if its turn failed or was
-  interrupted, but exclude a stopped turn or one with a pending Stop.
-  Record a personal message accepted during an automatic turn in
-  `personal_steer:` with that turn's ID. Keep a held reminder with
-  its owner until the hold lifts.
+  interrupted. Exclude a stopped turn. Record a personal message
+  accepted during an automatic turn in `personal_steer:` with that
+  turn’s ID. While a Stop is pending, mark the turn in `deferred_steer:`.
+  The saved ending determines whether the message counts. If it does,
+  keep the marker until the store releases the hold on reminders.
+  Keep a held reminder with its owner until the hold lifts.
   Record which assignment requested private input when the request opens.
   Keep pending delivery in the scope of Stop and recheck the assignment
   even after its turn ends. A person's own turn between
