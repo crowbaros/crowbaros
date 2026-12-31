@@ -401,11 +401,7 @@ impl CgroupManager {
         })
     }
 
-    pub(crate) fn record_group(
-        &mut self,
-        owner: &str,
-        save: impl FnOnce(&SavedGroup) -> Result<(), String>,
-    ) -> Result<(), String> {
+    fn group_to_record(&mut self, owner: &str) -> Result<SavedGroup, String> {
         let group = self.saved_group(owner).ok_or("Could not verify the control group.")?;
         if !self.groups.reserved_copies.is_empty() {
             let threads = self.threads_dir();
@@ -427,10 +423,29 @@ impl CgroupManager {
                 }
             }
         }
-        save(&group)?;
+        Ok(group)
+    }
+
+    pub(crate) fn record_group(
+        &mut self,
+        owner: &str,
+        save: impl FnOnce(&SavedGroup) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if let Err(error) = self.group_to_record(owner).and_then(|group| save(&group)) {
+            if let Some(prior) = self.groups.threads.get_mut(owner).and_then(|leaf| leaf.prior.take()) {
+                self.groups.threads.remove(owner);
+                self.groups.unverified.insert(owner.to_owned(), *prior);
+                self.groups.placements.invalidate();
+            }
+            return Err(error);
+        }
         if let Some(leaf) = self.groups.threads.get_mut(owner) {
             leaf.recovered = false;
             self.groups.reserved_copies.retain(|copy| copy.owner != owner);
+            if leaf.prior.take().is_some() {
+                let placement = super::Placement::new(leaf.project.as_deref());
+                self.groups.assign(owner, placement);
+            }
         }
         Ok(())
     }
@@ -824,6 +839,7 @@ impl CgroupManager {
             self.groups.threads.insert(
                 id.clone(),
                 Leaf {
+                    prior: None,
                     recovered: true,
                     project: group.project.clone(),
                     dir,

@@ -1103,3 +1103,53 @@ fn machine_activity_a_refused_start_after_cleanup_can_retry_after_restart() {
     assert!(service.prepare_work_group(THREAD).unwrap().unwrap().starts_with(&group));
     fs::remove_dir_all(dir).unwrap();
 }
+
+fn refused_start_after_drain(interrupted: bool) -> (Service, PathBuf, Log, PathBuf, rusqlite::Connection) {
+    let (mut service, dir, mut log) = fixture();
+    let group = attached_group(&mut service, &dir);
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    fs::write(group.join("cgroup.kill"), "").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    refuse_group_writes(&db);
+    if interrupted {
+        fail_recovery(&mut service, &dir, &mut log);
+    }
+    assert!(service.prepare_work_group(THREAD).unwrap_err().contains("full"));
+    (service, dir, log, group, db)
+}
+
+#[test]
+fn machine_activity_a_refused_start_cannot_hide_a_late_worker_after_restart() {
+    let (mut service, dir, mut log, group, db) = refused_start_after_drain(false);
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    service.release_drained_copies();
+    assert_ne!(preview(&mut service, &mut log)["reason"], FINISHED);
+    assert!(thread_activity(&service, None).0.working);
+    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    recover(&mut service, dir.join("missing"), &mut log);
+    check_unknown(&mut service, &mut log);
+    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_refused_start_keeps_an_interrupted_drain_pending() {
+    let (mut service, dir, mut log, _, db) = refused_start_after_drain(true);
+    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    service.release_drained_copies();
+    recover(&mut service, dir.join("missing"), &mut log);
+    check_finished(&mut service, &mut log);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_refused_start_can_retire_a_drain_when_the_group_is_replaced() {
+    let (mut service, dir, mut log, group, db) = refused_start_after_drain(false);
+    replace(&dir, &group, false);
+    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    check_finished(&mut service, &mut log);
+    assert_eq!(service.prepare_work_group(THREAD).unwrap(), Some(group));
+    fs::remove_dir_all(dir).unwrap();
+}

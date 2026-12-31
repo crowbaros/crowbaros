@@ -301,6 +301,7 @@ fn confirmed_empty(path: &Path) -> bool {
 
 #[derive(Clone)]
 struct Leaf {
+    prior: Option<Box<SavedGroup>>,
     recovered: bool,
     project: Option<String>,
     dir: Directory,
@@ -832,11 +833,14 @@ impl CgroupManager {
         {
             super::remove_vacated_leaf(prior);
         }
-        self.groups.unverified.remove(thread);
-        self.groups.assign(thread, Placement::new(project));
+        let prior = self.groups.unverified.remove(thread).map(Box::new);
+        if prior.is_none() {
+            self.groups.assign(thread, Placement::new(project));
+        }
         self.groups.threads.insert(
             thread.to_owned(),
             Leaf {
+                prior,
                 recovered: false,
                 project: project.map(str::to_owned),
                 dir,
