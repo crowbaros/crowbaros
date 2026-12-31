@@ -3412,56 +3412,77 @@ today from the deliveries that establish these guarantees.
 
 ### Which work belongs to a run
 
+These rules guide the work in [#2223](https://github.com/crowbaros/crowbaros/issues/2223).
+[Lever’s reference](../lever/README.md) describes what it supports today.
+A run here is the work a thread starts for a turn, including commands
+and helpers that can outlive it. One thread can have several runs.
+
 Use the [thread record](../lever/src/service/record.rs) to decide what
 belongs to a run. `Recorder` writes through the [store](../lever/src/store/).
 `Recorded` reads those decisions together with the work still in memory
 and the writes waiting in the [journal](../lever/src/service/journal.rs).
-A pending Stop can hold back new work. Only a saved Stop can be
-acknowledged. These rules apply at each step of a
+A pending Stop can hold back new work. Acknowledge only a saved Stop.
+Apply these rules at each step of a
 [delegation](#delegation-between-threads).
 
-- **Claim one attempt.** In the [store](../lever/src/store/schema.rs),
+- **Claim an assignment once.** In the [store](../lever/src/store/schema.rs),
   `task_groups` identifies the parent and the turn that gave the work.
   Each row in `tasks` identifies one assignment. Save the project, choice
   of copy and access at admission. A queued task can wait for a child.
-  Claim the start once, in the transaction that binds the child and its
-  turn to the task. A new attempt gets a new turn. Promotion changes who
-  controls the work. It preserves the origin and the limits on access.
-  Match a late answer to the assignment and turn that asked. For a live
-  harness also match the [slot generation](../lever/src/service/slots.rs).
-  Drop an answer for a replaced run.
+  Claim the start in the transaction that binds the child and its turn
+  to the task. An [automatic retry](../lever/src/store/threads/retries.rs)
+  before dispatch counts another start on the same turn. When the
+  person resumes or sends an interrupted assignment again, give it
+  a new turn. Promotion changes who controls the work and
+  preserves the origin and limits on access. Match an answer to the
+  thread, turn and any assignment that asked. For a live harness
+  also match the [slot generation](../lever/src/service/slots.rs),
+  even when two starts share a turn. Drop late answers for a replaced run.
 - **Keep a process with the work that started it.** The
-  [control group manager](../lever/src/cgroup.rs) owns placement. A
-  thread move governs new work. A surviving command and its later
-  children still count once against the original project. Activity,
-  accounting, Stop and copy cleanup must use the same observation.
-  Verify the process and its start time or the identity of the saved
-  control group. Recheck membership before signalling. A process or group
-  number alone proves neither. If a leader exits, a group changes or
-  the list is incomplete, keep unresolved work visible and its copy
-  reserved. Show an unknown count when it cannot be measured. Signal
-  only verified members. A signal to the whole group requires proof that
-  the entire group belongs to the run.
+  [control group manager](../lever/src/cgroup.rs) owns placement.
+  Before launch, have `Recorder` save the owner, project and verified
+  control group identity in the thread store. A thread move changes the
+  project for new work. Leave the old placement intact. With only a
+  POSIX process group, the manager tracks surviving processes by PID,
+  start time and project at the move. A command and its later children
+  count once against the original project. If that evidence is lost,
+  show the project as unknown.
+- **Check what the operating system can confirm.** Activity,
+  accounting, project budgets, Stop and copy cleanup must use the
+  same observation. Verify each process and its start time or the
+  identity of the saved control group. Check membership again before
+  signalling. A process or group number alone proves neither.
+  If a leader exits, a group changes or the list is incomplete, keep
+  unresolved work visible and its copy reserved. Show an unknown
+  count when it cannot be measured. Signal only verified members.
+  Stop the whole group only when every member falls within the scope
+  the person chose.
 - **Pause before the next start.** A running operation can finish.
-  Before releasing held work, check the original
-  assignment, pause revision, access and destination again.
-  Stop wins over a pending release. For a system copy, bind the person's
-  decision to its owner, copy and exact selection. Check all three and
-  current permission again before applying it. A changed choice needs a
-  new decision. Keep the helper's receipt even for a partial result.
+  Before releasing held work, check the original assignment, pause
+  revision, access and destination again. Stop wins over a pending
+  release.
+- **Apply only the reviewed changes.** Bind the protected ask to the
+  assignment, owner, system copy, paths and digest of the comparison.
+  Check them and current permission again before applying anything.
+  If access was revoked, refuse. If the selection or the compared
+  contents changed, ask for a new decision. Keep the root helper’s
+  receipt even for a partial result.
 - **Recover the outcome separately from cleanup.** Record Stop for the
-  affected working turns before replying. Keep a completed outcome.
-  When a working turn loses its harness, a saved Stop means `stopped`
-  and an unexpected loss means `interrupted`. Reconcile any surviving
-  processes separately. Finding one cannot reopen a turn. Losing sight
-  of one cannot establish that cleanup finished.
+  affected working turns and subagents before replying. A subagent can
+  outlive its turn. Keep each completed outcome. On harness loss,
+  shutdown or restart, a saved Stop means `stopped` and an unexpected
+  loss means `interrupted`. Reconcile surviving processes separately.
+  Finding one cannot reopen a turn. Losing sight of one cannot
+  establish that cleanup finished.
 - **Deliver once.** The saved claim identifies the recipient and the
-  attempt. Use `task_arrivals` for results. For a queued answer or
-  reminder, check the original recipient, claim and access at delivery.
-  Recover known unsent work only while it is still authorized. Retire
-  stale claims and leave an uncertain delivery for the person to decide.
-  Repeating Stop or recovery must never send a second prompt or perform
-  an act twice.
+  attempt. Use `task_arrivals` for a delegate’s result. It can return
+  even when the parent has less access. For a queued message, a reply
+  to a desktop request or a wait, check the original recipient, claim
+  and access at delivery. This includes reminders. Recover known unsent
+  work only while it is still authorized.
+  Retire stale claims and leave an uncertain delivery for the person
+  to decide. Repeating Stop or recovery must never send a second prompt
+  or perform an act twice.
 
 ### Delegation between threads
 
