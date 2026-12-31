@@ -358,11 +358,8 @@ fn keep_unassigned_choices(
     let chosen = &choices.saved;
     let already_replaced = |item: &StandingChoice| reviewed.is_some_and(|review| review.replaced.contains(&item.task));
     let mut remaining = choices.retry_candidates();
-    remaining.retain(|item| {
-        item.remote.is_none()
-            && request.replaces.contains(&item.task)
-            && !(item.replaced_in_place && already_replaced(item))
-    });
+    let retired = |item: &StandingChoice| item.replaced_in_place && already_replaced(item);
+    remaining.retain(|item| item.remote.is_none() && request.replaces.contains(&item.task));
     let matching =
         |item: &StandingChoice, index: usize| choice_match(item, &request.assignments[index], &members[index]);
     let same_role = |item: &StandingChoice, index: usize| {
@@ -393,7 +390,8 @@ fn keep_unassigned_choices(
             let reserved = if was_refused || refused.is_empty() || by == ChoiceMatch::Placement {
                 BTreeMap::new()
             } else {
-                reserve_for_refusals(&remaining, request, members, refused, by)
+                let current: Vec<_> = remaining.iter().copied().filter(|item| !retired(item)).collect();
+                reserve_for_refusals(&current, request, members, refused, by)
             };
             changed.retain(|&index| {
                 let assignment = &request.assignments[index];
@@ -411,7 +409,8 @@ fn keep_unassigned_choices(
                     .iter()
                     .enumerate()
                     .filter(|(_, item)| {
-                        (was_refused || by == ChoiceMatch::Placement || !ordinary_limit(item))
+                        !(retired(item) && (was_refused || by != ChoiceMatch::Placement))
+                            && (was_refused || by == ChoiceMatch::Placement || !ordinary_limit(item))
                             && matching(item, index) == Some(by)
                             && (!spare || !reserved.contains_key(item.task.as_str()))
                     })
@@ -420,6 +419,7 @@ fn keep_unassigned_choices(
                             reserved.get(item.task.as_str()),
                             item.system_copy != system_copy,
                             !item.retry_available(),
+                            retired(item),
                             item.target.access.limited() != was_refused,
                         )
                     });
@@ -472,7 +472,7 @@ fn keep_unassigned_choices(
             .map(|(owner, item, _)| (Some(*owner), *item))
             .chain(standing)
             .chain(shared)
-            .filter(|(_, item)| same_role(item, index) && item.target.access.limited())
+            .filter(|(_, item)| !retired(item) && same_role(item, index) && item.target.access.limited())
             .min_by_key(|(owner, item)| (already_replaced(item), *owner != Some(index), item.replaced))
         {
             request.unapproved.insert(
@@ -607,6 +607,15 @@ impl AssignmentChoices {
                 {
                     task.clone_from(&reader.task);
                 }
+            } else if !source.system_copy
+                && request.replaces.contains(task)
+                && matches!(
+                    request.replacements.get(task),
+                    Some(Replacement { in_place: false, .. })
+                )
+                && let Some(reader) = self.remaining_reader(source, &request.replaces)
+            {
+                task.clone_from(&reader.task);
             }
         }
         true
