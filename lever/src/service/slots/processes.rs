@@ -216,7 +216,6 @@ impl Processes {
             .prompts
             .iter()
             .find(|prompt| prompt.id == opening.report)
-            .filter(|prompt| prompt.held)
         else {
             return;
         };
@@ -340,12 +339,12 @@ impl Processes {
             if let Some(opening) = opening
                 && let Some(report) = self.prompts.iter().position(|prompt| prompt.id == opening.report)
                 && self.prompts[report].began <= process_id.started
-                && (self.unrecorded_report.is_some()
-                    || opening.command.is_none_or(|command_id| {
+                && (self.unrecorded_report.as_ref().is_some_and(|pending| pending.start == opening.report)
+                    || opening.command.is_some_and(|command_id| {
                         self.prompts
                             .iter()
                             .find(|prompt| prompt.id == command_id)
-                            .is_none_or(|command| process_id.started < command.began)
+                            .is_some_and(|command| process_id.started < command.began)
                     }))
             {
                 return report + 1;
@@ -355,7 +354,9 @@ impl Processes {
                 .enumerate()
                 .rposition(|(_, prompt)| {
                     prompt.began <= process_id.started
-                        && (!prompt.held || opening.and_then(|opening| opening.command) == Some(prompt.id))
+                        && (!prompt.held
+                            || (prompt.owner.is_some() && prompt.began < process_id.started)
+                            || opening.and_then(|opening| opening.command) == Some(prompt.id))
                 })
                 .map_or(0, |index| index + 1)
         });

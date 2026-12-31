@@ -4426,7 +4426,7 @@ mod tests {
     }
 
     #[test]
-    fn r17_probe_recovered_report_command_late_act() {
+    fn a_recovered_report_command_late_act_is_stopped() {
         if !crate::sys::in_reaper_test() {
             return;
         }
@@ -4435,7 +4435,7 @@ mod tests {
         use std::os::unix::process::{CommandExt, ExitStatusExt};
         use std::process::{Command, Stdio};
 
-        let (mut service, dir) = test_service("r17-late-act");
+        let (mut service, dir) = test_service("recovered-report-command-late-act");
         service.stop_timeout = Duration::from_secs(30);
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let thread = "t-held";
@@ -4561,7 +4561,7 @@ mod tests {
     }
 
     #[test]
-    fn r17_probe_recovered_report_command_direct_bg_no_kind() {
+    fn a_recovered_report_command_without_kind_is_stopped() {
         if !crate::sys::in_reaper_test() {
             return;
         }
@@ -4570,7 +4570,7 @@ mod tests {
         use std::os::unix::process::{CommandExt, ExitStatusExt};
         use std::process::{Command, Stdio};
 
-        let (mut service, dir) = test_service("r17-bg-nokind");
+        let (mut service, dir) = test_service("recovered-report-command-without-kind");
         service.stop_timeout = Duration::from_secs(30);
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let thread = "t-held";
@@ -4685,7 +4685,7 @@ mod tests {
     }
 
     #[test]
-    fn r17_probe_pending_command_survives_later_forgotten_report() {
+    fn a_pending_report_command_survives_a_later_forgotten_report() {
         if !crate::sys::in_reaper_test() {
             return;
         }
@@ -4695,7 +4695,7 @@ mod tests {
         use std::os::unix::process::{CommandExt, ExitStatusExt};
         use std::process::{Command, Stdio};
 
-        let (mut service, dir) = test_service("r17-forgotten-report");
+        let (mut service, dir) = test_service("pending-report-command-forgotten-report");
         service.stop_timeout = Duration::from_secs(30);
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let thread = "t-held";
@@ -5166,16 +5166,20 @@ mod tests {
     }
 
     #[derive(Clone, Copy, PartialEq, Debug)]
-    enum R17 {
+    enum ReportProcessScenario {
         OrdinaryLate,
         RecoveredTimely,
         RecoveredLate,
         OpeningRecoversLate,
         WorkingHelperThenProcess,
         PendingHelperWorkingThenProcess,
+        RecoveredCommandThenLateCommand,
+        RecoveredCommandThenDirectBackground,
+        OrdinaryCommandThenLateCommand,
+        OrdinaryCommandThenDirectBackground,
     }
 
-    fn r17_case(case: R17) {
+    fn run_report_process_scenario(case: ReportProcessScenario) {
         use crate::service::TurnDispatch;
         use crate::service::turns::WorkingTurn;
         use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -5189,10 +5193,10 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
-        let (mut service, dir) = test_service("r17");
+        let (mut service, dir) = test_service("report-process-scenario");
         service.stop_timeout = Duration::from_secs(30);
         let mut log = Log::open(dir.join("lever.log")).unwrap();
-        let thread = "t-r17";
+        let thread = "t-report-process";
         service
             .store
             .create_discovered_thread(thread, "Book", "/tmp", "inst", "OpenCode", "book", "ask-first", 1, 1)
@@ -5233,7 +5237,12 @@ mod tests {
         );
         service.turns.take_working_turn(thread);
         let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
-        let held = case != R17::OrdinaryLate;
+        let held = !matches!(
+            case,
+            ReportProcessScenario::OrdinaryLate
+                | ReportProcessScenario::OrdinaryCommandThenLateCommand
+                | ReportProcessScenario::OrdinaryCommandThenDirectBackground
+        );
         if held {
             db.execute_batch(
                 "CREATE TRIGGER fail_insert BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
@@ -5275,10 +5284,10 @@ mod tests {
         };
         let mut child;
         match case {
-            R17::OrdinaryLate | R17::RecoveredLate | R17::OpeningRecoversLate => {
+            ReportProcessScenario::OrdinaryLate | ReportProcessScenario::RecoveredLate | ReportProcessScenario::OpeningRecoversLate => {
                 match case {
-                    R17::RecoveredLate => recover(&mut service, &mut log),
-                    R17::OpeningRecoversLate => db.execute_batch("DROP TRIGGER fail_insert;").unwrap(),
+                    ReportProcessScenario::RecoveredLate => recover(&mut service, &mut log),
+                    ReportProcessScenario::OpeningRecoversLate => db.execute_batch("DROP TRIGGER fail_insert;").unwrap(),
                     _ => {}
                 }
                 tick(crate::sys::boot_ticks());
@@ -5290,7 +5299,48 @@ mod tests {
                 service.apply_harness_event(&key, act("background", false), &mut log);
                 service.apply_harness_event(&key, process(&child), &mut log);
             }
-            R17::RecoveredTimely => {
+            ReportProcessScenario::RecoveredCommandThenLateCommand
+            | ReportProcessScenario::RecoveredCommandThenDirectBackground
+            | ReportProcessScenario::OrdinaryCommandThenLateCommand
+            | ReportProcessScenario::OrdinaryCommandThenDirectBackground => {
+                let other = |state: &str, is_new: bool| HarnessEvent::Act {
+                    thread_id: thread.into(),
+                    harness_call_id: "other".into(),
+                    is_new,
+                    kind: Some("command".into()),
+                    title: None,
+                    state: Some(state.into()),
+                    detail: None,
+                };
+                service.thread_processes(thread).unwrap().command(1, Some("independent"));
+                tick(crate::sys::boot_ticks());
+                service.apply_harness_event(&key, other("pending", true), &mut log);
+                service.apply_harness_event(&key, other("working", false), &mut log);
+                tick(crate::sys::boot_ticks());
+                if held {
+                    recover(&mut service, &mut log);
+                }
+                if matches!(
+                    case,
+                    ReportProcessScenario::RecoveredCommandThenLateCommand | ReportProcessScenario::OrdinaryCommandThenLateCommand
+                ) {
+                    child = cat(group);
+                    tick(crate::sys::start_time(child.id()).unwrap());
+                    service.apply_harness_event(&key, act("pending", true), &mut log);
+                    service.apply_harness_event(&key, act("working", false), &mut log);
+                    service.apply_harness_event(&key, act("background", false), &mut log);
+                } else {
+                    let mut direct = act("background", true);
+                    if let HarnessEvent::Act { kind, .. } = &mut direct {
+                        *kind = None;
+                    }
+                    service.apply_harness_event(&key, direct, &mut log);
+                    tick(crate::sys::boot_ticks());
+                    child = cat(group);
+                }
+                service.apply_harness_event(&key, process(&child), &mut log);
+            }
+            ReportProcessScenario::RecoveredTimely => {
                 recover(&mut service, &mut log);
                 service.apply_harness_event(&key, act("pending", true), &mut log);
                 service.apply_harness_event(&key, act("working", false), &mut log);
@@ -5301,7 +5351,7 @@ mod tests {
             }
             _ => {
                 service.apply_harness_event(&key, act("pending", true), &mut log);
-                if case != R17::PendingHelperWorkingThenProcess {
+                if case != ReportProcessScenario::PendingHelperWorkingThenProcess {
                     service.apply_harness_event(&key, act("working", false), &mut log);
                 }
                 tick(crate::sys::boot_ticks());
@@ -5310,7 +5360,7 @@ mod tests {
                     .unwrap()
                     .command(1, Some("independent"));
                 tick(crate::sys::boot_ticks());
-                if case == R17::PendingHelperWorkingThenProcess {
+                if case == ReportProcessScenario::PendingHelperWorkingThenProcess {
                     service.apply_harness_event(&key, act("working", false), &mut log);
                     tick(crate::sys::boot_ticks());
                 }
@@ -5346,28 +5396,44 @@ mod tests {
     }
 
     #[test]
-    fn r17_ordinary_late() {
-        r17_case(R17::OrdinaryLate);
+    fn an_ordinary_late_command_is_stopped() {
+        run_report_process_scenario(ReportProcessScenario::OrdinaryLate);
     }
     #[test]
-    fn r17_recovered_timely() {
-        r17_case(R17::RecoveredTimely);
+    fn a_recovered_timely_command_is_stopped() {
+        run_report_process_scenario(ReportProcessScenario::RecoveredTimely);
     }
     #[test]
-    fn r17_recovered_late() {
-        r17_case(R17::RecoveredLate);
+    fn a_recovered_late_command_is_stopped() {
+        run_report_process_scenario(ReportProcessScenario::RecoveredLate);
     }
     #[test]
-    fn r17_opening_recovers_late() {
-        r17_case(R17::OpeningRecoversLate);
+    fn an_opening_that_recovers_late_is_stopped() {
+        run_report_process_scenario(ReportProcessScenario::OpeningRecoversLate);
     }
     #[test]
-    fn r17_working_helper_then_process() {
-        r17_case(R17::WorkingHelperThenProcess);
+    fn a_working_helper_then_process_is_stopped() {
+        run_report_process_scenario(ReportProcessScenario::WorkingHelperThenProcess);
     }
     #[test]
-    fn r17_pending_helper_working_then_process() {
-        r17_case(R17::PendingHelperWorkingThenProcess);
+    fn a_pending_helper_then_working_process_is_stopped() {
+        run_report_process_scenario(ReportProcessScenario::PendingHelperWorkingThenProcess);
+    }
+    #[test]
+    fn a_recovered_command_then_a_late_command_keeps_stop_ownership() {
+        run_report_process_scenario(ReportProcessScenario::RecoveredCommandThenLateCommand);
+    }
+    #[test]
+    fn a_recovered_command_then_a_direct_background_keeps_stop_ownership() {
+        run_report_process_scenario(ReportProcessScenario::RecoveredCommandThenDirectBackground);
+    }
+    #[test]
+    fn an_ordinary_command_then_a_late_command_keeps_stop_ownership() {
+        run_report_process_scenario(ReportProcessScenario::OrdinaryCommandThenLateCommand);
+    }
+    #[test]
+    fn an_ordinary_command_then_a_direct_background_keeps_stop_ownership() {
+        run_report_process_scenario(ReportProcessScenario::OrdinaryCommandThenDirectBackground);
     }
 
     #[test]
