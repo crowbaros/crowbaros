@@ -453,9 +453,8 @@ fn a_thread_stop_during_a_failed_command_read_ends_an_overdue_command_from_any_t
     }
 }
 
-#[test]
-fn a_thread_stop_survives_a_new_message_while_an_older_command_waits_for_recovery() {
-    let mut rig = Rig::new(Duration::ZERO);
+fn stopped_with_an_earlier_command(timeout: Duration) -> Rig {
+    let mut rig = Rig::new(timeout);
     let thread = rig.thread.clone();
     rig.act("working");
     finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
@@ -470,6 +469,24 @@ fn a_thread_stop_survives_a_new_message_while_an_older_command_waits_for_recover
         outcome: TurnOutcome::Stopped,
     });
     rig.heard();
+    rig
+}
+
+#[test]
+fn a_message_from_another_thread_keeps_the_stop_on_an_earlier_command() {
+    for message in [false, true] {
+        let mut rig = stopped_with_an_earlier_command(DEFAULT_STOP_TIMEOUT);
+        if message {
+            send_independent_message(&mut rig);
+        }
+        rig.act("background");
+        assert_eq!(rig.harness.take_stopped_commands(), ["check"], "{message}");
+    }
+}
+
+#[test]
+fn a_thread_stop_survives_a_new_message_while_an_older_command_waits_for_recovery() {
+    let mut rig = stopped_with_an_earlier_command(Duration::ZERO);
     let db = rusqlite::Connection::open(&rig.db).unwrap();
     db.execute_batch("ALTER TABLE acts RENAME TO offline_acts").unwrap();
     rig.act("background");

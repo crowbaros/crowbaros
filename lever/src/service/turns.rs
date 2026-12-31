@@ -7248,6 +7248,22 @@ mod tests {
     }
 
     #[test]
+    fn a_group_stop_reaches_an_older_command_that_moves_to_the_background_late() {
+        let dir = TempDir::new();
+        let (mut service, db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        db.execute("UPDATE turns SET state='done'", []).unwrap();
+        service.turns.session_ran("thread", 2);
+        service.hold_assignment_continuation("thread", 2);
+        service.stop_turn("thread", None, true, &mut log);
+        assert!(service.track_command("thread", 1, None, "late", &ActState::Background));
+        assert_eq!(
+            service.turns.overdue_commands(Duration::ZERO),
+            [("thread".into(), None)]
+        );
+    }
+
+    #[test]
     fn an_assignment_hold_does_not_backdate_the_first_stop_of_an_older_helper_or_command() {
         let dir = TempDir::new();
         let (mut service, db) = stopped_launcher(&dir);
