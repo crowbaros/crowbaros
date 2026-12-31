@@ -513,7 +513,12 @@ fn a_helper_waiting_for_its_launch_shows_no_controls_until_it_has_an_owner() {
 
 #[test]
 fn a_stopped_sender_stops_nested_helpers_when_their_launcher_is_identified() {
-    for (steps, launcher_state) in [("nested named", "stopped"), ("nested named, helper ends", "done")] {
+    for (steps, launcher_state, retry) in [
+        ("nested named", "stopped", true),
+        ("nested named, helper ends", "done", true),
+        ("nested named", "stopped", false),
+        ("nested named, helper ends", "done", false),
+    ] {
         let dir = TempDir::new();
         std::fs::write(dir.0.join("hold-interrupt"), "").unwrap();
         let mut lever = start(&dir.0);
@@ -530,8 +535,36 @@ fn a_stopped_sender_stops_nested_helpers_when_their_launcher_is_identified() {
         let stop =
             json!({"op":"stop-subagent","thread":thread,"subagent":sender["subagent"],"run":sender["controls"]["run"]});
         assert_eq!(call(&mut other, stop)["reply"], "ok");
+        let db = rusqlite::Connection::open(lever.database()).unwrap();
+        if retry {
+            db.execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON meta
+                 WHEN NEW.key = (SELECT 'stopping_subagent:' || id FROM subagents WHERE title='Reader' AND state='working')
+                 BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+        }
         std::fs::write(dir.0.join("name-sender"), "").unwrap();
-        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Sender named.");
+        let named = read_until(&mut peer, |v| {
+            matches!(v["event"].as_str(), Some("done" | "failed" | "stopped" | "interrupted"))
+                || v["event"] == "text" && v["text"] == "Sender named."
+        });
+        assert_eq!(named["text"], "Sender named.", "{named}");
+        if retry {
+            let owners = || {
+                db.query_row(
+                    "SELECT count(*) FROM subagents WHERE title='Reader' AND owner_turn=2",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+            };
+            assert_eq!(owners(), 0);
+            let live = resume(&mut other, &thread);
+            assert_eq!(live["turns"][1]["state"], "working", "{live}");
+            db.execute_batch("DROP TRIGGER full").unwrap();
+            wait_until("the reader to gain its stopped owner", || owners() == 1);
+        }
         let during = resume(&mut other, &thread);
         let reader = &during["turns"][1]["subagents"][2];
         assert_eq!(reader["title"], "Reader", "{during}");
