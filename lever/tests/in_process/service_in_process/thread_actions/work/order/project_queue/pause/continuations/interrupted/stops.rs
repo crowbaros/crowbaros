@@ -674,7 +674,7 @@ fn nested_child_beside_sibling() -> (Plan, String, String) {
 fn cancel_middle(plan: &mut Plan, middle: &str) {
     let parent = plan.working.parent.clone();
     plan.working.cancels(&parent, middle);
-    plan.working.child = middle.to_owned();
+    middle.clone_into(&mut plan.working.child);
     plan.working.stops(middle, 1);
 }
 
