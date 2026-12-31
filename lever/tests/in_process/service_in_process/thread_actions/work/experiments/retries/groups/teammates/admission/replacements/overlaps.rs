@@ -500,3 +500,78 @@ fn an_approved_pair_replaces_the_same_two_choices_only_if_the_competing_retries_
         }
     }
 }
+
+fn refuse_dependent_copy(work: &mut Working, key: &str, start: Value, mut copy: Value) -> String {
+    copy["after"] = json!([2]);
+    let missing = with("fake", &json!({"access":"parent","workspace":{"type":"copy"}}));
+    let card = group_card(work, key, &[start.clone(), missing, copy]);
+    let given = allow_group(work, &card);
+    assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
+    assert!(given["tasks"][2]["refusal"].is_string(), "{given}");
+    let child = given["tasks"][0]["child"].as_str().unwrap();
+    work.opens(child, 1, start["model"].as_str().unwrap());
+    work.finishes(child, 1);
+    given["tasks"][2]["task"].as_str().unwrap().to_owned()
+}
+
+fn check_standing_reader(work: &Working, refused: &str) {
+    let reader = work.text(
+        "SELECT id FROM tasks WHERE instance=?1 AND state='failed' AND system_copy IS NULL AND replaced_turn IS NULL",
+        "opencode",
+    );
+    let source = work.text(
+        "SELECT value->>'$.kept' FROM meta WHERE key='message_member:'||?1 AND value->>'$.claim'='limit'
+         AND value->>'$.access'='files-only'",
+        refused,
+    );
+    assert_eq!(source, reader);
+}
+
+#[test]
+fn a_refused_system_copy_keeps_the_standing_readers_limit_until_that_reader_is_replaced() {
+    for has_role in [true, false] {
+        let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+        let copy = as_reviewer(experiment(), has_role);
+        let mut work = failed_group(&[reader.clone(), reader, copy.clone()]);
+        let other = named(asking::asks("opencode", "files-only"), "researcher");
+        let refused = refuse_dependent_copy(&mut work, "partial", other, copy);
+        finish_report(&mut work, 2);
+        assert_eq!(standing_limits(&work), 1);
+        check_standing_reader(&work, &refused);
+        let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+        let mut choices = vec![writer.clone()];
+        if !has_role {
+            choices.push(asking::assign("fake"));
+        }
+        let card = group_card(&mut work, "replace", &choices);
+        approve_writers(&mut work, &card, &choices);
+        check_reader_replaced(&mut work, writer, 1);
+        let default = as_reviewer(asking::assign("opencode"), has_role);
+        let reply = asking::reply(&mut work.pair, asking::request("default", &[default]));
+        assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], "parent", "{reply}");
+    }
+}
+
+#[test]
+fn a_refused_system_copy_cannot_borrow_a_reader_replaced_earlier_on_the_turn() {
+    for has_role in [true, false] {
+        let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+        let copy = as_reviewer(experiment(), has_role);
+        let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+        for (one, two) in [(&reader, &reader), (&reader, &writer), (&writer, &reader)] {
+            let mut work = failed_group(&[one.clone(), two.clone(), copy.clone()]);
+            refuse_dependent_copy(&mut work, "first", writer.clone(), copy.clone());
+            let remaining = "tasks WHERE state='failed' AND system_copy IS NULL AND replaced_turn IS NULL";
+            assert_eq!(work.pair.count(remaining), 1);
+            let refused = refuse_dependent_copy(&mut work, "second", asking::assign("fake"), copy.clone());
+            finish_report(&mut work, 2);
+            assert_eq!(work.pair.count(remaining), 1);
+            check_standing_reader(&work, &refused);
+            asking::ask_before(&mut work.pair);
+            let default = as_reviewer(asking::assign("opencode"), has_role);
+            let card = group_card(&mut work, "default", &[default]);
+            let given = allow_group(&mut work, &card);
+            assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
+        }
+    }
+}

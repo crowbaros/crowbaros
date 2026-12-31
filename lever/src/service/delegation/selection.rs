@@ -447,14 +447,21 @@ fn keep_unassigned_choices(
     );
     request.replaces.retain(|task| !protected.contains(task.as_str()));
     for &index in refused {
+        let standing = remaining
+            .iter()
+            .filter(|item| !item.replaced && protected.contains(item.task.as_str()))
+            .map(|&item| (None, item));
         let shared = started
             .iter()
-            .filter(|(start, item, _)| same_role(item, index) && !same_role(item, *start));
-        if let Some((_, limit, _)) = kept
+            .filter(|(start, item, _)| !same_role(item, *start))
+            .map(|(_, item, _)| (None, *item));
+        if let Some((_, limit)) = kept
             .iter()
+            .map(|(owner, item, _)| (Some(*owner), *item))
+            .chain(standing)
             .chain(shared)
-            .filter(|(_, item, _)| same_role(item, index) && item.target.access.limited())
-            .min_by_key(|(owner, _, _)| *owner != index)
+            .filter(|(_, item)| same_role(item, index) && item.target.access.limited())
+            .min_by_key(|(owner, item)| (*owner != Some(index), item.replaced))
         {
             request.unapproved.insert(
                 index,
