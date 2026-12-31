@@ -905,7 +905,7 @@ impl Service {
             }
         }
         let next = if let Some(assignment) = assignments.get(completed.len()) {
-            let Some(meta) = saved.meta(&assignment.thread)? else {
+            let Some(meta) = saved.meta(&assignment.child.thread)? else {
                 self.retire_desktop_question(&record);
                 return Ok(());
             };
@@ -915,7 +915,7 @@ impl Service {
         };
         if next.is_none() {
             for (assignment, folders, result) in &completed {
-                match self.verify_input_assignment(assignment, folders, result)? {
+                match self.verify_input_assignment(&assignment.child, folders, result)? {
                     AssignmentAccess::Current => continue,
                     AssignmentAccess::Withdrawn => self.retire_desktop_question(&record),
                     AssignmentAccess::Retry => self.retry_desktop_questions(),

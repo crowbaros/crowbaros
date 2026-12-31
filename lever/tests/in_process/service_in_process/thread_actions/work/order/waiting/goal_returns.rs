@@ -1294,7 +1294,7 @@ fn resume_goal_wait(revoke: bool, timing: WaitTiming) {
     );
 }
 
-fn nested_goal_reminder() -> (Working, String, String) {
+fn nested_goal_reminder() -> (Working, String, String, String) {
     let (mut work, parent) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
     let (middle, _) = work.child_of(&parent, "middle", &assign("opencode"));
     let (child, _) = work.child_of(&middle, "index", &assign("fake"));
@@ -1305,7 +1305,7 @@ fn nested_goal_reminder() -> (Working, String, String) {
     );
     assert_eq!(reply["ok"], true, "{reply}");
     work.finishes(&child, 1);
-    (work, parent, child)
+    (work, parent, middle, child)
 }
 
 fn wake_nested_reminder(work: &Working, child: &str) {
@@ -1319,14 +1319,18 @@ fn wake_nested_reminder(work: &Working, child: &str) {
 }
 
 fn wait_for_reminder_check(work: &mut Working, child: &str) {
+    let release = hold_reminder_check(work, child);
+    release(&mut work.pair.service);
+}
+
+fn hold_reminder_check(work: &mut Working, child: &str) -> impl FnOnce(&mut Service) + use<> {
     let deadline = Instant::now() + LIMIT;
     let pair = &mut work.pair;
     loop {
         pair.service.on_harness_readable(&mut pair.log);
         pair.service.on_wake(&mut pair.log);
         if let Some(release) = pair.service.hold_prompt_folder_for_test(child) {
-            release(&mut pair.service);
-            return;
+            return release;
         }
         assert!(Instant::now() < deadline, "no folder check");
         std::thread::sleep(Duration::from_millis(1));
@@ -1345,8 +1349,66 @@ fn check_reminder_failure(work: &mut Working, child: &str, reason: &str) {
 }
 
 #[test]
+fn a_nested_goal_reminder_rechecks_the_same_assignment_when_a_report_advances_its_turn() {
+    for revoke in [false, true] {
+        let (mut work, parent, middle, child) = nested_goal_reminder();
+        let task = work.task_id(&middle);
+        wake_nested_reminder(&work, &child);
+        let release = hold_reminder_check(&mut work, &child);
+        work.finishes(&middle, 1);
+        assert!(work.prompt_in(&middle, 2).unwrap().contains("Answer 1"));
+        let row = work.row_of(&parent, &middle);
+        assert_eq!(row["id"], task);
+        assert_eq!(row["child"]["turn"], 2);
+        if revoke {
+            let pair = &mut work.pair;
+            let rules = json!({"op":"set-project-delegation","expected":[],
+                "projects":[{"folder":pair.project,"allowed":["fake"]}]});
+            assert_eq!(by_person(pair, &rules)["reply"], "ok");
+        }
+        release(&mut work.pair.service);
+        if revoke {
+            check_access_hold(&mut work, &child);
+        } else {
+            assert!(work.prompt_in(&child, 2).is_some());
+            assert_eq!(
+                work.pair
+                    .count("goal_turns WHERE wake_wait IS NOT NULL AND wake_hold IS NULL AND dispatch_attempted"),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn a_nested_goal_reminder_reports_an_unconfirmed_session_without_claiming_a_timeout() {
+    let (mut work, parent, _, child) = nested_goal_reminder();
+    wake_nested_reminder(&work, &child);
+    let release = hold_reminder_check(&mut work, &child);
+    work.pair.harness.set_session_mode(&parent, "ask-first");
+    release(&mut work.pair.service);
+    check_reminder_failure(&mut work, &child, "parent’s access");
+}
+
+#[test]
+fn a_nested_goal_reminder_reports_a_missing_folder_without_claiming_a_timeout() {
+    let (mut work, _, _, child) = nested_goal_reminder();
+    work.pair.harness.hold_next_prompt_check();
+    wake_nested_reminder(&work, &child);
+    work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+    let path = &work.pair.project;
+    std::fs::rename(path, path.with_file_name("saved-proof-project")).unwrap();
+    work.pair.harness.push_event(HarnessEvent::PromptAccessReady {
+        thread_id: child.clone(),
+        session_id: child.clone(),
+        turn: 2,
+    });
+    check_reminder_failure(&mut work, &child, "task folder");
+}
+
+#[test]
 fn a_nested_goal_reminder_preserves_the_folder_timeout() {
-    let (mut work, _, child) = nested_goal_reminder();
+    let (mut work, _, _, child) = nested_goal_reminder();
     wake_nested_reminder(&work, &child);
     wait_for_reminder_check(&mut work, &child);
     work.pair.service.expire_project_checks_for_test();
@@ -1357,7 +1419,7 @@ fn a_nested_goal_reminder_preserves_the_folder_timeout() {
 fn a_nested_goal_reminder_distinguishes_unreadable_and_changed_assignments() {
     for during in [false, true] {
         for unreadable in [false, true] {
-            let (mut work, parent, child) = nested_goal_reminder();
+            let (mut work, parent, _, child) = nested_goal_reminder();
             wake_nested_reminder(&work, &child);
             if during {
                 wait_for_reminder_check(&mut work, &child);
@@ -1386,7 +1448,7 @@ fn check_access_hold(work: &mut Working, child: &str) {
 #[test]
 fn a_nested_goal_reminder_keeps_the_hold_when_either_assignment_loses_access() {
     for allowed in ["fake", "opencode"] {
-        let (mut work, _, child) = nested_goal_reminder();
+        let (mut work, _, _, child) = nested_goal_reminder();
         let pair = &mut work.pair;
         let rules = json!({"op":"set-project-delegation","expected":[],
             "projects":[{"folder":pair.project,"allowed":[allowed]}]});
@@ -1399,7 +1461,7 @@ fn a_nested_goal_reminder_keeps_the_hold_when_either_assignment_loses_access() {
 #[test]
 fn a_nested_goal_report_records_lost_access_before_or_during_its_folder_check() {
     for during in [false, true] {
-        let (mut work, parent, middle) = nested_goal_reminder();
+        let (mut work, parent, _, middle) = nested_goal_reminder();
         wake_nested_reminder(&work, &middle);
         assert!(work.prompt_in(&middle, 2).is_some());
         let (leaf, _) = work.child_of(&middle, "leaf", &assign("fake"));

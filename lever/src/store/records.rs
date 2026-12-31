@@ -61,6 +61,7 @@ pub(crate) struct StoppedGroupInputs {
 }
 
 pub(crate) struct InputOwner {
+    pub task: String,
     pub group: String,
     pub parent: TaskChild,
     pub child: TaskChild,

@@ -4893,24 +4893,33 @@ impl Service {
             Err(ProjectError::Refused(_)) => return Ok(AssignmentAccess::Withdrawn),
             Err(error) => return Err(error.message().to_owned().into()),
         };
-        if current.len() < result.parents.len()
-            && current
-                .iter()
-                .all(|owner| result.parents.iter().any(|item| &item.0 == owner))
-        {
-            return Ok(AssignmentAccess::Retry);
-        }
         if !current.iter().eq(result.parents.iter().map(|item| &item.0)) {
-            return Ok(AssignmentAccess::Withdrawn);
+            let retained = current.iter().all(|owner| {
+                result.parents.iter().any(|(prior, _, _)| {
+                    prior.task == owner.task
+                        && prior.child.thread == owner.child.thread
+                        && prior.child.turn <= owner.child.turn
+                })
+            });
+            return Ok(if retained {
+                AssignmentAccess::Retry
+            } else {
+                AssignmentAccess::Withdrawn
+            });
         }
         for (owner, rules, checked) in &result.parents {
             if rules.revision != self.project_revision() {
                 return Ok(AssignmentAccess::Retry);
             }
-            match self.verify_assignment_parent(owner, rules, checked)? {
+            match self.verify_assignment_parent(&owner.child, rules, checked)? {
                 AssignmentAccess::Current => {}
                 AssignmentAccess::Withdrawn => return Ok(AssignmentAccess::Withdrawn),
-                AssignmentAccess::Retry => return Err(folder_unchecked()),
+                AssignmentAccess::Retry if checked.assignment_folder_unavailable() => {
+                    return Err(
+                        "Lever couldn’t check the task folder. Check that it’s available, then try again.".into(),
+                    );
+                }
+                AssignmentAccess::Retry => return Err(super::delegate_access::UNCONFIRMED.into()),
             }
         }
         Ok(AssignmentAccess::Current)

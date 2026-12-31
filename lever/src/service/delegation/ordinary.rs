@@ -143,13 +143,7 @@ impl Service {
         result: &ProjectResult,
     ) -> bool {
         !self.project_settings_current(folders.revision)
-            || result.matches().is_none()
-            || matches!(
-                &result.destination,
-                Some(Err(
-                    crate::project::ProjectError::Filesystem(_) | crate::project::ProjectError::MissingFolder(_)
-                ))
-            )
+            || result.assignment_folder_unavailable()
             || parent.has_pending_move()
             || self.giver_changes(thread)
             || !thread_access::live_session(self, thread, parent)

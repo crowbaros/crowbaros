@@ -87,10 +87,16 @@ pub(super) struct Recorder<'a> {
     turns: &'a mut TurnTracker,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct AssignedTurn {
+    pub(super) task: String,
+    pub(super) child: TaskChild,
+}
+
 pub(super) enum InputSource {
     Withdrawn,
     Personal,
-    Assigned(Vec<TaskChild>),
+    Assigned(Vec<AssignedTurn>),
 }
 
 pub(super) struct ReadOnlyLink {
@@ -1909,16 +1915,19 @@ impl<'a> Recorded<'a> {
             {
                 return Ok(InputSource::Withdrawn);
             }
-            assignments.push(owner.child);
+            assignments.push(AssignedTurn {
+                task: owner.task,
+                child: owner.child,
+            });
         }
-        assignments.sort_by(|a, b| a.thread.cmp(&b.thread));
-        if !assignments.iter().any(|child| child.thread == thread) {
+        assignments.sort_by(|a, b| a.child.thread.cmp(&b.child.thread));
+        if !assignments.iter().any(|owner| owner.child.thread == thread) {
             return Ok(InputSource::Withdrawn);
         }
         Ok(InputSource::Assigned(assignments))
     }
 
-    pub(super) fn assignment_parents(&self, thread: &str, turn: u64) -> Result<Vec<TaskChild>, ProjectError> {
+    pub(super) fn assignment_parents(&self, thread: &str, turn: u64) -> Result<Vec<AssignedTurn>, ProjectError> {
         let Some(assigned) = self
             .turns
             .working_turn(thread)
@@ -1934,7 +1943,7 @@ impl<'a> Recorded<'a> {
         };
         let leaf = owners
             .iter()
-            .position(|owner| owner.thread == thread && owner.turn == assigned)
+            .position(|owner| owner.child.thread == thread && owner.child.turn == assigned)
             .ok_or_else(changed)?;
         owners.remove(leaf);
         Ok(owners)

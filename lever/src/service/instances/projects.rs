@@ -12,6 +12,7 @@ pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
 use super::super::proposed::Proposed;
+use super::super::record::AssignedTurn;
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, mcp_result};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
@@ -296,14 +297,14 @@ pub(in super::super) struct StartCheck {
 }
 
 struct AssignmentFolder {
-    owner: TaskChild,
+    owner: AssignedTurn,
     folders: FolderRules,
     process: Option<PathBuf>,
     copy: Option<CheckedCopy>,
 }
 
 impl AssignmentFolder {
-    fn check(self, home: &Path, roots: Option<&[Folder]>) -> (TaskChild, FolderRules, ProjectResult) {
+    fn check(self, home: &Path, roots: Option<&[Folder]>) -> (AssignedTurn, FolderRules, ProjectResult) {
         let rules: Vec<_> = self
             .folders
             .rules
@@ -354,8 +355,8 @@ pub(in super::super) enum AssignmentAccess {
 pub(in super::super) struct DesktopCheck {
     pub(in super::super) id: String,
     pub(in super::super) turn: u64,
-    pub(in super::super) next: Option<(TaskChild, FolderRules)>,
-    pub(in super::super) completed: Vec<(TaskChild, FolderRules, ProjectResult)>,
+    pub(in super::super) next: Option<(AssignedTurn, FolderRules)>,
+    pub(in super::super) completed: Vec<(AssignedTurn, FolderRules, ProjectResult)>,
 }
 
 pub(in super::super) struct GroupResume {
@@ -617,7 +618,7 @@ impl ProjectCheck {
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
             Self::Prompt { child, .. } | Self::ResumeGroup { child, .. } => Some(child),
-            Self::DesktopQuestion(check) => Some(&check.next.as_ref()?.0.thread),
+            Self::DesktopQuestion(check) => Some(&check.next.as_ref()?.0.child.thread),
             Self::Discussion { call, .. } => Some(&call.scope.sender.thread),
             Self::Steer { request, .. } => request.thread.as_deref(),
             _ => None,
@@ -937,7 +938,7 @@ pub(in super::super) struct ProjectResult {
     /// The check did not finish in time, or its worker ended without a result.
     pub(in super::super) unanswered: bool,
     pub(in super::super) resume_valid: bool,
-    pub(in super::super) parents: Vec<(TaskChild, FolderRules, ProjectResult)>,
+    pub(in super::super) parents: Vec<(AssignedTurn, FolderRules, ProjectResult)>,
     instances: Vec<CheckedInstance>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
@@ -1041,6 +1042,14 @@ impl ProjectResult {
             .ok_or(COPY_CHANGED)?
             .as_ref()
             .map_err(|error| *error)
+    }
+
+    pub(in super::super) fn assignment_folder_unavailable(&self) -> bool {
+        self.matches().is_none()
+            || matches!(
+                &self.destination,
+                Some(Err(ProjectError::Filesystem(_) | ProjectError::MissingFolder(_)))
+            )
     }
 
     pub(in super::super) fn folder(&self) -> Option<&CheckedFolder> {
@@ -2013,16 +2022,16 @@ impl Service {
                 Err(error) => return error_outcome(error.code(), error.message()),
             };
             for owner in owners {
-                let Ok(Some(meta)) = record.meta(&owner.thread) else {
+                let Ok(Some(meta)) = record.meta(&owner.child.thread) else {
                     return failed();
                 };
-                let copy = match record.copy_for_thread(&owner.thread) {
+                let copy = match record.copy_for_thread(&owner.child.thread) {
                     Ok(copy) => copy,
                     Err(error) => return error_outcome(error.code(), error.message()),
                 };
                 parents.push(AssignmentFolder {
                     process: self
-                        .thread_harness(&owner.thread)
+                        .thread_harness(&owner.child.thread)
                         .and_then(crate::harness::Harness::session_process_cwd),
                     folders: self.folder_rules(meta.cwd),
                     owner,
@@ -2159,7 +2168,7 @@ impl Service {
             }) => Some(
                 completed
                     .iter()
-                    .map(|(child, rules, result)| (child, rules, result))
+                    .map(|(owner, rules, result)| (&owner.child, rules, result))
                     .collect(),
             ),
             _ => None,
