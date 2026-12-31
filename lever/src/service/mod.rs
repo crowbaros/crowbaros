@@ -2244,8 +2244,7 @@ impl Service {
                     return false;
                 };
                 // Scope hold checks to `t.turn` so work on older turns (with their own stop timers) does not block.
-                t.stop_time()
-                    .is_some_and(|asked| asked.elapsed() >= self.stop_timeout && *last_heard <= asked)
+                t.stopped_and_quiet(*last_heard, self.stop_timeout)
                     && open_acts.is_empty()
                     && !self.harnesses.ends_its_own_turns(tid)
                     && !self

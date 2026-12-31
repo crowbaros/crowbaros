@@ -174,6 +174,7 @@ pub(super) struct RecoveryBinding {
 #[derive(Clone, Copy)]
 pub(super) struct TurnStop {
     asked: Instant,
+    received: Instant,
     whole_thread: bool,
 }
 
@@ -342,10 +343,19 @@ impl WorkingTurn {
         self.stop_asked.map(|stop| stop.asked)
     }
 
+    pub(super) fn stopped_and_quiet(&self, last_heard: Instant, timeout: Duration) -> bool {
+        self.stop_asked
+            .is_some_and(|stop| stop.asked.elapsed() >= timeout && last_heard <= stop.received)
+    }
+
     fn request_stop(&mut self, whole_thread: bool, asked: Instant) -> bool {
         match &mut self.stop_asked {
             None => {
-                self.stop_asked = Some(TurnStop { asked, whole_thread });
+                self.stop_asked = Some(TurnStop {
+                    asked,
+                    received: Instant::now(),
+                    whole_thread,
+                });
                 true
             }
             Some(stop) if whole_thread && !stop.whole_thread => {
