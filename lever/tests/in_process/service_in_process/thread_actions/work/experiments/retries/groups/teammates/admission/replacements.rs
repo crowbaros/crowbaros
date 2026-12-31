@@ -465,6 +465,88 @@ fn a_retired_reader_is_not_displaced_again_when_a_later_card_has_no_reviewer() {
     }
 }
 
+fn continue_after_parent_turn(work: &mut Working, turn: u64) {
+    let parent = work.parent.clone();
+    work.finishes(&parent, turn);
+    if work.pair.count(&format!("turns WHERE thread_id='{parent}'")) == turn as i64 {
+        let sent = by_person(&mut work.pair, &json!({"op":"send","thread":parent,"text":"Go on."}));
+        assert!(sent["reply"] == "sent" || sent["reply"] == "queued", "{sent}");
+    }
+    work.prompt_in(&parent, turn + 1).unwrap();
+    refresh_parent(&mut work.pair);
+}
+
+fn open_reporting_group(has_role: bool) -> (Working, String) {
+    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
+    install_copy_tools(&mut work.pair);
+    let parent = work.parent.clone();
+    let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+    let given = by_person(
+        &mut work.pair,
+        &json!({"op":"delegate","thread":parent,"turn":1,"key":"first","report":"group",
+            "assignments":[reader.clone(), named(asking::asks("opencode", "parent"), "implementer")]}),
+    );
+    fail(&mut work, &given["tasks"][0], reader["model"].as_str().unwrap());
+    let source = given["tasks"][0]["task"].as_str().unwrap().to_owned();
+    let implementer = given["tasks"][1]["child"].as_str().unwrap();
+    work.opens(implementer, 1, reader["model"].as_str().unwrap());
+    continue_after_parent_turn(&mut work, 1);
+    (work, source)
+}
+
+fn approve_reporting_group(work: &mut Working, key: &str, assignments: &[Value]) {
+    let card = group_card(work, key, assignments);
+    let given = if card["ok"] == true {
+        asking::receipt(&card)
+    } else {
+        allow_group(work, &card)
+    };
+    for (task, assignment) in given["tasks"].as_array().unwrap().iter().zip(assignments) {
+        if let Some(child) = task["child"].as_str() {
+            work.opens(child, 1, assignment["model"].as_str().unwrap());
+            work.finishes(child, 1);
+        }
+    }
+}
+
+fn start_reporting_group(work: &mut Working, key: &str, assignments: &[Value]) {
+    let mut request = asking::request(key, assignments);
+    request["report"] = json!("group");
+    let given = asking::receipt(&asking::reply(&mut work.pair, request));
+    for (task, assignment) in given["tasks"].as_array().unwrap().iter().zip(assignments) {
+        if let Some(child) = task["child"].as_str() {
+            work.opens(child, 1, assignment["model"].as_str().unwrap());
+            work.finishes(child, 1);
+        }
+    }
+}
+
+#[test]
+fn a_same_turn_refusal_does_not_restore_a_retired_readers_limit() {
+    for has_role in [false] {
+        let (mut work, source) = open_reporting_group(has_role);
+        let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+        let researcher = asking::asks("opencode", "files-only");
+        approve_reporting_group(&mut work, "one", &[writer, researcher.clone()]);
+        assert_eq!(
+            work.text("SELECT CAST(replaced_turn AS TEXT) FROM tasks WHERE id=?1", &source,),
+            "2"
+        );
+        continue_after_parent_turn(&mut work, 2);
+        start_reporting_group(&mut work, "two", &[researcher, asking::assign("fake")]);
+        start_reporting_group(
+            &mut work,
+            "three",
+            &[asking::assign("fake"), missing_reviewer_for_test(has_role)],
+        );
+        assert_eq!(
+            work.pair
+                .count("meta WHERE key GLOB 'message_member:*' AND value->>'$.claim'='limit'"),
+            0
+        );
+    }
+}
+
 fn ask_for_another_target(work: &mut Working) {
     let before = asking::tasks(&work.pair);
     let card = asking::card(&mut work.pair, asking::request("elsewhere", &[asking::assign("fake")]));

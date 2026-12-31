@@ -64,10 +64,10 @@ fn chosen_tasks(columns: &str, matches: &str) -> String {
         "SELECT {columns} FROM task_groups g JOIN tasks t ON t.group_id=g.id
          LEFT JOIN meta m ON m.key='message_member:'||t.id
          WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND {CHOICE_CAN_STAND} AND {matches}
-           AND ({STILL_REPORTS} OR (t.replaced_turn IS NULL OR t.replaced_turn>=?2)
-             AND (EXISTS (SELECT 1 FROM tasks r WHERE r.group_id=g.id AND r.return_turn=?2) OR NOT EXISTS (
+           AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)
+           AND ({STILL_REPORTS} OR EXISTS (SELECT 1 FROM tasks r WHERE r.group_id=g.id AND r.return_turn=?2) OR NOT EXISTS (
                SELECT 1 FROM turns p WHERE p.thread_id=g.parent_thread AND p.turn_number<=?2
-                 AND p.turn_number>{TOLD_TURN} AND p.from_person)))"
+                 AND p.turn_number>{TOLD_TURN} AND p.from_person))"
     )
 }
 
@@ -619,6 +619,7 @@ impl Store {
                      JOIN task_groups other ON other.id=next.group_id
                      WHERE r.key='task_replaced_by:'||t.id AND other.parent_thread=g.parent_thread
                        AND other.parent_turn=t.replaced_turn) AS replaced_in_place,
+                 (SELECT value FROM meta WHERE key='task_replaced_by:'||t.id) AS replaced_by,
                  (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
             ))
             .map_err(failed)?
@@ -627,6 +628,7 @@ impl Store {
                     task: row.get(0)?,
                     replaced: row.get("replaced")?,
                     replaced_in_place: row.get("replaced_in_place")?,
+                    replaced_by: row.get("replaced_by")?,
                     retry: row.get("retry")?,
                     message_member: row.get::<_, Option<i64>>("message_turn")?.zip(row.get("member")?),
                     system_copy: row.get("in_system_copy")? || row.get("refused_system_copy")?,
@@ -644,7 +646,9 @@ impl Store {
         for choice in &chosen {
             let mut access = choice.target.access;
             for other in &chosen {
-                if access.exceeds(other.target.access) && choice.same_target(other) {
+                let own_predecessor =
+                    !choice.system_copy && other.replaced_in_place && other.replaced_by.as_ref() == Some(&choice.task);
+                if !own_predecessor && access.exceeds(other.target.access) && choice.same_target(other) {
                     access = other.target.access;
                 }
             }

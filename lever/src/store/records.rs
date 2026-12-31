@@ -226,6 +226,7 @@ pub(crate) struct StandingChoice {
     pub task: String,
     pub replaced: bool,
     pub replaced_in_place: bool,
+    pub(super) replaced_by: Option<String>,
     pub retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,
