@@ -45,7 +45,8 @@ impl Proposal {
             None
         };
         if !self.members.is_empty() {
-            self.selection.apply(&mut self.request, &self.members);
+            self.selection
+                .apply(&mut self.request, &self.members, self.reviewed.as_deref());
         }
         retries.is_none_or(|expected| expected == self.request.retries)
     }

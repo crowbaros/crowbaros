@@ -625,7 +625,7 @@ impl Service {
         }
         let limit = budget.map_or_else(|| self.assignment_limit(None), |capacity| capacity.limit);
         if let Some(choices) = selection
-            && !choices.admit_replacements(&mut check.request, &plans)
+            && !choices.admit_replacements(&mut check.request, &plans, check.reviewed.as_deref())
         {
             return Err(refused(CHOICE_CHANGED));
         }

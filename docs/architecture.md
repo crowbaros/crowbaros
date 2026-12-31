@@ -3669,16 +3669,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   stands. Use a displaced reader only when none remains. When a
   teammate displaces the reader, keep the limit with an identical
   ordinary choice that still stands. If the refusal is already saved,
-  move its link when the teammate starts. Match the access as well
-  as the target and role. Retire the choice and its
-  linked limits when a card names that choice and the
-  person approves its replacement for the same member and placement.
+  move its link when the teammate starts. Match the target, role
+  and access in effect. A sibling can narrow that access without
+  changing the choice’s identity. Using a wider original grant still
+  requires the person’s approval. Retire the choice and its linked
+  limits when a card names that choice and the person approves its
+  replacement for the same member and placement.
   A replacement at the same access carries that limit in its own
   assignment. Ask again before widening access on that turn or
   retrying a failed assignment with wider access.
   Two approvals can overlap on one turn. At confirmation and admission,
-  retire a newly saved limit only if it names the same choice. A sibling
-  can narrow the access in effect without changing that identity.
+  retire a newly saved limit only if it names the same choice.
   Reject a change to a limit the card already covered. A choice already
   replaced on that turn can still identify a limit. It cannot authorize
   another retry. Record the replacement task in `task_replaced_by:`
@@ -3686,9 +3687,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   replacement retires the member’s limit. A start can replace only
   one such chain, even when two members are identical. If a folder
   or model check refuses the replacement, keep the chain and its
-  linked limits even when a teammate starts. If another approval has
-  replaced the source of a refused member’s limit while this card
-  still replaces an active choice, ask again.
+  linked limits even when a teammate starts. Remember which choices
+  were already replaced when the card appeared. Use an earlier
+  source only if no matching reader remained at that point. If
+  another approval replaces the source of a refused member’s limit
+  after the card appears and the card still replaces an active
+  choice, ask again.
   Approval for a teammate or a one-time grant that names no
   replacement leaves the limit in place.
   A member shown as refused keeps its retry and its access limit even

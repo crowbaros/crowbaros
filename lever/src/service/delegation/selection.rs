@@ -24,6 +24,12 @@ impl AssignmentChoices {
             current: self.current.clone(),
             pending: self.pending.clone(),
             ordinary: self.limits.ordinary.clone(),
+            replaced: self
+                .saved
+                .iter()
+                .filter(|choice| choice.replaced)
+                .map(|choice| choice.task.clone())
+                .collect(),
             retries: self
                 .saved
                 .iter()
@@ -150,7 +156,7 @@ impl Service {
             return false;
         }
         if let Some(review) = reviewed {
-            if !choices.check_refused_limits(request) {
+            if !choices.check_refused_limits(request, reviewed) {
                 return false;
             }
             choices.reconcile_limits(request);
@@ -345,6 +351,7 @@ fn keep_unassigned_choices(
     request: &mut DelegateGroup,
     members: &[Proposed],
     choices: &AssignmentChoices,
+    reviewed: Option<&ReviewedChoices>,
     starts: &[usize],
     refused: &[usize],
 ) {
@@ -461,7 +468,10 @@ fn keep_unassigned_choices(
             .chain(standing)
             .chain(shared)
             .filter(|(_, item)| same_role(item, index) && item.target.access.limited())
-            .min_by_key(|(owner, item)| (*owner != Some(index), item.replaced))
+            .min_by_key(|(owner, item)| {
+                let replaced = reviewed.is_some_and(|review| review.replaced.contains(&item.task));
+                (replaced, *owner != Some(index), item.replaced)
+            })
         {
             request.unapproved.insert(
                 index,
@@ -505,7 +515,7 @@ impl AssignmentChoices {
         retries
     }
 
-    pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed]) {
+    pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed], reviewed: Option<&ReviewedChoices>) {
         let (starts, refused) = starts_and_refusals(members);
         request.unapproved = refused.iter().map(|&index| (index, None)).collect();
         if self.current.is_some() {
@@ -513,12 +523,17 @@ impl AssignmentChoices {
         } else if request.replaces.is_empty() {
             request.retries = self.retries(request, members);
         } else {
-            keep_unassigned_choices(request, members, self, &starts, &refused);
+            keep_unassigned_choices(request, members, self, reviewed, &starts, &refused);
             self.reconcile_limits(request);
         }
     }
 
-    pub(super) fn admit_replacements(&self, request: &mut DelegateGroup, plans: &[DelegatePlan]) -> bool {
+    pub(super) fn admit_replacements(
+        &self,
+        request: &mut DelegateGroup,
+        plans: &[DelegatePlan],
+        reviewed: Option<&ReviewedChoices>,
+    ) -> bool {
         request.replaces.retain(|task| {
             let Some(&Replacement { index, in_place }) = request.replacements.get(task) else {
                 return true;
@@ -539,7 +554,7 @@ impl AssignmentChoices {
             }
             false
         });
-        if !self.check_refused_limits(request) {
+        if !self.check_refused_limits(request, reviewed) {
             return false;
         }
         for (task, limit) in &self.limits.ordinary {
@@ -560,7 +575,7 @@ impl AssignmentChoices {
         true
     }
 
-    fn check_refused_limits(&self, request: &mut DelegateGroup) -> bool {
+    fn check_refused_limits(&self, request: &mut DelegateGroup, reviewed: Option<&ReviewedChoices>) -> bool {
         for held in request.unapproved.values_mut() {
             let Some(task) = held.as_mut().and_then(|limit| limit.kept.as_mut()) else {
                 continue;
@@ -569,10 +584,11 @@ impl AssignmentChoices {
                 return false;
             };
             if source.replaced {
-                if self
-                    .saved
-                    .iter()
-                    .any(|choice| !choice.replaced && request.replaces.contains(&choice.task))
+                if !reviewed.is_some_and(|review| review.replaced.contains(task))
+                    && self
+                        .saved
+                        .iter()
+                        .any(|choice| !choice.replaced && request.replaces.contains(&choice.task))
                 {
                     return false;
                 }
