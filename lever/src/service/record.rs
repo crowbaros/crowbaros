@@ -23,7 +23,7 @@ use super::wire::{
     thread_moved, thread_updated, unix_now, video_event,
 };
 use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
-use crate::harness::{LimitedSession, SessionHistory, SubagentLaunch};
+use crate::harness::{LimitedSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::removal::{Approved, Inspection, Outcome, Plan, Recovery};
@@ -1325,28 +1325,34 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn report_helper(&self, thread: &str, session: &str) -> Option<Source> {
-        self.turns.report_helper(thread, session)
+        Some(self.turns.report_helper(thread, session)?.source)
     }
 
     pub(super) fn report_helper_source(
         &self,
         thread: &str,
         session: &str,
-        launch: Option<SubagentLaunch>,
+        update: &super::turns::SubagentUpdate<'_>,
         parent: Option<&str>,
         retired: bool,
     ) -> Result<Option<Source>, String> {
         if self.working_subagent_of_session(thread, session).is_some() {
             return Ok(None);
         }
+        let launch = update.launch;
         if let Some(run) = launch.and_then(|launch| launch.run) {
             return Ok(self.turns.run_owner(thread, run));
         }
         if launch.is_some_and(|launch| launch.turn.is_some() || launch.pending.is_some()) {
             return Ok(None);
         }
-        if let Some(source) = self.report_helper(thread, session) {
-            return Ok(Some(source));
+        if let Some(helper) = self.turns.report_helper(thread, session) {
+            let restarted = update.state == Some(SubagentState::Working)
+                && helper.state != SubagentState::Working
+                && !self.turns.has_unrecorded_report(thread);
+            if !restarted {
+                return Ok(Some(helper.source));
+            }
         }
         if let Some(parent) = parent {
             return Ok(self.report_helper(thread, parent));

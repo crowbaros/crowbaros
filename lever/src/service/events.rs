@@ -2068,7 +2068,7 @@ impl Service {
                     &mut broadcasts,
                     log,
                 ) else {
-                    if let Some(owner) = self.turns.report_helper(thread_id, harness_subagent_id) {
+                    if let Some(owner) = self.recorded().report_helper(thread_id, harness_subagent_id) {
                         self.hold_report_command(thread_id, Some(harness_subagent_id), harness_call_id, state, owner);
                     }
                     return Effects::default();

@@ -150,3 +150,56 @@ fn a_report_cannot_stop_a_call_already_running_for_an_independent_helper() {
     rig.act("background");
     assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
 }
+
+#[test]
+fn a_finished_report_helper_can_resume_without_a_known_launch_after_the_person_writes() {
+    for (failure, launch) in [
+        (HeldReportFailure::None, Some(Default::default())),
+        (HeldReportFailure::Insert, Some(Default::default())),
+        (HeldReportFailure::Insert, None),
+    ] {
+        let mut rig = independent_message_with_helper_from(held_after_stop_with_own_turns(Duration::ZERO, false));
+        let thread = rig.thread.clone();
+        let db = begin_held_report(&mut rig, failure);
+        rig.harness.take_calls();
+        rig.harness.push_event(reader(&thread, "report-helper", "working"));
+        rig.heard();
+        assert_eq!(task_cancellations(&rig.harness), ["report-helper"]);
+        rig.harness.push_event(reader(&thread, "report-helper", "cancelled"));
+        rig.heard();
+        restore_held_report_db(&db, failure);
+        rig.harness.push_event(HarnessEvent::OwnTurnFinished {
+            thread_id: thread.clone(),
+            outcome: TurnOutcome::Stopped,
+        });
+        rig.heard();
+        assert_eq!(
+            rig.ask(&json!({"op":"send", "thread":thread, "text":"Continue."}))["reply"],
+            "sent"
+        );
+        rig.harness.take_calls();
+        rig.harness.push_events([
+            reader(&thread, "fresh", "done"),
+            HarnessEvent::SubagentUpdated {
+                thread_id: thread.clone(),
+                harness_subagent_id: "report-helper".into(),
+                title: Some("Reader".into()),
+                state: Some("working".into()),
+                error: None,
+                launch,
+            },
+        ]);
+        rig.heard();
+        helper_command(&mut rig, "report-helper", "working");
+        helper_command(&mut rig, "report-helper", "background");
+        let turn = rig.record()["turns"].as_array().unwrap().len() as u64;
+        finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, turn);
+        rig.svc.on_wake(&mut rig.log);
+        assert!(task_cancellations(&rig.harness).is_empty());
+        assert!(rig.harness.take_stopped_commands().is_empty());
+        assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
+        let record = rig.record();
+        let latest = record["turns"].as_array().unwrap().last().unwrap();
+        assert_eq!(latest["subagents"][0]["acts"][0]["state"], "background", "{record}");
+    }
+}

@@ -311,7 +311,7 @@ impl Service {
         let source = match self.recorded().report_helper_source(
             thread,
             session,
-            update.launch,
+            update,
             self.launcher_session(thread, session),
             self.thread_harness(thread)
                 .and_then(|h| h.retired_turn_of(session))

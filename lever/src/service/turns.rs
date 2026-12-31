@@ -2144,8 +2144,8 @@ impl TurnTracker {
         SessionTurn { turn, matched, helpers }
     }
 
-    pub(super) fn report_helper(&self, thread: &str, session: &str) -> Option<Source> {
-        Some(self.launches.get(thread)?.helpers.get(session)?.source)
+    pub(super) fn report_helper(&self, thread: &str, session: &str) -> Option<&ReportHelper> {
+        self.launches.get(thread)?.helpers.get(session)
     }
 
     pub(super) fn keep_report_helper(
