@@ -34,10 +34,15 @@ struct Prompt {
     began: u64,
 }
 
+struct PendingReport {
+    start: usize,
+    members: HashSet<ProcessId>,
+}
+
 #[derive(Default)]
 pub(super) struct Processes {
     prompts: Vec<Prompt>,
-    unrecorded_report: Option<usize>,
+    unrecorded_report: Option<PendingReport>,
     prompts_at_report: HashMap<ProcessId, usize>,
     commands: HashSet<Owner>,
     group_stop: GroupStop,
@@ -170,7 +175,10 @@ impl Processes {
         if self.prompts.last().is_some_and(|prompt| prompt.owner.is_none()) {
             return;
         }
-        self.unrecorded_report.get_or_insert(self.prompts.len());
+        self.unrecorded_report.get_or_insert_with(|| PendingReport {
+            start: self.prompts.len(),
+            members: HashSet::new(),
+        });
         self.prompts.push(Prompt {
             owner: None,
             began: sys::boot_ticks(),
@@ -178,7 +186,7 @@ impl Processes {
     }
 
     pub(super) fn forget_report(&mut self) {
-        if let Some(start) = self.unrecorded_report.take() {
+        if let Some(PendingReport { start, .. }) = self.unrecorded_report.take() {
             for limit in self.prompts_at_report.values_mut().filter(|n| **n > start) {
                 *limit -= self.prompts[start..*limit].iter().filter(|p| p.owner.is_none()).count();
             }
@@ -188,7 +196,10 @@ impl Processes {
 
     pub(super) fn track_report(&mut self, turn: u64, recovered: bool) {
         let owner = Owner { turn, helper: None };
-        if recovered && let Some(start) = self.unrecorded_report.take() {
+        if recovered && let Some(PendingReport { start, members }) = self.unrecorded_report.take() {
+            for id in members {
+                self.prompts_at_report.entry(id).or_insert(start + 1);
+            }
             for prompt in &mut self.prompts[start..] {
                 prompt.owner.get_or_insert_with(|| owner.clone());
             }
@@ -538,7 +549,7 @@ impl Processes {
     fn owners(&mut self, children: &[Child]) -> HashMap<ProcessId, Owner> {
         let mut owners = HashMap::new();
         let mut by_pid = HashMap::new();
-        let reported = self.unrecorded_report.map(|_| self.reported_roots());
+        let reported = self.unrecorded_report.as_ref().map(|_| self.reported_roots());
         for child in children {
             let id = child.process.id;
             let parent = child.parent.and_then(|pid| by_pid.get(&pid));
@@ -549,16 +560,25 @@ impl Processes {
                 .or_else(|| {
                     let limit = self.prompts_at_report.get(&id).copied().unwrap_or(self.prompts.len());
                     let known = reported.as_ref().is_some_and(|roots| roots.contains(&id));
-                    self.prompts[..limit]
+                    let prompt = self.prompts[..limit]
                         .iter()
                         .rev()
-                        .find(|p| p.began <= id.started && (p.owner.is_some() || !known))
-                        .and_then(|p| p.owner.as_ref())
+                        .find(|p| p.began <= id.started && (p.owner.is_some() || !known))?;
+                    if !known
+                        && let Some(held) = &mut self.unrecorded_report
+                        && (prompt.owner.is_none()
+                            || held.members.contains(&id)
+                            || parent.is_some_and(|key| held.members.contains(key)))
+                    {
+                        held.members.insert(id);
+                        return None;
+                    }
+                    prompt.owner.as_ref()
                 });
             if let Some(owner) = owner {
                 owners.insert(id, owner.clone());
-                by_pid.insert(id.pid, id);
             }
+            by_pid.insert(id.pid, id);
         }
         self.prompts_at_report
             .retain(|id, _| !owners.contains_key(id) && sys::start_time(id.pid) == Some(id.started));
