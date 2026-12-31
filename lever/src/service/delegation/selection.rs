@@ -209,6 +209,34 @@ fn replaced_choices<'a>(choices: &'a [StandingChoice], started: &[(usize, &'a St
     replaced
 }
 
+fn claimed_chain<'a>(chosen: &'a [StandingChoice], task: &'a str) -> BTreeSet<&'a str> {
+    let mut chain = BTreeSet::from([task]);
+    let mut current = Some(task);
+    while let Some(id) = current {
+        current = chosen
+            .iter()
+            .find(|retry| retry.task == id)
+            .and_then(|retry| chosen.iter().find(|prior| prior.retried_by(retry)))
+            .map(|prior| prior.task.as_str())
+            .filter(|prior| chain.insert(prior));
+    }
+    let mut current = Some(task);
+    while let Some(id) = current {
+        current = chosen
+            .iter()
+            .find(|prior| prior.task == id)
+            .and_then(|prior| chosen.iter().find(|retry| prior.retried_by(retry)))
+            .map(|retry| retry.task.as_str())
+            .filter(|retry| chain.insert(retry));
+    }
+    chain
+}
+
+fn remove_claimed_chain(remaining: &mut Vec<&StandingChoice>, chosen: &[StandingChoice], task: &str) {
+    let chain = claimed_chain(chosen, task);
+    remaining.retain(|item| !chain.contains(item.task.as_str()));
+}
+
 fn keep_unassigned_choices(
     request: &mut DelegateGroup,
     members: &[Proposed],
@@ -227,9 +255,7 @@ fn keep_unassigned_choices(
     };
     let repeats_copy = starts.iter().any(|&index| {
         members[index].place() == Some(&Place::SystemCopy)
-            && remaining
-                .iter()
-                .any(|item| item.system_copy && matches_retry(request, &item.target, index, Some(&members[index])))
+            && remaining.iter().any(|item| item.system_copy && item.retry_available())
     });
     let ordinary_limit = |item: &StandingChoice| repeats_copy && !item.system_copy && item.target.access.limited();
     let mut claim = |indices: &[usize]| {
@@ -237,7 +263,9 @@ fn keep_unassigned_choices(
         let mut changed = Vec::new();
         for &index in indices {
             if let Some(item) = take_retry(&mut remaining, request, index, Some(&members[index])) {
+                let task = item.task.as_str();
                 claimed.push((index, item));
+                remove_claimed_chain(&mut remaining, chosen, &task);
             } else {
                 changed.push(index);
             }
@@ -245,6 +273,7 @@ fn keep_unassigned_choices(
         for index in changed {
             let assignment = &request.assignments[index];
             let was_refused = refused.contains(&index);
+            let expected_system_copy = in_system_copy(assignment, members[index].place());
             let keep_role = was_refused
                 && chosen
                     .iter()
@@ -253,6 +282,9 @@ fn keep_unassigned_choices(
                 .iter()
                 .enumerate()
                 .filter(|(_, item)| {
+                    if ordinary_limit(item) && members[index].place() == Some(&Place::SystemCopy) {
+                        return false;
+                    }
                     if !was_refused && ordinary_limit(item) {
                         return members[index].place() != Some(&Place::SystemCopy)
                             && item.role() == assignment.role.as_deref()
@@ -263,6 +295,7 @@ fn keep_unassigned_choices(
                 .min_by_key(|(_, item)| {
                     let reserved = request.assignments.iter().any(|other| names(item, other));
                     (
+                        item.system_copy != expected_system_copy,
                         item.role() != assignment.role.as_deref(),
                         reserved,
                         !item.retry_available(),
@@ -270,7 +303,10 @@ fn keep_unassigned_choices(
                     )
                 });
             if let Some((at, _)) = matching {
-                claimed.push((index, remaining.swap_remove(at)));
+                let item = remaining.swap_remove(at);
+                let task = item.task.as_str();
+                claimed.push((index, item));
+                remove_claimed_chain(&mut remaining, chosen, &task);
             }
         }
         claimed
@@ -278,12 +314,16 @@ fn keep_unassigned_choices(
     let started = claim(starts);
     let kept = claim(refused);
     let replaced = replaced_choices(chosen, &started);
+    let kept_chains = kept.iter().fold(BTreeSet::new(), |mut chains, (_, item)| {
+        chains.extend(claimed_chain(chosen, item.task.as_str()));
+        chains
+    });
     let ordinary_limits = remaining
         .iter()
         .filter(|item| ordinary_limit(item) && !replaced.contains(item.task.as_str()));
-    request.replaces.retain(|task| {
-        kept.iter().all(|(_, item)| task != &item.task) && ordinary_limits.clone().all(|item| task != &item.task)
-    });
+    request
+        .replaces
+        .retain(|task| !kept_chains.contains(task.as_str()) && ordinary_limits.clone().all(|item| task != &item.task));
     for &index in refused {
         let choice = &request.assignments[index];
         let mut shared = started

@@ -769,3 +769,29 @@ fn a_role_with_no_saved_choice_cannot_turn_into_an_unnamed_retry() {
     assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
     assert_eq!(asking::tasks(&work.pair), 1);
 }
+
+#[test]
+fn r6_refused_ordinary_reviewer_beside_new_copy() {
+    let mut work = failed_reviewers(false);
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let mut request = asking::request("retry", std::slice::from_ref(&reader));
+    request["report"] = json!("group");
+    let given = asking::receipt(&asking::reply(&mut work.pair, request));
+    let child = given["tasks"][0]["child"].as_str().unwrap();
+    work.opens(child, 1, reader["model"].as_str().unwrap());
+    work.finishes(child, 1);
+    finish_report(&mut work, 2);
+    check_reviewer_limit(&mut work);
+    let new_system = with("codex", &json!({"access":"parent","workspace":{"type":"system_copy"}}));
+    let card = group_card(&mut work, "mixed", &[new_system.clone(), refused_trials()[1].clone()]);
+    let given = allow_group(&mut work, &card);
+    assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
+    assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
+    let left = work.pair.count(
+        "tasks WHERE limited_to='files-only' AND system_copy IS NULL AND state='failed' AND replaced_turn IS NULL",
+    );
+    finish_experiment(&mut work, &given["tasks"][0], &new_system);
+    finish_report(&mut work, 3);
+    check_reviewer_limit(&mut work);
+    assert_eq!(left, 1);
+}

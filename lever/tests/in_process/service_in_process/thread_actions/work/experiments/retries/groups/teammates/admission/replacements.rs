@@ -146,3 +146,109 @@ fn a_second_identical_reader_still_limits_the_next_turn_after_its_sibling_is_rep
     finish_report(&mut work, 3);
     check_reviewer_limit(&mut work);
 }
+
+#[test]
+fn probe_r6_twin_finished_with_refused_splits_pair() {
+    let mut work = twin_retry_group("files-only", true);
+    check_replaced_pair(&mut work, true);
+}
+
+#[test]
+fn probe_r6_two_writers_replace_both_identical_reviewers_when_one_retry_finished() {
+    let mut work = twin_retry_group("files-only", true);
+    let writer = named(asking::asks("opencode", "parent"), "reviewer");
+    let system = named(experiment(), "reviewer");
+    let card = group_card(&mut work, "replace-both", &[writer.clone(), writer, system]);
+    let given = allow_group(&mut work, &card);
+    assert_eq!(given["tasks"][0]["access"], "parent", "{given}");
+    assert_eq!(given["tasks"][1]["access"], "parent", "{given}");
+    assert!(given["tasks"][2]["system_copy"].is_object(), "{given}");
+    assert_eq!(standing_limits(&work), 0, "{}", card["detail"]);
+}
+
+#[test]
+fn probe_r6_reader_and_writer_replace_both_identical_reviewers_when_one_retry_finished() {
+    let mut work = twin_retry_group("files-only", true);
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let writer = named(asking::asks("opencode", "parent"), "reviewer");
+    let system = named(experiment(), "reviewer");
+    let card = group_card(&mut work, "replace-both", &[reader, writer, system]);
+    let given = allow_group(&mut work, &card);
+    assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
+    assert_eq!(given["tasks"][1]["access"], "parent", "{given}");
+    assert!(given["tasks"][2]["system_copy"].is_object(), "{given}");
+    assert_eq!(standing_limits(&work), 0, "{}", card["detail"]);
+}
+
+#[test]
+fn probe_r6_new_copy_after_retried_copy_succeeded_replaces_failed_reader() {
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let copy = named(new_copy(), "reviewer");
+    let mut work = failed_group(&[reader, copy.clone()]);
+    let mut request = asking::request("retry-copy", std::slice::from_ref(&copy));
+    request["report"] = json!("group");
+    let given = asking::receipt(&asking::reply(&mut work.pair, request));
+    finish_experiment(&mut work, &given["tasks"][0], &copy);
+    finish_report(&mut work, 2);
+    assert_eq!(standing_limits(&work), 1);
+    let card = group_card(&mut work, "instead", &[copy]);
+    let given = allow_group(&mut work, &card);
+    assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
+    assert_eq!(standing_limits(&work), 0, "{}", card["detail"]);
+}
+
+#[test]
+fn probe_r6_same_turn_new_copy_after_replaced_copy_replaces_failed_reader() {
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let copy = named(new_copy(), "reviewer");
+    let mut work = failed_group(&[reader, copy.clone()]);
+    let first = group_card(&mut work, "first", &[copy.clone(), asking::assign("fake")]);
+    let given = allow_group(&mut work, &first);
+    assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
+    assert_eq!(standing_limits(&work), 1);
+    let second = group_card(&mut work, "second", &[copy]);
+    let given = allow_group(&mut work, &second);
+    assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
+    assert_eq!(standing_limits(&work), 0, "{}", second["detail"]);
+}
+
+fn role_revision_keeps_limit(instance: &str, reader_role: &str) {
+    let reader = named(asking::asks("opencode", "files-only"), reader_role);
+    let system = named(
+        with(instance, &json!({"access":"parent","workspace":{"type":"system_copy"}})),
+        "reviewer",
+    );
+    let mut work = failed_group(&[reader.clone(), system.clone()]);
+    roles::use_home(&mut work.pair);
+    roles::save(
+        &mut work.pair,
+        "global/roles/reviewer.md",
+        "Check each figure twice.",
+        None,
+    );
+    let assignments = [system, asking::assign("fake")];
+    let card = group_card(&mut work, "again", &assignments);
+    let given = allow_group(&mut work, &card);
+    assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
+    assert_eq!(standing_limits(&work), 1, "{}", card["detail"]);
+    let sibling = given["tasks"][1]["child"].as_str().unwrap();
+    work.opens(sibling, 1, assignments[1]["model"].as_str().unwrap());
+    work.finishes(sibling, 1);
+    finish_experiment(&mut work, &given["tasks"][0], &assignments[0]);
+    finish_report(&mut work, 2);
+    let writer = named(asking::asks("opencode", "parent"), reader_role);
+    let card = replacement(&mut work, writer);
+    assert!(
+        card["detail"]
+            .as_str()
+            .unwrap()
+            .contains("more than you chose for it: Files only"),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_role_revision_keeps_the_unassigned_reader_limit_beside_a_repeated_copy() {
+    role_revision_keeps_limit("codex", "reviewer");
+    role_revision_keeps_limit("opencode", "researcher");
+}
