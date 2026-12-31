@@ -448,7 +448,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHERE (t.id IN (SELECT id FROM assignment_inputs_to_stop) OR t.ended_at IS NULL AND EXISTS (
                     SELECT 1 FROM waits WHERE thread_id=t.child_thread
                     UNION ALL SELECT 1 FROM root_asks WHERE thread_id=t.child_thread
-                    UNION ALL SELECT 1 FROM queued WHERE thread_id=t.child_thread AND state='queued'
+                    UNION ALL SELECT 1 FROM assignment_messages WHERE thread_id=t.child_thread
+                    UNION ALL SELECT 1 FROM queued q WHERE thread_id=t.child_thread AND state='queued'
+                      AND (return_from IS NOT NULL OR EXISTS (SELECT 1 FROM meta WHERE key='paused_reply:'||q.id))
                     UNION ALL SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread
                       AND desktop_running(c.thread_id||':'||c.turn_number)))
            AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread);
