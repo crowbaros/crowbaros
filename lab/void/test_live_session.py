@@ -1,0 +1,868 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import signal
+import socket
+import string
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import tomllib
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+import zlib
+
+import live_accounts
+import live_input
+import live_picture
+import live_session
+
+SECRET = 'a-secret-key'
+
+
+def drawer(turns=(), controls=(), **state):
+    return dict(drawer_up=True, draft='', controls=[dict(id=name, x=900, y=10, w=20, h=20) for name in controls],
+                state=dict(connected=True, mark='idle', turns=list(turns), **state))
+
+
+def turn(kind='done', answer='', number=1, **more):
+    return dict(turn=number, message='Hello', answer=answer, state=dict(kind=kind, **more), acts=[], requests=[])
+
+
+class Typing(unittest.TestCase):
+    def test_every_printable_character_has_its_own_keys(self):
+        characters = string.ascii_letters + string.digits + string.punctuation + ' \n\t'
+        codes = [tuple(live_input.character_codes(character)) for character in characters]
+        self.assertEqual(len(set(codes)), len(characters))
+
+    def test_a_chord_is_its_parts_and_an_unknown_key_is_named(self):
+        self.assertEqual(live_input.chord_codes('ctrl+shift+l'), [live_input.KEYS[key] for key in ('ctrl', 'shift', 'l')])
+        self.assertEqual(live_input.chord_codes('Super+L'), live_input.chord_codes('super+l'))
+        self.assertEqual(live_input.chord_codes('L'), live_input.chord_codes('l'))
+        with self.assertRaisesRegex(ValueError, 'hyper'):
+            live_input.chord_codes('hyper+l')
+        with self.assertRaisesRegex(ValueError, 'é'):
+            live_input.character_codes('é')
+
+
+class Pictures(unittest.TestCase):
+    BLANK = b'\0' * 30
+
+    def frame(self, content, top, height=400, fixed=()):
+        rows = [self.BLANK] * height
+        rows[top:top + len(content)] = content
+        for y, row in fixed:
+            rows[y] = row
+        return rows[:height]
+
+    def test_content_that_moves_is_measured_and_content_that_stays_is_not(self):
+        for seed in range(60):
+            source = random.Random(seed)
+            content = [source.randbytes(30) for _ in range(source.randint(20, 80))]
+            fixed = [(y, source.randbytes(30)) for y in range(370, 390)]
+            top = source.randint(100, 200)
+            shift = source.choice([-1, 1]) * source.randint(1, 90)
+            with self.subTest(seed=seed, shift=shift):
+                before = self.frame(content, top, fixed=fixed)
+                self.assertEqual(live_picture.moved_strip(before, self.frame(content, top + shift, fixed=fixed)), shift)
+                self.assertEqual(live_picture.moved_strip(before, before), 0)
+                added = [*content, *(source.randbytes(30) for _ in range(20))]
+                self.assertEqual(live_picture.moved_strip(before, self.frame(added, top, fixed=fixed)), 0)
+                other = [source.randbytes(30) for _ in content]
+                self.assertEqual(live_picture.moved_strip(before, self.frame(other, top, fixed=fixed)), 0)
+
+    def test_a_long_scroll_counts_though_most_of_the_content_left_the_view(self):
+        for seed in range(20):
+            source = random.Random(seed)
+            text = [source.randbytes(30) for _ in range(1000)]
+            for shift in (300, -300):
+                before, after = text[300:700], text[300 - shift:700 - shift]
+                with self.subTest(seed=seed, shift=shift):
+                    self.assertEqual(live_picture.moved_strip(before, after), shift)
+
+    def test_a_few_rows_that_turn_up_elsewhere_are_not_a_move(self):
+        source = random.Random(4)
+        content = [source.randbytes(30) for _ in range(60)]
+        new = [source.randbytes(30) for _ in range(48)]
+        after = [*new[:10], *content[30:42], *new[10:]]
+        self.assertEqual(live_picture.moved_strip(self.frame(content, 100), self.frame(after, 100)), 0)
+        few = content[:live_picture.FEWEST_ROWS - 1]
+        self.assertEqual(live_picture.moved_strip(self.frame(few, 100), self.frame(few, 130)), 0)
+
+    def test_lines_that_fit_two_distances_are_not_a_move(self):
+        source = random.Random(5)
+        line = [source.randbytes(30) for _ in range(20)]
+        before = self.frame([*line, *line], 100)
+        self.assertEqual(live_picture.moved_strip(before, self.frame(line, 200)), 0)
+
+    def test_areas_that_move_apart_are_each_reported_and_a_still_one_is_not(self):
+        for seed in range(20):
+            source = random.Random(seed)
+            *thread, sidebar, still = ([source.randbytes(300) for _ in range(60)] for _ in range(5))
+            tops = source.randint(100, 150), source.randint(100, 150)
+            shifts = source.randint(20, 90), -source.randint(20, 90)
+
+            def frame(thread_top, sidebar_top):
+                blank = [bytes(300)] * 400
+                areas = [(sidebar, sidebar_top), (still, 120), *((column, thread_top) for column in thread)]
+                return [b''.join(row) for row in zip(*(
+                    [*blank[:top], *area, *blank[top + len(area):]] for area, top in areas))]
+
+            with self.subTest(seed=seed):
+                self.assertEqual(live_picture.moves(frame(*tops), frame(tops[0] + shifts[0], tops[1] + shifts[1])),
+                                 [(shifts[0], 200, 500), (shifts[1], 0, 100)])
+                self.assertEqual(live_picture.moves(frame(*tops), frame(*tops)), [])
+
+    def test_areas_apart_that_move_equally_far_are_two_and_an_empty_gap_does_not_part_one(self):
+        source = random.Random(3)
+        blank = [bytes(300)] * 400
+
+        def column(top):
+            area = random.Random(source.random())
+            rows = [area.randbytes(300) for _ in range(60)]
+            return lambda shift: [*blank[:top + shift], *rows, *blank[top + shift + 60:]]
+
+        first, last, still = column(100), column(140), column(120)
+
+        def frame(between, shift):
+            return [b''.join(row) for row in zip(first(shift), between, last(shift))]
+
+        for between, expected in ((still(0), [(45, 0, 100), (45, 200, 300)]), (blank, [(45, 0, 300)])):
+            found = live_picture.moves(frame(between, 0), frame(between, 45))
+            self.assertEqual(found, expected)
+            said = live_picture.report([(0, frame(between, 0)), (9, frame(between, 45))])[1]
+            for _, left, right in expected:
+                self.assertIn(f'down 45 px between x {left} and {right}', said)
+
+    def test_the_report_counts_content_that_comes_straight_back(self):
+        content = [random.Random(seed).randbytes(30) for seed in range(40)]
+        for tops, back in (((150, 113, 150, 113, 150), 3), ((150, 113, 76, 39), 0), ((150, 113, 130), 0)):
+            with self.subTest(tops=tops):
+                lines = live_picture.report([(at * 100, self.frame(content, top)) for at, top in enumerate(tops)])
+                moves = len(tops) - 1
+                self.assertEqual(lines[0], f'{moves} changes, {moves} of them moved content')
+                self.assertIn('up 37 px', lines[1])
+                self.assertEqual([line for line in lines if 'straight back' in line],
+                                 [f'  Content moved and came straight back {back} times'] if back else [])
+
+    def test_an_image_is_read_whole_or_refused(self):
+        self.assertEqual(live_picture.ppm_rows(b'P6\n2 2\n255\n' + bytes(range(12))),
+                         [bytes(range(6)), bytes(range(6, 12))])
+        for data in (b'P6\n2 2\n255\n' + bytes(11), b'P5\n2 2\n255\n' + bytes(12)):
+            with self.assertRaises(ValueError):
+                live_picture.ppm_rows(data)
+
+    def test_a_png_holds_the_same_pixels(self):
+        rows = [random.Random(seed).randbytes(21) for seed in range(5)]
+        data = live_picture.png(rows)
+        self.assertEqual(struct.unpack('>II', data[16:24]), (7, 5))
+        start = data.index(b'IDAT') + 4
+        length, = struct.unpack('>I', data[start - 8:start - 4])
+        self.assertEqual(zlib.decompress(data[start:start + length]), b''.join(b'\0' + row for row in rows))
+
+    def test_a_sheet_shows_the_first_and_last_of_many_frames(self):
+        for count in (1, 3, 4, 8, 30):
+            frames = [(at, [bytes([at]) * 6] * 5) for at in range(count)]
+            with self.subTest(count=count):
+                rows, shown = live_picture.sheet(frames)
+                self.assertEqual((shown[0], shown[-1], len(shown)), (0, count - 1, min(count, 8)))
+                self.assertEqual({len(row) for row in rows}, {len(rows[0])})
+                wide, _ = live_picture.sheet([(at, [bytes(3000)] * 5) for at in range(count)])
+                self.assertLessEqual(len(wide[0]) // 3, live_picture.SHEET_WIDTH)
+                self.assertTrue(rows[0].startswith(bytes(6)))
+
+    def test_what_a_framed_window_holds_is_found_and_a_filled_area_is_not_a_window(self):
+        for seed in range(20):
+            source = random.Random(seed)
+            left, top = source.randint(0, 80), source.randint(0, 80)
+            width, height = source.randint(210, 300), source.randint(210, 300)
+            pixels = [[source.randbytes(3) for _ in range(400)] for _ in range(400)]
+            frame, inside = b'\x49\xd7\xe8', b'\x01\x02\x03'
+            for y in range(top, top + height):
+                for x in range(left, left + width):
+                    edge = min(x - left, y - top, left + width - 1 - x, top + height - 1 - y) < 2
+                    pixels[y][x] = frame if edge else inside
+            with self.subTest(seed=seed):
+                self.assertEqual(live_picture.window_place([b''.join(row) for row in pixels]),
+                                 (left + 2, top + 32, width - 4, height - 34))
+                for y in range(top, top + height):
+                    pixels[y][left:left + width] = [inside] * width
+                self.assertIsNone(live_picture.window_place([b''.join(row) for row in pixels]))
+
+
+class Accounts(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.environ = dict(HOME=str(self.home), PATH='/usr/bin')
+
+    def write(self, path, text):
+        target = self.home / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def test_only_the_connection_leaves_claude_settings(self):
+        self.write('.claude/settings.json', json.dumps(dict(hooks={'Stop': []}, env=dict(
+            ANTHROPIC_BASE_URL='https://gateway.example.org', ANTHROPIC_AUTH_TOKEN=SECRET, OTHER='private'))))
+        found = live_accounts.sign_in('claude', self.environ)
+        self.assertEqual(json.loads(found.files['.claude/settings.json']), dict(env=dict(
+            ANTHROPIC_BASE_URL='https://gateway.example.org', ANTHROPIC_AUTH_TOKEN=SECRET)))
+        self.assertNotIn(SECRET, repr(found))
+
+    def test_only_the_provider_leaves_codex_settings(self):
+        provider = dict(name='A "quoted" name', base_url='https://gateway.example.org/v1', supports_websockets=True,
+                        retries=3, headers={'x-é': 'a\\b\n'}, experimental_bearer_token=SECRET)
+        text = f'model = "other"\nmodel_provider = "own"\n[model_providers]\nown = {live_accounts.toml_value(provider)}\n'
+        self.write('.codex/config.toml', text)
+        found = live_accounts.sign_in('codex', self.environ)
+        self.assertEqual(tomllib.loads(found.files['.codex/config.toml'].decode()),
+                         dict(model_provider='own', model_providers=dict(own=provider)))
+        self.assertNotIn(SECRET, repr(found))
+
+    def test_settings_that_cannot_be_read_are_said_without_what_they_hold(self):
+        for name, path, texts in (('claude', '.claude/settings.json', (f'{{"env": {SECRET}', f'["{SECRET}"]')),
+                                  ('codex', '.codex/config.toml', (f'key = {SECRET}', 'model_providers = "text"\nmodel_provider = "a"',
+                                                                   'model_provider = ["a"]', '[model_provider]\na = 1'))):
+            for text in texts:
+                self.write(path, text)
+                with self.subTest(text=text), self.assertRaisesRegex(live_accounts.NotSignedIn, 'cannot be read') as said:
+                    live_accounts.sign_in(name, self.environ)
+                self.assertNotIn(SECRET, str(said.exception))
+
+    def test_settings_that_may_not_be_opened_are_a_refusal(self):
+        self.write('.codex/config.toml', '')
+        with patch.object(Path, 'read_text', side_effect=PermissionError), \
+                self.assertRaisesRegex(live_accounts.NotSignedIn, 'cannot be read'):
+            live_accounts.sign_in('codex', self.environ)
+
+    def test_a_login_that_refreshes_is_never_borrowed(self):
+        self.write('.claude/.credentials.json', json.dumps(dict(claudeAiOauth=dict(refreshToken=SECRET))))
+        self.write('.claude/settings.json', json.dumps(dict(env=dict(ANTHROPIC_BASE_URL='https://example.org'))))
+        self.write('.codex/auth.json', json.dumps(dict(tokens=dict(refresh_token=SECRET))))
+        self.write('.codex/config.toml', 'model = "other"\n')
+        for name in ('claude', 'codex', 'antigravity'):
+            with self.subTest(name), self.assertRaisesRegex(live_accounts.NotSignedIn, f'sign-in {name}'):
+                live_accounts.sign_in(name, self.environ)
+
+    def test_a_codex_provider_without_a_key_is_no_sign_in(self):
+        self.write('.codex/config.toml', 'model_provider = "own"\n[model_providers.own]\nbase_url = "https://example.org"\n')
+        with self.assertRaises(live_accounts.NotSignedIn):
+            live_accounts.sign_in('codex', self.environ)
+
+    def test_one_session_at_a_time_has_a_login(self):
+        held = live_accounts.lock_login('codex', self.environ)
+        with self.assertRaisesRegex(live_accounts.NotSignedIn, 'Codex'):
+            live_accounts.lock_login('codex', self.environ)
+        os.close(live_accounts.lock_login('claude', self.environ))
+        os.close(held)
+        os.close(live_accounts.lock_login('codex', self.environ))
+
+    def test_nothing_but_the_login_stays_for_the_next_session(self):
+        for name in ('claude', 'codex', 'antigravity'):
+            saved = Path(live_accounts.HARNESSES[name].saved)
+            folder, into = self.home / name, self.home / f'{name}-moved'
+            for path in (saved, saved.with_name('settings.json'), Path('hooks/run.sh'), Path('CLAUDE.md')):
+                (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                (folder / path).write_text(str(path))
+            (folder / 'link').symlink_to(self.home)
+            with self.subTest(name):
+                live_accounts.keep_only_login(name, folder, into)
+                self.assertEqual([path.relative_to(folder) for path in folder.rglob('*') if not path.is_dir()], [saved])
+                self.assertEqual((into / 'hooks/run.sh').read_text(), 'hooks/run.sh')
+                self.assertTrue((into / 'link').is_symlink())
+
+    def test_folders_a_session_locked_are_cleared_all_the_same(self):
+        for name in ('claude', 'antigravity'):
+            saved = Path(live_accounts.HARNESSES[name].saved)
+            folder, into = self.home / name, self.home / f'{name}-moved'
+            for path in (saved, saved.with_name('settings.json'), Path('hooks/run.sh'), Path('hooks/deep/er/run.sh')):
+                (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                (folder / path).touch()
+            for path in sorted({folder, (folder / saved).parent, *(path.parent for path in folder.rglob('run.sh'))}, reverse=True):
+                path.chmod(0o500)
+            with self.subTest(name):
+                live_accounts.keep_only_login(name, folder, into)
+                self.assertEqual([path.relative_to(folder) for path in folder.rglob('*') if not path.is_dir()], [saved])
+                self.assertTrue((into / 'hooks/deep/er/run.sh').exists())
+                self.assertEqual({path.stat().st_mode & 0o777 for path in into.rglob('*') if path.is_dir()}, {0o700})
+
+    def test_a_folder_swapped_for_a_link_is_left_alone(self):
+        folder, outside = self.home / 'lab', self.home / 'outside'
+        folder.mkdir()
+        outside.mkdir()
+        (outside / 'mine').touch()
+        (folder / 'antigravity-cli').symlink_to(outside)
+        live_accounts.keep_only_login('antigravity', folder, self.home / 'moved')
+        self.assertTrue((outside / 'mine').exists())
+
+    def test_the_labs_own_login_comes_first(self):
+        self.write('.claude/settings.json', json.dumps(dict(env=dict(ANTHROPIC_API_KEY=SECRET))))
+        for name in ('claude', 'codex', 'antigravity'):
+            folder = live_accounts.lab_folder(name, self.environ)
+            saved = folder / live_accounts.HARNESSES[name].saved
+            saved.parent.mkdir(parents=True)
+            saved.touch()
+            self.assertEqual(live_accounts.sign_in(name, self.environ),
+                             live_accounts.SignIn("the lab's own login", folder=folder))
+
+    def test_a_program_in_the_home_folder_is_passed_over(self):
+        inside, outside = self.home / 'bin', Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in (inside, outside):
+            folder.mkdir(exist_ok=True)
+            (folder / 'claude').symlink_to('/bin/sh' if folder == outside else inside / 'real')
+        (inside / 'real').touch(mode=0o755)
+        environ = dict(self.environ, PATH=f'{inside}:{outside}')
+        self.assertEqual(live_accounts.find_program('claude', environ), str(outside / 'claude'))
+        with self.assertRaises(live_accounts.NotSignedIn):
+            live_accounts.find_program('claude', dict(environ, PATH=str(inside)))
+
+
+class Sandbox(unittest.TestCase):
+    def test_a_key_is_neither_an_argument_nor_a_file_on_disk(self):
+        with tempfile.TemporaryDirectory() as home:
+            target = live_session.HOME / '.claude/settings.json'
+            command, descriptors = live_session.sandbox(home, files=[(target, SECRET.encode())])
+            contents = []
+            for descriptor in descriptors:
+                with os.fdopen(descriptor, 'rb') as file:
+                    contents.append(file.read())
+            self.assertNotIn(SECRET, ' '.join(command))
+            self.assertIn(SECRET.encode(), contents)
+            self.assertEqual(os.listdir(home), [])
+
+    def test_only_the_sessions_folder_is_bound_from_a_home(self):
+        with tempfile.TemporaryDirectory() as home:
+            command, descriptors = live_session.sandbox(home)
+            for descriptor in descriptors:
+                os.close(descriptor)
+        sources = {command[at + 1] for at, word in enumerate(command) if word in ('--bind', '--ro-bind', '--ro-bind-try')}
+        self.assertEqual({source for source in sources if source.startswith(('/home', '/root', '/tmp', '/var/tmp'))}
+                         - {home}, set())
+        self.assertIn('--clearenv', command)
+
+    @unittest.skipUnless(shutil.which('bwrap') and not subprocess.run(
+        ['bwrap', '--unshare-user', '--ro-bind', '/', '/', 'true'], stderr=subprocess.DEVNULL).returncode,
+        'needs bubblewrap and user namespaces')
+    def test_a_program_inside_sees_neither_the_home_nor_the_environment_outside(self):
+        script = 'ls /home; ls ~; cat ~/key; echo; stat -c %a ~/key; cat /proc/[0-9]*/environ | tr "\\0" "\\n"'
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, CANARY=SECRET + '-outside'):
+            Path(home, 'mine').touch()
+            command, descriptors = live_session.sandbox(home, files=[(live_session.HOME / 'key', SECRET.encode())])
+            inside = live_session.start([*command, 'sh', '-c', script], descriptors, stdout=subprocess.PIPE, text=True)
+            said = inside.communicate(timeout=20)[0]
+            self.assertEqual(said.split()[:5], ['person', 'key', 'mine', SECRET, '600'])
+            self.assertIn('HOME=/home/person', said)
+            self.assertNotIn('CANARY', said)
+            self.assertEqual(Path(home, 'key').read_bytes(), b'')
+
+    def kept(self, **request):
+        """What `keep` would run, in place of running it."""
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / 'session'
+            (folder / 'display').mkdir(parents=True)
+            commands = []
+
+            def start(command, descriptors, **_):
+                commands.append(command)
+                for descriptor in descriptors:
+                    os.close(descriptor)
+                return Mock(**{'poll.return_value': None})
+
+            with patch.object(live_session, 'start', start), patch.object(live_session, 'display_socket'), \
+                    patch.object(live_session, 'leave_keyring'), patch.object(live_session.signal, 'signal'), \
+                    patch.object(live_session.os, 'read'):
+                live_session.keep(dict(folder=str(folder), window=None, logins={}, files={}, network=False,
+                                       session={}) | request)
+            return str(folder), commands
+
+    def test_a_session_that_ends_is_stopped_and_only_its_login_stays(self):
+        with tempfile.TemporaryDirectory() as root:
+            login = Path(root) / 'codex'
+            login.mkdir()
+            (login / 'auth.json').touch()
+            (login / 'hooks.json').touch()
+            children = []
+
+            def start(command, descriptors, **_):
+                for descriptor in descriptors:
+                    os.close(descriptor)
+                (login / 'config.toml').touch()
+                children.append(Mock(**{'poll.return_value': None}))
+                return children[-1]
+
+            folder = Path(root) / 'live/session'
+            (folder / 'display').mkdir(parents=True)
+            with patch.object(live_session, 'start', start), patch.object(live_session, 'display_socket'), \
+                    patch.object(live_session, 'leave_keyring'), patch.object(live_session.signal, 'signal'), \
+                    patch.object(live_session.os, 'read', side_effect=OSError), self.assertRaises(OSError):
+                live_session.keep(dict(folder=str(folder), window=None, logins=dict(codex=str(login)), files={},
+                                       network=True, session={}))
+            self.assertEqual(os.listdir(login), ['auth.json'])
+            self.assertEqual(len(children), 2)
+            for child in children:
+                child.kill.assert_called_once()
+                child.wait.assert_called()
+
+    def test_a_login_is_locked_before_the_build_and_the_lock_goes_to_the_keeper(self):
+        with tempfile.TemporaryDirectory() as root:
+            signed = live_accounts.SignIn('a login', folder=Path(root))
+            passed = {}
+
+            def popen(command, **options):
+                passed.update(options)
+                raise KeyboardInterrupt
+
+            with patch.object(live_session, 'SESSIONS', Path(root) / 'live'), \
+                    patch.object(live_accounts, 'find_program', return_value='/usr/bin/codex'), \
+                    patch.object(live_accounts, 'sign_in', return_value=signed), \
+                    patch.object(live_accounts, 'lab_folder', return_value=Path(root) / 'accounts/codex'), \
+                    patch.object(live_session.shutil, 'which', return_value='tool'), \
+                    patch.object(live_session, 'seed_home'), patch.object(live_session.subprocess, 'Popen', popen), \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+                live_session.main(['up', '--harness', 'codex', '--no-build'])
+            with patch.object(live_accounts, 'lab_folder', return_value=Path(root) / 'accounts/codex'), \
+                    self.assertRaises(live_accounts.NotSignedIn):
+                live_accounts.lock_login('codex')
+            self.assertEqual(len(passed['pass_fds']), 2)
+            for descriptor in passed['pass_fds']:
+                os.close(descriptor)
+
+    def test_a_keyring_that_cannot_be_left_stops_the_session(self):
+        libc = Mock(**{'syscall.return_value': -1})
+        with patch.object(live_session.ctypes, 'CDLL', return_value=libc), self.assertRaisesRegex(OSError, 'keyring'):
+            live_session.leave_keyring()
+
+    def test_a_watching_display_reaches_only_the_sandbox_that_draws(self):
+        _, (display, session) = self.kept(window='/run/user/1/wayland-0')
+        self.assertIn('/run/user/1/wayland-0', display)
+        self.assertNotIn('/run/user/1/wayland-0', session)
+        self.assertNotIn(str(live_session.WATCHER), session)
+
+    def test_a_session_binds_its_own_folder_and_the_programs_alone(self):
+        folder, (_, session) = self.kept()
+        bound = {session[at + 1] for at, word in enumerate(session) if word in ('--bind', '--ro-bind', '--ro-bind-try')}
+        ours = (folder, str(live_session.PROGRAMS), str(live_session.FULCRUM), str(live_session.SCRIPT.parent),
+                *map(str, live_session.ASSETS), '/usr', '/etc', '/opt', '/var/cache/fontconfig', '/run/systemd/resolve',
+                '/bin', '/sbin', '/lib')
+        self.assertEqual([source for source in bound if not source.startswith(ours)], [])
+
+    def test_only_a_real_harness_has_the_network(self):
+        self.assertIn('--unshare-net', self.kept()[1][1])
+        self.assertNotIn('--unshare-net', self.kept(network=True)[1][1])
+
+    def test_a_harness_cannot_choose_where_its_files_go_afterwards(self):
+        folder = live_session.SESSIONS / 'main'
+        self.assertFalse(live_session.out_of_reach(folder).is_relative_to(folder))
+
+
+class Steps(unittest.TestCase):
+    def parse(self, *words):
+        return live_session.command_line().parse_args(words, live_session.argparse.Namespace(session='main', limit=20))
+
+    def test_every_step_reaches_its_handler_with_its_words(self):
+        for name, words, _ in live_session.STEPS:
+            with self.subTest(name):
+                self.assertTrue(callable(getattr(live_session.Session, f'do_{name}')))
+                given = [str(at + 1) for at, _ in enumerate(words.split())]
+                self.assertEqual(live_session.step_words(self.parse(name, *given)), [name, *given])
+
+    def test_the_session_can_be_named_before_or_after_the_step(self):
+        self.assertEqual(self.parse('--session', 'one', 'look').session, 'one')
+        self.assertEqual(self.parse('look', '--session', 'one').session, 'one')
+        self.assertEqual(self.parse('look').session, 'main')
+        self.assertEqual(self.parse('motion', '1', 'scroll', '9', '9', '-3', '--session', 'one').session, 'one')
+
+    def test_a_session_name_stays_in_the_sessions_folder(self):
+        for name in ('../other', '.hidden', 'a/b', '', '..'):
+            with self.subTest(name), self.assertRaisesRegex(SystemExit, 'A session name is'):
+                live_session.main(['look', '--session', name])
+
+    def test_a_step_that_hangs_ends_at_its_limit(self):
+        began = time.monotonic()
+        with self.assertRaisesRegex(TimeoutError, 'wait idle'), live_session.time_limit(0.05, 'wait idle'):
+            time.sleep(5)
+        self.assertLess(time.monotonic() - began, 2)
+
+    def test_a_limit_inside_another_leaves_the_nearer_one_and_none_afterwards(self):
+        with self.assertRaisesRegex(TimeoutError, 'outer'), live_session.time_limit(0.1, 'outer'):
+            with live_session.time_limit(5, 'inner'):
+                pass
+            time.sleep(5)
+        with self.assertRaisesRegex(TimeoutError, 'inner'), live_session.time_limit(5, 'outer'):
+            with live_session.time_limit(0.05, 'inner'):
+                time.sleep(5)
+        with live_session.time_limit(5, 'done'):
+            pass
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+
+    def test_a_limit_is_above_zero(self):
+        with self.assertRaisesRegex(SystemExit, 'above 0'):
+            live_session.main(['look', '--limit', '0'])
+
+    def test_a_session_that_ends_during_a_step_is_not_a_success(self):
+        ours, theirs = socket.socketpair()
+        theirs.shutdown(socket.SHUT_WR)
+        with theirs, patch.object(live_session, 'connect', return_value=ours), \
+                self.assertRaisesRegex(SystemExit, 'ended during this step'):
+            live_session.drive(Path('folder'), ['look'], 5)
+
+    def test_a_session_is_reached_through_a_path_longer_than_a_socket_allows(self):
+        with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as server:
+            folder = Path(root) / ('long' * 40)
+            folder.mkdir()
+            self.assertFalse(live_session.alive(folder))
+            descriptor = os.open(folder, os.O_PATH)
+            server.bind(f'/proc/self/fd/{descriptor}/drive')
+            os.close(descriptor)
+            server.listen()
+            self.assertTrue(live_session.alive(folder))
+
+    def test_down_returns_once_the_session_has_ended(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(live_session, 'connect'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(root) / 'one'
+            held = live_session.lock_session(folder)
+            ended = []
+
+            def end():
+                ended.append(True)
+                os.close(held)
+
+            timer = threading.Timer(0.2, end)
+            timer.start()
+            live_session.down(folder)
+            self.assertTrue(ended)
+            timer.join()
+
+    def test_a_start_that_is_interrupted_or_fails_leaves_nothing_running(self):
+        for alive, error in ((KeyboardInterrupt, KeyboardInterrupt), ([False] * 9, SystemExit)):
+            keeper = MagicMock(**{'poll.return_value': None if error is KeyboardInterrupt else 1})
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as root, \
+                    patch.object(live_session, 'SESSIONS', Path(root)), patch.object(live_session, 'seed_home'), \
+                    patch.object(live_session.shutil, 'which', return_value='tool'), \
+                    patch.object(live_session.subprocess, 'Popen', return_value=keeper), \
+                    patch.object(live_session, 'alive', side_effect=alive), self.assertRaises(error):
+                live_session.main(['up', '--no-build'])
+            keeper.terminate.assert_called_once()
+            keeper.wait.assert_called_once()
+
+    def test_sessions_kept_in_the_same_second_stay_apart(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(live_session, 'seed_home'), \
+                patch.object(live_session.time, 'strftime', return_value='now'), contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(root) / 'main'
+            for number in range(4):
+                live_session.fresh(folder)
+                (folder / 'number').write_text(str(number))
+            self.assertEqual({path.name: (path / 'number').read_text() for path in Path(root).iterdir()},
+                             {'main-now': '0', 'main-now-2': '1', 'main-now-3': '2', 'main': '3'})
+
+    def test_a_missing_tool_stops_before_the_build(self):
+        with patch.object(live_session.shutil, 'which', return_value=None), \
+                patch.object(live_session, 'build') as build, self.assertRaisesRegex(SystemExit, 'bwrap, sway'):
+            live_session.main(['up'])
+        build.assert_not_called()
+
+    def test_a_reload_restarts_what_differs_from_the_running_programs(self):
+        for changed, expected in ((['shell'], ['shell']), (['lever', 'shell'], ['lever', 'shell']), ([], None),
+                                  (['fulcrum'], SystemExit)):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as root:
+                watched = {name: Path(root) / name for name in live_session.WATCHED}
+                for path in watched.values():
+                    path.write_text('new')
+                started = {name: 'old' if name in changed else live_session.digest(path) for name, path in watched.items()}
+                Path(root, 'programs.json').write_text(json.dumps(started))
+                with patch.object(live_session, 'WATCHED', watched), patch.object(live_session, 'build'), \
+                        patch.object(live_session, 'drive', return_value=[]) as drive, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    if expected is SystemExit:
+                        with self.assertRaisesRegex(SystemExit, 'Fulcrum'):
+                            live_session.reload(Path(root), 20)
+                    else:
+                        live_session.reload(Path(root), 20)
+                    self.assertEqual([call.args[1] for call in drive.call_args_list],
+                                     [['restart', *expected], ['look']] if isinstance(expected, list) else [])
+
+
+class Requests(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = str(folder / 'drive')
+        self.server = self.enterContext(socket.socket(socket.AF_UNIX))
+        self.server.bind(self.path)
+        self.server.listen()
+        self.addCleanup(signal.signal, signal.SIGUSR1, signal.getsignal(signal.SIGUSR1))
+        self.requests = live_session.Requests(self.server)
+
+    def ask(self, *step):
+        link = socket.socket(socket.AF_UNIX)
+        link.connect(self.path)
+        link.sendall(json.dumps([5, step]).encode() + b'\n')
+        return link
+
+    def test_many_steps_leave_no_descriptor_open(self):
+        session = Mock(**{'run.side_effect': lambda step, limit: step})
+        before = len(os.listdir('/proc/self/fd'))
+        for number in range(50):
+            with self.ask('look', str(number)) as link:
+                self.requests.answer(session)
+                self.assertEqual(json.loads(link.makefile().readline()), dict(ok=['look', str(number)]))
+        until = time.monotonic() + 5
+        while len(os.listdir('/proc/self/fd')) > before and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_a_client_that_leaves_cancels_its_step_and_the_next_one_runs(self):
+        ended = []
+
+        def run(step, _):
+            if step == ['wait']:
+                try:
+                    link.close()
+                    time.sleep(5)
+                finally:
+                    ended.append(time.monotonic() - began)
+            return step
+
+        session = Mock(**{'run.side_effect': run})
+        link, began = self.ask('wait'), time.monotonic()
+        self.requests.answer(session)
+        self.assertLess(ended[0], 2)
+        with self.ask('look') as following:
+            self.requests.answer(session)
+            self.assertEqual(json.loads(following.makefile().readline()), dict(ok=['look']))
+
+    def test_a_step_whose_client_left_before_it_began_does_not_run(self):
+        session = Mock(**{'run.return_value': []})
+        self.ask('press', 'send').close()
+        until = time.monotonic() + 5
+        while not self.requests.gone and time.monotonic() < until:
+            time.sleep(0.01)
+        self.requests.answer(session)
+        session.run.assert_not_called()
+
+
+class Driving(unittest.TestCase):
+    """The steps against a shell that answers from a script."""
+
+    def session(self, *views, after_enter=()):
+        session = live_session.Session.__new__(live_session.Session)
+        waiting = list(views)
+        session.input = Mock()
+
+        def chord(name):
+            if name == 'enter':
+                waiting[:] = after_enter
+
+        session.input.chord.side_effect = chord
+        session.view = lambda: waiting.pop(0) if len(waiting) > 1 else waiting[0]
+        session.windows = lambda: ('', [])
+        session.focus_drawer = Mock()
+        session.times_shown = lambda: 0
+        return session
+
+    def test_send_says_where_the_message_went_and_only_once_lever_has_it(self):
+        typed = drawer([turn()]) | dict(draft='Hello', list=None)
+        empty = drawer([turn()]) | dict(list=None)
+        for landed, expected in ((drawer([turn(), turn('working', number=2)]), 'started turn 2'),
+                                 (drawer([turn('working') | dict(steered=[dict(text='Hello')])]), 'joined turn 1'),
+                                 (drawer([turn('working') | dict(queued=[dict(text='Hello')])]), 'waits behind turn 1')):
+            with self.subTest(expected):
+                session = self.session(empty, typed, typed, after_enter=(typed, empty, empty, landed))
+                self.assertEqual(session.do_send('Hello'), [expected])
+
+    def test_send_refuses_rather_than_add_to_a_draft_or_choose_from_a_list(self):
+        for views, words in (((drawer() | dict(draft='left', list=None),), 'already holds'),
+                             ((drawer() | dict(list=None), drawer() | dict(draft='/re', list=dict(kind='commands'))),
+                              'with a list open')):
+            session = self.session(*views)
+            with self.subTest(words), self.assertRaisesRegex((ValueError, RuntimeError), words):
+                session.do_send('/re')
+            self.assertNotIn('enter', [call.args[0] for call in session.input.chord.call_args_list])
+
+    def test_send_says_why_the_drawer_refused(self):
+        typed = drawer() | dict(draft='Hello', list=None)
+        refused = drawer(error='Choose access') | dict(draft='Hello', list=None)
+        with self.assertRaisesRegex(RuntimeError, 'Choose access'):
+            self.session(drawer() | dict(list=None), typed, after_enter=(typed, refused)).do_send('Hello')
+
+    def test_an_error_from_before_does_not_refuse_the_next_message(self):
+        def shown(view, draft=''):
+            return view | dict(draft=draft, list=None)
+
+        old = drawer(error='Choose access')
+        session = self.session(shown(old), shown(old, 'Hello'), after_enter=(shown(old, 'Hello'), shown(old), shown(drawer([turn()]))))
+        self.assertEqual(session.do_send('Hello'), ['started turn 1'])
+
+    def test_a_drawer_among_other_windows_is_not_guessed_at(self):
+        session = self.session(drawer(controls=['dock']) | dict(popped_out=True))
+        session.input.size = live_session.SIZE
+        session.windows = lambda: ('foot', ['foot', live_session.AGENT_WINDOW])
+        with self.assertRaisesRegex(LookupError, 'beside foot'):
+            session.do_press('dock')
+        session.input.click.assert_not_called()
+
+    def test_press_waits_until_the_drawer_has_changed_places(self):
+        for shown, expected in (([1, 1, 1, 2], None), ([1], RuntimeError)):
+            session = self.session(drawer(controls=['dock']))
+            session.times_shown = lambda shown=shown: shown.pop(0) if len(shown) > 1 else shown[0]
+            with self.subTest(expected=expected), patch.object(session, 'settled') as settled, \
+                    patch.object(live_session, 'APPEAR_LIMIT', 0.3):
+                if expected:
+                    with self.assertRaisesRegex(expected, 'restart shell'):
+                        session.do_press('dock')
+                else:
+                    session.do_press('dock')
+                self.assertEqual((settled.called, shown), (not expected, [shown[-1]]))
+
+    def test_the_drawer_takes_the_keyboard_only_from_an_app(self):
+        for popped, active, expected in ((False, '', []), (False, live_session.AGENT_WINDOW, []), (False, 'foot', ['super+l']),
+                                         (True, live_session.AGENT_WINDOW, []), (True, 'foot', LookupError)):
+            session = self.session(drawer() | dict(popped_out=popped))
+            focus = [active, active]
+            session.windows = lambda focus=focus: (focus.pop(0) if focus else '', [])
+            take = live_session.Session.focus_drawer
+            with self.subTest(popped=popped, active=active):
+                if expected is LookupError:
+                    with self.assertRaises(LookupError):
+                        take(session)
+                else:
+                    take(session)
+                    self.assertEqual([call.args[0] for call in session.input.chord.call_args_list], expected)
+
+    def test_only_the_places_the_harness_waits_can_be_held_and_released(self):
+        for step in (live_session.Session.do_hold, live_session.Session.do_release):
+            for name in ('model', '../script.json', ''):
+                with self.subTest(step=step.__name__, name=name), self.assertRaisesRegex(ValueError, 'models, turn'):
+                    step(self.session(drawer()), name)
+
+    def test_press_waits_for_a_control_that_is_still_moving(self):
+        def at(x):
+            return drawer() | dict(controls=[dict(id='send', x=x, y=10, w=20, h=20)])
+
+        session = self.session(drawer(), at(500), at(400), at(300), at(300))
+        session.do_press('send')
+        session.input.click.assert_called_once_with(310, 20)
+
+    def test_waiting_for_idle_says_how_the_turn_ended(self):
+        failed = turn('failed', message='The Model is overloaded')
+        crashed = turn('interrupted') | dict(notes=[dict(text='The harness ended')])
+        for last, words in ((failed, 'turn 1 failed: The Model is overloaded'), (turn(), 'turn 1 done, after'),
+                            (crashed, 'turn 1 interrupted: The harness ended')):
+            with self.subTest(words):
+                self.assertIn(words, self.session(drawer([last])).do_wait('idle')[0])
+
+    def test_closing_the_drawer_waits_until_it_is_closed(self):
+        shown = drawer(controls=['close'])
+        session = self.session(shown, shown, shown, shown, shown | dict(drawer_up=False))
+        session.do_press('close')
+        self.assertFalse(session.view()['drawer_up'])
+
+    def test_motion_begins_from_a_still_picture_unless_a_turn_works(self):
+        for mark, still in (('idle', True), ('done', True), ('working', False)):
+            session = self.session(drawer() | dict(state=dict(connected=True, mark=mark)))
+            with self.subTest(mark=mark), patch.object(session, 'settled') as settled, \
+                    patch.object(session, 'drawer', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                session.do_motion('1')
+            self.assertEqual(settled.called, still)
+
+    def test_a_command_gives_what_it_said_though_something_it_started_goes_on(self):
+        session = self.session(drawer())
+        session.env = dict(PATH=os.environ['PATH'])
+        with patch.object(live_session, 'HOME', Path('/')):
+            began = time.monotonic()
+            self.assertEqual(session.do_run('sleep 30 & echo one; echo two >&2; exit 3'), ['one', 'two', 'exit 3'])
+            self.assertLess(time.monotonic() - began, 5)
+            with self.assertRaisesRegex(TimeoutError, 'longer than 0.3 s. It had said:\nearly'), \
+                    live_session.time_limit(0.3, 'run'):
+                session.do_run('echo early; sleep 30')
+
+    def test_an_app_that_ends_as_it_starts_is_not_a_success(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(live_session, 'INSIDE', Path(folder)):
+            session = self.session(drawer())
+            session.children, session.env, session.trusted = {}, dict(PATH=os.environ['PATH']), Path('/run')
+            with self.assertRaisesRegex(RuntimeError, '(?s)ended with 4 .*no display'):
+                session.do_app("sh -c 'echo no display; exit 4'")
+            session.do_app('sleep 30')
+            session.stop('app')
+
+    def test_a_second_app_takes_the_place_of_the_first(self):
+        session = self.session(drawer())
+        first = Mock()
+        session.children, session.env, session.trusted = dict(app=first), {}, Path('/run')
+        with patch.object(session, 'spawn') as spawn, patch.object(live_session, 'APP_STARTS', 0):
+            session.do_app('viewer "a picture.png"')
+        first.terminate.assert_called_once()
+        self.assertEqual(spawn.call_args.args[:2], ('app', ['viewer', 'a picture.png']))
+
+    def test_settings_lever_refused_stop_the_start(self):
+        with self.assertRaisesRegex(RuntimeError, 'no mode bogus'):
+            self.session(drawer(settings_error='no mode bogus')).connected()
+
+    def test_nothing_is_done_when_one_of_several_steps_cannot_be_read(self):
+        for line in ("send don't", 'sned hello', '', 'press', 'look --session other', 'wait idle --limit 0'):
+            with self.subTest(line), patch.object(live_session, 'alive', return_value=True), \
+                    patch.object(live_session, 'drive') as drive, contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                live_session.main(['do', 'new', line])
+            drive.assert_not_called()
+
+
+    def test_a_step_of_several_can_have_its_own_limit(self):
+        self.assertEqual(live_session.read_steps(['wait idle --limit 90', 'motion 1 scroll 9 9 -3', 'look']),
+                         [(['wait', 'idle'], 90), (['motion', '1', 'scroll', '9', '9', '-3'], None), (['look'], None)])
+
+
+class Drawer(unittest.TestCase):
+    def test_the_summary_says_what_the_last_turn_shows(self):
+        last = turn('failed', 'Part', 2, message='The Model is overloaded') | dict(
+            notes=[dict(text='The harness ended')], retry=dict(ask='Retry starts it over'), steered=[dict(text='also this')],
+            requests=[dict(state='waiting', title='cargo test'), dict(state='allowed', title='old')])
+        text = '\n'.join(live_session.summary(drawer([turn(answer='Earlier'), last], title='Lantern', error='Not sent')))
+        for words in ('Lantern', 'error: Not sent', 'turn 2 failed', 'The Model is overloaded', 'answer: Part',
+                      'The harness ended', 'Retry starts it over', 'also this', 'cargo test'):
+            self.assertIn(words, text)
+        for words in ('Earlier', 'old'):
+            self.assertNotIn(words, text)
+
+    def test_a_lost_connection_is_said(self):
+        self.assertIn('NOT CONNECTED', live_session.summary(drawer() | dict(state=dict(connected=False)))[0])
+
+    def test_waits_end_only_on_what_they_name(self):
+        working = drawer([turn(answer='Before'), turn('working', 'Half an', 2)], ['stop'], sending=False)
+        done = drawer([turn(answer='Before'), turn('done', 'Half an answer', 2)], ['send'], sending=False)
+        asking = drawer([turn('working') | dict(requests=[dict(state='waiting')])])
+        answered = drawer([turn('working') | dict(requests=[dict(state='allowed')])], waiting_threads=['another'])
+        for view, words, expected in (
+                (drawer(), ['idle'], False), (working, ['idle'], False), (done, ['idle'], True),
+                (drawer([turn()], sending=True), ['idle'], False),
+                (working, ['text', 'answer'], False), (done, ['text', 'answer'], True), (done, ['text', 'Before'], False),
+                (working, ['control', 'stop'], True), (done, ['control', 'stop'], False),
+                (working, ['gone', 'stop'], False), (done, ['gone', 'stop'], True),
+                (done, ['request'], False), (asking, ['request'], True), (answered, ['request'], False),
+                (done, ['state', 'drawer_up', 'true'], True), (done, ['state', 'mark', 'idle'], True),
+                (done, ['state', 'mark', 'working'], False)):
+            with self.subTest(words=words, expected=expected):
+                self.assertIs(live_session.reached(view, *words), expected)
+
+    def test_a_message_counts_wherever_lever_put_it(self):
+        base = dict(turns=[turn()])
+        places = [base, dict(turns=[turn(), turn(number=2)]), dict(turns=[turn() | dict(steered=[dict(text='x')])]),
+                  dict(turns=[turn() | dict(queued=[dict(text='x')])])]
+        self.assertEqual(len(set(map(live_session.messages, places))), len(places))
+
+
+class Script(unittest.TestCase):
+    def test_each_place_the_scripted_harness_waits_can_be_released(self):
+        script = json.loads(live_session.SCRIPT.read_text())
+        waits = [step['path'] for entry in script['turns'] for step in entry['steps'] if step['kind'] == 'await_file']
+        self.assertEqual({script['new_session_waits_for'], *waits},
+                         {str(live_session.INSIDE / 'released' / name) for name in live_session.HOLDS})
+
+
+if __name__ == '__main__':
+    unittest.main()

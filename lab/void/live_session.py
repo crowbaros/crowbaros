@@ -1,0 +1,1239 @@
+#!/usr/bin/env python3
+"""The real Agent drawer, Lever and Fulcrum on a private display, driven one step at a time.
+
+  live_session.py up                     build, then start a session with a scripted harness
+  live_session.py up --harness claude    start it with real Claude Code, signed in (see `accounts`)
+  live_session.py press new-thread       act, then `look` to see the result
+  live_session.py do new 'send "Hello"' 'wait idle' look
+                                         take several steps in one call
+  live_session.py reload                 build again and swap the programs, keeping the threads
+  live_session.py down                   stop
+
+Real harnesses spend the quota of the person they are signed in as.
+"""
+import argparse
+from contextlib import contextmanager, suppress
+import ctypes
+import hashlib
+import itertools
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import selectors
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+    sys.path.insert(0, here)
+
+import live_accounts
+from live_input import Input
+import live_picture
+
+ROOT = Path(__file__).resolve().parents[2]
+SESSIONS = ROOT / '.lab/live'
+PROGRAMS = ROOT / 'target/debug'
+FULCRUM = ROOT / 'compositor/target/debug'
+ASSETS = (ROOT / 'apps/shell/assets', ROOT / 'libs/crowbar-theme')
+SIZE = (1280, 800)
+HOME = Path('/home/person')
+RUNTIME = Path('/run/live')
+DISPLAY = Path('/run/display')
+WATCHER = Path('/run/watcher')
+INSIDE = Path('/session')
+SCRIPT = Path(__file__).with_name('live_script.json')
+STUB = 'stub'
+AGENT_WINDOW = 'com.crowbaros.Agent'
+SHOWN = 'agent surface shown '
+WATCHED = {'fulcrum': FULCRUM / 'crowbar-compositor', 'lever': PROGRAMS / 'crowbar-lever',
+           'shell': PROGRAMS / 'crowbaros-shell'}
+TOOLS = ('bwrap', 'sway', 'grim', 'xkbcli')
+IDLE_LIMIT = 2 * 3600
+STEP_LIMIT = 20
+START_LIMIT = 60
+APPEAR_LIMIT = 3
+STILL = 0.25
+DRAFT_LIMIT = 3
+SUMMON_LIMIT = 0.5
+APP_STARTS = 0.5
+LIST_OPENS = 0.1
+ERROR_CLEARS = 1
+MOST_FRAMES = 400
+SESSION_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+NEW_KEYRING = 1
+KEYCTL = {'x86_64': 250, 'aarch64': 219}
+HIDDEN_BUS = 'unix:path=/nonexistent'
+OUTER = {'PATH': '/usr/local/bin:/usr/bin:/bin'}
+HOLDS = ('models', 'turn')
+STEPS = (
+    ('look', '?name', 'say what the drawer shows, and capture it'),
+    ('shot', '?name', 'capture the whole display once it is still'),
+    ('state', '*names', "print fields of the drawer's state, or save all of it"),
+    ('press', 'control', 'click a control by the ID `look` lists'),
+    ('hover', 'control', 'put the pointer on a control'),
+    ('click', 'x y', 'click a point of the display'),
+    ('move', 'x y', 'move the pointer to a point of the display'),
+    ('scroll', 'x y notches', 'turn the wheel at a point; positive is down'),
+    ('key', '+chords', 'press keys, such as super+l, ctrl+shift+l or escape'),
+    ('type', 'text', 'type on the keyboard; a line break is Shift+Enter'),
+    ('new', '', 'open the drawer at an empty new thread'),
+    ('send', 'text', 'type a message, press Enter and wait until Lever has it'),
+    ('wait', 'what *value', 'wait for the last turn: idle, request or text <words>; or for control <id>, gone <id> or state <field> <value>'),
+    ('motion', 'seconds *then', 'take a step, and say how content moved from its start until these seconds after it'),
+    ('hold', 'point', 'make the scripted harness wait at models or turn'),
+    ('release', 'point', 'let it go on'),
+    ('restart', '+programs', 'restart lever, shell or both, keeping the threads'),
+    ('run', 'command', "run a shell command where the harness runs, and print what it says"),
+    ('app', 'command', "start an app on the session's desktop, in place of the last one"),
+)
+WAITS = {'idle': 0, 'request': 0, 'text': 1, 'control': 1, 'gone': 1, 'state': 2}
+
+
+class Cancelled(Exception):
+    pass
+
+
+@contextmanager
+def time_limit(seconds, what):
+    """Raises TimeoutError after `seconds`. Inside another limit, the nearer one holds."""
+    outer = signal.getitimer(signal.ITIMER_REAL)[0]
+    if outer and outer <= seconds:
+        yield
+        return
+
+    def expired(*_):
+        raise TimeoutError(f'{what} took longer than {seconds:g} s')
+
+    began = time.monotonic()
+    before = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+        if outer:
+            signal.setitimer(signal.ITIMER_REAL, max(outer - (time.monotonic() - began), 0.001))
+
+
+def ask_shell(path, about):
+    with socket.socket(socket.AF_UNIX) as link:
+        link.connect(str(path))
+        link.sendall(about)
+        data = b''
+        while chunk := link.recv(65536):
+            data += chunk
+    return json.loads(data)
+
+
+def shortened(text, limit):
+    text = ' ⏎ '.join(line for line in text.splitlines() if line.strip())
+    return text if len(text) <= limit else text[:limit] + f'… ({len(text)} characters)'
+
+
+def waiting_requests(turn):
+    return [request for request in turn.get('requests') or () if request.get('state') == 'waiting']
+
+
+def summary(view):
+    """The drawer in a few lines: what it shows, its last turn, and anything it says beside them."""
+    state = view['state']
+    chosen = [state.get('thread_harness_name'), state.get('model') or state.get('pending_model'),
+              state.get('effort') or state.get('pending_effort'), state.get('mode') or state.get('pending_mode')]
+    place = 'closed' if not view['drawer_up'] else 'popped out' if view.get('popped_out') else 'open'
+    lines = [' · '.join(filter(None, (
+        f'drawer {place}',
+        'thread list' if state.get('list_view') else state.get('title') or 'no thread',
+        ' '.join(filter(None, chosen)),
+        state.get('mark'), 'sending' if state.get('sending') else None,
+        None if state.get('connected') else 'NOT CONNECTED TO LEVER')))]
+    lines += [f'{name}: {state[name]}' for name in ('error', 'settings_error', 'modes_error') if state.get(name)]
+    if view.get('draft'):
+        lines.append(f"draft: {shortened(view['draft'], 200)}")
+    if view.get('list'):
+        lines.append(f"list: {shortened(json.dumps(view['list'], ensure_ascii=False), 300)}")
+    for turn in (state.get('turns') or [])[-1:]:
+        ended = turn['state']
+        lines.append(f"turn {turn['turn']} {ended['kind']}: {shortened(turn['message'], 120)}")
+        lines += [f"  steered: {shortened(steer['text'], 120)}" for steer in turn.get('steered') or ()]
+        lines += [f"  queued: {shortened(json.dumps(entry, ensure_ascii=False), 200)}" for entry in turn.get('queued') or ()]
+        if turn.get('acts'):
+            lines.append(f"  {len(turn['acts'])} acts, the last: {shortened(turn['acts'][-1].get('title') or '', 120)}")
+        lines += [f'  request: {shortened(json.dumps(request, ensure_ascii=False), 300)}'
+                  for request in waiting_requests(turn)]
+        lines.append(f"  answer: {shortened(turn['answer'], 400) or '(none yet)'}")
+        lines += [f"  note: {shortened(note['text'], 300)}" for note in turn.get('notes') or ()]
+        if ended.get('message'):
+            lines.append(f"  failed: {shortened(ended['message'], 300)}")
+        if turn.get('failure'):
+            lines.append(f"  failure: {shortened(json.dumps(turn['failure'], ensure_ascii=False), 300)}")
+        if (turn.get('retry') or {}).get('ask'):
+            lines.append(f"  retry asks: {shortened(turn['retry']['ask'], 200)}")
+    return lines
+
+
+def reached(view, what, *value):
+    state = view['state']
+    turns = state.get('turns') or []
+    if what == 'idle':
+        return bool(turns) and turns[-1]['state']['kind'] != 'working' and not state.get('sending')
+    if what == 'request':
+        return any(map(waiting_requests, turns))
+    if what == 'text':
+        return bool(turns) and value[0] in turns[-1]['answer']
+    if what == 'state':
+        return json.dumps({**state, **view}.get(value[0])).strip('"') == value[1]
+    present = any(control['id'] == value[0] for control in view['controls'])
+    return present if what == 'control' else not present
+
+
+def outcome(turn):
+    """How a turn ended, with what the drawer says about it."""
+    said = turn['state'].get('message') or next((note['text'] for note in reversed(turn.get('notes') or ())), '')
+    return f"turn {turn['turn']} {turn['state']['kind']}" + (f': {shortened(said, 200)}' if said else '')
+
+
+def messages(state):
+    """How many messages Lever has taken in the thread: as turns, into a turn, and behind one."""
+    turns = state.get('turns') or []
+    return (turns[-1]['turn'] if turns else 0, sum(len(turn.get('steered') or ()) for turn in turns),
+            sum(len(turn.get('queued') or ()) for turn in turns))
+
+
+def digest(path):
+    with path.open('rb') as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
+
+
+class Session:
+    """The programs of one session. It runs inside the sandbox."""
+
+    def __init__(self, harnesses, model, effort, mode):
+        self.children = {}
+        self.shots = 0
+        self.listed = None
+        self.started = {}
+        self.input = None
+        self.env = {name: os.environ[name] for name in ('PATH', 'HOME', 'TMPDIR', 'XDG_RUNTIME_DIR', 'LC_ALL',
+                                                        'DBUS_SESSION_BUS_ADDRESS', 'DBUS_SYSTEM_BUS_ADDRESS')}
+        self.trusted = RUNTIME / 'fulcrum'
+        self.surface = RUNTIME / 'lever-surface'
+        self.control = RUNTIME / 'crowbaros-shell/control.sock'
+        self.write_settings(harnesses, model, effort, mode)
+        self.display = dict(self.env, WAYLAND_DISPLAY=str(display_socket(DISPLAY)))
+        self.input = Input(self.display['WAYLAND_DISPLAY'], SIZE)
+        self.measure()
+        self.start_fulcrum()
+        self.start_lever()
+        self.start_shell()
+        self.connected()
+
+    @staticmethod
+    def write_settings(harnesses, model, effort, mode):
+        instances = []
+        for name, program in harnesses.items():
+            if name == STUB:
+                instances.append(dict(id=STUB, kind='opencode', name='Stub', enabled=True, program=program,
+                                      env={'OPENAI_API_KEY': 'stub'},
+                                      args=['--script', str(INSIDE / 'script.json'), '--log', str(INSIDE / 'stub.log')]))
+                continue
+            harness = live_accounts.HARNESSES[name]
+            instances.append(dict(id=harness.instance, kind=harness.kind, name=harness.label, enabled=True,
+                                  program=program, **harness.settings))
+        first = next(iter(harnesses))
+        start = {'instance': instances[0]['id']}
+        usual = live_accounts.HARNESSES.get(first)
+        chosen = dict(model=model or (usual and usual.model), mode=mode,
+                      effort=effort or (usual.effort if usual and not model else None))
+        start.update({name: value for name, value in chosen.items() if value})
+        settings = INSIDE / 'lever/settings.json'
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text(json.dumps(dict(version=1, instances=instances, new_thread=start), indent=1))
+
+    def spawn(self, name, args, env, ready, **options):
+        with (INSIDE / f'{name}.log').open('ab') as log:
+            child = subprocess.Popen(list(map(str, args)), env=env, stdout=log, stderr=log,
+                                     stdin=subprocess.DEVNULL, **options)
+        self.children[name] = child
+        if name in WATCHED:
+            self.started[name] = digest(Path(args[0]))
+            (INSIDE / 'programs.json').write_text(json.dumps(self.started))
+        with time_limit(STEP_LIMIT, f'Starting {name}'):
+            while not (found := ready()):
+                if child.poll() is not None:
+                    raise RuntimeError(f'{name} stopped with {child.returncode} as it started. See {name}.log')
+                time.sleep(0.005)
+        return found
+
+    def measure(self):
+        """Learns the display's size, which a window that shows it can change."""
+        header = self.grab('-t', 'ppm', '-')[:32].split(maxsplit=3)
+        self.input.size = int(header[1]), int(header[2])
+
+    def start_fulcrum(self):
+        self.trusted.mkdir(mode=0o700)
+        (RUNTIME / 'crowbar-lever').mkdir(mode=0o700)
+        user = str(os.getuid())
+        args = [FULCRUM / 'crowbar-compositor', '--backend', 'nested', '--shell-uid', user, '--apps-uid', user,
+                '--layout', INSIDE / 'layout.json']
+        for name in ('shell', 'apps', 'shell-control', 'agent-wayland', 'person-actions'):
+            args += [f'--{name}-socket', self.trusted / name]
+        self.spawn('fulcrum', args, dict(self.display, FULCRUM_LOG='info'), (self.trusted / 'person-actions').exists)
+
+    def start_lever(self):
+        self.surface.unlink(missing_ok=True)
+        user = str(os.getuid())
+        self.spawn('lever', [PROGRAMS / 'crowbar-lever', '--state', INSIDE / 'lever/state',
+                             '--surface-socket', self.surface, '--shell-uid', user,
+                             '--person-socket', RUNTIME / 'crowbar-lever/person', '--person-uid', user,
+                             '--settings', INSIDE / 'lever/settings.json', '--cgroup-dir', RUNTIME / 'no-cgroups',
+                             '--fulcrum-wayland-socket', self.trusted / 'agent-wayland'],
+                   dict(self.env, CROWBAR_BIN=''), self.surface.exists)
+
+    def start_shell(self):
+        self.control.unlink(missing_ok=True)
+        links = []
+        try:
+            for name in ('shell', 'shell-control'):
+                links.append(socket.socket(socket.AF_UNIX))
+                links[-1].connect(str(self.trusted / name))
+            wayland, control = (link.fileno() for link in links)
+            env = dict(self.env, WAYLAND_DISPLAY='unused', WAYLAND_SOCKET=str(wayland),
+                       CROWBAR_SHELL_CONTROL_FD=str(control), CROWBAR_LEVER_SOCKET=str(self.surface),
+                       RUST_LOG='info', RUST_BACKTRACE='1')
+            self.spawn('shell', [PROGRAMS / 'crowbaros-shell'], env, self.control.exists, pass_fds=(wayland, control))
+        finally:
+            for link in links:
+                link.close()
+
+    def connected(self):
+        with time_limit(STEP_LIMIT, 'Connecting the shell to Lever'):
+            while not (state := self.view()['state']).get('connected'):
+                time.sleep(0.02)
+        if state.get('settings_error'):
+            raise RuntimeError(f"Lever refused its settings: {state['settings_error']}")
+
+    def stop(self, name):
+        child = self.children[name]
+        child.terminate()
+        try:
+            child.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        del self.children[name]
+
+    def close(self):
+        for name in reversed(list(self.children)):
+            self.stop(name)
+
+    def view(self):
+        return ask_shell(self.control, b'agent')
+
+    def windows(self):
+        """The class of the window that has the keyboard, or '', and of each one in view."""
+        desktop = ask_shell(self.control, b'snapshot')
+        return desktop['active'].get('class') or '', [
+            window['class'] for window in desktop['clients']
+            if not window['minimized'] and window['workspace']['id'] == desktop['workspace']]
+
+    def grab(self, *options):
+        return subprocess.run(['grim', *options], env=self.display, check=True, stdout=subprocess.PIPE).stdout
+
+    def drawer(self, view):
+        """The left, top, width and height of what the drawer or its window shows, or None if it is closed."""
+        width, height = self.input.size
+        if not view['drawer_up']:
+            return None
+        if view.get('popped_out'):
+            if others := [name for name in self.windows()[1] if name != AGENT_WINDOW]:
+                raise LookupError(f"The drawer is a window beside {', '.join(others)}, and its place cannot be told apart. "
+                                  'Close the others, or use click with a point from a shot')
+            until = time.monotonic() + APPEAR_LIMIT
+            while not (place := live_picture.window_place(live_picture.ppm_rows(self.grab('-t', 'ppm', '-')))):
+                if time.monotonic() > until:
+                    raise LookupError('The drawer is a window, and its frame is not in view. '
+                                      'Use click with a point from a shot')
+                time.sleep(0.05)
+            return place
+        edge = next((entry for entry in view['controls'] if entry['id'] == 'resize'), None)
+        left = round(edge['x'] + edge['w']) if edge else width * 2 // 3
+        return left, 0, width - left, height
+
+    def settled(self):
+        """Waits until the display has been still for a moment. Work in progress keeps moving, so not for long."""
+        last, since = None, time.monotonic()
+        until = since + 1.5
+        while time.monotonic() < min(until, since + STILL):
+            now = self.grab('-t', 'ppm', '-')
+            if now != last:
+                last, since = now, time.monotonic()
+            time.sleep(0.02)
+
+    def find(self, control):
+        """The middle of a control on the display, once it is in view and has stopped moving."""
+        until = time.monotonic() + APPEAR_LIMIT
+        last = None
+        while time.monotonic() < until:
+            view = self.view()
+            found = next((entry for entry in view['controls'] if entry['id'] == control), None)
+            if found and found == last:
+                left, top = self.drawer(view)[:2] if view.get('popped_out') else (0, 0)
+                return left + found['x'] + found['w'] / 2, top + found['y'] + found['h'] / 2
+            last = found
+            time.sleep(0.04)
+        raise LookupError(f"No control {control!r} in view. In view: {' '.join(entry['id'] for entry in view['controls'])}")
+
+    def picture(self, name, *options):
+        self.shots += 1
+        path = INSIDE / f"{self.shots:03}{f'-{name}' if name else ''}.png"
+        self.settled()
+        self.grab(*options, str(path))
+        return str(path)
+
+    def do_shot(self, name=None):
+        return [self.picture(name)]
+
+    def do_look(self, name=None):
+        self.settled()
+        view = self.view()
+        try:
+            place = self.drawer(view)
+        except LookupError:
+            place = None
+        area = ('-g', '{},{} {}x{}'.format(*place)) if place else ()
+        path = self.picture(name, *area)
+        view = self.view()
+        controls = [control['id'] for control in view['controls']]
+        lines = [*summary(view), 'controls: ' + (
+            'as before' if controls and controls == self.listed else ' '.join(controls) or 'none'), path]
+        self.listed = controls
+        return lines
+
+    def do_state(self, *names):
+        view = self.view()
+        until = time.monotonic() + 0.5
+        while time.monotonic() < until:
+            time.sleep(0.06)
+            last, view = view, self.view()
+            if view == last:
+                break
+        if not names:
+            path = INSIDE / 'view.json'
+            path.write_text(json.dumps(view, indent=1))
+            return [str(path)]
+        merged = {**view['state'], **view}
+        return [f'{name}: {json.dumps(merged[name], ensure_ascii=False)}' if name in merged else
+                f"{name}: no such field. Fields: {' '.join(sorted(merged))}" for name in names]
+
+    def times_shown(self):
+        return (INSIDE / 'fulcrum.log').read_text(errors='replace').count(SHOWN)
+
+    def drawn_since(self, before):
+        """Waits until Fulcrum shows the drawer. A key that comes sooner can stop the shell for good."""
+        until = time.monotonic() + APPEAR_LIMIT
+        while self.times_shown() == before:
+            if time.monotonic() > until:
+                raise RuntimeError('The drawer opened and was never drawn: the shell stopped. Go on with: restart shell')
+            time.sleep(0.02)
+
+    def do_press(self, control):
+        place = self.find(control)
+        before = self.times_shown()
+        self.input.click(*place)
+        if control in ('dock', 'pop-out'):
+            self.drawn_since(before)
+            self.settled()
+        if control == 'close':
+            while self.view()['drawer_up']:
+                time.sleep(0.02)
+
+    def do_hover(self, control):
+        self.input.move(*self.find(control))
+
+    def do_click(self, x, y):
+        self.input.click(float(x), float(y))
+
+    def do_move(self, x, y):
+        self.input.move(float(x), float(y))
+
+    def do_scroll(self, x, y, notches):
+        self.input.scroll(float(x), float(y), int(notches))
+
+    def do_key(self, *chords):
+        for chord in chords:
+            opened = self.view()['drawer_up'] if chord.lower() == 'super+l' else None
+            self.input.chord(chord)
+            time.sleep(0.03)
+            until = time.monotonic() + SUMMON_LIMIT
+            while opened is not None and self.view()['drawer_up'] == opened and time.monotonic() < until:
+                time.sleep(0.02)
+
+    def do_type(self, text):
+        self.input.text(text)
+        until = time.monotonic() + 0.5
+        draft = None
+        while time.monotonic() < until and draft != (draft := self.view()['draft']):
+            time.sleep(0.06)
+
+    def open_drawer(self):
+        if self.view()['drawer_up']:
+            return
+        before = self.times_shown()
+        self.input.chord('super+l')
+        self.drawn_since(before)
+
+    def focus_drawer(self):
+        """Gives the drawer the keyboard if an app has it."""
+        self.open_drawer()
+        if self.view().get('popped_out'):
+            if self.windows()[0] != AGENT_WINDOW:
+                raise LookupError('The drawer is a window without the keyboard. Click it first')
+        elif self.windows()[0] not in ('', AGENT_WINDOW):
+            self.input.chord('super+l')
+            while self.windows()[0]:
+                time.sleep(0.02)
+
+    def do_new(self):
+        def ready():
+            view = self.view()
+            state = view['state']
+            return not state.get('thread') and not state.get('list_view') and any(
+                control['id'] == 'send' for control in view['controls'])
+
+        self.focus_drawer()
+        while not ready():
+            self.input.chord('ctrl+n')
+            until = time.monotonic() + 1
+            while time.monotonic() < until and not ready():
+                time.sleep(0.02)
+        while self.view()['draft']:
+            self.input.chord('ctrl+a')
+            self.input.chord('backspace')
+            time.sleep(0.1)
+        self.settled()
+
+    def do_send(self, text):
+        view = self.view()
+        if view['draft']:
+            raise ValueError(f"The message box already holds {view['draft']!r}. Send it with: key enter")
+        self.focus_drawer()
+        before, earlier = messages(view['state']), view['state'].get('error')
+        self.input.text(text)
+        until = time.monotonic() + DRAFT_LIMIT
+        while (view := self.view())['draft'] != text:
+            if time.monotonic() > until:
+                raise RuntimeError(f"The message box holds {view['draft']!r} and nothing was sent")
+            time.sleep(0.02)
+        time.sleep(LIST_OPENS)
+        if (view := self.view())['list']:
+            raise RuntimeError(f"The message box holds {view['draft']!r} with a list open, where Enter chooses an entry. "
+                               'Nothing was sent. Go on with: look, then key')
+        self.input.chord('enter')
+        until = time.monotonic() + ERROR_CLEARS
+        while (view := self.view())['draft'] or messages(view['state']) == before:
+            error = view['state'].get('error')
+            if error and (error != earlier or time.monotonic() > until):
+                raise RuntimeError(f'The drawer refused it: {error}')
+            time.sleep(0.02)
+        turn, steered, _ = messages(view['state'])
+        return [f'started turn {turn}' if turn != before[0] else f'joined turn {turn}' if steered != before[1] else
+                f'waits behind turn {turn}']
+
+    def do_wait(self, what, *value):
+        if what not in WAITS:
+            raise ValueError(f"Wait for one of: {', '.join(WAITS)}")
+        if what == 'text':
+            value = (' '.join(value),) if value else ()
+        if len(value) != WAITS[what]:
+            raise ValueError(f'wait {what} takes {WAITS[what]} values')
+        began = time.monotonic()
+        while not reached(self.view(), what, *value):
+            time.sleep(0.02)
+        took = f'after {time.monotonic() - began:.2f} s'
+        return [f"{outcome(self.view()['state']['turns'][-1])}, {took}" if what == 'idle' else took]
+
+    def do_motion(self, seconds, *step):
+        if self.view()['state'].get('mark') != 'working':
+            self.settled()
+        left, top, width, height = self.drawer(self.view()) or (0, 0, *self.input.size)
+        area = ('-g', f'{left},{top} {width}x{height}', '-t', 'ppm', '-')
+        seconds = float(seconds)
+        frames, ended = [(0, self.grab(*area))], threading.Event()
+        samples = 0
+        began = time.monotonic()
+
+        def sample():
+            nonlocal samples
+            while not ended.is_set() and len(frames) < MOST_FRAMES:
+                now = self.grab(*area)
+                samples += 1
+                if now != frames[-1][1]:
+                    frames.append((round((time.monotonic() - began) * 1000), now))
+
+        sampler = threading.Thread(target=sample)
+        sampler.start()
+        try:
+            said = self.act(step) or [] if step else []
+            time.sleep(seconds)
+        finally:
+            ended.set()
+            sampler.join()
+        self.shots += 1
+        folder = INSIDE / f'{self.shots:03}-motion'
+        folder.mkdir()
+        read = [(at, live_picture.ppm_rows(frame)) for at, frame in frames]
+        for at, rows in read:
+            (folder / f'{at:05}.png').write_bytes(live_picture.png(rows))
+        rows, shown = live_picture.sheet(read)
+        path = INSIDE / f'{self.shots:03}-motion.png'
+        path.write_bytes(live_picture.png(rows))
+        full = [f'Stopped watching after {MOST_FRAMES} changes'] if len(frames) == MOST_FRAMES else []
+        return [*said, *live_picture.report(read), *full, f'{samples} samples. Every frame is in {folder}',
+                f"{path} shows {', '.join(map(str, shown))} ms"]
+
+    def do_hold(self, name):
+        if name not in HOLDS:
+            raise ValueError(f"Hold one of: {', '.join(HOLDS)}")
+        (INSIDE / 'released' / name).unlink(missing_ok=True)
+
+    def do_release(self, name):
+        if name not in HOLDS:
+            raise ValueError(f"Release one of: {', '.join(HOLDS)}")
+        (INSIDE / 'released' / name).touch()
+
+    def do_run(self, command):
+        with tempfile.TemporaryFile() as output:
+            def said():
+                output.seek(0)
+                return output.read().decode(errors='replace').splitlines()
+
+            child = subprocess.Popen(['sh', '-c', command], env=self.env, cwd=HOME, stdin=subprocess.DEVNULL,
+                                     stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                child.wait()
+            except TimeoutError as error:
+                raise TimeoutError('\n'.join([f'{error}. It had said:', *said()])) from None
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+            return [*said(), *([f'exit {child.returncode}'] if child.returncode else [])]
+
+    def do_app(self, command):
+        env = dict(self.env, WAYLAND_DISPLAY=str(self.trusted / 'apps'))
+        if 'app' in self.children:
+            self.stop('app')
+        began = time.monotonic()
+        log = INSIDE / 'app.log'
+        log.unlink(missing_ok=True)
+        self.spawn('app', shlex.split(command), env, lambda: True)
+        while time.monotonic() - began < APP_STARTS:
+            if self.children['app'].poll() is not None:
+                said = log.read_text(errors='replace')[-1000:]
+                raise RuntimeError(f"It ended with {self.children['app'].returncode} as it started. {said}".strip())
+            time.sleep(0.02)
+
+    def do_restart(self, *names):
+        for name in names:
+            if name not in ('lever', 'shell'):
+                raise ValueError('Restart lever, shell or both')
+        if self.children['fulcrum'].poll() is not None:
+            raise RuntimeError('Fulcrum stopped, so the session has to start again: down, then up')
+        opened = True
+        with suppress(OSError):
+            opened = self.view()['drawer_up']
+        for name in names:
+            if name in self.children:
+                self.stop(name)
+            self.start_lever() if name == 'lever' else self.start_shell()
+        self.connected()
+        if opened:
+            self.open_drawer()
+
+    def still_running(self):
+        for program in WATCHED:
+            child = self.children.get(program)
+            if child is None or child.poll() is not None:
+                after = 'down, then up' if program == 'fulcrum' else f'restart {program}'
+                raise RuntimeError(f'{program} stopped. See {INSIDE}/{program}.log, then: {after}')
+
+    def explain(self, error, before):
+        """What a step that ran out of time leaves to see."""
+        with suppress(Exception), time_limit(4, 'Looking at what is left'):
+            same = self.grab('-t', 'ppm', '-') == before
+            still = '. Nothing on the display changed meanwhile' if same else ''
+            self.shots += 1
+            path = INSIDE / f'{self.shots:03}-timeout.png'
+            self.grab(str(path))
+            return TimeoutError('\n'.join([
+                f'{error}{still}', *summary(self.view()), str(path),
+                'If the picture does not show the drawer these lines describe, the shell stopped drawing: restart shell']))
+        return error
+
+    def act(self, step):
+        name, *args = step
+        if name not in {known for known, _, _ in STEPS}:
+            raise ValueError(f'No step {name!r}')
+        if name != 'restart':
+            self.still_running()
+        self.measure()
+        return getattr(self, f'do_{name}')(*args)
+
+    def run(self, step, limit):
+        before = self.grab('-t', 'ppm', '-')
+        try:
+            with time_limit(limit, ' '.join(step[:2])):
+                return self.act(step) or []
+        except TimeoutError as error:
+            raise self.explain(error, before) from None
+
+
+class Requests:
+    """Takes steps from the socket, one after another. A client that goes away cancels its step."""
+
+    def __init__(self, server):
+        self.server = server
+        self.waiting = queue.Queue()
+        self.running = None
+        self.unanswered = set()
+        self.gone = set()
+        self.lock = threading.Lock()
+        self.main = threading.main_thread().ident
+        signal.signal(signal.SIGUSR1, self.cancelled)
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def cancelled(self, *_):
+        if self.running in self.gone:
+            raise Cancelled('The step was cancelled')
+
+    def listen(self):
+        with selectors.DefaultSelector() as ready:
+            ready.register(self.server, selectors.EVENT_READ)
+            while True:
+                for key, _ in ready.select():
+                    if key.fileobj is self.server:
+                        if link := self.accept():
+                            ready.register(link, selectors.EVENT_READ)
+                    else:
+                        ready.unregister(key.fileobj)
+                        self.left(key.fileobj)
+
+    def left(self, link):
+        with self.lock:
+            if link not in self.unanswered:
+                link.close()
+                return
+            self.gone.add(link)
+        signal.pthread_kill(self.main, signal.SIGUSR1)
+
+    def accept(self):
+        link, _ = self.server.accept()
+        link.settimeout(2)
+        try:
+            asked = link.makefile('r').readline()
+            limit, step = json.loads(asked) if asked else (0, None)
+        except (OSError, ValueError):
+            step = None
+        if step == ['down']:
+            os.kill(os.getpid(), signal.SIGTERM)
+        if not step or step == ['down']:
+            link.close()
+            return None
+        self.unanswered.add(link)
+        self.waiting.put((link, limit, step))
+        return link
+
+    def answer(self, session):
+        link, limit, step = self.waiting.get(timeout=IDLE_LIMIT)
+        answer = None
+        try:
+            self.running = link
+            if link not in self.gone:
+                answer = dict(ok=session.run(step, limit))
+        except Exception as error:
+            answer = dict(error=f'{type(error).__name__}: {error}')
+        finally:
+            with suppress(Cancelled):
+                self.running = None
+            self.running = None
+            self.finish(link, answer)
+
+    def finish(self, link, answer):
+        if answer:
+            with suppress(OSError):
+                link.sendall(json.dumps(answer).encode() + b'\n')
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
+        with self.lock:
+            self.unanswered.discard(link)
+            if link in self.gone:
+                self.gone.discard(link)
+                link.close()
+            else:
+                with suppress(OSError):
+                    link.shutdown(socket.SHUT_RDWR)
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def display_socket(folder):
+    return next((path for path in folder.glob('wayland-*') if path.is_socket()), None)
+
+
+def serve(request):
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    session = Session.__new__(Session)
+    session.children = {}
+    try:
+        with socket.socket(socket.AF_UNIX) as server:
+            try:
+                session.__init__(**request)
+            except (OSError, RuntimeError) as error:
+                print(error, flush=True)
+                return
+            path = INSIDE / 'drive'
+            server.bind(str(path))
+            server.listen()
+            requests = Requests(server)
+            while True:
+                requests.answer(session)
+    except queue.Empty:
+        print(f'Stopped after {IDLE_LIMIT / 3600:g} hours without a step', flush=True)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        session.close()
+
+
+def connect(folder):
+    """Connects through the folder's descriptor, since a socket's path may be no longer than 107 bytes."""
+    link = socket.socket(socket.AF_UNIX)
+    descriptor = os.open(folder, os.O_PATH | os.O_DIRECTORY)
+    try:
+        link.connect(f'/proc/self/fd/{descriptor}/drive')
+    except OSError:
+        link.close()
+        raise
+    finally:
+        os.close(descriptor)
+    return link
+
+
+def drive(folder, step, limit):
+    with connect(folder) as link, link.makefile('rw') as lines:
+        lines.write(json.dumps([limit, step]) + '\n')
+        lines.flush()
+        answer = lines.readline()
+    if not answer:
+        raise SystemExit(f'The session ended during this step. See {folder}/session.log')
+    answer = json.loads(answer)
+    if 'error' in answer:
+        raise SystemExit(answer['error'].replace(str(INSIDE), str(folder)))
+    return [line.replace(str(INSIDE), str(folder)) for line in answer['ok']]
+
+
+def sandbox(home=None, binds=(), files=(), network=True):
+    """A bubblewrap command that sees the system's programs, `home` and `binds`, and nothing else of the person's.
+
+    Returns the command and the descriptors it reads `files` from. Start it with `OUTER` as its environment, which
+    bubblewrap's own process keeps where the programs inside can read it.
+    """
+    command = ['bwrap', '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--hostname', 'crowbaros',
+               *([] if network else ['--unshare-net']),
+               '--die-with-parent', '--clearenv', '--ro-bind', '/usr', '/usr', '--ro-bind', '/etc', '/etc',
+               '--ro-bind-try', '/opt', '/opt', '--ro-bind-try', '/var/cache/fontconfig', '/var/cache/fontconfig',
+               '--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve', '--proc', '/proc', '--dev', '/dev',
+               '--tmpfs', '/tmp', '--perms', '0700', '--tmpfs', str(RUNTIME)]
+    command += ['--bind', str(home), str(HOME)] if home else ['--perms', '0700', '--tmpfs', str(HOME)]
+    for name in ('bin', 'sbin', 'lib', 'lib64'):
+        link = Path('/') / name
+        command += ['--symlink', os.readlink(link), str(link)] if link.is_symlink() else [
+            '--ro-bind-try', str(link), str(link)]
+    for kind, source, target in binds:
+        command += [f'--{kind}', str(source), str(target)]
+    descriptors = []
+    person = f'person:x:{os.getuid()}:{os.getgid()}::{HOME}:/bin/sh\n'.encode()
+    for target, data in (('/etc/passwd', person), *files):
+        reader, writer = os.pipe()
+        with os.fdopen(writer, 'wb') as pipe:
+            pipe.write(data)
+        descriptors.append(reader)
+        command += ['--perms', '0600' if str(target).startswith(str(HOME)) else '0644',
+                    '--bind-data', str(reader), str(target)]
+    for name, value in dict(PATH='/usr/local/bin:/usr/bin:/bin', HOME=HOME, TMPDIR='/tmp', LC_ALL='C.UTF-8',
+                            XDG_RUNTIME_DIR=RUNTIME, DBUS_SESSION_BUS_ADDRESS=HIDDEN_BUS,
+                            DBUS_SYSTEM_BUS_ADDRESS=HIDDEN_BUS).items():
+        command += ['--setenv', name, str(value)]
+    return command, descriptors
+
+
+def start(command, descriptors, **options):
+    try:
+        return subprocess.Popen(command, env=OUTER, pass_fds=(*descriptors, *options.pop('pass_fds', ())), **options)
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+
+
+def build():
+    import guest
+
+    capacity = guest.capacity
+    gpui = ROOT / 'third_party/gpui/packaging/prepare-gpui.py'
+    subprocess.run([sys.executable, str(gpui)], check=True)
+    for folder, words in (
+            (ROOT, ('-p', 'crowbar-lever', '-p', 'crowbaros-shell', '--bins', '--example', 'crowbar-stub-harness')),
+            (ROOT / 'compositor', ('--features', 'nested', '--bin', 'crowbar-compositor'))):
+        result = subprocess.run(capacity.command('build', 'cargo', 'build', '--locked', '--quiet', *words), cwd=folder)
+        if result.returncode:
+            raise SystemExit(result.returncode)
+
+
+def alive(folder):
+    try:
+        connect(folder).close()
+    except OSError:
+        return False
+    return True
+
+
+def seed_home(home):
+    project = home / 'Projects/Reading'
+    project.mkdir(parents=True)
+    (project / 'README.md').write_text('# Reading\n\nCounts the lines in a book.\n')
+    (project / 'count.py').write_text('import sys\n\nprint(sum(1 for _ in open(sys.argv[1])))\n')
+    git = ['git', '-c', 'user.name=Person', '-c', 'user.email=person@example.org', '-C', str(project)]
+    for words in (['init', '-q', '-b', 'main'], ['add', '.'], ['commit', '-q', '-m', 'Count the lines in a book']):
+        subprocess.run([*git, *words], check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null'))
+
+
+def watcher():
+    """The display that WAYLAND_DISPLAY names, which shows the session in a window."""
+    path = Path(os.environ.get('XDG_RUNTIME_DIR', '/')) / os.environ.get('WAYLAND_DISPLAY', '')
+    if not path.is_socket():
+        raise SystemExit('--window needs WAYLAND_DISPLAY to name a running display')
+    return path
+
+
+def unused(path):
+    """`path`, or the first of `path-2`, `path-3` and on that nothing has."""
+    names = itertools.chain([path], (path.with_name(f'{path.name}-{number}') for number in itertools.count(2)))
+    return next(name for name in names if not name.exists())
+
+
+def fresh(folder):
+    if folder.exists():
+        kept = unused(folder.with_name(f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}"))
+        folder.rename(kept)
+        print(f'The last session is kept in {kept}')
+    for name in ('home', 'released', 'display'):
+        (folder / name).mkdir(parents=True, mode=0o700)
+    seed_home(folder / 'home')
+
+
+def show_display(folder, window):
+    """Starts the session's display in a sandbox of its own, the only one a watching person's display enters."""
+    (folder / 'display.conf').write_text(
+        'swaybg_command -\nxwayland disable\noutput * mode {}x{}\ndefault_border none\n'
+        'for_window [app_id="org.crowbaros.Fulcrum"] fullscreen enable\n'.format(*SIZE))
+    binds = [('bind', folder / 'display', DISPLAY), ('ro-bind', folder / 'display.conf', '/display.conf')]
+    settings = dict(XDG_RUNTIME_DIR=DISPLAY, SWAYSOCK='/tmp/sway.sock', WLR_RENDERER='pixman', WLR_LIBINPUT_NO_DEVICES=1)
+    if window:
+        binds.append(('bind', window, WATCHER))
+        settings.update(WLR_BACKENDS='wayland', WAYLAND_DISPLAY=WATCHER)
+    else:
+        settings.update(WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS=1)
+    command, descriptors = sandbox(binds=binds, network=False)
+    words = [word for name, value in settings.items() for word in ('--setenv', name, str(value))]
+    with (folder / 'display.log').open('wb') as log:
+        display = start([*command, *words, 'sway', '-c', '/display.conf'], descriptors, stdin=subprocess.DEVNULL,
+                        stdout=log, stderr=log)
+    until = time.monotonic() + STEP_LIMIT
+    while not display_socket(folder / 'display'):
+        if display.poll() is not None or time.monotonic() > until:
+            raise RuntimeError(f'The private display did not start. See {folder}/display.log')
+        time.sleep(0.01)
+    return display
+
+
+def out_of_reach(folder):
+    """Where a harness's own files go after a session: outside every folder a session can write to."""
+    return unused(folder.parent / '.harness' / f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}")
+
+
+def leave_keyring():
+    """Moves this process to an empty kernel session keyring, which the sandboxes inherit in place of the person's."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.syscall(KEYCTL[os.uname().machine], NEW_KEYRING, None) < 0:
+        raise OSError(ctypes.get_errno(), 'Could not leave the kernel session keyring')
+
+
+def keep(request):
+    """Runs a session's two sandboxes, and cleans up when the session, or this process, ends."""
+    folder = Path(request['folder'])
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    leave_keyring()
+    logins = {name: Path(path) for name, path in request['logins'].items()}
+    history = out_of_reach(folder)
+    children = []
+    try:
+        for name, login in logins.items():
+            live_accounts.keep_only_login(name, login, history / 'before' / name)
+        children.append(show_display(folder, request['window']))
+        binds = [('bind', folder, INSIDE), ('ro-bind', folder / 'display', DISPLAY)]
+        binds += [('ro-bind', path, path) for path in (PROGRAMS, FULCRUM, Path(__file__).resolve().parent, *ASSETS)]
+        binds += [('bind', login, HOME / live_accounts.HARNESSES[name].folder) for name, login in logins.items()]
+        files = [(HOME / path, text.encode()) for path, text in request['files'].items()]
+        command, descriptors = sandbox(folder / 'home', binds, files, network=request['network'])
+        alive_until, held = os.pipe()
+        driver = [*command, '/usr/bin/python3', '-B', str(Path(__file__).resolve()), 'serve', '--held', str(held),
+                  json.dumps(request['session'])]
+        children.append(start(driver, descriptors, stdin=subprocess.DEVNULL, pass_fds=(held,)))
+        os.close(held)
+        os.read(alive_until, 1)
+        with suppress(subprocess.TimeoutExpired):
+            children[-1].wait(timeout=10)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for child in reversed(children):
+            child.kill()
+            child.wait()
+        for name, login in logins.items():
+            try:
+                live_accounts.keep_only_login(name, login, history / name)
+            except OSError as error:
+                print(f'{name}: could not clear what the session left beside its login: {error}', flush=True)
+
+
+def lock_session(folder):
+    return live_accounts.lock(folder.with_name(f'.{folder.name}.lock'),
+                              f'The session {folder.name} is already running. Use it, or stop it with: down')
+
+
+def up(folder, options):
+    missing = [name for name in TOOLS if not shutil.which(name)]
+    if missing:
+        raise SystemExit(f"Missing on PATH: {', '.join(missing)}")
+    names = list(dict.fromkeys(options.harness or [STUB]))
+    harnesses, logins, files, locks = {}, {}, {}, []
+    try:
+        window = str(watcher()) if options.window else None
+        locks.append(lock_session(folder))
+        for name in names:
+            if name == STUB:
+                harnesses[name] = str(PROGRAMS / 'examples/crowbar-stub-harness')
+                continue
+            harnesses[name] = live_accounts.find_program(live_accounts.HARNESSES[name].program)
+            signed = live_accounts.sign_in(name)
+            if signed.folder:
+                locks.append(live_accounts.lock_login(name))
+                logins[name] = str(signed.folder)
+            files.update({path: data.decode() for path, data in signed.files.items()})
+            print(f'{live_accounts.HARNESSES[name].label}: {signed.how}')
+    except live_accounts.NotSignedIn as error:
+        raise SystemExit(str(error)) from None
+    if not options.no_build:
+        build()
+    fresh(folder)
+    shutil.copyfile(options.script or SCRIPT, folder / 'script.json')
+    for name in set(HOLDS) - set(options.held or ()):
+        (folder / 'released' / name).touch()
+    for path in files:
+        (folder / 'home' / path).parent.mkdir(mode=0o700, exist_ok=True)
+    request = dict(folder=str(folder), window=window, logins=logins, files=files, network=names != [STUB],
+                   session=dict(harnesses=harnesses, model=options.model, effort=options.effort, mode=options.mode))
+    with (folder / 'session.log').open('wb') as log:
+        keeper = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), 'keep'], stdin=subprocess.PIPE,
+                                  stdout=log, stderr=log, env=OUTER, pass_fds=locks, start_new_session=True)
+    started = False
+    try:
+        with keeper.stdin as pipe:
+            pipe.write(json.dumps(request).encode())
+        for descriptor in locks:
+            os.close(descriptor)
+        until = time.monotonic() + START_LIMIT
+        while not (started := alive(folder)) and keeper.poll() is None and time.monotonic() < until:
+            time.sleep(0.05)
+    finally:
+        if not started:
+            keeper.terminate()
+            keeper.wait()
+    if not started:
+        raise SystemExit(f"The session did not start.\n{(folder / 'session.log').read_text()[-3000:]}")
+    print(f'Running in {folder}')
+
+
+def down(folder):
+    with connect(folder) as link:
+        link.sendall(json.dumps([STEP_LIMIT, ['down']]).encode() + b'\n')
+    until = time.monotonic() + STEP_LIMIT
+    while time.monotonic() < until:
+        with suppress(live_accounts.NotSignedIn):
+            os.close(lock_session(folder))
+            print(f'Stopped. Its captures and logs are in {folder}')
+            return
+        time.sleep(0.05)
+    raise SystemExit(f'The session did not stop. See {folder}/session.log')
+
+
+def reload(folder, limit):
+    build()
+    started = json.loads((folder / 'programs.json').read_text())
+    changed = [name for name, path in WATCHED.items() if digest(path) != started.get(name)]
+    if 'fulcrum' in changed:
+        raise SystemExit('Fulcrum changed, so the session has to start again: down, then up')
+    if not changed:
+        print('The session already runs these programs')
+        return
+    drive(folder, ['restart', *changed], limit)
+    print(f"Restarted {' and '.join(changed)}")
+    show(drive(folder, ['look'], limit))
+
+
+def accounts():
+    for name, harness in live_accounts.HARNESSES.items():
+        try:
+            program = live_accounts.find_program(harness.program)
+            print(f'{name}: {live_accounts.sign_in(name).how} ({program})')
+        except live_accounts.NotSignedIn as error:
+            print(f'{name}: {error}')
+
+
+def sign_in(name):
+    harness = live_accounts.HARNESSES[name]
+    if not harness.login:
+        raise SystemExit(f'{harness.label} needs no login here: it uses free hosted Models')
+    folder = live_accounts.lab_folder(name)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        lock = live_accounts.lock_login(name)
+        program = live_accounts.find_program(harness.program)
+    except live_accounts.NotSignedIn as error:
+        raise SystemExit(str(error)) from None
+    command, descriptors = sandbox(binds=[('bind', folder, HOME / harness.folder)])
+    result = start([*command, program, *harness.login], descriptors).wait()
+    os.close(lock)
+    if result or not (folder / harness.saved).is_file():
+        raise SystemExit(f'{harness.label} did not save a login')
+    print(f'{harness.label} is signed in for lab sessions')
+
+
+def command_line():
+    everywhere = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    everywhere.add_argument('--session', help='which session, when several run (default: main)')
+    everywhere.add_argument('--limit', type=float, help=f'seconds a step may take (default: {STEP_LIMIT})')
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     parents=[everywhere])
+    steps = parser.add_subparsers(dest='step', required=True, metavar='step')
+
+    def add(name, about):
+        return steps.add_parser(name, help=about, parents=[everywhere])
+
+    start = add('up', 'build and start a session')
+    start.add_argument('--harness', action='append', choices=[STUB, *live_accounts.HARNESSES],
+                       help='repeat for several; the first starts new threads (default: stub)')
+    start.add_argument('--model', help='the Model new threads start with, in place of a low-cost one')
+    start.add_argument('--effort')
+    start.add_argument('--mode', help='how new threads begin: ask-first, plan or full-access for the scripted harness')
+    start.add_argument('--script', type=Path, help='what the scripted harness does (default: live_script.json)')
+    start.add_argument('--held', action='append', choices=HOLDS,
+                       help='make the scripted harness wait there until `release`')
+    start.add_argument('--window', action='store_true',
+                       help='show the session in a window on the display WAYLAND_DISPLAY names')
+    start.add_argument('--no-build', action='store_true')
+    add('down', 'stop the session')
+    add('reload', 'build, restart what changed, and look')
+    add('accounts', 'say how each real harness would sign in')
+    add('sign-in', 'sign a harness in for lab sessions').add_argument('name', choices=live_accounts.HARNESSES)
+    add('do', 'take several steps in one call').add_argument(
+        'steps', nargs='+', metavar='step', help="each step quoted, as in: do 'press new-thread' 'type \"Hello\"' look")
+    steps.add_parser('keep')
+    inner = steps.add_parser('serve')
+    inner.add_argument('--held', type=int)
+    inner.add_argument('request')
+    for name, words, about in STEPS:
+        step = add(name, about)
+        for word in words.split():
+            count = word[0] if word[0] in '?*+' else None
+            step.add_argument(word.lstrip('?*+'), **({'nargs': count} if count else {}))
+    return parser
+
+
+def step_words(options):
+    names = next(words for name, words, _ in STEPS if name == options.step)
+    values = [getattr(options, word.lstrip('?*+')) for word in names.split()]
+    return [options.step, *(word for value in values if value is not None
+                            for word in (value if isinstance(value, list) else [value]))]
+
+
+def limit_above_zero(limit):
+    if limit is not None and limit <= 0:
+        raise SystemExit('A limit is above 0 seconds')
+    return limit
+
+
+def read_steps(lines):
+    """The steps of `do`, each with its own limit or None, all read before the first is taken."""
+    steps = []
+    for line in lines:
+        try:
+            words = shlex.split(line)
+        except ValueError as error:
+            raise SystemExit(f'{line!r} cannot be read: {error}. Nothing was done') from None
+        if not words or words[0] not in {name for name, *_ in STEPS}:
+            raise SystemExit(f'{line!r} is no step. Nothing was done')
+        step = command_line().parse_args(words)
+        if 'session' in step:
+            raise SystemExit(f'{line!r} names a session, which goes before or after all the steps. Nothing was done')
+        steps.append((step_words(step), limit_above_zero(getattr(step, 'limit', None))))
+    return steps
+
+
+def show(lines):
+    if lines:
+        print('\n'.join(lines), flush=True)
+
+
+def main(argv=None):
+    options = command_line().parse_args(argv, argparse.Namespace(session='main', limit=STEP_LIMIT))
+    if not SESSION_NAME.fullmatch(options.session):
+        raise SystemExit('A session name is letters, digits, dots, dashes and underscores')
+    limit_above_zero(options.limit)
+    folder = SESSIONS / options.session
+    if options.step == 'serve':
+        serve(json.loads(options.request))
+        return
+    if options.step == 'keep':
+        keep(json.load(sys.stdin))
+        return
+    if options.step == 'up':
+        up(folder, options)
+    elif options.step == 'accounts':
+        accounts()
+    elif options.step == 'sign-in':
+        sign_in(options.name)
+    elif not alive(folder):
+        raise SystemExit(f'No session named {options.session} is running. Start one with: up')
+    elif options.step == 'down':
+        down(folder)
+    elif options.step == 'reload':
+        reload(folder, options.limit)
+    elif options.step == 'do':
+        for step, limit in read_steps(options.steps):
+            show(drive(folder, step, limit or options.limit))
+    else:
+        show(drive(folder, step_words(options), options.limit))
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] not in (['serve'], ['keep']):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    main()
