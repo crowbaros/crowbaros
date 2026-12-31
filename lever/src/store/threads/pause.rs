@@ -208,16 +208,18 @@ impl Store {
         };
         self.conn
             .prepare_cached(
-                "WITH RECURSIVE owners(id) AS (
-                     SELECT id FROM tasks WHERE child_thread=?1 AND child_turn=?2
+                "WITH RECURSIVE owners(id,stops_with_task) AS (
+                     SELECT id,1 FROM tasks WHERE child_thread=?1 AND child_turn=?2
                      UNION
-                     SELECT g.within_task FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id
+                     SELECT g.within_task,o.stops_with_task AND g.delivery<>'delivered'
+                     FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id
                      WHERE g.within_task IS NOT NULL AND (?3 OR g.delivery<>'delivered')
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)
                  )
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
-                        t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop,
-                        t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held'
+                        g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop
+                            OR o.stops_with_task AND t.stop_scope IS NOT NULL,
+                        t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held',o.stops_with_task
                  FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id",
             )
             .and_then(|mut query| {
@@ -236,6 +238,7 @@ impl Store {
                             stopped: row.get(5)?,
                             open: row.get(6)?,
                             interrupted_on_hold: row.get(7)?,
+                            stops_with_task: row.get(8)?,
                         })
                     })?
                     .collect()

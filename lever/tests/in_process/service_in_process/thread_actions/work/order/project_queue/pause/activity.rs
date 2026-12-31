@@ -722,22 +722,85 @@ fn recovery_withdraws_a_desktop_question_after_an_interrupted_copy_update() {
     }
 }
 
+fn nested_desktop_question(delivered: bool) -> (Plan, String, String, std::sync::mpsc::Sender<Answer>) {
+    let mut plan = Plan::new(FULL, "group", &[assign("opencode")]);
+    let middle = plan.child(0).unwrap();
+    plan.working.opens(&middle, 1, MODEL);
+    let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
+    let answer = park_desktop_ask(&mut plan, &child);
+    if delivered {
+        plan.working.finishes(&child, 1);
+        plan.working.finishes(&middle, 1);
+        plan.until("the inner report reaches the middle assignment", |p| {
+            p.working.pair.count("task_groups WHERE delivery='delivered'") == 1
+        });
+        assert!(plan.working.prompt_in(&middle, 2).is_some());
+    }
+    (plan, middle, child, answer)
+}
+
+#[test]
+fn recovery_keeps_the_childs_desktop_question_when_the_turn_reading_its_report_stops() {
+    for restart in [false, true] {
+        let (mut plan, middle, child, answer) = nested_desktop_question(true);
+        let stop = json!({"op":"stop","thread":middle,"turn":2});
+        assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        plan.working.stops(&middle, 2);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("root_asks"), 1);
+        if restart {
+            plan = waiting::again(plan);
+            let pair = &mut plan.working.pair;
+            let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+            pair.service.set_root_helper_socket(helper.path.clone());
+            pair.service.retry_parked_questions_for_test();
+            plan.until("the desktop answers the child", |p| {
+                p.working.pair.count("root_asks") == 0
+            });
+            assert_eq!(helper.requests().len(), 1);
+            let pair = &mut plan.working.pair;
+            drive_harness_start(&mut pair.service, &mut pair.log, &child);
+        } else {
+            answer.send(Answer::No).unwrap();
+            assert!(plan.working.prompt_in(&child, 2).is_some());
+        }
+        assert_eq!(plan.working.turn_state(&child, 2), "working");
+        assert_eq!(plan.working.pair.count("root_asks"), 0);
+    }
+}
+
+#[test]
+fn recovery_withdraws_the_childs_desktop_question_when_the_group_reading_its_report_stops() {
+    for blocked in [false, true] {
+        let (mut plan, _, _, _answer) = nested_desktop_question(true);
+        if blocked {
+            plan.working
+                .pair
+                .db
+                .execute_batch(
+                    "CREATE TRIGGER hold_withdrawal BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+                )
+                .unwrap();
+        }
+        let reply = control(&mut plan, "stop-group");
+        assert_eq!(plan.working.pair.count("task_groups WHERE stopped"), 1, "{reply}");
+        assert_eq!(plan.working.pair.count("root_asks"), i64::from(blocked));
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        if blocked {
+            pair.db.execute_batch("DROP TRIGGER hold_withdrawal").unwrap();
+            assert_eq!(pair.count("root_asks"), 1);
+        }
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        retry_desktop_question(&mut plan, &helper, true);
+    }
+}
+
 #[test]
 fn recovery_checks_the_project_rule_for_the_middle_assignment() {
     for (delivered, revoke) in [(false, false), (false, true), (true, true), (true, false)] {
-        let mut plan = Plan::new(FULL, "group", &[assign("opencode")]);
-        let middle = plan.child(0).unwrap();
-        plan.working.opens(&middle, 1, MODEL);
-        let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
-        let _answer = park_desktop_ask(&mut plan, &child);
-        if delivered {
-            plan.working.finishes(&child, 1);
-            plan.working.finishes(&middle, 1);
-            plan.until("the inner report reaches the middle assignment", |p| {
-                p.working.pair.count("task_groups WHERE delivery='delivered'") == 1
-            });
-            assert!(plan.working.prompt_in(&middle, 2).is_some());
-        }
+        let (mut plan, _, child, _answer) = nested_desktop_question(delivered);
         change(&mut plan, "pause-group");
         let mut plan = waiting::again(plan);
         let pair = &mut plan.working.pair;
@@ -761,11 +824,7 @@ fn recovery_checks_the_project_rule_for_the_middle_assignment() {
 
 #[test]
 fn recovery_rechecks_the_first_assignments_rule_after_checking_the_second() {
-    let mut plan = Plan::new(FULL, "group", &[assign("opencode")]);
-    let middle = plan.child(0).unwrap();
-    plan.working.opens(&middle, 1, MODEL);
-    let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
-    let _answer = park_desktop_ask(&mut plan, &child);
+    let (mut plan, middle, child, _answer) = nested_desktop_question(false);
     change(&mut plan, "pause-group");
     let mut plan = waiting::again(plan);
     let pair = &mut plan.working.pair;

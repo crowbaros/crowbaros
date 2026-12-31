@@ -256,7 +256,7 @@ impl WriteBehindJournal {
             PendingStop::Group(stop) => {
                 stop.group == owner.group || stop.by_person && stop.whole_threads().any(|id| id == &owner.parent.thread)
             }
-            PendingStop::Delegate(stop) => stop.child == owner.child,
+            PendingStop::Delegate(stop) => owner.stops_with_task && stop.child == owner.child,
             PendingStop::Tasks {
                 thread,
                 turn,
@@ -264,18 +264,23 @@ impl WriteBehindJournal {
                 input_turns,
                 ..
             } => {
-                thread.as_ref().is_none_or(|id| {
-                    id == &owner.parent.thread && turn.is_none_or(|n| n == owner.parent.turn)
-                        || id == &owner.child.thread
-                            && (owner.open && turn.is_none_or(|n| owner.child.turn <= n)
-                                || owner.interrupted_on_hold && turn.is_none_or(|n| owner.child.turn == n))
-                }) || children.contains(&owner.parent.thread)
-                    || input_turns.iter().any(|input| {
-                        input.thread == owner.child.thread
-                            && store
-                                .input_assignment(&input.thread, input.turn)
-                                .map_or(true, |assigned| assigned == Some(owner.child.turn))
-                    })
+                if thread
+                    .as_ref()
+                    .is_none_or(|id| id == &owner.parent.thread && turn.is_none_or(|n| n == owner.parent.turn))
+                    || children.contains(&owner.parent.thread)
+                {
+                    return true;
+                }
+                owner.stops_with_task
+                    && (thread.as_ref() == Some(&owner.child.thread)
+                        && (owner.open && turn.is_none_or(|n| owner.child.turn <= n)
+                            || owner.interrupted_on_hold && turn.is_none_or(|n| owner.child.turn == n))
+                        || input_turns.iter().any(|input| {
+                            input.thread == owner.child.thread
+                                && store
+                                    .input_assignment(&input.thread, input.turn)
+                                    .map_or(true, |assigned| assigned == Some(owner.child.turn))
+                        }))
             }
             _ => false,
         })
@@ -701,6 +706,46 @@ mod tests {
         assert_eq!(kept.turns[0].requests[0], *overlaid);
         store.close().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unsaved_stop_of_a_turn_reading_a_report_does_not_stop_the_reporting_childs_input() {
+        use super::{InputOwner, PendingStop, TaskChild, TaskStop};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("lever.sqlite"), 1).unwrap();
+        let assignment = |thread: &str| TaskChild {
+            thread: thread.into(),
+            turn: 1,
+        };
+        let mut owner = InputOwner {
+            group: "group".into(),
+            parent: assignment("parent"),
+            child: assignment("middle"),
+            open: true,
+            interrupted_on_hold: false,
+            stopped: false,
+            stops_with_task: true,
+        };
+        let stop = |thread: &str, turn| PendingStop::Tasks {
+            thread: Some(thread.into()),
+            turn: Some(turn),
+            returns_from: None,
+            children: Vec::new(),
+            input_turns: Vec::new(),
+        };
+        let cancel = PendingStop::Delegate(TaskStop {
+            child: owner.child.clone(),
+            below: Vec::new(),
+            input_turns: Vec::new(),
+        });
+        for (request, reaches_delivered) in [(stop("middle", 2), false), (cancel, false), (stop("parent", 1), true)] {
+            let mut journal = WriteBehindJournal::default();
+            journal.retry_stop(request);
+            owner.stops_with_task = true;
+            assert!(journal.input_stop_pending(&store, &owner));
+            owner.stops_with_task = false;
+            assert_eq!(journal.input_stop_pending(&store, &owner), reaches_delivered);
+        }
     }
 
     #[test]
