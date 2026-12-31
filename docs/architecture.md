@@ -3634,7 +3634,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   an ordinary assignment have separate retries. Build the proposal and
   its alternatives from one reading of these choices. Keep the original
   task IDs with each placement on the card. Check the IDs for the
-  approved placement at confirmation and admission. Record the prior
+  approved placement at confirmation and admission, including when
+  handing work to a paired machine. Record the prior
   and new task IDs in `task_retry:` only for members proposed to start.
   While one request checks or prepares a retry, another cannot offer
   that retry or use its access. Withdrawing the competing retry leaves

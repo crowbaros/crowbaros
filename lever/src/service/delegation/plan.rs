@@ -19,6 +19,8 @@ use crowbar_protocol::lever::{
 };
 
 pub(super) const UNREVIEWED: &str = "This harness has no Auto mode. Nothing will review this delegate’s work.";
+const CHOICE_CHANGED: &str =
+    "Lever couldn’t confirm the person’s choice of delegate. Nothing was sent. Give the work again.";
 const BUSY: &str = "This child is busy. Wait for it to finish or start fresh.";
 const GIVEN_UPWARD: &str = "A thread can’t give work to itself or to a thread above it. Start a fresh one.";
 const NOT_CONTINUED: &str =
@@ -152,9 +154,7 @@ impl Service {
                 .as_ref()
                 .is_some_and(|choices| !self.selection_current(choices, request, &proposed, check.reviewed.as_deref()))
             {
-                return Err(refused(
-                    "Lever couldn’t confirm the person’s choice of delegate. Nothing was sent. Give the work again.",
-                ));
+                return Err(refused(CHOICE_CHANGED));
             }
         }
         Ok(proposed)
@@ -448,10 +448,16 @@ impl Service {
         let request = &*check.request;
         if request.is_outgoing() {
             if matches!(requester, DelegateRequester::Agent { .. }) {
-                if !check.allowed {
+                let Some(review) = check.reviewed.as_deref() else {
                     return Err(refused(MUST_ASK));
-                }
+                };
                 self.check_handoff(request)?;
+                if !self
+                    .assignment_selection(request)?
+                    .matches_review(review, &request.replaces)
+                {
+                    return Err(refused(CHOICE_CHANGED));
+                }
             }
             return self.plan_outgoing(request, parent, &check.folders, result);
         }
