@@ -62,7 +62,7 @@ pub(super) enum PendingStop {
     Queue(String),
     GroupQueue {
         thread: String,
-        group: Option<(String, TaskChild)>,
+        group: Option<String>,
     },
     Turn {
         thread: String,
@@ -249,26 +249,16 @@ impl WriteBehindJournal {
         }
     }
 
-    fn stopping_groups(&self) -> impl Iterator<Item = (&str, &str, u64)> {
+    pub(super) fn stopping_groups(&self) -> impl Iterator<Item = &str> {
         self.stops.iter().filter_map(|stop| match stop {
-            PendingStop::Group(stop) => Some((stop.group.as_str(), stop.parent.as_str(), stop.parent_turn)),
-            PendingStop::GroupQueue {
-                group: Some((id, parent)),
-                ..
-            } => Some((id.as_str(), parent.thread.as_str(), parent.turn)),
+            PendingStop::Group(stop) => Some(stop.group.as_str()),
+            PendingStop::GroupQueue { group, .. } => group.as_deref(),
             _ => None,
         })
     }
 
     pub(super) fn group_stop_pending(&self, group: &str) -> bool {
-        self.stopping_groups().any(|(id, _, _)| id == group)
-    }
-
-    pub(super) fn parent_stop_pending(&self, thread: &str, turn: Option<u64>) -> bool {
-        self.work_stop_pending(thread)
-            || self
-                .stopping_groups()
-                .any(|(_, parent, assigned)| thread == parent && turn.is_none_or(|n| n == assigned))
+        self.stopping_groups().any(|id| id == group)
     }
 
     pub(super) fn input_stop_pending(&self, store: &Store, owner: &InputOwner) -> bool {
@@ -638,7 +628,7 @@ impl WriteBehindJournal {
 mod tests {
     use super::{PendingStop, UNSAVED_RETRY, WriteBehindJournal};
     use crate::store::{NewRequest, NewThread, Store};
-    use crowbar_protocol::lever::{RequestQuestion, RequestState, TaskChild};
+    use crowbar_protocol::lever::{RequestQuestion, RequestState};
     use std::collections::BTreeMap;
 
     #[test]
@@ -735,23 +725,16 @@ mod tests {
     }
 
     #[test]
-    fn pending_group_cleanup_keeps_only_the_assigning_parent_turn_from_confirming_stop() {
+    fn pending_group_cleanup_holds_the_group_and_child_queue() {
         let mut journal = WriteBehindJournal::default();
-        let parent = TaskChild {
-            thread: "parent".into(),
-            turn: 2,
-        };
         journal.retry_stop(PendingStop::GroupQueue {
             thread: "child".into(),
-            group: Some(("group".into(), parent)),
+            group: Some("group".into()),
         });
         assert!(journal.group_stop_pending("group"));
+        assert!(!journal.group_stop_pending("other"));
         assert!(journal.work_stop_pending("child"));
         assert!(!journal.work_stop_pending("parent"));
-        assert!(journal.parent_stop_pending("parent", None));
-        assert!(journal.parent_stop_pending("parent", Some(2)));
-        assert!(!journal.parent_stop_pending("parent", Some(3)));
-        assert!(!journal.parent_stop_pending("other", Some(2)));
     }
 
     #[test]

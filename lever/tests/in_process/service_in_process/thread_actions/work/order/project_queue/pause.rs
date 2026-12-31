@@ -827,16 +827,28 @@ fn failed_group_queue_drop(plan: &mut Plan, child: &str, expected: &[&str]) {
     failed_queue_drop(plan, child, expected, &stop, &[]);
 }
 
-fn failed_queue_drop(plan: &mut Plan, child: &str, expected: &[&str], stop: &Value, repeated: &[&Value]) {
-    let group = plan.row(0)["group"].as_str().unwrap().to_owned();
-    let group_stop = stop["op"] == "stop-group";
-    let pair = &mut plan.working.pair;
-    pair.db
+fn refuse_queue_drop(plan: &mut Plan) {
+    plan.working
+        .pair
+        .db
         .execute_batch(
             "CREATE TRIGGER refuse_drop BEFORE UPDATE OF state ON queued WHEN NEW.state='dropped'
              BEGIN SELECT RAISE(ABORT,'full'); END;",
         )
         .unwrap();
+}
+
+fn failed_queue_drop(plan: &mut Plan, child: &str, expected: &[&str], stop: &Value, repeated: &[&Value]) {
+    let group = match stop["group"].as_str() {
+        Some(group) => group.to_owned(),
+        None => {
+            let parent = stop["thread"].as_str().unwrap();
+            plan.working.row_of(parent, child)["group"].as_str().unwrap().to_owned()
+        }
+    };
+    let group_stop = stop["op"] == "stop-group";
+    refuse_queue_drop(plan);
+    let pair = &mut plan.working.pair;
     let failed = pair.service.handle_request(PERSON, true, false, stop, &mut pair.log);
     assert_eq!(failed.reply.unwrap()["code"], "storage-error");
     let dropped = |event: &crowbar_lever::service::Broadcast| {

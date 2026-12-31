@@ -266,7 +266,7 @@ impl Service {
         }
         broadcasts.extend(self.stop_input_turns(&stop.input_turns, log));
         let record = self.recorded();
-        let reply = if record.group_stop_pending(&stop.group)
+        let reply = if record.group_work_stop_pending(&stop.group)
             || stop.threads().any(|thread| record.work_stop_pending(thread))
         {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
@@ -707,13 +707,7 @@ impl Service {
                 }
                 for thread in inputs.queues {
                     let group = match &stop {
-                        PendingStop::Group(stop) => Some((
-                            stop.group.clone(),
-                            TaskChild {
-                                thread: stop.parent.clone(),
-                                turn: stop.parent_turn,
-                            },
-                        )),
+                        PendingStop::Group(stop) => Some(stop.group.clone()),
                         _ => None,
                     };
                     saved &= self.record_stop(PendingStop::GroupQueue { thread, group }, &mut events, log);

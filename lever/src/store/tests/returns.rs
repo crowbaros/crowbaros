@@ -556,7 +556,6 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
         .unwrap();
     let stop = |by_person| GroupStop {
         parent: "parent".into(),
-        parent_turn: 1,
         group: group.clone(),
         children: vec![child.clone()],
         attached: Vec::new(),

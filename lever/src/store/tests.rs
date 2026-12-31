@@ -3533,11 +3533,28 @@ fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
         .execute_batch("INSERT INTO meta(key,value) VALUES ('task_pause:nested','nested');")
         .unwrap();
     assert!(can_stop());
+    let check_scope = |attached| {
+        assert_eq!(store.group_stop_includes_group("group", "nested").unwrap(), attached);
+        assert_eq!(
+            store.thread_stop_includes_group("parent", None, "nested").unwrap(),
+            attached
+        );
+        assert_eq!(
+            store.thread_stop_includes_group("parent", Some(1), "nested").unwrap(),
+            attached
+        );
+        assert!(!store.thread_stop_includes_group("parent", Some(2), "nested").unwrap());
+        assert!(!store.thread_stop_includes_group("three", Some(1), "nested").unwrap());
+        assert!(store.thread_stop_includes_group("one", Some(1), "nested").unwrap());
+        assert!(!store.group_stop_includes_group("nested", "group").unwrap());
+    };
+    check_scope(true);
     store.conn.execute_batch(
         "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn,folder_id)
          SELECT child_thread,'parent',1,group_id,id,instance,model,effort,cwd,access,limited_to,child_turn,'folder' FROM tasks WHERE id='first';",
     ).unwrap();
     assert!(!can_stop());
+    check_scope(false);
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

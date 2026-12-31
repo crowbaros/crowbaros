@@ -961,7 +961,17 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn parent_stop_pending(&self, thread: &str, turn: Option<u64>) -> bool {
-        self.journal.parent_stop_pending(thread, turn)
+        self.journal.work_stop_pending(thread)
+            || self
+                .journal
+                .stopping_groups()
+                .any(|id| self.store.thread_stop_includes_group(thread, turn, id).unwrap_or(true))
+    }
+
+    pub(super) fn group_work_stop_pending(&self, group: &str) -> bool {
+        self.journal
+            .stopping_groups()
+            .any(|id| self.store.group_stop_includes_group(group, id).unwrap_or(true))
     }
 
     pub(super) fn task_pending(&self, thread: &str) -> bool {

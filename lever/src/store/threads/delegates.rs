@@ -306,7 +306,7 @@ impl Store {
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
              )
              SELECT CASE WHEN t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread)
-                         THEN t.child_thread END,t.child_turn,g.parent_turn
+                         THEN t.child_thread END,t.child_turn
              FROM task_groups g JOIN threads p ON p.id=g.parent_thread
              LEFT JOIN active t ON t.group_id=g.id AND NOT g.stopped
              WHERE g.parent_thread=?1 AND g.id=?2 AND g.delivery<>'delivered'
@@ -321,21 +321,21 @@ impl Store {
              ORDER BY t.position"
             ))
             .map_err(failed)?;
-        let mut rows = query.query(params![parent, group, by_person]).map_err(failed)?;
-        let mut parent_turn = None;
-        let mut children = Vec::new();
-        while let Some(row) = rows.next().map_err(failed)? {
-            parent_turn = Some(row.get::<_, i64>(2).map_err(failed)? as u64);
-            if let Some(thread) = row.get(0).map_err(failed)? {
-                children.push(TaskChild {
+        let members = query
+            .query_map(params![parent, group, by_person], |r| {
+                let Some(thread) = r.get(0)? else { return Ok(None) };
+                Ok(Some(TaskChild {
                     thread,
-                    turn: row.get::<_, i64>(1).map_err(failed)? as u64,
-                });
-            }
-        }
-        let Some(parent_turn) = parent_turn else {
+                    turn: r.get::<_, i64>(1)? as u64,
+                }))
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        if members.is_empty() {
             return Ok(None);
-        };
+        }
+        let mut children: Vec<_> = members.into_iter().flatten().collect();
         let mut attached = Vec::new();
         if by_person {
             let working = self.threads_working_on(group, &children)?;
@@ -355,7 +355,6 @@ impl Store {
         });
         Ok(Some(GroupStop {
             parent: parent.into(),
-            parent_turn,
             group: group.into(),
             children,
             attached,

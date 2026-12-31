@@ -4268,7 +4268,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   stopped assignments. The first Stop sets that boundary. On a shared
   queue, save the selected message IDs with the Stop so a retry or
   restart drops only those messages. A held report can still be stopped
-  after all assignments have ended.
+  after all assignments have ended. Until the queue write succeeds,
+  report the pending Stop on each enclosing group and turn. Follow
+  the same attached assignments as Stop, including groups that have
+  already stopped and work carried into a later turn.
   Keep the receipt, completed outcomes and links to the assigned turns.
 - **Clients read the same record.** Parent events and history carry
   bounded task summaries keyed by task ID, including at most a single-line live

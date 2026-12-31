@@ -428,3 +428,78 @@ fn ownership_parent_stop_reports_a_pending_group_stop_on_a_finished_childs_answe
     failed_queue_drop(&mut plan, &child, &["dropped"], &group, &[&turn, &whole]);
     assert_eq!(by_person(&mut plan.working.pair, &turn)["reply"], "ok");
 }
+
+fn nested_answer(continuation: bool) -> (Plan, String, String, Value) {
+    let (mut plan, middle, child) = nested_group();
+    let answer = park_desktop_ask(&mut plan, &child);
+    if continuation {
+        let (sibling, _) = plan.working.child_of(&middle, "notes", &assign("fake"));
+        plan.working.finishes(&middle, 1);
+        plan.working.finishes(&sibling, 1);
+        assert!(plan.working.prompt_in(&middle, 2).is_some());
+    }
+    let group = plan.working.row_of(&middle, &child)["group"].clone();
+    plan.working.finishes(&child, 1);
+    plan.working.follows_up(&child, 2);
+    answer.send(Answer::No).unwrap();
+    plan.until("the nested answer waits behind the personal turn", |p| {
+        p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+    });
+    let stop = json!({"op":"stop-group","thread":middle,"group":group});
+    (plan, middle, child, stop)
+}
+
+#[test]
+fn ownership_nested_stop_is_pending_on_the_turn_continuing_the_assignment() {
+    let (mut plan, middle, child, stop) = nested_answer(true);
+    let turn = json!({"op":"stop","thread":middle,"turn":2});
+    failed_queue_drop(&mut plan, &child, &["dropped"], &stop, &[&turn]);
+}
+
+#[test]
+fn ownership_nested_stop_is_pending_on_the_outer_group_after_restart() {
+    let (plan, _, child, stop) = nested_answer(false);
+    let mut plan = waiting::again(plan);
+    assert_eq!(plan.row(0)["state"], "interrupted");
+    let outer = json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]});
+    failed_queue_drop(&mut plan, &child, &["dropped"], &stop, &[&outer]);
+}
+
+#[test]
+fn ownership_nested_stop_is_pending_on_the_outer_turn_after_restart() {
+    let (plan, _, child, stop) = nested_answer(false);
+    let mut plan = waiting::again(plan);
+    let turn = json!({"op":"stop","thread":plan.working.parent,"turn":1});
+    failed_queue_drop(&mut plan, &child, &["dropped"], &stop, &[&turn]);
+}
+
+#[test]
+fn ownership_nested_stop_on_a_turn_keeps_the_outer_turn_pending() {
+    let (plan, middle, child, _) = nested_answer(false);
+    let mut plan = waiting::again(plan);
+    let stop = json!({"op":"stop","thread":middle,"turn":1});
+    let turn = json!({"op":"stop","thread":plan.working.parent,"turn":1});
+    failed_queue_drop(&mut plan, &child, &["dropped"], &stop, &[&turn]);
+}
+
+#[test]
+fn ownership_nested_stop_remains_pending_when_the_middle_assignment_finishes() {
+    let (mut plan, middle, child, stop) = nested_answer(false);
+    let outer = json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]});
+    let turn = json!({"op":"stop","thread":plan.working.parent,"turn":1});
+    refuse_queue_drop(&mut plan);
+    assert_eq!(by_person(&mut plan.working.pair, &stop)["code"], "storage-error");
+    plan.working.finishes(&middle, 1);
+    plan.rest();
+    assert_eq!(plan.row(0)["state"], "done");
+    for request in [&outer, &turn] {
+        let reply = by_person(&mut plan.working.pair, request);
+        assert_eq!(reply["code"], "storage-error", "{request} {reply}");
+    }
+    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
+    plan.working.pair.db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
+    plan.rest();
+    assert_eq!(plan.working.pair.count("queued WHERE state='dropped'"), 1);
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    assert_eq!(by_person(&mut plan.working.pair, &turn)["reply"], "ok");
+}

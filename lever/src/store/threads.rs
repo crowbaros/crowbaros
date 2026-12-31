@@ -261,6 +261,14 @@ pub(super) const ATTACHED_BRANCH: &str = "turn_groups(id) AS (
      WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
 )";
 
+fn thread_stop_groups() -> String {
+    format!(
+        "{THREAD_ROOT} {ATTACHED_BRANCH}
+         SELECT id FROM task_groups WHERE ?1 IS NULL OR parent_thread IN (SELECT child FROM branch)
+            OR parent_thread=?1 AND ?2 IS NULL OR id IN (SELECT id FROM turn_groups)"
+    )
+}
+
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
                     t.child_thread,t.child_turn,COALESCE(
                         (SELECT c.created_at FROM turns a JOIN turns c ON c.thread_id=a.thread_id
@@ -922,6 +930,18 @@ impl Store {
         })
     }
 
+    pub(crate) fn thread_stop_includes_group(
+        &self,
+        thread: &str,
+        turn: Option<u64>,
+        group: &str,
+    ) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(&format!("SELECT 1 WHERE ?3 IN ({})", thread_stop_groups()))
+            .and_then(|mut query| query.exists(params![thread, turn.map(|n| n as i64), group]))
+            .map_err(|e| format!("could not check the groups in the thread Stop: {e}"))
+    }
+
     pub(crate) fn stop_tasks_and_inputs(
         &self,
         thread: Option<&str>,
@@ -930,11 +950,7 @@ impl Store {
         input_turns: &[TaskChild],
     ) -> Result<Vec<(String, String)>, String> {
         self.save_task_stop(
-            &format!(
-                "{THREAD_ROOT} {ATTACHED_BRANCH}
-                 SELECT id FROM task_groups WHERE ?1 IS NULL OR parent_thread IN (SELECT child FROM branch)
-                    OR parent_thread=?1 AND ?2 IS NULL OR id IN (SELECT id FROM turn_groups)"
-            ),
+            &thread_stop_groups(),
             params![thread, turn.map(|n| n as i64)],
             true,
             || {
