@@ -1074,6 +1074,11 @@ impl Service {
             delivery.check.cancel(self);
         }
         let thread_id = pending.thread_id;
+        let stopped = pending.stopped
+            || match self.turns.working_prompt(&thread_id, pending.turn) {
+                Some(prompt) => prompt.stop_asked.is_some(),
+                None => self.recorded().turn_stopped(&thread_id, pending.turn),
+            };
         let shares_json = (!pending.shares.is_empty())
             .then(|| serde_json::to_string(&pending.shares).ok())
             .flatten();
@@ -1095,7 +1100,7 @@ impl Service {
                 documents: documents_json.as_deref(),
                 now,
             },
-            pending.stopped,
+            stopped,
         ) {
             Ok(seq) => Some(seq),
             Err(err) => {
@@ -1124,7 +1129,7 @@ impl Service {
             thread_id: thread_id.clone(),
             message: event,
         }];
-        if !pending.stopped {
+        if !stopped {
             broadcasts.extend(self.message_accepted(&thread_id, pending.caller, log));
         }
         Effects {

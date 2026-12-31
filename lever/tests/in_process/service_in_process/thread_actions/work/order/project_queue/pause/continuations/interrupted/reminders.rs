@@ -630,28 +630,106 @@ fn ownership_a_personal_steer_on_a_stopped_assignment_cannot_release_the_reminde
     let mut plan = waiting::again(plan);
     plan.rest();
     assert_eq!(plan.working.turn_state(&child, 1), "stopped");
+    check_original_reminder(&plan, &child);
+}
+
+fn check_original_reminder(plan: &Plan, child: &str) {
     assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
     assert_eq!(
         plan.working.text(
             "SELECT m.value FROM waits w JOIN meta m ON m.key='wait_source:'||w.id WHERE w.thread_id=?1",
-            &child
+            child
         ),
         plan.ids[0]
     );
 }
 
-fn accept_personal_steer(plan: &mut Plan, thread: &str) {
+fn cancelled_during_steer() -> (Plan, String, u64) {
+    let (mut plan, child) = reminder_with_sibling();
+    let parent = plan.working.parent.clone();
+    plan.working.finishes(&child, 1);
+    plan.rest();
+    assert_eq!(plan.row(0)["state"], "done");
+    let group = plan.row(0)["group"].clone();
+    let later = continue_in_new_group(&mut plan, &child, false);
+    assert!(plan.working.prompt_in(&child, 2).is_some());
+    let cancelled = plan.working.calls_tool(&parent, "cancel_task", json!({"group":group}));
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    let sibling = plan.child(1).unwrap();
+    plan.working.stops(&sibling, 1);
+    let steer = send_personal_steer(&mut plan, &child);
+    let cancelled = plan.working.calls_tool(&parent, "cancel_task", json!({"task":later}));
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    assert_eq!(
+        plan.working
+            .pair
+            .count("turns t JOIN meta m ON m.key='stopping_turn:'||t.id WHERE t.turn_number=2"),
+        1
+    );
+    check_original_reminder(&plan, &child);
+    (plan, child, steer)
+}
+
+#[test]
+fn ownership_a_late_steer_on_a_stopping_turn_cannot_release_an_earlier_reminder() {
+    for ended in [true, false] {
+        let (mut plan, child, steer) = cancelled_during_steer();
+        if ended {
+            plan.working.stops(&child, 2);
+        }
+        acknowledge_steer(&mut plan, steer);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'personal_steer:*'"), 0);
+        check_original_reminder(&plan, &child);
+        if !ended {
+            plan.working.stops(&child, 2);
+        }
+        plan.rest();
+        let mut plan = waiting::again(plan);
+        plan.rest();
+        assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+        check_original_reminder(&plan, &child);
+    }
+}
+
+#[test]
+fn ownership_a_declined_steer_after_agent_cancellation_still_queues_the_message() {
+    let (mut plan, child, steer) = cancelled_during_steer();
+    plan.working.pair.harness.push_event(HarnessEvent::SteerAnswered {
+        steer,
+        taken: Err("Too late.".into()),
+    });
+    plan.until("the message waits behind the cancelled turn", |p| {
+        p.working.pair.count("queued WHERE state='queued'") == 1
+    });
+    assert_eq!(
+        plan.working
+            .text("SELECT text FROM queued WHERE thread_id=?1 AND state='queued'", &child),
+        "Check the next chapter."
+    );
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
+}
+
+fn send_personal_steer(plan: &mut Plan, thread: &str) -> u64 {
     let follow = json!({"op":"send","thread":thread,"text":"Check the next chapter."});
     let sent = person(&mut plan.working.pair, &follow);
     assert_eq!(sent["reply"], "queued", "{sent}");
     let calls = plan.working.pair.harness.calls();
-    let steer = calls
+    calls
         .iter()
         .find_map(|call| match call {
             RecordedCall::Steer { thread_id, steer, .. } if thread_id == thread => Some(*steer),
             _ => None,
         })
-        .unwrap();
+        .unwrap()
+}
+
+fn accept_personal_steer(plan: &mut Plan, thread: &str) {
+    let steer = send_personal_steer(plan, thread);
+    acknowledge_steer(plan, steer);
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'personal_steer:*'"), 1);
+}
+
+fn acknowledge_steer(plan: &mut Plan, steer: u64) {
     plan.working
         .pair
         .harness
@@ -659,7 +737,6 @@ fn accept_personal_steer(plan: &mut Plan, thread: &str) {
     plan.until("the harness accepts the message", |p| {
         p.working.pair.count("steers") == 1
     });
-    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'personal_steer:*'"), 1);
 }
 
 fn check_released_reminder(mut plan: Plan, thread: &str, turn: u64) {
