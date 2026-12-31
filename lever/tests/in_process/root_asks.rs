@@ -741,6 +741,30 @@ fn parked_question() -> TempDir {
 }
 
 #[test]
+fn recovery_never_sends_a_question_left_behind_by_a_saved_turn_stop() {
+    let dir = parked_question();
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    let saved = db
+        .execute(
+            "INSERT INTO meta(key,value) SELECT 'stopping_turn:'||id,'1' FROM turns WHERE state='working'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(saved, 1);
+    let later = dir.0.join("later.sock");
+    let helper = std::os::unix::net::UnixListener::bind(&later).unwrap();
+    helper.set_nonblocking(true).unwrap();
+    for _ in 0..2 {
+        let (mut svc, _, mut log) = service(&dir.0, &later);
+        svc.on_wake(&mut log);
+        let state: String = db.query_row("SELECT state FROM turns", [], |row| row.get(0)).unwrap();
+        assert_eq!(state, "stopped");
+        assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(kept_root_asks(&dir.0), 0);
+    }
+}
+
+#[test]
 fn project_capacity_an_unrelated_parked_question_keeps_its_retry_after_a_read_error() {
     let dir = parked_question();
     let later = dir.0.join("later.sock");

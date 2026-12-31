@@ -1814,12 +1814,33 @@ impl<'a> Recorded<'a> {
         self.store.input_assignment(thread, turn)
     }
 
+    fn input_owner_stopped(&self, owner: &crate::store::InputOwner) -> bool {
+        owner.stopped || self.journal.input_stop_pending(self.store, owner)
+    }
+
+    pub(super) fn desktop_source_current(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        if matches!(self.turn_state(thread, turn)?, None | Some(TurnState::Stopped))
+            || self.turn_stop_asked(thread, turn)
+            || matches!(self.goal_turn(thread, turn)?, crate::store::GoalTurn::Closed)
+        {
+            return Ok(false);
+        }
+        for owner in self.store.input_owners(thread, turn)? {
+            if self.input_owner_stopped(&owner)
+                || !self
+                    .store
+                    .assignment_project_matches(&owner.child.thread, owner.child.turn)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> bool {
         self.goal_closed(thread, turn)
             || match self.store.input_owners(thread, turn) {
-                Ok(owners) => owners
-                    .iter()
-                    .any(|owner| owner.stopped || self.journal.input_stop_pending(self.store, owner)),
+                Ok(owners) => owners.iter().any(|owner| self.input_owner_stopped(owner)),
                 Err(_) => true,
             }
     }

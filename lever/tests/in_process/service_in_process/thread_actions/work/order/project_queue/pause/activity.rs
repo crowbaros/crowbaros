@@ -492,6 +492,71 @@ fn interrupted_desktop(restart: bool) {
 }
 
 #[test]
+fn recovery_checks_a_delegates_access_before_submitting_a_parked_desktop_question() {
+    for missing_harness in [false, true] {
+        let (plan, child, _answer) = desktop_before_pause(false);
+        let mut plan = if missing_harness {
+            continuations::without_harness(plan)
+        } else {
+            continuations::clear_project(&plan);
+            waiting::again(plan)
+        };
+        let socket = plan.working.pair._dir.0.join("other.sock");
+        let helper = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        helper.set_nonblocking(true).unwrap();
+        plan.working.pair.service.set_root_helper_socket(socket.clone());
+        plan.wake();
+        assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(plan.working.pair.count("root_asks"), 0);
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+        let mut plan = waiting::again(plan);
+        plan.working.pair.service.set_root_helper_socket(socket);
+        plan.rest();
+        assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
+    }
+}
+
+#[test]
+fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
+    for revoke in [false, true] {
+        let (plan, _, _answer) = desktop_before_pause(false);
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let socket = pair._dir.0.join("check.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        pair.service.set_root_helper_socket(socket);
+        pair.db
+            .execute_batch("ALTER TABLE task_input_turns RENAME TO unavailable")
+            .unwrap();
+        plan.wake();
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(plan.working.pair.count("root_asks"), 1);
+        plan.working
+            .pair
+            .db
+            .execute_batch("ALTER TABLE unavailable RENAME TO task_input_turns")
+            .unwrap();
+        if revoke {
+            continuations::clear_project(&plan);
+        }
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        pair.service.retry_parked_questions_for_test();
+        plan.until("the question is settled", |p| p.working.pair.count("root_asks") == 0);
+        plan.working.pair.service.retry_parked_questions_for_test();
+        plan.rest();
+        assert_eq!(helper.requests().len(), usize::from(!revoke));
+        assert_eq!(
+            plan.working.pair.count("queued WHERE state='queued'"),
+            i64::from(!revoke)
+        );
+    }
+}
+
+#[test]
 fn group_pause_keeps_a_desktop_question_after_restart() {
     let (mut plan, child, _answer) = parked_desktop_ask();
     plan.working.finishes(&child, 1);

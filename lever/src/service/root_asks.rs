@@ -815,6 +815,19 @@ impl Service {
                 self.desktop_ask_changed(&record.thread_id, record.turn);
                 continue;
             }
+            match self.can_resume_desktop_ask(&record) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = self.record().end_desktop_ask(&record.id);
+                    self.desktop_ask_changed(&record.thread_id, record.turn);
+                    continue;
+                }
+                Err(err) => {
+                    let _ = log.write(Event::Error, &format!("could not check a parked act as root: {err}"));
+                    self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
+                    continue;
+                }
+            }
             let id = record.id.clone();
             let thread_id = record.thread_id.clone();
             let title = record.title.clone();
@@ -835,6 +848,11 @@ impl Service {
                 let _ = self.queue_root_answer(&thread_id, turn, &text, log);
             }
         }
+    }
+
+    fn can_resume_desktop_ask(&self, record: &RootAskRecord) -> Result<bool, String> {
+        Ok(self.recorded().desktop_source_current(&record.thread_id, record.turn)?
+            && self.stands_under_parents(&record.thread_id)?)
     }
 
     /// The answer to a parked act goes to its thread as the thread's next

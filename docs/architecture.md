@@ -4195,7 +4195,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   and submitted private input with the assignment when its turn ends.
   Use the saved queue and waits even when the harness is unavailable
   at restart. An ask that has reached Fulcrum stays with Fulcrum. Save the
-  asking turn and its assignment when the question opens. Keep its answer
+  asking turn and its assignment when the question opens. On restart and
+  on every retry, check the asking turn, its Stop, its project and the
+  current access of the thread and its parents before contacting the
+  helper. If the check fails to read the record, wait and try again.
+  If authority has ended, withdraw only that question. Keep its answer
   or the operation's outcome with that task, even when a nested report
   advances the assignment or the task ends before Pause. Check the asking
   task even when a pause on a later assignment holds the answer.
