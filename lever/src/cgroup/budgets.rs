@@ -35,7 +35,7 @@ impl PlacementWatch {
         !self.0.load(Ordering::Acquire)
     }
 
-    fn invalidate(&mut self) {
+    pub(super) fn invalidate(&mut self) {
         std::mem::take(&mut self.0).store(true, Ordering::Release);
     }
 }

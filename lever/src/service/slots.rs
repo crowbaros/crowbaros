@@ -227,12 +227,6 @@ impl HarnessSlots {
         !self.retired_stops.is_empty()
     }
 
-    fn rechecking_member(&self, thread: &str, group: u32, started: u64) -> bool {
-        self.retired_stops
-            .iter()
-            .any(|(&(leader, birth), stop)| group == leader && started >= birth && stop.thread == thread)
-    }
-
     /// The instance and the folder of a harness that runs a limited session.
     pub(super) fn limited_folder(&self, thread: &str) -> Option<(&str, &str)> {
         let slot = self.slots.get(&HarnessKey::Thread(thread.into()))?;
@@ -752,11 +746,21 @@ impl Service {
         self.harnesses.retired_stops.retain(|_, stop| stop.next.is_some());
     }
 
+    fn rechecking_groups(&self, thread: &str) -> impl Iterator<Item = (u32, u64)> {
+        self.harnesses.retired_stops.iter().filter_map(move |(&group, stop)| {
+            (stop.thread == thread && self.cgroups.tracks_fallback(thread, group)).then_some(group)
+        })
+    }
+
+    fn rechecking_member(&self, thread: &str, member: crate::sys::GroupMember) -> bool {
+        self.rechecking_groups(thread)
+            .any(|group| member.belongs_to(group).unwrap_or(false))
+    }
+
     pub(super) fn rechecking_exit(&self, thread: &str, orphan: &crate::sys::ReapedOrphan) -> bool {
         orphan
-            .pgrp
-            .zip(orphan.start_time)
-            .is_some_and(|(group, started)| self.harnesses.rechecking_member(thread, group, started))
+            .member()
+            .is_some_and(|member| self.rechecking_member(thread, member))
     }
 
     pub(super) fn wait_processes(
@@ -769,7 +773,11 @@ impl Service {
         let pids = self
             .cgroups
             .thread_children(thread, harness, others, |pid, group, started| {
-                if self.harnesses.rechecking_member(thread, group, started)
+                if self
+                    .harnesses
+                    .retired_stops
+                    .get(&(group, started))
+                    .is_some_and(|stop| stop.thread == thread)
                     || self.cgroups.ending_group(thread, group, started)
                 {
                     stopping.insert(pid);
@@ -791,9 +799,10 @@ impl Service {
         }
         let mut next = crate::sys::LiveProcess::read(pid);
         if next.is_none() {
-            if self.harnesses.retired_stops.iter().any(|(&(group, birth), stop)| {
-                stop.thread == thread && crate::sys::pid_in_process_group_including_zombie(pid, group, birth)
-            }) || self.cgroups.ending_pid(thread, pid)
+            if self
+                .rechecking_groups(thread)
+                .any(|(group, birth)| crate::sys::pid_in_process_group_including_zombie(pid, group, birth))
+                || self.cgroups.ending_pid(thread, pid)
             {
                 return true;
             }
@@ -803,9 +812,7 @@ impl Service {
             let Some(process) = next else {
                 return false;
             };
-            if self.harnesses.rechecking_member(thread, process.group, process.started)
-                || self.cgroups.ending_member(thread, process)
-            {
+            if self.rechecking_member(thread, process.member()) || self.cgroups.ending_member(thread, process) {
                 return true;
             }
             if process.parent <= 1 || process.parent == std::process::id() {
@@ -1980,7 +1987,7 @@ impl Service {
         let key = HarnessKey::Thread(thread.into());
         self.harnesses.departing(thread)
             || self.cgroups.ending_processes_for(thread)
-            || self.harnesses.retired_stops.values().any(|stop| stop.thread == thread)
+            || self.rechecking_groups(thread).next().is_some()
             || self
                 .harnesses
                 .slots
@@ -2817,6 +2824,9 @@ impl Service {
 
     fn recheck_retired_stops(&mut self, began: Instant) {
         for (group, mut stop) in std::mem::take(&mut self.harnesses.retired_stops) {
+            if !self.cgroups.tracks_fallback(&stop.thread, group) {
+                continue;
+            }
             if stop.next.is_none_or(|at| at > began) {
                 self.harnesses.retired_stops.insert(group, stop);
                 continue;

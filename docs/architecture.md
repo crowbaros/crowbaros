@@ -3552,6 +3552,17 @@ Apply these rules at each step of a
   start time and project at the move. A command and its later children
   count once against the original project. If that evidence is lost,
   show the project as unknown.
+- **Keep one generation of each fallback group.** In memory, the control
+  group manager records the harness PID and its start time. A newer
+  launch with the same PID retires the old group across threads,
+  invalidates pending Activity reads and ends group-wide Stop retries.
+  A child already held for cleanup keeps its own PID, start time and
+  original owner even if it changes groups. For live processes and
+  reaped exits, [Lever’s process checks](../lever/src/sys/process.rs)
+  require the recorded leader’s exact start time and a member born no
+  earlier. A departed leader can leave members behind. An unreadable
+  leader cannot confirm membership. A replacement cannot inherit a
+  pending Stop, even after its own leader exits.
 - **Check what the operating system can confirm.** Activity,
   accounting, project budgets, Stop and copy cleanup must use the
   same observation. Verify each process and its start time or the

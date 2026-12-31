@@ -547,14 +547,19 @@ fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_gro
     let mut groups = manager(root.path());
     fixture(root.path(), "book");
     groups.prepare_work("editor", Some("book"), Some(budget())).unwrap();
-    groups.record_fallback_process("other", 42, 3);
+    let mut leader = crate::cgroup::tests::group_child(0);
+    let group = leader.id();
+    let mut worker = crate::cgroup::tests::group_child(i32::try_from(group).unwrap());
+    let process = sys::LiveProcess::read(worker.id()).unwrap();
+    groups.record_fallback_process("other", group, sys::start_time(group).unwrap());
+    assert!(worker.wait().unwrap().success());
     groups.root_dir = Some(PathBuf::from("/sys/fs/cgroup/example"));
     let owner = |path: &str| {
         groups.thread_id_for_orphan(&crate::sys::ReapedOrphan {
-            pid: 43,
+            pid: process.pid,
             command: None,
-            pgrp: Some(42),
-            start_time: Some(4),
+            pgrp: Some(process.group),
+            start_time: Some(process.started),
             proc_cgroup: Some(format!("0::{path}\n")),
             status: crate::sys::decode_wait_status(0),
         })
@@ -566,6 +571,7 @@ fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_gro
     assert_eq!(owner("/example/threads/.projects/trip/editor"), None);
     assert_eq!(owner("/example/threads/editor"), None);
     assert_eq!(owner("/example/lever").as_deref(), Some("other"));
+    assert!(leader.wait().unwrap().success());
 }
 
 #[test]

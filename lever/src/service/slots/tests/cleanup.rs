@@ -90,6 +90,49 @@ fn check_reaped(service: &mut Service, log: &mut Log, parent: u32, child: u32) {
 }
 
 #[test]
+fn machine_activity_a_reused_group_cannot_inherit_a_pending_stop_after_the_leader_exits() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("reused-group");
+    let child = |group| {
+        Command::new("cat")
+            .process_group(group)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut leader = child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut worker = child(i32::try_from(group).unwrap());
+    service.cgroups.record_fallback_process("thread", group, birth - 1);
+    service.cgroups.retire("thread", None);
+    service.harnesses.retired_stops.insert(
+        (group, birth - 1),
+        RetiredStop {
+            thread: "thread".into(),
+            next: Some(Instant::now()),
+            delay: Duration::from_millis(10),
+        },
+    );
+    service.cgroups.record_fallback_process("thread", group, birth);
+    assert!(leader.wait().unwrap().success());
+    let (visible, stopping) = service.wait_processes("thread", None, &[]);
+    let selected = service.stopping_process("thread", worker.id());
+    service.recheck_retired_stops(Instant::now());
+    let survived = worker.wait().unwrap().success();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(survived);
+    assert_eq!(visible, [worker.id()]);
+    assert!(!selected && stopping.is_empty());
+    assert!(service.harnesses.retired_stops.is_empty());
+}
+
+#[test]
 fn one_cleanup_pass_holds_a_retired_command_until_its_new_group_can_be_seen() {
     if !sys::in_reaper_test() {
         return;

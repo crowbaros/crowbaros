@@ -351,30 +351,17 @@ fn task_children(pid: u32) -> Option<Vec<u32>> {
 /// Returns `true` when `pid` (alive or zombie) belongs to the POSIX process
 /// group `pgid` started at `started` (or has `ppid == pgid`).
 pub fn pid_in_process_group_including_zombie(pid: u32, pgid: u32, started: u64) -> bool {
-    if started == 0 {
-        return false;
-    }
-    if let Some(leader_start) = start_time(pgid)
-        && leader_start != started
-    {
-        return false;
-    }
-    let Some(stat) = read_stat(pid) else {
+    let Some((process, _)) = LiveProcess::identity(pid) else {
         return false;
     };
-    let Some(fields) = stat_fields_from(&stat) else {
-        return false;
-    };
-    let ppid = fields.get(1).and_then(|p| p.parse::<u32>().ok());
-    let pgrp = fields.get(2).and_then(|p| p.parse::<u32>().ok());
-    let proc_start = crowbar_ipc::process::start_time_from(&stat);
-    if pgrp == Some(pgid) {
-        if pid == pgid {
-            return proc_start == Some(started);
+    (process.group == pgid || process.parent == pgid)
+        && GroupMember {
+            pid,
+            group: pgid,
+            started: process.started,
         }
-        return proc_start.is_some_and(|t| t >= started);
-    }
-    ppid == Some(pgid) && proc_start.is_some_and(|t| t >= started)
+        .belongs_to((pgid, started))
+        .unwrap_or(false)
 }
 
 /// How a process ended, decoded from a Linux wait status (`waitpid`,
@@ -1060,7 +1047,62 @@ pub(crate) struct LiveProcess {
     pub(crate) started: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct GroupMember {
+    pub(crate) pid: u32,
+    pub(crate) group: u32,
+    pub(crate) started: u64,
+}
+
+fn current_group(leader: u32, started: u64) -> io::Result<bool> {
+    if started == 0 {
+        return Ok(false);
+    }
+    match start_time(leader) {
+        Some(birth) => Ok(birth == started),
+        None if pid_is_dead(leader) => Ok(true),
+        None => {
+            note_unreadable_process(leader);
+            Err(io::Error::other("Could not identify the process group leader."))
+        }
+    }
+}
+
+impl GroupMember {
+    fn fits(self, (leader, birth): (u32, u64)) -> bool {
+        self.group == leader
+            && birth != 0
+            && if self.pid == leader {
+                self.started == birth
+            } else {
+                self.started >= birth
+            }
+    }
+
+    pub(crate) fn belongs_to(self, group: (u32, u64)) -> io::Result<bool> {
+        Ok(self.fits(group) && (self.pid == self.group || current_group(group.0, group.1)?))
+    }
+}
+
+impl ReapedOrphan {
+    pub(crate) fn member(&self) -> Option<GroupMember> {
+        Some(GroupMember {
+            pid: self.pid,
+            group: self.pgrp?,
+            started: self.start_time?,
+        })
+    }
+}
+
 impl LiveProcess {
+    pub(crate) fn member(self) -> GroupMember {
+        GroupMember {
+            pid: self.pid,
+            group: self.group,
+            started: self.started,
+        }
+    }
+
     pub(crate) fn read(pid: u32) -> Option<Self> {
         let (process, live) = Self::identity(pid)?;
         live.then_some(process)
@@ -1150,23 +1192,17 @@ fn excluded_pids(
 /// start time differs from `started`), the PGID has been recycled and nothing
 /// is returned.
 fn live_in_process_group(tree: &ProcessTree, pgid: u32, started: u64, excluded: &HashSet<u32>) -> Vec<u32> {
-    if started == 0 {
-        return Vec::new();
-    }
-    if let Some(leader_start) = start_time(pgid)
-        && leader_start != started
-    {
+    if !current_group(pgid, started).unwrap_or(false) {
         return Vec::new();
     }
     let mut found = Vec::new();
     for &(pid, birth) in tree.groups.get(&pgid).into_iter().flatten() {
-        if !excluded.contains(&pid)
-            && if pid == pgid {
-                birth == started
-            } else {
-                birth >= started
-            }
-        {
+        let member = GroupMember {
+            pid,
+            group: pgid,
+            started: birth,
+        };
+        if !excluded.contains(&pid) && member.fits((pgid, started)) {
             found.push(pid);
             found.extend(tree.descendants(pid));
         }
@@ -1204,7 +1240,7 @@ pub(crate) fn original_group_remains(pgid: u32, started: u64, keep: &[u32]) -> b
         && pgid != std::process::id()
         && !keep.contains(&pgid)
         && !worker_children().contains(&pgid)
-        && start_time(pgid).is_none_or(|leader| leader == started)
+        && current_group(pgid, started).unwrap_or(true)
 }
 
 pub(crate) fn group_needs_recheck(pgid: u32, started: u64, keep: &[u32]) -> bool {
@@ -1358,7 +1394,12 @@ impl HeldTree {
         Some(tree)
     }
 
-    pub(crate) fn ready(&mut self, keep: &[u32], eligible: impl Fn(u32) -> io::Result<bool>) -> bool {
+    pub(crate) fn ready(
+        &mut self,
+        keep: &[u32],
+        follow_group: bool,
+        eligible: impl Fn(u32) -> io::Result<bool>,
+    ) -> bool {
         let began = cleanup_started().unwrap_or_else(Instant::now);
         if self.next > began {
             return false;
@@ -1376,7 +1417,7 @@ impl HeldTree {
             true
         });
         let stopped = self.stopped();
-        let new = self.hold_new(keep, |pid| matches!(eligible(pid), Ok(true)));
+        let new = follow_group && self.hold_new(keep, |pid| matches!(eligible(pid), Ok(true)));
         if stopped && !new {
             if self.stopped_before_scan || !needs_fresh_scan() {
                 return true;
