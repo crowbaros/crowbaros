@@ -2911,6 +2911,21 @@ fn one_cleanup_pass_keeps_a_split_fork_across_another_project_move() {
     }
 }
 
+#[test]
+fn one_cleanup_pass_keeps_an_unverified_child_that_changes_group_after_the_scan() {
+    if sys::in_reaper_test() {
+        surviving_generation("regroup");
+    }
+}
+
+#[test]
+fn one_cleanup_pass_keeps_an_unverified_child_that_changes_session_after_the_scan() {
+    if sys::in_reaper_test() {
+        surviving_generation("detach");
+        surviving_generation("detach-live");
+    }
+}
+
 const MOVED_GENERATIONS: &str = r#"import os, signal, sys
 mode = sys.argv[1]
 first = os.fork()
@@ -2924,10 +2939,24 @@ if os.fork():
     os._exit(0)
 for generation in range(4):
     signal.alarm(30)
-    if generation == 3 or mode not in ("original", "move-original", "leaderless"):
+    delayed = generation == 1 and mode in ("regroup", "detach", "detach-live")
+    if not delayed and (generation == 3 or mode not in ("original", "move-original", "leaderless")):
         os.setpgid(0, 0)
     print(os.getpid(), flush=True)
     input()
+    if delayed:
+        if mode == "regroup":
+            os.setpgid(0, 0)
+        else:
+            os.setsid()
+        print(os.getpid(), flush=True)
+        input()
+    if mode == "leaderless" and generation == 0:
+        sibling = os.fork()
+        if sibling == 0:
+            signal.alarm(30)
+            signal.pause()
+        print(sibling, flush=True)
     if os.fork():
         os._exit(0)
 "#;
@@ -2981,7 +3010,7 @@ fn surviving_generation(mode: &str) {
     let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, mode, MOVED_GENERATIONS);
     until(|| sys::parent_group_session(worker).is_some_and(|(parent, _, _)| parent == std::process::id()));
     let leader = harness.id();
-    let live_harness = matches!(mode, "live" | "move");
+    let live_harness = matches!(mode, "live" | "move" | "detach-live");
     let original = matches!(mode, "original" | "move-original");
     let second_move = matches!(mode, "move" | "move-original");
     if mode == "leaderless" {
@@ -3003,12 +3032,36 @@ fn surviving_generation(mode: &str) {
     let mut protected = Vec::new();
     for generation in 0..3 {
         std::io::Write::write_all(&mut input, b"\n").unwrap();
+        let sibling = (generation == 0 && mode == "leaderless").then(|| sys::PidFd::open(read_pid()).unwrap());
         let child = read_pid();
         until(|| {
             service.harvest_reaped_orphans();
             sys::pid_is_dead(parent)
         });
-        if generation == 0 && (live_harness || second_move) {
+        if let Some(sibling) = sibling {
+            assert_eq!(sys::process_group(child), sys::process_group(sibling.pid()));
+            sibling.terminate(true).unwrap();
+            assert!(reap_stopped_command(&mut service, sibling));
+        }
+        if generation == 0 && matches!(mode, "regroup" | "detach" | "detach-live") {
+            assert_eq!(sys::process_group(child), Some(parent));
+            assert!(service.processes_using_copy("thread"));
+            assert_eq!(
+                service.cgroups.thread_id_for_pid(child).as_deref(),
+                live_harness.then_some("thread")
+            );
+            std::io::Write::write_all(&mut input, b"\n").unwrap();
+            assert_eq!(read_pid(), child);
+            let (_, group, session) = sys::parent_group_session(child).unwrap();
+            assert_eq!(group, child);
+            assert_eq!(session == child, mode != "regroup");
+            service.frames_on_wake(&mut log);
+            if live_harness {
+                assert!(service.processes_using_copy("thread"));
+                assert_eq!(service.cgroups.thread_id_for_pid(child), None);
+                retire(&mut service, &mut log);
+            }
+        } else if generation == 0 && (live_harness || second_move) {
             assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
             if second_move {
                 assert!(

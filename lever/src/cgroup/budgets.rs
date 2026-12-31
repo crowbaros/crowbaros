@@ -109,17 +109,35 @@ struct History {
 
 #[derive(Clone)]
 struct UnresolvedGroup {
-    members: std::collections::HashSet<sys::GroupMember>,
+    observed: sys::GroupMember,
+    members: std::collections::HashSet<Identity>,
     sources: std::collections::HashSet<Identity>,
     handle: Option<Arc<sys::GroupHandle>>,
 }
 
 impl UnresolvedGroup {
     fn includes(&self, group: Identity, member: sys::GroupMember) -> bool {
-        self.members.contains(&member)
-            || member.belongs_to(group).unwrap_or(false)
-                && self.members.iter().any(|seen| seen.session == member.session)
+        self.members.contains(&(member.pid, member.started))
+            || self.observed.session == member.session
+                && member.belongs_to(group).unwrap_or(false)
                 && sys::GroupHandle::current(self.handle.as_deref(), group).unwrap_or(false)
+    }
+
+    fn remains(&mut self, group: Identity) -> bool {
+        self.members
+            .retain(|&(pid, started)| !sys::identity_ended(pid, started));
+        !self.members.is_empty() || sys::GroupHandle::current(self.handle.as_deref(), group).unwrap_or(true)
+    }
+
+    fn covered(&self, manager: &CgroupManager) -> bool {
+        let registered = |member| matches!(manager.registered_owner(member, None), Ok(Some(_)));
+        if self.members.is_empty() {
+            return registered(self.observed);
+        }
+        self.members.iter().all(|&(pid, started)| {
+            sys::LiveProcess::including_zombie(pid)
+                .is_some_and(|process| process.started == started && registered(process.member()))
+        })
     }
 }
 
@@ -175,7 +193,7 @@ impl History {
 
     fn remaining_groups(&self) -> MutexGuard<'_, HashMap<Identity, UnresolvedGroup>> {
         let mut groups = self.unresolved();
-        groups.retain(|&id, group| sys::GroupHandle::current(group.handle.as_deref(), id).unwrap_or(true));
+        groups.retain(|&id, group| group.remains(id));
         groups
     }
 
@@ -966,6 +984,7 @@ impl CgroupManager {
             };
             let mut groups = history.unresolved();
             let group = groups.entry(id).or_insert_with(|| UnresolvedGroup {
+                observed: observed[0],
                 members: Default::default(),
                 sources: Default::default(),
                 handle: self
@@ -976,20 +995,14 @@ impl CgroupManager {
             });
             group
                 .members
-                .retain(|seen| !sys::identity_ended(seen.pid, seen.started));
-            group.members.extend(observed);
+                .extend(observed.into_iter().map(|seen| (seen.pid, seen.started)));
             group.sources.extend(sources);
         }
     }
 
     pub(super) fn unresolved_commands(&self, thread: &str) -> bool {
-        self.command_history(thread).is_some_and(|history| {
-            history
-                .remaining_groups()
-                .values()
-                .flat_map(|group| &group.members)
-                .any(|&member| !matches!(self.registered_owner(member, None), Ok(Some(_))))
-        })
+        self.command_history(thread)
+            .is_some_and(|history| history.remaining_groups().values().any(|group| !group.covered(self)))
     }
 
     fn surviving_commands(&self, thread: &str) -> impl Iterator<Item = &Origin> {
