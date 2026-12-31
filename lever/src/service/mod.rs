@@ -2229,6 +2229,11 @@ impl Service {
         self.turns.harness_turn_quiet_in(tid, active, self.wake_quiet)
     }
 
+    fn note_quiet_reports(&mut self) {
+        self.turns
+            .note_quiet_reports(self.stop_timeout, |thread| self.harnesses.ends_its_own_turns(thread));
+    }
+
     /// The turns a harness began that were asked to stop, have said nothing
     /// since, and have nothing of theirs still on its way. A
     /// harness that says when its own turns end has yet to say so for these.

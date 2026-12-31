@@ -5210,7 +5210,7 @@ impl Service {
             OwnTurnSource::Scheduled => (None, None),
             OwnTurnSource::Report { turn, reference }
                 if !reference.is_empty()
-                    && meta.latest_turn.is_some_and(|latest| (1..=latest).contains(&turn))
+                    && meta.latest_turn.is_some_and(|latest| (1..=latest).contains(turn))
                     && matches!(self.recorded().turn_state(thread_id, *turn), Ok(Some(_))) =>
             {
                 (Some(*turn), Some((*turn, reference)))

@@ -181,7 +181,7 @@ impl Service {
             if first_turn {
                 self.stop_helper_commands(thread_id, &record.id, stop);
             }
-            if !self.turns.release_report_helper(thread_id, harness_subagent_id) {
+            if !self.record().release_report_helper(thread_id, harness_subagent_id) {
                 self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
             }
         }
@@ -214,7 +214,7 @@ impl Service {
         recorded_turn: u64,
         launch: Option<SubagentLaunch>,
     ) -> Option<HelperStop> {
-        if let Some(Source::Stopped { turn, asked }) = self.turns.report_helper(thread_id, harness_subagent_id)
+        if let Some(Source::Stopped { turn, asked }) = self.recorded().report_helper(thread_id, harness_subagent_id)
             && turn == recorded_turn
         {
             return Some(HelperStop::Thread(asked));
@@ -268,34 +268,20 @@ impl Service {
         launch: Option<SubagentLaunch>,
         state: Option<&SubagentState>,
     ) -> bool {
-        if self.recorded().working_subagent_of_session(thread, session).is_some() {
-            return false;
-        }
-        let source = if let Some(run) = launch.and_then(|launch| launch.run) {
-            self.turns.run_owner(thread, run)
-        } else if launch.is_some_and(|launch| launch.turn.is_some() || launch.pending.is_some()) {
-            None
-        } else if let Some(source) = self.turns.report_helper(thread, session) {
-            Some(source)
-        } else if let Some(parent) = self.launcher_session(thread, session) {
-            self.turns.report_helper(thread, parent)
-        } else if self.turns.has_unrecorded_report(thread)
-            && self
-                .thread_harness(thread)
+        let Some(source @ Source::Unrecorded(_)) = self.recorded().report_helper_source(
+            thread,
+            session,
+            launch,
+            self.launcher_session(thread, session),
+            self.thread_harness(thread)
                 .and_then(|h| h.retired_turn_of(session))
-                .is_none()
-            && (launch.is_some() || self.recorded().subagent_turn(thread, session).ok().flatten().is_none())
-        {
-            self.turns.unrecorded_report(thread)
-        } else {
-            None
-        };
-        let Some(source @ Source::Unrecorded(_)) = source else {
+                .is_some(),
+        ) else {
             return false;
         };
         if state.is_some_and(|state| *state != SubagentState::Working) {
-            self.turns.release_report_helper(thread, session);
-        } else if self.turns.keep_report_helper(thread, session, source)
+            self.record().release_report_helper(thread, session);
+        } else if self.record().keep_report_helper(thread, session, source)
             && let Some(harness) = self.thread_harness_mut(thread)
         {
             harness.cancel_session(session);
@@ -794,7 +780,7 @@ impl Service {
             self.record().save_subagent_stop(&record.id, log);
             changed
         } else {
-            self.turns.release_report_helper(thread_id, harness_subagent_id);
+            self.record().release_report_helper(thread_id, harness_subagent_id);
             let launcher = if launch.is_none() {
                 self.launcher_session(thread_id, harness_subagent_id).map(str::to_owned)
             } else {
@@ -883,7 +869,7 @@ impl Service {
         self.recorded()
             .working_subagent_of_session(thread_id, harness_subagent_id)
             .map(|s| s.turn)
-            .or_else(|| self.turns.report_helper(thread_id, harness_subagent_id)?.turn())
+            .or_else(|| self.recorded().report_helper(thread_id, harness_subagent_id)?.turn())
             .or_else(|| {
                 let launcher = self.launcher_session(thread_id, harness_subagent_id)?;
                 let record = self.recorded();

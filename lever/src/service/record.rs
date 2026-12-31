@@ -14,14 +14,16 @@ pub(super) enum ReadScope {
 use super::HarnessKey;
 use super::journal::{HelperStop, PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
-use super::turns::{HarnessStart, PendingHelper, SubagentStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
+use super::turns::{
+    HarnessStart, PendingHelper, Source, SubagentStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent,
+};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
     queued_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event,
     thread_moved, thread_updated, unix_now, video_event,
 };
 use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
-use crate::harness::{LimitedSession, SessionHistory};
+use crate::harness::{LimitedSession, SessionHistory, SubagentLaunch};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::removal::{Approved, Inspection, Outcome, Plan, Recovery};
@@ -1314,6 +1316,38 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn command_owner(&self, thread: &str, call: &str) -> Option<(u64, Option<String>)> {
         self.turns.command_owner(thread, call)
+    }
+
+    pub(super) fn report_helper(&self, thread: &str, session: &str) -> Option<Source> {
+        self.turns.report_helper(thread, session)
+    }
+
+    pub(super) fn report_helper_source(
+        &self,
+        thread: &str,
+        session: &str,
+        launch: Option<SubagentLaunch>,
+        parent: Option<&str>,
+        retired: bool,
+    ) -> Option<Source> {
+        if self.working_subagent_of_session(thread, session).is_some() {
+            return None;
+        }
+        if let Some(run) = launch.and_then(|launch| launch.run) {
+            return self.turns.run_owner(thread, run);
+        }
+        if launch.is_some_and(|launch| launch.turn.is_some() || launch.pending.is_some()) {
+            return None;
+        }
+        if let Some(source) = self.report_helper(thread, session) {
+            return Some(source);
+        }
+        if let Some(parent) = parent {
+            return self.report_helper(thread, parent);
+        }
+        let report = self.turns.unrecorded_report(thread)?;
+        (!retired && (launch.is_some() || self.subagent_turn(thread, session).ok().flatten().is_none()))
+            .then_some(report)
     }
 
     /// A subagent that works, by Lever's ID for it.
@@ -5176,6 +5210,14 @@ impl<'a> Recorder<'a> {
             }
         }
         Ok(records)
+    }
+
+    pub(super) fn keep_report_helper(&mut self, thread: &str, session: &str, source: Source) -> bool {
+        self.turns.keep_report_helper(thread, session, source)
+    }
+
+    pub(super) fn release_report_helper(&mut self, thread: &str, session: &str) -> bool {
+        self.turns.release_report_helper(thread, session)
     }
 
     /// Tracks a subagent that works, so its thread stays working after the
