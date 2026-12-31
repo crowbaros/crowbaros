@@ -2077,3 +2077,62 @@ fn one_cleanup_pass_disowns_a_group_reused_outside_lever_before_its_new_leader_e
         assert!(!service.cgroups.retired("earlier"));
     }
 }
+
+#[test]
+fn one_cleanup_pass_a_zombie_leader_still_identifies_its_workers_at_registration() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let mut leader = group_child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut worker = group_child(group);
+    let exit = sys::PidFd::open(group).unwrap();
+    drop(leader.stdin.take());
+    until(|| exit.has_exited());
+    let mut groups = crate::cgroup::CgroupManager::disabled();
+    groups.record_fallback_process("book", group, birth);
+    assert!(leader.wait().unwrap().success());
+    let owner = groups.thread_id_for_pid(worker.id());
+    let visible = groups.thread_child_pids("book", None, &[]);
+    assert!(worker.wait().unwrap().success());
+    assert_eq!(owner.as_deref(), Some("book"));
+    assert_eq!(visible, [worker.id()]);
+}
+
+#[test]
+fn one_cleanup_pass_a_live_harness_keeps_project_usage_unknown_without_a_start_time() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for known in [true, false] {
+        let (mut service, dir) = test_service("unreadable-start");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        prepare_fallback_projects(&mut service, &dir, &mut log);
+        let mut live = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let mut stub = StubHarness::new(None).0;
+        stub.pid = Some(live.id());
+        let birth = if known { sys::start_time(live.id()).unwrap() } else { 0 };
+        stub.started = Some(birth);
+        let key = HarnessKey::Thread("thread".into());
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("instance", stub, false, false));
+        service.sync_fallback_pid(&key);
+        let state = |service: &Service| {
+            (
+                service.cgroups.tracks_fallback("thread", (live.id(), birth)),
+                service.cgroups.resources("book", None).cpu_ms,
+            )
+        };
+        let before = state(&service);
+        service.harvest_reaped_orphans();
+        let after = state(&service);
+        drop(live.stdin.take());
+        live.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(before, (true, None), "known start time: {known}");
+        assert_eq!(after, before, "known start time: {known}");
+    }
+}

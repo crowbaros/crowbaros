@@ -703,8 +703,8 @@ fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_gro
     assert!(running.empty_fallback_owners().next().is_none());
     assert!(running.tracks_fallback("other", (group, birth)));
     assert!(leader.wait().unwrap().success());
-    for thread in running.empty_fallback_owners().collect::<Vec<_>>() {
-        running.prune_empty_fallback_groups(&thread, &[]);
+    for (thread, group) in running.empty_fallback_owners().collect::<Vec<_>>() {
+        running.prune_empty_fallback_group(&thread, group);
     }
     assert!(!running.tracks_fallback("other", (group, birth)));
 }

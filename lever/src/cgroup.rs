@@ -101,6 +101,14 @@ struct Retirement {
     session: Option<Directory>,
 }
 
+fn fallback_group_expired((pgid, started): (u32, u64), keep_pids: &[u32]) -> bool {
+    if started == 0 {
+        sys::group_gone(pgid)
+    } else {
+        !sys::original_group_remains(pgid, started, keep_pids)
+    }
+}
+
 impl Retirement {
     fn new(harness: Option<u32>, fallback: Vec<(u32, u64)>) -> Self {
         Self {
@@ -254,9 +262,9 @@ impl CgroupManager {
     /// Records a harness's POSIX process group (`pgid == pid`) for fallback
     /// teardown when control groups are unavailable.
     pub fn record_fallback_process(&mut self, thread_id: &str, pid: u32, started: u64) {
-        let session = sys::live_session(pid)
-            .filter(|&(_, birth)| birth == started)
-            .map_or(pid, |(session, _)| session);
+        let session = sys::LiveProcess::including_zombie(pid)
+            .filter(|process| process.started == started)
+            .map_or(pid, |process| process.session);
         self.record_fallback_group(thread_id, (pid, started), session);
     }
 
@@ -471,11 +479,15 @@ impl CgroupManager {
             .into_iter()
             .flatten()
             .copied()
-            .filter(|&(pgid, started)| !sys::original_group_remains(pgid, started, keep_pids))
+            .filter(|&group| fallback_group_expired(group, keep_pids))
             .collect();
         for group in expired {
             self.remove_fallback_group(thread_id, group);
         }
+    }
+
+    pub(crate) fn prune_empty_fallback_group(&mut self, thread_id: &str, group: (u32, u64)) {
+        let _ = self.remove_fallback_group(thread_id, group);
     }
 
     fn retire_remaining_work(&mut self, thread_id: &str) {
@@ -556,10 +568,10 @@ impl CgroupManager {
         }
     }
 
-    pub(crate) fn empty_fallback_owners(&self) -> impl Iterator<Item = String> + '_ {
+    pub(crate) fn empty_fallback_owners(&self) -> impl Iterator<Item = (String, (u32, u64))> + '_ {
         self.fallback_registrations()
-            .filter(|&((pgid, started), _)| !sys::original_group_remains(pgid, started, &[]))
-            .map(|(_, thread)| thread.clone())
+            .filter(|&(group, _)| fallback_group_expired(group, &[]))
+            .map(|(group, thread)| (thread.clone(), group))
     }
 
     pub(crate) fn forget_reaped_groups(&mut self) {
@@ -1590,6 +1602,27 @@ mod tests {
         assert_eq!(current, [worker.id()]);
         assert_eq!(owner.as_deref(), Some("current"));
         assert!(!ending);
+    }
+
+    #[test]
+    fn an_expired_fallback_registration_does_not_prune_a_replacement() {
+        if !sys::in_reaper_test() {
+            return;
+        }
+        let mut leader = group_child(0);
+        let group = leader.id();
+        let birth = sys::start_time(group).unwrap();
+        let mut groups = CgroupManager::disabled();
+        groups.record_fallback_process("earlier", group, birth);
+        assert!(leader.wait().unwrap().success());
+        let mut empty = groups.empty_fallback_owners().collect::<Vec<_>>();
+        assert_eq!(empty.len(), 1);
+        let (thread, expired) = empty.pop().unwrap();
+        let replacement = (group, birth + 1);
+        groups.record_fallback_group("current", replacement, group);
+        groups.prune_empty_fallback_group(&thread, expired);
+        assert!(!groups.tracks_fallback("earlier", expired));
+        assert!(groups.tracks_fallback("current", replacement));
     }
 
     #[test]

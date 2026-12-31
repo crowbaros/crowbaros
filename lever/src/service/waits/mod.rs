@@ -664,7 +664,11 @@ impl Service {
                 exited.insert(tid);
             }
         }
-        exited.extend(self.cgroups.empty_fallback_owners());
+        let empty = self.cgroups.empty_fallback_owners().collect::<Vec<_>>();
+        for (thread, group) in empty {
+            self.cgroups.prune_empty_fallback_group(&thread, group);
+            exited.insert(thread);
+        }
         for tid in exited {
             if self.cgroups.retired(&tid) {
                 self.retired_child_exited(&tid);
