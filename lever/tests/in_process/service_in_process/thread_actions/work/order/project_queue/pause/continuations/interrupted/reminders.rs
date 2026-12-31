@@ -346,19 +346,23 @@ fn group_pause_leaves_the_persons_reminder_between_reports_alone() {
 
 #[test]
 fn group_pause_stop_keeps_a_persons_due_reminder_between_reports() {
-    let (mut plan, middle, child) = direct_turn_between_reports();
-    set_reminder(&mut plan, &middle);
-    carry_report(&mut plan, &middle, &child);
-    change(&mut plan, "pause-group");
-    reminder_due(&mut plan, &middle);
-    change(&mut plan, "stop-group");
-    let plan = waiting::again(plan);
-    assert_eq!(
-        plan.working
-            .pair
-            .count("waits WHERE held IS NULL AND pending IS NOT NULL"),
-        1
-    );
+    for paused in [false, true] {
+        let (mut plan, middle, child) = direct_turn_between_reports();
+        set_reminder(&mut plan, &middle);
+        carry_report(&mut plan, &middle, &child);
+        if paused {
+            change(&mut plan, "pause-group");
+        }
+        reminder_due(&mut plan, &middle);
+        change(&mut plan, "stop-group");
+        let plan = waiting::again(plan);
+        assert_eq!(
+            plan.working
+                .pair
+                .count("waits WHERE held IS NULL AND pending IS NOT NULL"),
+            1
+        );
+    }
 }
 
 #[test]
@@ -418,4 +422,92 @@ fn group_pause_stops_a_resumed_reminder_before_it_is_due() {
     let (mut plan, child) = finished_with_reminder();
     change(&mut plan, "resume-group");
     stop_and_check_reminder(&mut plan, &child);
+}
+
+#[test]
+fn ownership_stop_reaches_a_finished_assignments_reminder_after_its_report_is_suppressed() {
+    let (mut plan, child) = reminder_with_sibling();
+    plan.working.finishes(&child, 1);
+    plan.end_parent(1);
+    let parent = plan.working.parent.clone();
+    plan.working.follows_up(&parent, 2);
+    let stop = json!({"op":"stop","thread":parent,"turn":2});
+    assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+    plan.working.stops(&parent, 2);
+    plan.ends(1, "Ready.", TurnOutcome::Done);
+    assert_eq!(
+        plan.working
+            .pair
+            .count("task_groups WHERE delivery='suppressed' AND report_only_stop AND NOT stopped"),
+        1
+    );
+    assert_eq!(plan.working.pair.count("tasks WHERE ended_at IS NULL"), 0);
+    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+    change(&mut plan, "stop-group");
+    let plan = waiting::again(plan);
+    assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+}
+
+#[test]
+fn ownership_agent_cancellation_holds_only_the_selected_assignments_due_reminder() {
+    for due in [false, true] {
+        let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
+        let child = plan.child(0).unwrap();
+        let sibling = plan.child(1).unwrap();
+        for thread in [&child, &sibling] {
+            plan.working.opens(thread, 1, MODEL);
+            set_reminder(&mut plan, thread);
+        }
+        if due {
+            reminder_due(&mut plan, &child);
+        }
+        let parent = plan.working.parent.clone();
+        plan.working.cancels(&parent, &child);
+        plan.working.stops(&child, 1);
+        plan.rest();
+        assert_eq!(plan.row(0)["state"], "stopped");
+        let mut plan = waiting::again(plan);
+        plan.rest();
+        assert_eq!(
+            plan.working.pair.count("waits WHERE held='stop' AND pending IS NULL"),
+            i64::from(due)
+        );
+        assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 2 - i64::from(due));
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+    }
+}
+
+#[test]
+fn ownership_a_person_releasing_a_reminder_does_not_restart_the_stopped_assignment() {
+    for changed in [false, true] {
+        let (mut plan, child) = reminder_with_sibling();
+        let sibling = plan.child(1).unwrap();
+        change(&mut plan, "stop-group");
+        plan.working.stops(&child, 1);
+        plan.working.stops(&sibling, 1);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+        plan.working.follows_up(&child, 2);
+        plan.working.finishes(&child, 2);
+        assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+        if changed {
+            clear_project(&plan);
+        }
+        plan.working
+            .pair
+            .db
+            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
+            .unwrap();
+        assert!(plan.working.prompt_in(&child, 3).is_some());
+        assert_eq!(
+            plan.working
+                .pair
+                .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=3"),
+            0
+        );
+        if !changed {
+            let given = plan.working.passes_on(&child, "more", &assign("fake"));
+            assert_eq!(given["ok"], true, "{given}");
+        }
+    }
 }

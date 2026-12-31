@@ -906,11 +906,17 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO stopped_group_inputs
-                     SELECT thread_id,turn_number,NULL FROM assigned_desktop_work
-                     WHERE task=?1 AND EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||group_id)",
+                     SELECT thread_id,turn_number,NULL FROM assigned_desktop_work WHERE task=?1",
                     [&task],
                 )
-                .map_err(|e| format!("could not withdraw the assignment’s desktop questions: {e}"))?;
+                .and_then(|_| {
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO stopped_group_waits
+                         SELECT id FROM assignment_waits WHERE task=?1 AND held IS NULL AND due",
+                        [&task],
+                    )
+                })
+                .map_err(|e| format!("could not stop the assignment’s questions and reminders: {e}"))?;
             self.stopped_by_parent(&group)?;
             self.stop_work_below(&[task], false)
         })

@@ -3588,9 +3588,11 @@ Apply these rules at each step of a
   a reminder in `wait_source:` when the wait is created. A pause controls
   delivery and never establishes ownership. The store resolves both links
   through `assignment_messages` and `assignment_waits` for Pause, Stop,
-  startup and delivery. Claim the input and bind its turn to the same
-  task in `task_input_turns` in one transaction. Promotion ends that
-  authority. Recover known unsent work only while it is still authorized.
+  startup and delivery. At startup look for an assigned reply anywhere
+  in the queue and drain in order. Check each entry against its own
+  source. Claim the input and bind its turn to the same task in
+  `task_input_turns` in one transaction. Promotion ends that authority.
+  Recover known unsent work only while it is still authorized.
   Retire stale claims and leave an uncertain delivery for the person
   to decide. Repeating Stop or recovery must never send a second prompt
   or perform an act twice.
@@ -4210,9 +4212,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   on a reused child leaves the other groups' inputs alone. An Agent's
   cancellation withdraws that assignment's questions and keeps queued
   answers and future reminders. Hold a reminder already due when its
-  group is cancelled. Record which assignment requested private input when the
-  request opens. Keep pending delivery in the scope of Stop and recheck
-  the assignment even after its turn ends. A person's own turn between
+  assignment or group is cancelled. Suppressing a report leaves the
+  group's remaining inputs open to Stop. When a person's message lifts
+  the Stop on a reminder, drop the link to the stopped assignment.
+  Record which assignment requested private input when the request opens.
+  Keep pending delivery in the scope of Stop and recheck the assignment
+  even after its turn ends. A person's own turn between
   reports keeps its questions and reminders separate from the assignment.
   Hold the task's reminders even if they fall due after it finishes.
   Check the task that set the reminder, even if a later assignment on

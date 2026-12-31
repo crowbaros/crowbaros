@@ -90,16 +90,14 @@ impl Store {
     pub(crate) fn queue_needs_recovery(&self, thread: &str) -> Result<bool, String> {
         self.conn
             .prepare_cached(
-                "SELECT 1 FROM assignment_messages WHERE id=(
-                     SELECT id FROM queued WHERE thread_id=?1 AND state='queued' ORDER BY seq LIMIT 1)
+                "SELECT 1 FROM assignment_messages WHERE thread_id=?1
                  UNION ALL
                  SELECT 1 FROM tasks t JOIN meta p ON p.key='pause_revision:'||t.group_id
                  WHERE t.child_thread=?1 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)
                    AND (t.ended_at IS NULL OR EXISTS (
-                       SELECT 1 FROM assignment_messages m WHERE m.thread_id=?1 AND m.child_turn<=t.child_turn)
-                       OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=?1 AND q.state='queued'
-                                  AND (q.return_from<=t.child_turn
-                                       OR EXISTS (SELECT 1 FROM meta WHERE key='paused_reply:'||q.id AND value=t.id))))",
+                       SELECT 1 FROM queued q WHERE q.thread_id=?1 AND q.state='queued'
+                         AND (q.return_from<=t.child_turn
+                              OR EXISTS (SELECT 1 FROM meta WHERE key='paused_reply:'||q.id AND value=t.id))))",
             )
             .and_then(|mut query| query.exists([thread]))
             .map_err(failed)
@@ -200,7 +198,7 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)
                  )
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
-                        t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop,
+                        EXISTS (SELECT 1 FROM stopped_assignments s WHERE s.id=t.id),
                         t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held'
                  FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id",
             )

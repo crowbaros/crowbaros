@@ -306,7 +306,8 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
              WHERE g.parent_thread=?1 AND g.id=?2 AND g.delivery<>'delivered'
                AND (g.stopped OR g.delivery IN ('collecting','ready','held') OR t.id IS NOT NULL
-                    OR g.id IN (SELECT id FROM paused_groups))
+                    OR g.id IN (SELECT id FROM paused_groups)
+                    OR g.report_only_stop AND EXISTS (SELECT 1 FROM group_inputs i WHERE i.group_id=g.id))
                AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
              ORDER BY t.position",
             )
