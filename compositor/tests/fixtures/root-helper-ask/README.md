@@ -17,6 +17,7 @@ between the two where an op has more than one.
 | `ask`, a thread's | [`ask.thread.request.json`](ask.thread.request.json) | The ask for an act a thread asked for, with the thread's ID |
 | `ask`, a batch | [`ask.batch.request.json`](ask.batch.request.json) | The ask for an ordered list of acts the person's own program asked for, behind one yes |
 | `ask`, files from a system copy | [`ask.files.request.json`](ask.files.request.json) | The longest ask `system-copy apply` or `system-copy undo` raises: 16 files and 120 changed lines in 25 sections, each of at most 16 rows |
+| `ask`, a delegate’s selection | [`ask.delegate.request.json`](ask.delegate.request.json) | The files selected from the delegate’s named system copy require the person’s own answer |
 | `ask`, a whole update | [`ask.update.request.json`](ask.update.request.json) | The ask for `software update-everything`: a snapshot and the one that goes after it, Void's packages, the packages one app needs, and what is cleaned up |
 | `update` | [`update.request.json`](update.request.json), [`update.reply.json`](update.reply.json) | Changes the act of the person's ask above while it is open. The root helper does not send it yet |
 | `cancel` | [`cancel.request.json`](cancel.request.json), [`cancel.reply.json`](cancel.reply.json) | Ends the person's ask above while it is open |
@@ -30,7 +31,9 @@ Fulcrum draws in fixed slots.
 One act is an object with a `title`, a `sentence` when it has one, and its
 `rows`. A row is a `label`, its `value`, and `machine`, which says whether
 the value is machine text, set in monospace, or words. A batch is an object
-with a `title` and its `acts`, in order, each one act as above. Nothing else
+with a `title` and its `acts`, in order, each one act as above. With
+`require_person: true`, even YOLO mode and a root allowance leave it waiting
+for the person. Fulcrum echoes the field in the answer. Nothing else
 is in an act: Fulcrum refuses a field it does not know.
 
 Changed files are one act of the root helper's, shown in the same shape as a
@@ -50,6 +53,7 @@ byte:
 | Answer | File | When Fulcrum sends it |
 | --- | --- | --- |
 | `yes` | [`ask.yes.reply.json`](ask.yes.reply.json) | The person said yes to their own ask, after its half second |
+| `yes`, a delegate’s selection | [`ask.yes.delegate.reply.json`](ask.yes.delegate.reply.json) | The person said yes to those files and lines |
 | `no`, `refused` | [`ask.no.refused.reply.json`](ask.no.refused.reply.json) | The person refused their own ask |
 | `no`, `stopped` | [`ask.no.stopped.reply.json`](ask.no.stopped.reply.json) | A Stop refused the thread's ask while it waited |
 | `no`, `no-trusted-fonts` | [`ask.no.no-trusted-fonts.reply.json`](ask.no.no-trusted-fonts.reply.json) | Fulcrum has no root-owned system font to draw the person's ask with |

@@ -224,6 +224,70 @@ fn missing_roles_models_and_insufficient_access_stop_before_a_child_starts() {
 }
 
 #[test]
+fn a_system_copy_role_cannot_require_edits_to_the_project() {
+    let mut work = asking::parent_on(HarnessKind::Codex, asking::WORKSPACE);
+    let pair = &mut work.pair;
+    experiments::install_copy_tools(pair);
+    let mut choice = asking::with("codex", &json!({"role":"implementer","access":"parent"}));
+    choice["workspace"] = json!({"type":"system_copy"});
+    let ask = json!({"op":"delegate","thread":work.parent,"turn":1,"key":"direct","assignments":[choice]});
+    let reply = service_request(pair, &ask);
+    assert!(
+        reply["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("edit files")),
+        "{reply}"
+    );
+    assert_eq!(asking::tasks(pair), 0);
+    choice.as_object_mut().unwrap().remove("workspace");
+    asking::ask_before(pair);
+    let call = call_for(pair, "override", &[choice]);
+    let card = pair.request(&call);
+    assert!(!card.to_string().contains("in-system-copy"), "{card}");
+}
+
+#[test]
+fn a_system_copy_role_keeps_its_instructions_and_owner_without_offering_a_return() {
+    for (kind, mode, instance) in [
+        (HarnessKind::Codex, asking::WORKSPACE, "codex"),
+        (HarnessKind::OpenCode, asking::FULL, "opencode"),
+    ] {
+        let mut work = asking::parent_on(kind, mode);
+        let pair = &mut work.pair;
+        experiments::install_copy_tools(pair);
+        use_home(pair);
+        let revision = save(pair, REVIEWER, REVIEW, None);
+        asking::ask_before(pair);
+        let choice = asking::with(instance, &json!({"role":"reviewer","access":"parent"}));
+        let call = call_for(pair, "review", std::slice::from_ref(&choice));
+        let card = pair.request(&call);
+        assert!(card.to_string().contains("in-system-copy"), "{card}");
+        assert_eq!(pair.answer(&card, "in-system-copy")["reply"], "ok");
+        let given = asking::receipt(&pair.next());
+        let task = &given["tasks"][0];
+        let child = task["child"].as_str().unwrap().to_owned();
+        assert_eq!(task["system_copy"]["owner"], child, "{task}");
+        work.child.clone_from(&child);
+        groups::open_on(
+            &mut work,
+            &child,
+            "review",
+            asking::READS,
+            choice["model"].as_str().unwrap(),
+        );
+        let prompt = work.prompt_in(&child, 1).unwrap();
+        assert!(prompt.contains(REVIEW), "{prompt}");
+        work.end(&child, 1);
+        let result = work.result();
+        assert_eq!(result["role"]["revision"], revision, "{result}");
+        assert_eq!(result["role"]["supplied"], true, "{result}");
+        assert_eq!(result["system_copy"]["owner"], child, "{result}");
+        let choices = targets(&mut work.pair);
+        assert_eq!(choices["saved"]["members"], Value::Null, "{choices}");
+    }
+}
+
+#[test]
 fn a_role_is_quoted_for_one_brief_and_counts_toward_its_formatted_limit() {
     let mut pair = two_models(FULL);
     let revision = save(&mut pair, REVIEWER, &"@".repeat(12 * 1024), None);

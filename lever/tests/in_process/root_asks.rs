@@ -245,8 +245,9 @@ fn run_as_root_reaches_the_root_helper_as_the_thread_and_answers_in_the_turn() {
 #[test]
 fn an_ordered_list_goes_behind_one_ask_and_says_which_act_failed() {
     let dir = TempDir::new();
-    let root = FakeRootHelper::spawn(&dir.0.join("root.sock"), |_| {
-        Answer::Fail("Batch failed at act 2 of 2: /usr/bin/xbps-install exited with 1".into())
+    let root = FakeRootHelper::spawn(&dir.0.join("root.sock"), |_| Answer::Fail {
+        message: "Batch failed at act 2 of 2: /usr/bin/xbps-install exited with 1".into(),
+        nothing_applied: false,
     });
     let (mut svc, handle, mut log) = service(&dir.0, &root.path);
     let turn = working_turn(&mut svc, &handle, &mut log);

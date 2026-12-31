@@ -143,10 +143,20 @@ Everything else is optional. The `delegate` schema has the details.
 | The work needs something said here | `context` with the text you choose |
 | The work needs what another task finds or changes | `after` with the positions of those assignments, counted from 1. Give all of them in one request of up to three, the earlier ones first |
 | The delegates should discuss the work | `messages`. `earlier_turns` also gives them recent conversation |
+| It should try a system change | `"workspace":{"type":"system_copy"}`. See **System experiment** |
 | Its edits or builds should reach nobody else | `"workspace":{"type":"copy"}`. See **Folder or copy** |
 | You know which files it will change | `files`, so Lever can warn about an overlap and tell which edits you can bring back |
 | The work has a clear result or stopping point | `done_when` and `stop_when` |
 | You want one report for the whole group | `"report":"group"` |
+
+**System experiment.** Use only a disposable system copy. Give a fresh local
+delegate a specific change to try, leaving out project files and group
+messages. If Lever cannot isolate it, stop. The child can run commands as
+root in its copy, offline and without home files. Applying files needs the
+person's separate yes. Report the owner and copy ID, which files were
+selected and which actually changed. Check the application record after an
+interruption. Undo can restore matching files. Programs may already have
+acted on them. Leave the copy for the person to review or discard.
 
 **Folder or copy.** Lever locks nothing in this folder, so give each delegate
 here different files to change and leave those alone until it ends. Ask for a

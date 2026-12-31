@@ -151,7 +151,7 @@ fn message(socket: &mut FramedStream, until: Instant) -> Result<ServerMessage, F
     socket.read_frame_before(until)
 }
 
-fn finish(side: &Side, request: &Local, hold: &Hold, result: &mpsc::Sender<Reply>) -> io::Result<()> {
+fn finish(side: &Side, request: &Local, hold: &Hold, result: &mpsc::Sender<Reply>) -> io::Result<Reply> {
     let ended = (|| {
         let mut socket = side.connect(side.deadline)?;
         socket.write_frame_before(request, side.deadline)?;
@@ -176,8 +176,7 @@ fn finish(side: &Side, request: &Local, hold: &Hold, result: &mpsc::Sender<Reply
                 Reply::Error { message } => Some(message),
                 _ => None,
             });
-            let _ = result.send(reply);
-            Ok(())
+            Ok(reply)
         }
         Err(problem) => {
             hold.end(Some(LOST));
@@ -202,17 +201,14 @@ fn copy_path(socket: &mut FramedStream, side: &Side, project: &str, id: String) 
     })
 }
 
-fn run(side: &Side, mut request: RunProjectScript, result: &mpsc::Sender<Reply>) -> io::Result<()> {
+fn run(side: &Side, mut request: RunProjectScript, result: &mpsc::Sender<Reply>) -> io::Result<Option<Reply>> {
     let id = crate::random().map_err(|_| io::Error::other("Could not name this run."))?;
     request.request_id = Some(id.clone());
     let mut socket = side.connect(side.deadline)?;
     if let Some(copy) = request.copy_path.take() {
         match copy_path(&mut socket, side, &request.project, copy)? {
             Ok(folder) => request.copy_path = Some(folder),
-            Err(refused) => {
-                let _ = result.send(refused);
-                return Ok(());
-            }
+            Err(refused) => return Ok(Some(refused)),
         }
     }
     ask(&mut socket, Local::Projects { watch: true }, side.deadline)?;
@@ -229,17 +225,13 @@ fn run(side: &Side, mut request: RunProjectScript, result: &mpsc::Sender<Reply>)
             }
             Ok(Ok(_)) => {}
             Ok(Err(reply)) => {
-                if !started {
-                    let _ = result.send(match reply {
-                        Received::ProjectScript(run) => Reply::Run { run: run.run_id },
-                        other => refusal(other),
-                    });
-                }
-                return Ok(());
+                return Ok((!started).then(|| match reply {
+                    Received::ProjectScript(run) => Reply::Run { run: run.run_id },
+                    other => refusal(other),
+                }));
             }
             Err(FrameError::TimedOut) if !started => {
-                let _ = result.send(error("This action did not start in time. Try again."));
-                return Ok(());
+                return Ok(Some(error("This action did not start in time. Try again.")));
             }
             Err(problem) => return Err(problem.into()),
         }
@@ -280,7 +272,7 @@ impl Jobs {
             }
         };
         self.pool.hold(call, move |side, result| {
-            let _ = finish(&side, &request, &hold, &result);
+            finish(&side, &request, &hold, result).map(Some)
         });
     }
 
@@ -293,7 +285,7 @@ impl Jobs {
         };
         self.pool.hold(call, move |side, result| {
             let _hold = hold;
-            let _ = run(&side, request, &result);
+            run(&side, request, result)
         });
     }
 }
@@ -301,6 +293,52 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_action_refusal_waits_for_the_worker_to_give_up_its_place() {
+        use crate::bridge::tests::{request, send};
+        use crowbar_ipc::frames::{LARGE_MAX_FRAME, VERSION_1, state_version};
+        use serde_json::json;
+        use std::{os::unix::net::UnixListener, thread};
+
+        for copy in [None, Some("c")] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("person");
+            let listener = UnixListener::bind(&path).unwrap();
+            let side = Side::new(&path, Instant::now() + crate::bridge::TIMEOUT);
+            let action = RunProjectScript {
+                project: "p".into(),
+                script_id: "test".into(),
+                expected_revision: Some("r".into()),
+                thread_id: None,
+                copy_path: copy.map(str::to_owned),
+                setup: false,
+                request_id: None,
+            };
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (mut peer, _) = listener.accept().unwrap();
+                    peer.set_read_timeout(Some(ANSWER)).unwrap();
+                    state_version(&mut peer, VERSION_1, LARGE_MAX_FRAME).unwrap();
+                    if copy.is_some() {
+                        assert!(matches!(request(&mut peer), Local::ProjectCopies(_)));
+                    } else {
+                        assert_eq!(request(&mut peer), Local::Projects { watch: true });
+                        send(&mut peer, json!({"reply":"projects","projects":[]}));
+                        assert!(matches!(request(&mut peer), Local::RunProjectScript(_)));
+                    }
+                    send(
+                        &mut peer,
+                        json!({"reply":"error","code":"refused","message":"Try later."}),
+                    );
+                });
+                let (result, early) = mpsc::channel();
+                let reply = run(&side, action, &result).unwrap();
+                assert_eq!(early.try_recv(), Err(mpsc::TryRecvError::Empty));
+                assert_eq!(reply, Some(error("Try later.")));
+            });
+        }
+    }
 
     #[test]
     fn work_that_failed_leaves_the_next_try_alone_as_it_ends() {

@@ -3308,6 +3308,7 @@ mod tests {
             shared_mcp_servers: Vec::new(),
             processes: Default::default(),
             limited: limited.then(|| LimitedSession {
+                system_copy: false,
                 collaborate: false,
                 delegates: false,
                 access: crowbar_protocol::lever::DelegateAccess::FilesOnly,

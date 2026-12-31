@@ -892,13 +892,17 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
         refused(&reply);
         return Ok(Ended::Failed);
     };
+    let attached = page
+        .parent
+        .filter(|source| !source.independent && page.thread == thread);
+    if attached.as_ref().is_some_and(|source| source.system_copy.is_some()) {
+        eprintln!("A system experiment stays with its parent. Start a fresh thread for independent work.");
+        return Ok(Ended::Refused);
+    }
     let Some(threads) = listed_threads(lever)? else {
         return Ok(Ended::Failed);
     };
-    let request = if let Some(source) = page
-        .parent
-        .filter(|source| !source.independent && page.thread == thread)
-    {
+    let request = if let Some(source) = attached {
         eprintln!("{} · {}", plain(thread), task_origin(&source));
         let gave_work = threads.iter().any(|listed| listed.is_delegate_of(thread));
         eprintln!("{}", source.promotion_explanation(gave_work));
@@ -1475,9 +1479,16 @@ fn show_member(
             why,
             overlaps,
             copy,
+            system_copy,
         } => {
             let own = copy.as_ref().map_or_else(String::new, |_| format!(" · {OWN_COPY}"));
             println!("{place} · {}{own}", access_name(*access, mode));
+            if let Some(copy) = system_copy {
+                for line in copy.details() {
+                    println!("{}", plain(&line));
+                }
+                println!("{}", crowbar_protocol::lever::TaskSystemCopy::SCOPE);
+            }
             let left_out = copy.iter().flat_map(|copy| &copy.left_out);
             for line in copy
                 .iter()
@@ -1499,8 +1510,12 @@ fn show_member(
             mode,
             why,
             copy,
+            system_copy,
         } => {
             println!("{place} · {}", access_name(*access, mode));
+            if let Some(copy) = system_copy {
+                println!("{}", plain(&copy.summary()));
+            }
             if let Some(line) = why {
                 println!("{}", plain(line));
             }

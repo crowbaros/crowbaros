@@ -21,6 +21,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Project list](#review-the-project-list-in-both-themes) | `lab/void/project_gallery.py` | 60 frames of project navigation, drafts and keyboard focus in both themes |
 | [Roles and teams](#review-roles-and-teams) | `lab/void/project_gallery.py --teams` | Choose, change and remove members by keyboard, return to a teammate and keep the draft |
+| [Delegated system copies](#review-delegated-system-copies) | `lab/void/project_gallery.py --system-copies` | Placement, selected files, an interrupted application, retained work and the child’s identity |
 | [Delegates](#review-delegated-work) | `lab/void/project_gallery.py --delegates` | Failures, evidence, the access each delegate has and keyboard selection in both themes |
 | [Subagents](#review-subagents) | `lab/void/project_gallery.py --subagent-controls` | Workflow readers, Stop, messages and unavailable controls with the keyboard in both themes |
 | [Open delegate](#review-an-open-delegate) | `lab/void/project_gallery.py --open-delegate` | Overlapping edits from each child, Stop, fixed access and keyboard mode choices in both themes |
@@ -684,6 +685,24 @@ and Light.
   the draft after each step.
 - A returning reviewer should be distinct from a new role, both in the
   list and on the draft. Check that it keeps messages on.
+
+### Review delegated system copies
+
+Run `lab/void/project_gallery.py --system-copies` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+Inspect the 30 numbered captures in order. Each set of five shows a
+360 px drawer at default or large text, or a 760 px split view at large
+text, in Dark and then Light. These are fixed records. No system copy
+is made and no protected ask is answered.
+
+1. Read the placement choices and the limits of a system copy.
+2. Locate the copy, owner and both files waiting for approval.
+3. Check which file changed, which stayed as it was, how to look up
+   the record and how to ask for an undo.
+4. Check that the owner and review and discard commands are still
+   visible after the child is gone.
+5. In the child, check the placement and access. There is no control
+   to make the child independent.
 
 ### Review delegated work
 

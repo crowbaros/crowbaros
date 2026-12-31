@@ -501,13 +501,16 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   timed mode's end. YOLO mode turned on while
   no root helper keeps the record is held in memory, and the root helper is
   told to record it when it connects. Fulcrum ends a timed YOLO mode itself
-  at its deadline, read against the wall clock. While YOLO mode is on, every act as root passes at once with
+  at its deadline, read against the wall clock. While YOLO mode is on, ordinary acts as root pass at once with
   `"decision":"yes","reason":"yolo-mode"`, the person's own too, locked or
   not, and the `yolo_mode` checks below let the Agent take captures and the
   clipboard and use any window with no share, but those [only the person
   uses](#apps-only-the-person-uses), each take and use still outlined; while
   the desktop is locked those stay refused and no ask is drawn. A thread's root allowance lets that thread's acts through, with
   `"reason":"root-allowance"`, and no other thread's or the person's. It
+  cannot answer a batch with `"require_person":true`, nor can YOLO mode.
+  These batches name the delegate's system copy and wait for a personal
+  answer even if an allowance begins while the ask is open. An allowance
   ends when the shell ends it, when Lever ends the thread's shares (the
   thread ends, or is archived or deleted), and when Lever goes, which also
   withdraws an ask for one. A Stop refuses a thread's act in either. The

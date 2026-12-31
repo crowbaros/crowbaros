@@ -99,7 +99,7 @@ impl Store {
         &self,
         task: &str,
         choice: &Assignment,
-        (allowed, copy): (bool, Option<&ChosenCopy>),
+        (allowed, copy, tools): (bool, Option<&ChosenCopy>, crate::store::DelegateTools),
         earlier: &[Option<String>],
     ) -> Result<(), String> {
         let failed = |e| format!("could not save what the task waits for: {e}");
@@ -112,6 +112,8 @@ impl Store {
                     params![task, serde_json::to_string(copy).map_err(|e| e.to_string())?],
                 )
                 .map_err(failed)?;
+        } else if tools == crate::store::DelegateTools::SystemCopy {
+            decided.workspace = Some(LaunchWorkspace::SystemCopy {});
         } else if works_in_a_copy(choice) {
             decided.workspace = Some(LaunchWorkspace::Root { folder: None });
         }
@@ -399,7 +401,9 @@ impl Store {
             if plan.access() != waiting.task.access || plan.mode() != waiting.task.mode {
                 return Err("A waiting task starts only with the access it was given.".into());
             }
-            if plan.copy().is_some() != works_in_a_copy(choice) {
+            if plan.copy().is_some() != works_in_a_copy(choice)
+                || (plan.tools() == crate::store::DelegateTools::SystemCopy) != waiting.task.system_copy.is_some()
+            {
                 return Err("A waiting task starts only in the place it was given.".into());
             }
             if let (Some(root), Some(taken)) = (&waiting.copy_root, plan.copy()) {
@@ -429,10 +433,10 @@ impl Store {
                 .conn
                 .execute(
                     &format!(
-                        "UPDATE tasks AS t SET state='working',child_thread=?2,child_turn=?3,created_at=?4
+                        "UPDATE tasks AS t SET state='working',child_thread=?2,child_turn=?3,created_at=?4,system_copy=?5
                          WHERE t.id=?1 AND {WAITING}"
                     ),
-                    params![task, child, turn, now],
+                    params![task, child, turn, now, super::delegates::system_copy_start(plan,Some(&child))?],
                 )
                 .and_then(|started| {
                     self.conn.execute("DELETE FROM waiting_tasks WHERE task=?1", [task])?;

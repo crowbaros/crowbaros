@@ -37,6 +37,7 @@ pub const ARG_ZONE: &str = "zone";
 
 /// The files of `system-copy apply`: an array of [`SystemCopyEdit`].
 pub const ARG_CHANGES: &str = "changes";
+pub const ARG_DELEGATED_COPY: &str = "delegated_copy";
 
 /// The record `system-copy undo` takes back: a string.
 pub const ARG_RECORD: &str = "record";
@@ -286,6 +287,12 @@ impl RootAct {
     /// `system-copy apply` of `changes`, each with both sides of its file.
     pub fn system_copy_apply(changes: &[SystemCopyEdit]) -> Self {
         RootAction::SystemCopyApply.with(one_argument(ARG_CHANGES, serde_json::json!(changes)))
+    }
+
+    pub fn delegated_system_copy_apply(copy: &str, changes: &[SystemCopyEdit]) -> Self {
+        let mut args = one_argument(ARG_CHANGES, serde_json::json!(changes));
+        args.insert(ARG_DELEGATED_COPY.into(), copy.into());
+        RootAction::SystemCopyApply.with(args)
     }
 
     /// `system-copy undo` of what `record` says was applied.

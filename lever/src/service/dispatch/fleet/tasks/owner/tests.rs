@@ -260,7 +260,7 @@ fn a_start_at_a_saturated_destination_can_be_retried_with_the_same_id() {
         access: work.access,
         continuation_key: None,
         session_id: None,
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         why: None,
     };
     let admission = Admission {

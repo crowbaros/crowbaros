@@ -1185,7 +1185,8 @@ fn a_request_for_a_copy_that_cannot_be_meant_is_refused_whole() {
         fields["workspace"] = workspace;
         with("fake", &fields)
     };
-    let place = "Give workspace as root for this thread’s folder or copy for a new copy of it.";
+    let place =
+        "Give workspace as root for this folder, copy for a project copy or system_copy for a system experiment.";
     let stays = "A child stays in the folder it works in. Leave out workspace, or give only copy and start.revision with a full commit ID to update its copy.";
     let full_id = "Give compare_with as a full commit ID, such as the one git merge-base main HEAD prints.";
     for (assignment, says) in [
@@ -1195,6 +1196,10 @@ fn a_request_for_a_copy_that_cannot_be_meant_is_refused_whole() {
         ),
         (workspace(json!({"type":"root","folder":"/work"}), json!({})), place),
         (workspace(json!({"type":"copy","folder":"/work"}), json!({})), place),
+        (
+            workspace(json!({"type":"system_copy"}), json!({"files":["chapter.md"]})),
+            "A system copy has no project files. Leave out files.",
+        ),
         (
             workspace(json!({"type":"root"}), json!({"continue_child":"t-one"})),
             stays,

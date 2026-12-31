@@ -10,6 +10,11 @@
 use super::unseen::misleads;
 use serde::{Deserialize, Serialize};
 
+pub fn is_valid_system_copy(id: &str) -> bool {
+    id.strip_prefix("c-")
+        .is_some_and(|letters| letters.len() == 8 && letters.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// Most files one act changes.
 pub const MAX_APPLIED_FILES: usize = 16;
 

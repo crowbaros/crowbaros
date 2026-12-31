@@ -7,7 +7,7 @@ fn waiting() -> DelegatePlan {
     DelegatePlan::Waits {
         access: run.access(),
         mode: run.mode(),
-        carries_tools: run.carries_tools(),
+        tools: run.tools(),
         allowed: true,
         why: None,
         copy: None,
@@ -166,6 +166,7 @@ fn the_project_counts_admitted_work_once_and_only_ranks_ready_starts() {
     group.assignments[1].after = vec![1];
     let refused = DelegatePlan::Refused {
         access: DelegateAccess::Parent,
+        system_copy: false,
         chosen_mode: None,
         reason: "Unavailable".into(),
     };

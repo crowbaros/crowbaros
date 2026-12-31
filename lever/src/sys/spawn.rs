@@ -132,14 +132,19 @@ struct PreparedCgroup {
 
 enum ChildOwner {
     Harness,
-    Worker,
+    Worker(Option<Instant>),
 }
 
 impl ChildOwner {
     fn spawn(self, start: impl FnOnce() -> io::Result<Child>) -> io::Result<Child> {
         let mut workers = worker_children();
+        if let Self::Worker(Some(deadline)) = self
+            && deadline <= Instant::now()
+        {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let child = start()?;
-        if matches!(self, Self::Worker) {
+        if matches!(self, Self::Worker(_)) {
             workers.push(child.id());
         }
         Ok(child)
@@ -341,8 +346,16 @@ impl WorkerChild {
     /// `cgroup.procs` is `cgroup_procs`, and arranged so the child ends when
     /// Lever does.
     pub fn spawn_in_cgroup(cmd: Command, cgroup_procs: Option<File>) -> Result<Self, SpawnHarnessError> {
+        Self::spawn_in_cgroup_before(cmd, cgroup_procs, None)
+    }
+
+    pub(crate) fn spawn_in_cgroup_before(
+        cmd: Command,
+        cgroup_procs: Option<File>,
+        deadline: Option<Instant>,
+    ) -> Result<Self, SpawnHarnessError> {
         let cgroup = prepare_cgroup_exec(cgroup_procs)?;
-        let child = spawn_command_with_cgroup(cmd, cgroup, ChildOwner::Worker)?;
+        let child = spawn_command_with_cgroup(cmd, cgroup, ChildOwner::Worker(deadline))?;
         Ok(Self { child, done: false })
     }
 
@@ -512,7 +525,7 @@ mod tests {
 
     #[test]
     fn the_reaper_cannot_take_a_child_while_spawn_collects_a_failed_exec() {
-        for owner in [ChildOwner::Harness, ChildOwner::Worker] {
+        for owner in [ChildOwner::Harness, ChildOwner::Worker(None)] {
             let error = owner
                 .spawn(|| {
                     assert!(matches!(

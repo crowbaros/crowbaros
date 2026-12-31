@@ -7,7 +7,7 @@ fn chosen_folder(workspace: Option<&LaunchWorkspace>) -> Option<&String> {
     match workspace? {
         LaunchWorkspace::Root { folder } => folder.as_ref(),
         LaunchWorkspace::Copy(options) => options.folder.as_ref(),
-        LaunchWorkspace::ExistingCopy { .. } => None,
+        LaunchWorkspace::ExistingCopy { .. } | LaunchWorkspace::SystemCopy {} => None,
     }
 }
 

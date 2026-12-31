@@ -1850,6 +1850,10 @@ impl<'a> Recorded<'a> {
         self.store.teammates(parent, project)
     }
 
+    pub(super) fn interrupted_system_copies(&self) -> Result<Vec<(String, TaskSummary)>, String> {
+        self.store.interrupted_system_copies()
+    }
+
     pub(super) fn task_for_child(&self, thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
         self.store.task_for_child(thread)
     }
@@ -2338,9 +2342,12 @@ impl<'a> Recorded<'a> {
         &self,
         thread_id: &str,
         turn_number: u64,
-    ) -> Result<Option<crowbar_protocol::lever::TurnDelegate>, String> {
+    ) -> Result<Option<(u64, crowbar_protocol::lever::TurnDelegate)>, String> {
         let source = self.turns.report_from(thread_id, turn_number).unwrap_or(turn_number);
-        self.store.turn_delegate(thread_id, source)
+        Ok(self
+            .store
+            .turn_delegate(thread_id, source)?
+            .map(|choice| (source, choice)))
     }
 
     pub(super) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
@@ -3312,6 +3319,28 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn start_again(&mut self, child: &str, turn: u64) -> Result<bool, String> {
         self.store.start_again(child, turn)
+    }
+
+    pub(super) fn record_system_recovery(
+        &mut self,
+        parent: String,
+        mut task: TaskSummary,
+    ) -> Result<Vec<Broadcast>, String> {
+        let copy = task.system_copy.as_mut().ok_or("The task has no system copy.")?;
+        let owner = copy.owner.clone().ok_or("The task has no system copy owner.")?;
+        self.store.save_system_copy(&owner, None, Some(&task.id), copy)?;
+        Ok(vec![task_event(parent, task)])
+    }
+
+    pub(super) fn save_system_copy(
+        &mut self,
+        child: &str,
+        turn: u64,
+        copy: &mut crowbar_protocol::lever::TaskSystemCopy,
+        log: &mut Log,
+    ) -> Result<Vec<Broadcast>, String> {
+        self.store.save_system_copy(child, Some(turn), None, copy)?;
+        Ok(self.task_changed(child, turn, log))
     }
 
     /// Tells the parent how the assignment of a child's turn now stands.

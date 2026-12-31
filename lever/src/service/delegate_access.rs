@@ -149,7 +149,7 @@ pub(super) fn still_given(
     giver: &Giver<'_>,
     same_harness: bool,
     child: HarnessKind,
-    (saved, mode): (DelegateAccess, &str),
+    (saved, mode, system_copy): (DelegateAccess, &str, bool),
     offer: Result<DelegateAccess, &str>,
     forbidden: &[String],
     allowed: bool,
@@ -171,7 +171,7 @@ pub(super) fn still_given(
         return Err(NO_LONGER_FITS.into());
     };
     if allowed
-        || saved.limited() && !saved.runs_commands()
+        || saved.limited() && !saved.runs_commands() && !system_copy
         || giver.limited.is_some()
         || acts_freely(giver.mode)
         || has_auto(giver.kind, giver.mode)
@@ -828,7 +828,7 @@ mod tests {
             }
             let giver = case.giver(Unreviewed::Allowed);
             let start_under = |forbidden, access, mode: &str, allowed| {
-                let saved = (access, mode);
+                let saved = (access, mode, false);
                 still_given(&giver, case.same, case.child, saved, case.offer, forbidden, allowed)
             };
             let start = |access, mode: &str, allowed| start_under(&case.forbidden, access, mode, allowed);
@@ -876,6 +876,50 @@ mod tests {
     }
 
     #[test]
+    fn even_a_files_only_session_runs_commands_in_a_system_copy_and_waits_for_consent() {
+        let child = HarnessKind::OpenCode;
+        let files = DelegateAccess::FilesOnly;
+        for kind in KINDS {
+            for mode in known_modes() {
+                let giver = Giver {
+                    kind,
+                    mode: &mode,
+                    limited: None,
+                    unreviewed: Unreviewed::Allowed,
+                };
+                let freely = acts_freely(&mode) || has_auto(kind, &mode);
+                for system_copy in [false, true] {
+                    let proposal = Proposed::Start {
+                        given: Given::Limited(files, None),
+                        chosen: None,
+                        less: None,
+                        place: if system_copy { Place::SystemCopy } else { Place::Folder },
+                    };
+                    let needs_consent = system_copy && !freely;
+                    assert_eq!(proposal.needs_the_person(freely), needs_consent);
+                    for allowed in [false, true] {
+                        let result = still_given(
+                            &giver,
+                            kind == child,
+                            child,
+                            (files, "read-only+never", system_copy),
+                            Ok(files),
+                            &[],
+                            allowed,
+                        );
+                        let expected = if needs_consent && !allowed {
+                            Err(super::MUST_ASK.to_owned())
+                        } else {
+                            Ok(Given::Limited(files, None))
+                        };
+                        assert_eq!(result, expected, "{kind:?} {mode} {allowed} {system_copy}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn consent_allows_only_a_direct_unreviewed_delegate_and_never_survives_in_a_queue_by_itself() {
         for parent in KINDS {
             let Some(mode) = auto(parent) else { continue };
@@ -897,7 +941,7 @@ mod tests {
                                 &giver,
                                 parent == child,
                                 child,
-                                (DelegateAccess::Parent, &target),
+                                (DelegateAccess::Parent, &target, false),
                                 Err(NO_OFFER),
                                 &[],
                                 allowed,
@@ -947,7 +991,7 @@ mod tests {
                                         &delegate,
                                         child == next,
                                         next,
-                                        (DelegateAccess::Parent, &mode),
+                                        (DelegateAccess::Parent, &mode, false),
                                         Err(NO_OFFER),
                                         &[],
                                         allowed
@@ -971,7 +1015,7 @@ mod tests {
                     for (offer, allowed) in offers().flat_map(|offer| [(offer, false), (offer, true)]) {
                         let start = |access, mode: &str| {
                             let giver = reader(parent, own);
-                            still_given(&giver, same, child, (access, mode), offer, &[], allowed)
+                            still_given(&giver, same, child, (access, mode, false), offer, &[], allowed)
                         };
                         for access in DelegateAccess::LIMITS {
                             let opens = offer.is_ok_and(|best| opened(child, best, access).is_ok());

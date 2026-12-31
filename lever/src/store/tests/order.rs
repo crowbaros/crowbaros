@@ -55,7 +55,7 @@ pub(super) fn plans(request: &DelegateGroup, access: DelegateAccess) -> Vec<Dele
             DelegatePlan::Waits {
                 access,
                 mode: plan.mode(),
-                carries_tools: plan.carries_tools(),
+                tools: plan.tools(),
                 allowed: true,
                 why: Some(LESS),
                 copy: None,
@@ -958,13 +958,14 @@ fn an_order_names_earlier_tasks_that_can_start_and_a_group_without_that_is_not_s
     begin_thread(&store, "parent", "Plan");
     let refused = || DelegatePlan::Refused {
         access: LIMITED,
+        system_copy: false,
         chosen_mode: None,
         reason: "Not here.".into(),
     };
     let waits = || DelegatePlan::Waits {
         access: LIMITED,
         mode: limited("any", LIMITED).mode(),
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         allowed: false,
         why: None,
         copy: None,
@@ -1084,7 +1085,7 @@ fn a_task_starts_with_the_brief_and_the_access_that_were_approved_or_not_at_all(
         DelegatePlan::Waits {
             access: PARENT,
             mode: "full-access".into(),
-            carries_tools: false,
+            tools: crate::store::DelegateTools::None,
             allowed: true,
             why: None,
             copy: None,

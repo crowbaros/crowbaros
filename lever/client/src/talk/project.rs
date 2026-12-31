@@ -68,6 +68,7 @@ fn same_place(lever: &mut Connection, options: &LaunchThread, row: &ThreadSummar
     };
     let same = match &options.workspace {
         None => true,
+        Some(LaunchWorkspace::SystemCopy {}) => false,
         Some(LaunchWorkspace::Root { .. }) => row.copy.is_none(),
         Some(LaunchWorkspace::ExistingCopy { id, .. }) => {
             row.copy.as_ref().is_some_and(|c| Some(&c.copy_id) == id.as_ref())

@@ -87,6 +87,7 @@ struct CallerLink<'a> {
     /// whether the last password was wrong, and takes its answer.
     take_password: &'a mut dyn FnMut(&str, bool) -> Taken,
     take_turn: TakeTurn<'a>,
+    selection_current: &'a mut dyn FnMut(String) -> bool,
 }
 
 fn takes_no_arguments(thing: &str, act: &str, args: &Value) -> Result<(), (RootErrorCode, String)> {
@@ -275,7 +276,7 @@ fn word_for(
     link: &mut CallerLink,
 ) -> Word {
     // Never prompt for a password inside Lever's cgroup subtree or the buses' group, even if attributed as Person.
-    let person = matches!(caller, CallerIdentity::Person) && link.persons_own;
+    let person = matches!(caller, CallerIdentity::Person) && link.persons_own && !act.requires_person();
     if person && link.off_desktop {
         return password_or_yolo(act, backend, link);
     }
@@ -383,7 +384,15 @@ fn execute_plan_behind_ask(
             word: PasswordWord::Right,
             ..
         }) => {
-            let (reply, op, outcome) = run_approved_plan(plan, op, caller_closed, backend, emit, link.take_turn);
+            let (reply, op, outcome) = run_approved_plan(
+                plan,
+                op,
+                caller_closed,
+                backend,
+                emit,
+                link.take_turn,
+                link.selection_current,
+            );
             // Record password auth and wrong-try count in the audit outcome even when the act fails.
             let outcome = match taking {
                 Some(taking) if outcome == "ok" => taking.outcome(true),
@@ -667,11 +676,20 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
         keep.check()?;
         Ok(keep.keep.into_iter().collect())
     };
+    let mut selection_current = |record| {
+        send(RootReply::CheckSelection { record });
+        !client_broken.get()
+            && framed
+                .borrow_mut()
+                .read_frame_before::<crowbar_ipc::root_helper::SelectionCheck>(Instant::now() + Duration::from_secs(30))
+                .is_ok_and(|answer| answer.current)
+    };
     let mut link = CallerLink {
         off_desktop,
         persons_own: matches!(cgroup, CgroupCaller::Other),
         take_password: &mut take_password,
         take_turn: &mut take_turn,
+        selection_current: &mut selection_current,
     };
     let (reply, op, outcome) = handle_request(request, caller.clone(), &caller_closed, backend, &mut emit, &mut link);
     backend.record(AuditEvent {

@@ -396,6 +396,7 @@ fn give_tasks(store: &Store, thread: &str, turn: u64, key: &str, refused: &[bool
     for (plan, _) in plans.iter_mut().zip(refused).filter(|(_, refused)| **refused) {
         *plan = DelegatePlan::Refused {
             access: DelegateAccess::Commands,
+            system_copy: false,
             chosen_mode: None,
             reason: "Unavailable".into(),
         };

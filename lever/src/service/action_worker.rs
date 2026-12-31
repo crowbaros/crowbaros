@@ -21,6 +21,7 @@ use crate::actions::ActionCatalog;
 use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// Reads the OS action catalog again, and marks every running harness stale
 /// when it changed. Says whether it changed.
@@ -50,11 +51,63 @@ pub(super) struct PreparedAct {
     pub(super) since: std::time::Instant,
 }
 
+pub(super) const COPY_UNAVAILABLE: &str =
+    "System copy isolation is unavailable. No brief was sent. The real system was left alone.";
+
+pub(super) enum CopyStep {
+    Create(Option<Instant>),
+    CheckOwner(Option<String>),
+    Probe,
+    Call {
+        peer: u64,
+        since: std::time::Instant,
+    },
+    InspectAfterError {
+        peer: u64,
+        error: String,
+    },
+    Recheck {
+        expected: crowbar_ipc::root_helper::RootAct,
+        answer: std::sync::mpsc::Sender<bool>,
+    },
+}
+
+impl CopyStep {
+    pub(super) fn peer(&self) -> Option<u64> {
+        match self {
+            Self::Call { peer, .. } | Self::InspectAfterError { peer, .. } => Some(*peer),
+            _ => None,
+        }
+    }
+}
+
+pub(super) enum CopyProgress {
+    Start { tool: String, arguments: serde_json::Value },
+    Finished { ok: bool, text: String },
+}
+
+pub(super) struct CopyWork {
+    pub(super) thread: String,
+    pub(super) turn: u64,
+    pub(super) step: CopyStep,
+    pub(super) progress: CopyProgress,
+}
+
+impl CopyWork {
+    pub(super) fn retry_deadline(&self) -> Option<Instant> {
+        match (&self.step, &self.progress) {
+            (CopyStep::Create(deadline), CopyProgress::Start { .. }) => *deadline,
+            _ => None,
+        }
+    }
+}
+
 /// What finished actions leave for the service to do.
 pub(super) struct FinishedActions {
     pub(super) replies: Vec<PeerReply>,
     pub(super) offers: Vec<ViewerOffer>,
     pub(super) prepared: Vec<PreparedAct>,
+    pub(super) copies: Vec<CopyWork>,
     pub(super) sessions: Vec<SessionRead>,
     pub(super) skills: Vec<SkillRead>,
 }
@@ -71,7 +124,7 @@ struct PendingActionEntry {
     viewer: bool,
     /// The action whose act as root this works out, and when it was called.
     prepares: Option<(String, String, std::time::Instant)>,
-    req_id: u64,
+    target: ActionTarget,
     thread_id: String,
     turn: Option<u64>,
     cancel: std::sync::Arc<crate::actions::StartGate>,
@@ -82,9 +135,12 @@ pub(super) struct PendingActions {
     wake_rx: Option<std::os::unix::net::UnixStream>,
     wake_tx: Option<std::os::unix::net::UnixStream>,
     next_req_id: u64,
-    tx: std::sync::mpsc::Sender<(u64, u64, bool, String)>,
-    rx: std::sync::mpsc::Receiver<(u64, u64, bool, String)>,
+    tx: std::sync::mpsc::Sender<(u64, bool, String)>,
+    rx: std::sync::mpsc::Receiver<(u64, bool, String)>,
     active: HashMap<u64, PendingActionEntry>,
+    waiting_copies: Vec<CopyWork>,
+    creating_copy: Option<u64>,
+    create_after: Option<Instant>,
     scripts: HashMap<u64, scripts::Running>,
     capabilities: capabilities::CapabilityWorkers,
     image_launches: images::Launches,
@@ -113,6 +169,9 @@ impl Default for PendingActions {
             tx,
             rx,
             active: HashMap::new(),
+            waiting_copies: Vec::new(),
+            creating_copy: None,
+            create_after: None,
             scripts: HashMap::new(),
             capabilities: capabilities::CapabilityWorkers::default(),
             image_launches: images::Launches::default(),
@@ -129,8 +188,22 @@ impl Drop for PendingActions {
     }
 }
 
+pub(super) enum ActionTarget {
+    Bridge(u64),
+    Copy(CopyStep),
+}
+
+impl ActionTarget {
+    fn peer(&self) -> Option<u64> {
+        match self {
+            Self::Bridge(peer) => Some(*peer),
+            Self::Copy(step) => step.peer(),
+        }
+    }
+}
+
 pub(super) struct ActionInvocationRequest {
-    pub(super) peer_id: u64,
+    pub(super) target: ActionTarget,
     pub(super) thread_id: String,
     pub(super) turn: Option<u64>,
     pub(super) bin: PathBuf,
@@ -203,6 +276,7 @@ impl PendingActions {
 
     pub(super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
         self.active.values().any(|e| e.thread_id == thread_id)
+            || self.waiting_copies.iter().any(|copy| copy.thread == thread_id)
             || self.scripts.values().any(|entry| entry.matches(thread_id, None))
             || self.capabilities.has_work_for_thread(thread_id)
     }
@@ -211,6 +285,10 @@ impl PendingActions {
         self.active
             .values()
             .any(|e| e.thread_id == thread_id && e.turn == Some(turn))
+            || self
+                .waiting_copies
+                .iter()
+                .any(|copy| copy.thread == thread_id && copy.turn == turn)
             || self.scripts.values().any(|entry| entry.matches(thread_id, Some(turn)))
             || self.capabilities.has_work_for_turn(thread_id, turn)
     }
@@ -219,6 +297,7 @@ impl PendingActions {
         self.active
             .values()
             .map(|e| e.thread_id.clone())
+            .chain(self.waiting_copies.iter().map(|copy| copy.thread.clone()))
             .chain(
                 self.scripts
                     .values()
@@ -228,9 +307,68 @@ impl PendingActions {
             .collect()
     }
 
+    pub(super) fn defer_copy(&mut self, work: CopyWork) {
+        self.waiting_copies.push(work);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn wait_for_copy_result_for_test(&self, child: &str) -> bool {
+        let Ok(result) = self.rx.recv_timeout(Duration::from_secs(5)) else {
+            return false;
+        };
+        let found = result.1
+            && self
+                .active
+                .get(&result.0)
+                .is_some_and(|entry| entry.thread_id == child && matches!(entry.target, ActionTarget::Copy(_)));
+        self.tx.send(result).is_ok() && found
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn expire_copy_retry_for_test(&mut self, child: &str) -> bool {
+        let Some(work) = self
+            .waiting_copies
+            .iter_mut()
+            .find(|work| work.thread == child && work.retry_deadline().is_some())
+        else {
+            return false;
+        };
+        work.step = CopyStep::Create(Some(Instant::now()));
+        self.create_after = None;
+        true
+    }
+
+    pub(super) fn delay_copy_creation(&mut self, until: Instant) {
+        self.create_after = Some(until);
+    }
+
+    pub(super) fn next_copy_retry(&self) -> Option<Duration> {
+        self.waiting_copies
+            .iter()
+            .filter_map(CopyWork::retry_deadline)
+            .chain(self.create_after)
+            .min()
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn copy_store_busy(&self) -> bool {
+        self.creating_copy.is_some() || self.create_after.is_some()
+    }
+
+    pub(super) fn cancel_stale_copies(&self, current: impl Fn(&str, u64) -> bool) {
+        for entry in self.active.values() {
+            if matches!(entry.target, ActionTarget::Copy(_))
+                && let Some(turn) = entry.turn
+                && !current(&entry.thread_id, turn)
+            {
+                entry.cancel.close();
+            }
+        }
+    }
+
     pub(super) fn spawn(&mut self, req: ActionInvocationRequest) {
         let ActionInvocationRequest {
-            peer_id,
+            mut target,
             thread_id,
             turn,
             bin,
@@ -239,20 +377,26 @@ impl PendingActions {
             cgroup_dir,
             wayland_display,
         } = req;
-        if let Some(prev) = self.active.remove(&peer_id) {
-            prev.cancel.close();
+        if let Some(peer) = target.peer() {
+            self.forget_action(peer);
         }
         self.next_req_id = self.next_req_id.wrapping_add(1);
         let req_id = self.next_req_id;
+        let copy_create_deadline = if let ActionTarget::Copy(CopyStep::Create(deadline)) = &mut target {
+            self.creating_copy = Some(req_id);
+            Some(*deadline.get_or_insert_with(|| Instant::now() + crowbar_protocol::describe::ACTION_WAIT))
+        } else {
+            None
+        };
         let cancel = std::sync::Arc::<crate::actions::StartGate>::default();
         self.active.insert(
-            peer_id,
+            req_id,
             PendingActionEntry {
                 viewer: action.thing == "viewer" && matches!(action.act.as_str(), "open" | "compare" | "jump"),
                 prepares: action
                     .prepared
                     .then(|| (action.thing.clone(), action.act.clone(), std::time::Instant::now())),
-                req_id,
+                target,
                 thread_id: thread_id.clone(),
                 turn,
                 cancel: cancel.clone(),
@@ -270,10 +414,11 @@ impl PendingActions {
                     cgroup_dir: cgroup_dir.as_deref(),
                     wayland_display: wayland_display.as_deref(),
                     cancel: Some(&cancel),
+                    copy_create_deadline,
                 },
                 None,
             );
-            let _ = tx.send((peer_id, req_id, ok, text));
+            let _ = tx.send((req_id, ok, text));
             if let Some(mut w) = wake {
                 use std::io::Write;
                 let _ = w.write_all(&[1]);
@@ -352,10 +497,27 @@ impl PendingActions {
         let mut sessions = Vec::new();
         let mut skills = Vec::new();
         replies.extend(self.definitions.completed(&mut sessions, &mut skills));
-        while let Ok((peer_id, req_id, mut ok, mut text)) = self.rx.try_recv() {
-            if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id)
-                && let Some(entry) = self.active.remove(&peer_id)
-            {
+        if self.create_after.is_some_and(|at| at <= Instant::now()) {
+            self.create_after = None;
+        }
+        let mut copies = std::mem::take(&mut self.waiting_copies);
+        while let Ok((req_id, mut ok, mut text)) = self.rx.try_recv() {
+            if self.creating_copy == Some(req_id) {
+                self.creating_copy = None;
+            }
+            if let Some(entry) = self.active.remove(&req_id) {
+                let peer_id = match entry.target {
+                    ActionTarget::Bridge(peer) => peer,
+                    ActionTarget::Copy(step) => {
+                        copies.push(CopyWork {
+                            thread: entry.thread_id,
+                            turn: entry.turn.unwrap_or_default(),
+                            step,
+                            progress: CopyProgress::Finished { ok, text },
+                        });
+                        continue;
+                    }
+                };
                 if ok && let Some((thing, name, since)) = entry.prepares {
                     match prepared_act(&text, &thing, &name) {
                         Some(act) => {
@@ -399,6 +561,7 @@ impl PendingActions {
         }
         FinishedActions {
             replies,
+            copies,
             offers,
             prepared,
             sessions,
@@ -413,9 +576,19 @@ impl PendingActions {
         if let Some(entry) = self.scripts.get(&peer_id) {
             entry.cancel();
         }
-        if let Some(entry) = self.active.remove(&peer_id) {
-            entry.cancel.close();
-        }
+        self.forget_action(peer_id);
+    }
+
+    fn forget_action(&mut self, peer_id: u64) {
+        self.waiting_copies.retain(|work| work.step.peer() != Some(peer_id));
+        self.active.retain(|_, entry| {
+            if entry.target.peer() == Some(peer_id) {
+                entry.cancel.close();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     pub(super) fn cancel_thread(&mut self, thread_id: &str, why: &str) -> Vec<PeerReply> {
@@ -431,12 +604,26 @@ impl PendingActions {
             .active
             .iter()
             .filter(|(_, entry)| entry.thread_id == thread_id && turn.is_none_or(|t| entry.turn == Some(t)))
-            .map(|(peer, _)| *peer)
+            .map(|(id, _)| *id)
             .collect();
         let mut replies = self.capabilities.cancel_for_turn(thread_id, turn, why);
-        for peer_id in matching {
-            if let Some(entry) = self.active.remove(&peer_id) {
+        self.waiting_copies.retain(|work| {
+            if work.thread != thread_id || turn.is_some_and(|turn| turn != work.turn) {
+                return true;
+            }
+            if let Some(peer_id) = work.step.peer() {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: mcp_result(false, why.to_string(), None),
+                    subscribe: None,
+                });
+            }
+            false
+        });
+        for id in matching {
+            if let Some(entry) = self.active.remove(&id) {
                 entry.cancel.close();
+                let Some(peer_id) = entry.target.peer() else { continue };
                 replies.push(PeerReply {
                     peer_id,
                     message: mcp_result(false, why.to_string(), None),

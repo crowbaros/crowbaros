@@ -52,6 +52,7 @@ mod starts;
 mod stop;
 mod subagents;
 mod suggestions;
+mod system_copy;
 mod terminal;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
@@ -1072,6 +1073,11 @@ impl Service {
 
     fn withdraw_root_asks_for(&mut self, thread_id: &str, turn: Option<u64>, why: &str, log: &mut Log) {
         for (record, peer, running) in self.root_asks.withdraw_thread(thread_id, turn) {
+            let delegated = serde_json::from_str::<crowbar_ipc::root_helper::RootRequest>(&record.request)
+                .is_ok_and(|request| request.delegated_copy().is_some());
+            if delegated {
+                let _ = self.record_copy_answer(&record, None, log);
+            }
             self.desktop_ask_changed(&record.thread_id, record.turn);
             if let Err(err) = self.record().end_desktop_ask(&record.id) {
                 let _ = log.write(
@@ -1084,7 +1090,9 @@ impl Service {
                     peer_id,
                     message: wire::mcp_result(
                         false,
-                        if running {
+                        if delegated {
+                            format!("{why} The selection was withdrawn. Check crowbar system-copy applied for any files already changed.")
+                        } else if running {
                             format!("{why} The act as root had begun with the person's yes: a command is ended, and a software, power, or snapshot change finishes. Its result will not come: {}.", record.title)
                         } else {
                             format!("{why} The act as root was withdrawn, and nothing ran: {}.", record.title)
@@ -1184,10 +1192,13 @@ impl Service {
         self.recorded().stop_pending(Some(thread_id)) || self.session_changes(thread_id)
     }
 
+    fn changing_model_or_mode(&self, thread_id: &str) -> bool {
+        self.catalog.has_pending_set_model(thread_id) || self.catalog.has_mode_in_flight(thread_id)
+    }
+
     fn session_changes(&self, thread_id: &str) -> bool {
         self.turns.deleting(thread_id)
-            || self.catalog.has_pending_set_model(thread_id)
-            || self.catalog.has_mode_in_flight(thread_id)
+            || self.changing_model_or_mode(thread_id)
             || self.discovery.is_loading_history(thread_id)
             || (!self.turns.has_working_turn(thread_id)
                 && self.turns.session_reset_pending(thread_id)
@@ -1977,6 +1988,63 @@ impl Service {
         }
     }
 
+    fn supports_system_copy(&self) -> bool {
+        self.actions.supports_system_copy()
+    }
+
+    fn start_copy_step(
+        &mut self,
+        child: &str,
+        turn: u64,
+        step: action_worker::CopyStep,
+        tool: &str,
+        arguments: serde_json::Value,
+        log: &mut Log,
+    ) -> Result<(), &'static str> {
+        let assignment = self
+            .copy_assignment(child, turn)
+            .ok_or(action_worker::COPY_UNAVAILABLE)?;
+        if assignment.waiting_for_parent
+            || matches!(step, action_worker::CopyStep::Create(_)) && self.pending_actions.copy_store_busy()
+        {
+            self.pending_actions.defer_copy(action_worker::CopyWork {
+                thread: child.into(),
+                turn,
+                step,
+                progress: action_worker::CopyProgress::Start {
+                    tool: tool.into(),
+                    arguments,
+                },
+            });
+            return Ok(());
+        }
+        let bin = self
+            .actions
+            .binary()
+            .ok_or(action_worker::COPY_UNAVAILABLE)?
+            .to_path_buf();
+        let action = self
+            .actions
+            .copy_action(tool)
+            .ok_or(action_worker::COPY_UNAVAILABLE)?
+            .clone();
+        if matches!(step, action_worker::CopyStep::CheckOwner(_)) {
+            self.begin_copy_session(child);
+        }
+        let cgroup_dir = self.cgroups.prepare_thread_group(child, log);
+        self.pending_actions.spawn(ActionInvocationRequest {
+            target: action_worker::ActionTarget::Copy(step),
+            thread_id: child.into(),
+            turn: Some(turn),
+            bin,
+            action,
+            arguments,
+            cgroup_dir,
+            wayland_display: None,
+        });
+        Ok(())
+    }
+
     fn pending_actions(&mut self) -> &mut PendingActions {
         &mut self.pending_actions
     }
@@ -2368,6 +2436,7 @@ impl Service {
     fn cancel_peer_work(&mut self, peer_id: u64, why: &str) {
         self.captures.cancel_for_peer(peer_id, why);
         self.pending_actions.cancel_peer(peer_id);
+        self.root_asks.cancel_copy_peer(peer_id);
     }
 
     pub(crate) fn set_person_home(&mut self, home: PathBuf) {

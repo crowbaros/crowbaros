@@ -368,7 +368,7 @@ fn the_ask_for_yolo_mode_says_what_it_opens_and_when_it_ends_in_the_words_of_its
             [
                 (
                     AskFace::Words,
-                    "For the whole machine. While it is on, nothing asks but the Agent for your microphone."
+                    "For the whole machine. The Agent still asks to use your microphone or apply a delegate’s system copy."
                 ),
                 (AskFace::Heading, "Opens"),
                 (AskFace::Words, "\u{2022}"),

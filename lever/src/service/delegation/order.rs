@@ -468,12 +468,24 @@ impl Service {
             &giving.giver(),
             same_harness(giving.instance, instance),
             instance.kind,
-            (waiting.task.access, &waiting.task.mode),
+            (
+                waiting.task.access,
+                &waiting.task.mode,
+                waiting.task.system_copy.is_some(),
+            ),
             self.read_only_offer(instance, &folder.cwd),
             &self.delegate_policy(&giving, instance, &folder.cwd),
             waiting.allowed,
         )
         .map_err(NoStart::Refused)?;
+        if waiting.task.system_copy.is_some() {
+            let access = self
+                .system_copy_access(&giving, instance, &folder.cwd)
+                .map_err(NoStart::Refused)?;
+            if access != waiting.task.access || !matches!(choice.workspace, Some(LaunchWorkspace::SystemCopy {})) {
+                return Err(NoStart::Refused(NO_LONGER_FITS.into()));
+            }
+        }
         let planning = Planning {
             request: None,
             limits,
@@ -500,6 +512,10 @@ impl Service {
                 None => NoStart::Refused(reason),
             }
         })?;
+        if waiting.task.system_copy.is_some() {
+            plan.place_in_system_copy()
+                .map_err(|reason| NoStart::Refused(reason.into()))?;
+        }
         if self.binding_needed(choice, &plan) {
             let Some((checked, targets)) = &check.targets else {
                 check.targets = Some((folder.clone(), BTreeSet::from([choice.instance.clone()])));

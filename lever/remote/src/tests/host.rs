@@ -54,6 +54,7 @@ fn start() -> Host {
     let person = Person::accept(&listener, "Initial");
     let phone = Phone::pair(address, grant);
     let reader = Phone::pair(address, read);
+    phone.subscribe(None).snapshot();
     Host {
         _server: server,
         person,

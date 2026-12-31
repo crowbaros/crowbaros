@@ -66,7 +66,16 @@ impl Service {
         let owner = active.recovery.as_ref().map(|owner| owner.thread.as_str());
         owner
             .or_else(|| self.turns.attached_task_parent(child))
-            .is_some_and(|parent| self.turn_starting(parent))
+            .is_some_and(|parent| {
+                if self
+                    .limited_slot(child)
+                    .is_some_and(|(_, session, _)| session.system_copy)
+                {
+                    self.copy_parent_starting(parent)
+                } else {
+                    self.turn_starting(parent)
+                }
+            })
     }
 
     /// Whether a turn of `thread` waits for its session or is still moving to
@@ -354,6 +363,18 @@ impl Service {
         }
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;
+            if saved.system_copy_revision.is_some() {
+                let giving = self.giving(&request.thread, &parent)?;
+                let instance = self
+                    .instance_config(&saved.instance)
+                    .ok_or_else(|| refused("The experiment’s harness is unavailable."))?;
+                let access = self
+                    .system_copy_access(&giving, instance, &parent.cwd)
+                    .map_err(|why| refused(&why))?;
+                if saved.access != access {
+                    return Err(refused("The experiment’s access changed. Check the assignment again.").into());
+                }
+            }
         }
         let unread: Vec<_> = plan
             .turns

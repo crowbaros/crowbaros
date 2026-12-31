@@ -198,6 +198,13 @@ pub(crate) struct ActionRunContext<'a> {
     pub(crate) cgroup_dir: Option<&'a Path>,
     pub(crate) wayland_display: Option<&'a Path>,
     pub(crate) cancel: Option<&'a StartGate>,
+    pub(crate) copy_create_deadline: Option<Instant>,
+}
+
+pub(crate) fn copy_creation_timeout(deadline: Option<Instant>) -> Option<String> {
+    deadline
+        .filter(|at| *at <= Instant::now())
+        .map(|_| format!("conflict: {}", crowbar_protocol::describe::SYSTEM_COPY_BUSY))
 }
 
 const CANCELLED: &str = "The crowbar command was cancelled.";
@@ -259,8 +266,11 @@ fn run_bounded(
                     .map(cgroup::open_procs_for_exec)
                     .transpose()
                     .map_err(SpawnHarnessError::Cgroup)
-                    .and_then(|cgroup_procs| WorkerChild::spawn_in_cgroup(build_cmd(), cgroup_procs))
+                    .and_then(|procs| WorkerChild::spawn_in_cgroup_before(build_cmd(), procs, ctx.copy_create_deadline))
             };
+            if let Some(reason) = copy_creation_timeout(ctx.copy_create_deadline) {
+                return Err(reason);
+            }
             let spawned = match ctx.cancel {
                 Some(gate) => gate.start(start).ok_or(CANCELLED)?,
                 None => start(),
@@ -285,6 +295,12 @@ fn run_bounded(
                 {
                     attempt += 1;
                     std::thread::sleep(Duration::from_millis(15));
+                }
+                Err(SpawnHarnessError::Spawn(e))
+                    if e.kind() == std::io::ErrorKind::TimedOut
+                        && let Some(reason) = copy_creation_timeout(ctx.copy_create_deadline) =>
+                {
+                    return Err(reason);
                 }
                 Err(SpawnHarnessError::Spawn(e)) => return Err(format!("Could not start crowbar: {e}")),
             }
@@ -446,6 +462,31 @@ impl ActionCatalog {
         &self.tools
     }
 
+    pub(crate) fn copy_action(&self, tool: &str) -> Option<&ActionTool> {
+        let act = tool.strip_prefix("system_copy_")?;
+        let (writes, prepares) = match act {
+            "create" | "run" => (true, false),
+            "list" | "changes" => (false, false),
+            "apply" => (true, true),
+            _ => return None,
+        };
+        self.get(tool).filter(|action| {
+            action.thing == "system-copy"
+                && action.act == act
+                && action.mutates == writes
+                && action.needs_root == prepares
+                && action.prepared == prepares
+        })
+    }
+
+    pub(crate) fn supports_system_copy(&self) -> bool {
+        self.binary().is_some()
+            && ["system_copy_create", "system_copy_list"]
+                .iter()
+                .chain(crate::mcp::SYSTEM_COPY_TOOLS)
+                .all(|tool| self.copy_action(tool).is_some())
+    }
+
     pub(crate) fn get(&self, tool_name: &str) -> Option<&ActionTool> {
         self.tools.iter().find(|t| t.tool_name == tool_name)
     }
@@ -544,6 +585,7 @@ impl ActionCatalog {
                 cgroup_dir,
                 wayland_display,
                 cancel: None,
+                copy_create_deadline: None,
             },
             log,
         )
@@ -941,28 +983,61 @@ exit 1
         assert_eq!(tools[3].to_mcp_tool_json()["annotations"]["destructiveHint"], true);
     }
 
-    #[test]
-    fn a_stopped_action_never_launches_its_program() {
-        let dir = temp_dir("stopped-launch");
+    fn launch(gate: &StartGate, copy_create_deadline: Option<Instant>) -> (Result<(), String>, bool) {
+        let dir = temp_dir("action-launch");
         let bin = dir.join("app");
         let ran = dir.join("launched");
         fs::write(&bin, format!("#!/bin/sh\n: > \"{}\"\n", ran.display())).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-        for stopped in [true, false] {
-            let gate = StartGate::default();
-            if stopped {
-                gate.close();
-            }
-            let ctx = ActionRunContext {
-                thread_id: Some("child"),
-                cancel: Some(&gate),
-                ..Default::default()
-            };
-            let launched = run_bounded(&bin, &[], None, ctx, None, Duration::from_secs(5), 10);
-            assert_eq!(launched.is_err(), stopped, "{launched:?}");
-            assert_eq!(ran.exists(), !stopped);
-        }
+        let ctx = ActionRunContext {
+            thread_id: Some("child"),
+            cancel: Some(gate),
+            copy_create_deadline,
+            ..Default::default()
+        };
+        let launched = run_bounded(&bin, &[], None, ctx, None, Duration::from_secs(5), 10);
+        let ran = ran.exists();
         fs::remove_dir_all(dir).unwrap();
+        (launched.map(|_| ()), ran)
+    }
+
+    #[test]
+    fn an_expired_copy_retry_cannot_start_its_program_even_after_leaving_the_queue() {
+        let expired = format!("conflict: {}", crowbar_protocol::describe::SYSTEM_COPY_BUSY);
+        assert_eq!(
+            launch(&StartGate::default(), Some(Instant::now())),
+            (Err(expired), false)
+        );
+        assert_eq!(
+            launch(&StartGate::default(), Some(Instant::now() + ACTION_WAIT)),
+            (Ok(()), true)
+        );
+    }
+
+    #[test]
+    fn the_copy_deadline_still_applies_after_waiting_for_the_worker_registry() {
+        let gate = StartGate::default();
+        let registry = crate::sys::hold_worker_registry();
+        let deadline = Instant::now() + Duration::from_millis(250);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| launch(&gate, Some(deadline)));
+            while gate.0.try_lock().is_ok() {
+                assert!(Instant::now() < deadline, "worker did not reach the start gate");
+                std::thread::yield_now();
+            }
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            drop(registry);
+            let expired = format!("conflict: {}", crowbar_protocol::describe::SYSTEM_COPY_BUSY);
+            assert_eq!(worker.join().unwrap(), (Err(expired), false));
+        });
+    }
+
+    #[test]
+    fn a_stopped_action_never_launches_its_program() {
+        let gate = StartGate::default();
+        gate.close();
+        assert_eq!(launch(&gate, None), (Err(CANCELLED.into()), false));
+        assert_eq!(launch(&StartGate::default(), None), (Ok(()), true));
     }
 
     #[test]

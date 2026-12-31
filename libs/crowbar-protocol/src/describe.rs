@@ -14,6 +14,13 @@ use std::time::Duration;
 /// `crowbar` command.
 pub const ACTION_WAIT: Duration = Duration::from_secs(170);
 
+pub const SYSTEM_COPY_FULL: &str =
+    "There are already 16 system copies. The person can list and discard them with crowbar system-copy.";
+pub const SYSTEM_COPY_THREAD_FULL: &str = "This thread already has 2 system copies. Discard one first.";
+pub const SYSTEM_COPY_BUSY: &str = "Another system copy is being made. Try again once it is ready.";
+pub const SYSTEM_COPY_NO_SHARING: &str =
+    "This disk cannot share a file's blocks between two copies, so a system copy would fill it. None was made.";
+
 /// Where Base installs the `crowbar` command, whose `describe` prints this
 /// catalog and whose actions the catalog names.
 pub const CROWBAR_PROGRAM: &str = "/usr/local/bin/crowbar";

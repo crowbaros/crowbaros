@@ -146,6 +146,29 @@ class ProjectGallery(unittest.TestCase):
             ('removed', ['Down', 'Return']), ('return-choice', []), ('return-selected', ['Return']),
         ])
 
+    def test_system_copy_captures_follow_the_assignment_in_both_themes_and_at_each_text_size(self):
+        shots = []
+
+        def gallery_scene(scene, binary, theme, place, width, text, env, log, directory, start):
+            def capture(number, name):
+                shots.append((start + number, theme, place, width, text, scene, name))
+
+            context = MagicMock()
+            context.__enter__.return_value = Mock(), capture, 0, 0
+            return context
+
+        with (patch.object(project_gallery.shutil, 'which', return_value='tool'),
+              patch.object(project_gallery, 'build'), patch.object(project_gallery, 'display'),
+              patch.object(project_gallery, 'Path'), patch.object(project_gallery, 'gallery_scene', gallery_scene),
+              redirect_stdout(io.StringIO())):
+            project_gallery.main(['--system-copies'])
+        steps = ('placement', 'selection', 'recovery', 'kept', 'child')
+        expected = [(theme, 'drawer', width, text, f'delegate-system-{step}', step)
+                    for theme in ('dark', 'light')
+                    for width, text in ((360, 'default'), (360, 'large'), (760, 'large'))
+                    for step in steps]
+        self.assertEqual(shots, [(i, *shot) for i, shot in enumerate(expected, 1)])
+
     def test_open_delegate_captures_follow_both_editors_and_the_mode_keyboard_path(self):
         steps = []
         keys = []

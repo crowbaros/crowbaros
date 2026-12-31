@@ -389,6 +389,7 @@ impl AgentController {
             }
             Run::ManageTeam(query) => {
                 source.finish(self, effects);
+                self.slash_menu.input_changed();
                 let current = self
                     .composer
                     .current_delegate(&self.state)

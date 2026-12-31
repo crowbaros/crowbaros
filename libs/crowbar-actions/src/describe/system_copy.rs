@@ -75,6 +75,7 @@ fn list() -> Value {
                 "id":{"type":"string"},
                 "created":{"type":"string","description":"When it was made, in UTC."},
                 "thread":{"type":"string","description":"The thread that made it. It is left out for the person's own."},
+                "delegated":{"type":"boolean","description":"Applying files from this experiment always needs the person’s own approval."},
                 "in_use":{"type":"boolean","description":"Whether another action is using it now."}
             }
         }},
@@ -217,7 +218,10 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             "Make a disposable copy of the system, to act as root in with no ask and no effect on the real one.",
             "The copy shares its disk blocks with the system, so it takes seconds and little room. It leaves out home folders, logs, running services and what this account cannot read. It never falls back to a full copy: a disk that cannot share blocks is refused. A thread may have two and use only its own. Discard each when done.",
             true,
-            empty_input_schema(),
+            json!({
+                "type":"object","additionalProperties":false,
+                "properties":{"delegated":{"type":"boolean","description":"For a delegated experiment. Applying files always needs the person’s own approval."}}
+            }),
             created(),
         ),
         Action::List => (

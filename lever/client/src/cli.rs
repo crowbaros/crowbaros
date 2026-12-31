@@ -129,7 +129,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               each would have
        crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
                      [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID [--messages on|off]]
-                     [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
+                     [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none|system]
                      [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
                      [--context TEXT] [--file PATH]... [--done-when TEXT]
                      [--stop-when TEXT] BRIEF
@@ -851,7 +851,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
     let usage = if alternatives {
         "Use alternatives THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--copy FROM] [--exclude PATH]... BRIEF BRIEF [BRIEF]."
     } else {
-        "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID [--messages on|off]] [--copy FROM] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID [--messages on|off]] [--copy FROM|system] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
     };
     let [thread, turn, rest @ ..] = args else {
         return Err(usage.into());
@@ -929,7 +929,19 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
     if alternatives && place.branch.is_some() {
         return Err("Leave out --branch. Each alternative gets its own branch.".into());
     }
-    let mut workspace = place.workspace()?;
+    let mut workspace = if place.copy.as_deref() == Some("system") {
+        if alternatives
+            || !files.is_empty()
+            || !place.exclude.is_empty()
+            || place.branch.is_some()
+            || place.compare_with.is_some()
+        {
+            return Err("Use --copy system for one fresh delegate without project files or branch options.".into());
+        }
+        Some(LaunchWorkspace::SystemCopy {})
+    } else {
+        place.workspace()?
+    };
     if alternatives {
         if values.contains_key("--child")
             || access.is_some_and(DelegateAccess::limited)
@@ -946,7 +958,11 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
     {
         return Err("A child stays in the folder it works in. Leave out --copy, or use --copy commit=SHA with a full commit ID to update its copy.".into());
     }
-    if matches!(workspace, Some(LaunchWorkspace::Copy(_))) && access.is_some_and(DelegateAccess::limited) {
+    if matches!(
+        workspace,
+        Some(LaunchWorkspace::Copy(_) | LaunchWorkspace::SystemCopy {})
+    ) && access.is_some_and(DelegateAccess::limited)
+    {
         return Err("This asks for a copy and for read-only access. Leave out --copy or --access.".into());
     }
     let messages = values.remove("--messages");
@@ -2424,6 +2440,20 @@ mod tests {
                 place.map(|place| serde_json::to_value(place).unwrap())
             })
         };
+        assert_eq!(
+            place(&["--copy", "system"]),
+            Ok(Some(serde_json::json!({"type":"system_copy"})))
+        );
+        assert!(read(&["launch", "Book", "--copy", "system"]).is_err());
+        for extra in [
+            ["--exclude", "notes"],
+            ["--branch", "test"],
+            ["--compare-with", base],
+            ["--child", "t-child"],
+            ["--file", "motd"],
+        ] {
+            assert!(place(&["--copy", "system", extra[0], extra[1]]).is_err(), "{extra:?}");
+        }
         assert_eq!(place(&[]), Ok(None));
         for from in [
             "none",
@@ -2503,6 +2533,11 @@ mod tests {
         for access in DelegateAccess::ALL {
             let copied = delegate(&["--copy", "current", "--access", access.id()]);
             assert_eq!(copied.is_err(), access.limited(), "{access:?}");
+            assert_eq!(
+                delegate(&["--copy", "system", "--access", access.id()]).is_err(),
+                access.limited(),
+                "{access:?}"
+            );
             assert!(delegate(&["--copy", "none", "--access", access.id()]).is_ok());
         }
         assert!(read(&["launch", "Book", "--copy", "current", "--compare-with", base]).is_err());

@@ -306,6 +306,14 @@ impl Service {
         self.count_queries_for_test()
     }
 
+    pub fn wait_for_copy_result_for_test(&mut self, child: &str) -> bool {
+        self.pending_actions().wait_for_copy_result_for_test(child)
+    }
+
+    pub fn expire_copy_retry_for_test(&mut self, child: &str) -> bool {
+        self.pending_actions().expire_copy_retry_for_test(child)
+    }
+
     pub fn expire_project_checks_for_test(&mut self) {
         self.expire_pending_project_checks_for_test();
     }

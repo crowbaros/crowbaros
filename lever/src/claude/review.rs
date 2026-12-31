@@ -453,6 +453,7 @@ mod tests {
 
     fn commands() -> Limited {
         let session = LimitedSession {
+            system_copy: false,
             access: DelegateAccess::CommandsWithScratch,
             cwd: "/work".into(),
             model: "sonnet".into(),

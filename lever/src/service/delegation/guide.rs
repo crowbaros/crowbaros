@@ -136,7 +136,17 @@ impl Service {
             return Ok((None, Vec::new()));
         };
         let limited = task.access.limited();
-        let access = if limited {
+        let access = if let Some(copy) = &task.system_copy {
+            let id = copy.id.as_deref().ok_or("The system copy is unavailable.")?;
+            format!(
+                "Your system experiment belongs in your disposable system copy {id}. Your session can only read the original. \
+                Use system_copy_run with id {id} and argv to run commands as root offline inside the copy. \
+                Use system_copy_changes with that id to review the files. If the brief calls for applying files, \
+                use system_copy_apply with that id, the current digest and only the selected paths. \
+                Only the person can approve the protected ask. Respect a refusal. Stop if the copy is unavailable. \
+                Report what changed in the copy, what was applied, its recovery record and any uncertainty. The copy stays for review."
+            )
+        } else if limited {
             limited_access(task.access).to_owned()
         } else {
             let kind = self
@@ -157,6 +167,7 @@ impl Service {
         let first = !record.briefed_before(child, turn)?;
         let own_copy = self.told_of_its_copy(child, first, writes)?;
         let guide = DelegateGuide {
+            system_copy: task.system_copy.is_some(),
             parent: &parent,
             access: &access,
             expected: &expected,

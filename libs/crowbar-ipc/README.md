@@ -92,7 +92,7 @@ both, [the layers](../../docs/architecture.md)).
 - **`root_helper`**: Strongly typed version-1 framed wire contract for Base's
   root helper (`/run/crowbar-root-helper/socket`): `RootRequest`
   (`status`, `act`, `batch`), `RootAct` (`action`, `command`), `CallerIdentity`,
-  `RootErrorCode`, and `RootReply` (`status`, `running`, `output`, `step`, `your_turn`, `ok`, `error`); and
+  `RootErrorCode`, and `RootReply` (`status`, `check_selection`, `running`, `output`, `step`, `your_turn`, `ok`, `error`); and
   the root helper's frames to Fulcrum, `FulcrumAskRequest` (`ask`, marked
   `caller` `person` or `thread` with the thread's ID, and `cancel`) and
   `FulcrumAskReply`. It holds the argument rules both ends check: package
@@ -105,7 +105,11 @@ both, [the layers](../../docs/architecture.md)).
   files may be changed at all (`applied_path`, `applied_owner`,
   `applied_attributes`, `applied_mode`, `applied_text` and their limits, each
   refusal an `AppliedFileRule`), so that `system-copy changes` and the root
-  helper never disagree. `misleads` and `unseen` say which characters would show
+  helper never disagree. A delegated selection names its `delegated_copy`.
+  Fulcrum sees `require_person`. After a yes, `check_selection` carries the
+  record ID and `SelectionCheck` answers whether the files still match.
+  The helper can report `not-applied` if it cannot start that record.
+  `misleads` and `unseen` say which characters would show
   a person something other than what is there. It also holds each named act once,
   for the helper and its callers alike: `RootAction` (the twenty thing and act
   pairs), the argument keys, the `RootAct` constructors that build each

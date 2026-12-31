@@ -1516,6 +1516,7 @@ impl Service {
         let changes = self.model_changes(thread_id, model);
         let saved = self.store.set_thread_model(thread_id, model, unix_now());
         if changes.is_some() && saved.is_ok() {
+            self.invalidate_child_isolation(thread_id);
             if first {
                 self.learn_private_model(thread_id, model);
             } else {
@@ -2001,6 +2002,7 @@ impl Service {
                 reverting: false,
                 asked: Instant::now(),
             });
+            self.invalidate_held_isolation_checks();
             return RequestOutcome {
                 reply: None,
                 subscribe: None,
@@ -2034,6 +2036,7 @@ impl Service {
             asked: Instant::now(),
         };
         self.request_probe(&target_id, Probe::models(dir), None, Reader::SetModel(change));
+        self.invalidate_held_isolation_checks();
         RequestOutcome {
             reply: None,
             subscribe: None,
@@ -2075,6 +2078,7 @@ impl Service {
     }
 
     fn moved_meta(&mut self, thread_id: &str, meta: &ThreadMeta, log: &mut Log) -> ThreadMeta {
+        self.invalidate_child_isolation(thread_id);
         self.save_switches(thread_id, &turned_off(&meta.switches), log);
         self.recorded()
             .meta(thread_id)
@@ -2402,6 +2406,7 @@ impl Service {
             log,
         ) {
             Ok(Some(outcome)) => {
+                self.invalidate_child_isolation(thread_id);
                 self.update_last_pick(
                     Some(instance_id),
                     Some(model),
@@ -2625,6 +2630,7 @@ impl Service {
                 store_failed(log, &err);
                 return error_outcome(ErrorCode::StorageError, &err);
             }
+            self.invalidate_child_isolation(thread_id);
             if let Err(err) = self.store.clear_pending_mode_tightened(thread_id) {
                 store_failed(log, &err);
             }
@@ -2660,6 +2666,7 @@ impl Service {
                 previous,
                 reverting: false,
             });
+            self.invalidate_held_isolation_checks();
             return RequestOutcome {
                 reply: None,
                 subscribe: None,
@@ -2731,6 +2738,7 @@ impl Service {
             store_failed(log, &err);
             return error_outcome(ErrorCode::StorageError, &err);
         }
+        self.invalidate_child_isolation(thread_id);
         mode_set(thread_id, mode)
     }
 

@@ -1197,6 +1197,7 @@ mod tests {
                 .map(|child| DelegateMember {
                     task: format!("task-{child}"),
                     outcome: DelegateOutcome::Started {
+                        system_copy: None,
                         child: child.into(),
                         access: DelegateAccess::Parent,
                         mode: "auto".into(),

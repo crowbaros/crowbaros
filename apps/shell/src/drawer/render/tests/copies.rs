@@ -136,6 +136,259 @@ fn a_row_shows_and_speaks_where_its_thread_works(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn the_parent_sees_read_only_follow_ups_after_the_experiment_ends(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    for ended in [false, true] {
+        let copy = json!({"access":"commands","mode":"read-only+never",
+            "system_copy":{"state":"ready","ended":ended,"id":"c-01234567","owner":"child"}});
+        drawer.hear(&parent(&task(if ended { "done" } else { "working" }, &copy)));
+        let label = row(&mut drawer);
+        assert_eq!(label.contains("Commands run as root in the copy"), !ended, "{label}");
+        assert_eq!(label.contains("Follow-up messages are read-only."), ended, "{label}");
+    }
+}
+
+#[gpui::test]
+fn only_a_pending_approval_points_both_threads_to_the_protected_prompt(cx: &mut TestAppContext) {
+    let hint = "Review the files in the protected prompt";
+    for (stage, ended, waiting) in [
+        ("asking", false, true),
+        ("asking", true, false),
+        ("checking", false, false),
+    ] {
+        let mut drawer = Drawer::open(cx, 360.);
+        let copy = json!({"access":"commands","mode":"read-only+never",
+            "system_copy":{"state":stage,"ended":ended,"id":"c-01234567","owner":"child","selected":["/etc/issue"]}});
+        let state = if ended { "done" } else { "working" };
+        drawer.hear(&parent(&task(state, &copy)));
+        let label = row(&mut drawer);
+        assert_eq!(label.contains(hint), waiting, "{label}");
+        assert_eq!(label.contains("over the Agent"), waiting, "{label}");
+        assert_eq!(drawer.win.debug_bounds("task-copy-approval").is_some(), waiting);
+        let origin = joined(link(), &copy);
+        drawer.hear(&threads(json!({}), json!({"mode":"read-only+never","parent":origin})));
+        drawer.open_child();
+        drawer.hear(
+            &json!({"reply":"resumed","thread":"child","mode":"read-only+never","parent":origin,
+            "turns":[{"turn":1,"message":"Try the change","state":state}]}),
+        );
+        assert_eq!(
+            drawer.labels().iter().any(|text| text.contains(hint)),
+            waiting,
+            "{stage} {ended}"
+        );
+        let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+        assert_eq!(
+            tree.nodes.iter().any(|(_, n)| n.role() == Role::Status
+                && n.label().is_some_and(|text| text.contains("Waiting for your approval")
+                    && text.contains("/etc/issue")
+                    && text.contains("over the Agent"))),
+            waiting,
+            "{stage} {ended}"
+        );
+        assert_eq!(drawer.win.debug_bounds("child-copy-approval").is_some(), waiting);
+        assert!(drawer.win.debug_bounds("child-access-limit").is_some());
+    }
+}
+
+#[test]
+fn a_long_selection_leaves_the_approval_and_follow_up_box_visible_at_large_text() {
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    let mut drawer = Drawer::with_model(&mut cx, 360., model);
+    let paths = (0..crowbar_ipc::root_helper::MAX_APPLIED_FILES)
+        .map(|n| format!("/etc/notices/long-login-notice-{n}"))
+        .collect::<Vec<_>>();
+    let copy = json!({"access":"commands","mode":"read-only+never",
+        "system_copy":{"state":"asking","id":"c-01234567","owner":"child","selected":paths}});
+    let origin = joined(link(), &copy);
+    drawer.hear(&parent(&task("working", &copy)));
+    drawer.hear(&threads(json!({}), json!({"mode":"read-only+never","parent":origin})));
+    drawer.open_child();
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"child","working":true,"mode":"read-only+never","parent":origin,
+        "turns":[{"turn":1,"message":"Try a change","state":"working"}]}),
+    );
+    for height in [480., 560., 700., 960.] {
+        drawer.win.simulate_resize(size(px(360.), px(height)));
+        drawer.win.run_until_parked();
+        drawer.win.update(gpui::Window::simulate_next_frame);
+        let wait = drawer.win.debug_bounds("child-copy-approval").unwrap();
+        let limit = drawer.win.debug_bounds("child-access-limit").unwrap();
+        let composer = drawer.win.debug_bounds("composer-surround").unwrap();
+        assert!(
+            wait.bottom() < limit.top() && limit.bottom() < composer.top() && composer.bottom() <= px(height),
+            "{height} {wait:?} {limit:?} {composer:?}"
+        );
+        assert!(
+            drawer
+                .labels()
+                .iter()
+                .any(|name| paths.iter().all(|path| name.contains(path))),
+            "{height}"
+        );
+    }
+}
+
+#[gpui::test]
+fn copying_a_recovery_command_neither_opens_the_task_nor_runs_the_command(cx: &mut TestAppContext) {
+    for removed in [false, true] {
+        let mut drawer = Drawer::open(cx, 360.);
+        drawer.win.simulate_resize(size(px(360.), px(960.)));
+        let mut given = task(
+            "interrupted",
+            &json!({"access":"commands","mode":"read-only+never",
+            "system_copy":{"state":"partial","ended":true,"id":"c-01234567","owner":"child","selected":["/etc/issue","/etc/motd"],
+            "applied":[{"record":"a-abcdefgh","changed":["/etc/issue"],"unchanged":["/etc/motd"]}]}}),
+        );
+        if removed {
+            given["child"] = Value::Null;
+        }
+        drawer.hear(&parent(&given));
+        drawer.type_draft("Keep this draft.");
+        drawer.commands.try_iter().for_each(drop);
+        for args in [
+            "applied",
+            "list",
+            "undo a-abcdefgh",
+            "changes c-01234567",
+            "discard c-01234567",
+        ] {
+            let command = format!("crowbar system-copy {args}");
+            let name = format!("Copy {command}");
+            assert!(drawer.shows(&name), "{name} {:?}", drawer.labels());
+            if removed {
+                drawer.click(&format!("copy-recovery:fix:{args}"));
+            } else {
+                super::focus_button(drawer.win, &name);
+                drawer.win.simulate_keystrokes("enter");
+                drawer.win.run_until_parked();
+            }
+            assert_eq!(
+                drawer.win.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+                Some(command.as_str())
+            );
+            assert!(drawer.shows(&format!("Copied {command}")));
+            assert_eq!(drawer.draft(), "Keep this draft.");
+            assert!(drawer.commands.try_iter().next().is_none(), "{name}");
+        }
+    }
+}
+
+#[gpui::test]
+fn recovery_never_offers_commands_for_missing_or_invalid_targets(cx: &mut TestAppContext) {
+    for (state, id, record, changed) in [
+        ("missing", "c-12345678", "a-abcdefgh", false),
+        ("partial", "c-two words", "a-two words", true),
+        ("ready", "c-12345678", "a-abcdefgh", false),
+    ] {
+        let mut drawer = Drawer::open(cx, 360.);
+        let files = if changed { vec!["/etc/issue"] } else { Vec::new() };
+        let copy = json!({"system_copy":{"state":state,"ended":true,"id":id,"owner":"child",
+            "applied":[{"record":record,"changed":files,"unchanged":["/etc/motd"]}]}});
+        drawer.hear(&parent(&task("done", &copy)));
+        let labels = drawer.labels();
+        let offered = |verb: &str| {
+            labels
+                .iter()
+                .any(|name| name.starts_with(&format!("Copy crowbar system-copy {verb}")))
+        };
+        assert!(!offered("undo"), "{labels:?}");
+        for verb in ["changes", "discard"] {
+            assert_eq!(offered(verb), state == "ready", "{labels:?}");
+        }
+        assert_eq!(offered("list"), state != "missing", "{labels:?}");
+    }
+}
+
+#[gpui::test]
+fn open_on_a_system_copy_visits_the_thread_and_disappears_when_selected(cx: &mut TestAppContext) {
+    let copy = json!({"access":"commands","mode":"read-only+never",
+        "system_copy":{"state":"asking","id":"c-01234567","owner":"child","selected":["/etc/issue"]}});
+    let origin = joined(link(), &copy);
+    let report = parent(&task("working", &copy));
+    for keyboard in [false, true] {
+        let mut drawer = Drawer::open(cx, 760.);
+        drawer.win.simulate_resize(size(px(760.), px(960.)));
+        drawer.hear(&threads(json!({}), json!({"mode":"read-only+never","parent":origin})));
+        drawer.hear(&report);
+        let open = drawer.win.debug_bounds("open-copy-thread").unwrap();
+        if keyboard {
+            super::focus_button_matching(drawer.win, "Open system copy c-01234567", |label| {
+                label.starts_with("Task 2 · Working · ")
+                    && label.contains("System copy c-01234567 · Owner child · Waiting for your approval")
+                    && label.ends_with("Owner thread · Save the count")
+            });
+            drawer.win.simulate_keystrokes("enter");
+        } else {
+            drawer.win.simulate_click(open.center(), Default::default());
+        }
+        drawer.win.run_until_parked();
+        assert!(drawer.opens("child"));
+        drawer.hear(
+            &json!({"reply":"resumed","thread":"child","mode":"read-only+never","parent":origin,
+            "turns":[{"turn":1,"message":"Try the change","state":"working"}]}),
+        );
+        drawer.hear(&json!({"reply":"task-parent","thread":"child","parent":report}));
+        assert!(drawer.win.debug_bounds("task-copy-owner").is_some());
+        assert!(drawer.win.debug_bounds("open-copy-thread").is_none());
+    }
+}
+
+#[gpui::test]
+fn only_the_matching_owner_gets_a_thread_name_below_the_outcome(cx: &mut TestAppContext) {
+    for (owner, child, known) in [
+        ("child", Some("child"), true),
+        ("some-other-thread", Some("child"), false),
+        ("child", None, false),
+    ] {
+        let mut drawer = Drawer::open(cx, 360.);
+        let copy = json!({"access":"commands","mode":"read-only+never",
+            "child": child.map(|thread| json!({"thread":thread,"turn":1})),
+            "system_copy":{"state":"ready","ended":true,"id":"c-01234567","owner":owner}});
+        drawer.hear(&threads(json!({}), json!({"mode":"read-only+never"})));
+        drawer.hear(&parent(&task("done", &copy)));
+        let label = row(&mut drawer);
+        assert!(label.contains(&format!("Owner {owner}")), "{label}");
+        assert_eq!(label.contains("Owner thread · Save the count"), known, "{label}");
+        let outcome = drawer.win.debug_bounds("copy-outcome").unwrap();
+        let id = drawer.win.debug_bounds("task-copy-owner").unwrap();
+        assert!(outcome.bottom() <= id.top(), "{outcome:?} {id:?}");
+        assert_eq!(drawer.win.debug_bounds("copy-owner-title").is_some(), known);
+    }
+}
+
+#[gpui::test]
+fn a_system_copy_names_its_owner_and_what_took_effect_after_the_child_went(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let copy = json!({"access":"commands","mode":"read-only+never","child":null,
+        "system_copy":{"state":"partial","ended":true,"id":"c-01234567","owner":"t-abc123","selected":["/etc/issue","/etc/motd"],
+        "applied":[{"record":"a-abcdefgh","changed":["/etc/issue"],"unchanged":["/etc/motd"]}]}});
+    drawer.hear(&parent(&task("done", &copy)));
+    for width in [360., 760.] {
+        drawer.win.simulate_resize(size(px(width), px(960.)));
+        drawer.win.run_until_parked();
+        let label = row(&mut drawer);
+        assert!(label.contains("Thread unavailable"), "{label}");
+        assert!(drawer.win.debug_bounds("open-copy-thread").is_none());
+        assert!(!label.contains("Follow-up messages are read-only."), "{label}");
+        assert!(!label.contains("Commands run as root in the copy"), "{label}");
+        for detail in [
+            "System copy c-01234567",
+            "Owner t-abc123",
+            "Applied  /etc/issue",
+            "Unchanged  /etc/motd",
+            "crowbar system-copy undo a-abcdefgh",
+            "crowbar system-copy changes c-01234567",
+            "crowbar system-copy discard c-01234567",
+        ] {
+            assert!(label.contains(detail), "{width} {label}");
+        }
+        let place = drawer.win.debug_bounds("task-system-copy").unwrap();
+        assert!(place.right() <= px(width), "{width} {place:?}");
+    }
+}
+
 #[test]
 fn the_words_for_a_place_stay_whole_and_the_status_stays_in_the_row() {
     let owns = joined(json!({"project":"tide","cwd":COPY}), &made(COPY));
@@ -333,6 +586,57 @@ fn described(win: &mut VisualTestContext, name: &str) -> Option<String> {
     found
         .next()
         .map(|(_, node)| node.description().unwrap_or_default().to_owned())
+}
+
+#[gpui::test]
+fn an_experiment_keeps_its_result_but_loses_root_access_at_the_end(cx: &mut TestAppContext) {
+    use crate::agent::slash::{Resolve, resolve};
+    use crowbar_protocol::lever::TaskSystemCopy;
+
+    for ended in [false, true] {
+        let model = child_drawer(cx);
+        let mut drawer = Drawer::with_model(cx, 360., model.clone());
+        let origin = joined(
+            link(),
+            &json!({"access":"commands","mode":"read-only+never",
+            "system_copy":{"owner":"child","id":"c-01234567","state":"ready","ended":ended}}),
+        );
+        drawer.hear(&threads(json!({}), json!({"mode":"read-only+never","parent":origin})));
+        drawer.open_child();
+        let state = if ended { "done" } else { "working" };
+        drawer.hear(
+            &json!({"reply":"resumed","thread":"child","mode":"read-only+never","parent":origin,
+            "turns":[{"turn":1,"message":"Try the change","state":state}]}),
+        );
+        for width in [360., 760.] {
+            drawer.win.simulate_resize(size(px(width), px(900.)));
+            drawer.win.run_until_parked();
+            let place = described(drawer.win, "System copy").unwrap();
+            assert!(place.contains("System copy c-01234567 · Owner child"), "{place}");
+            assert_eq!(place.contains("crowbar system-copy discard c-01234567"), ended);
+            assert_eq!(drawer.shows("Root in copy"), !ended, "{:?}", drawer.labels());
+            assert!(!drawer.shows("Detach from parent…"));
+            let access = if ended { "Read-only commands" } else { "Root in copy" };
+            let note = described(drawer.win, access).unwrap();
+            assert_eq!(note.contains("Follow-up messages are read-only."), ended, "{note}");
+            assert_eq!(note.contains("Commands run as root in the copy"), !ended, "{note}");
+            let expected = if ended {
+                TaskSystemCopy::FOLLOW_UP
+            } else {
+                TaskSystemCopy::SCOPE
+            };
+            assert!(
+                drawer.labels().iter().any(|line| line.contains(expected)),
+                "{:?}",
+                drawer.labels()
+            );
+            let answer = model.read_with(drawer.win, |m, _| resolve("/mode", m.agent.state()));
+            assert!(
+                matches!(&answer, Resolve::Refuse(why) if why.contains(expected)),
+                "{answer:?}"
+            );
+        }
+    }
 }
 
 #[gpui::test]
@@ -573,6 +877,366 @@ fn a_card_with_three_answers_shows_and_names_each_at_every_size() {
                 assert!(win.debug_bounds("decision-caption:Choose").is_none(), "{case}");
             }
         }
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_can_choose_a_system_copy_without_granting_the_original_access(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let mut ask = card(1, MOVES[0]);
+    let choices = ask["turns"][0]["requests"][0]["answers"].as_array_mut().unwrap();
+    choices.insert(2, json!({"answer":"in-system-copy","name":"Allow in a system copy"}));
+    for width in [360., 760.] {
+        let model = child_drawer(cx);
+        let (view, win) = card_drawer(cx, &model, &ask);
+        win.simulate_resize(size(px(width), px(900.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        let at = control_bounds(&view, win, "answer:give:in-system-copy").unwrap();
+        assert!(at.right() <= px(width) && at.bottom() <= px(900.), "{width} {at:?}");
+        super::focus_button(win, "Allow in a system copy");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            let ask = &m.agent.state().turns()[0].requests[0];
+            assert_eq!(ask.sending.as_deref(), Some("in-system-copy"));
+        });
+    }
+}
+
+fn system_copy_card(brief: &str, moves: Option<&str>) -> Value {
+    let mut ask = card(1, moves.unwrap_or_default());
+    let request = &mut ask["turns"][0]["requests"][0];
+    request["detail"] = json!(format!(
+        "{brief}\n\n{}",
+        crowbar_protocol::lever::TaskSystemCopy::PLACEMENT
+    ));
+    let choices = request["answers"].as_array_mut().unwrap();
+    choices.insert(2, json!({"answer":"in-system-copy","name":"Allow in a system copy"}));
+    if moves.is_none() {
+        choices.remove(1);
+    }
+    ask
+}
+
+#[test]
+fn recovery_keeps_the_outcome_and_copy_controls_in_view_at_large_text() {
+    let copy = json!({"purpose":"Try a login notice","access":"commands","mode":"read-only+never",
+        "child":{"thread":"t-d746ce823bd9","turn":1},
+        "group":"g-notice","group_purpose":"Login notice",
+        "system_copy":{"state":"partial","ended":true,"id":"c-7f3a91d2","owner":"t-d746ce823bd9",
+        "selected":["/etc/issue","/etc/motd"],
+        "applied":[{"record":"a-52anm465","changed":["/etc/issue"],"unchanged":["/etc/motd"]}]}});
+    let request = json!({"reply":"resumed","thread":"parent","working":true,
+        "turns":[{"turn":1,"state":"working","message":"Try a new login notice. Show me the files before applying them.",
+        "tasks":[task("interrupted", &copy)]}]});
+    for width in [360., 760.] {
+        let (mut cx, model) = large_text_drawer(child_drawer);
+        let (view, win) = card_drawer(&mut cx, &model, &request);
+        super::projects::deliver(
+            &view,
+            win,
+            threads(
+                json!({}),
+                json!({"thread":"t-d746ce823bd9","title":"Try a login notice"}),
+            ),
+        );
+        win.simulate_resize(size(px(width), px(960.)));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        let area = view.read_with(win, |v, _| v.frame.borrow().thread_area.unwrap());
+        let open = win.debug_bounds("open-copy-thread").unwrap();
+        let place = win.debug_bounds("task-place-words").unwrap();
+        assert!(open.left() >= place.right() || open.top() >= place.bottom());
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|label| label.starts_with("Parent working"))),
+            "{width}"
+        );
+        let task = control_bounds(&view, win, "task:fix").unwrap();
+        assert!(task.is_contained_within(&area), "{width} {task:?} in {area:?}");
+        let owner = win.debug_bounds("copy-owner-title").unwrap();
+        let selection = win.debug_bounds("copy-files:Selected").unwrap();
+        assert!(selection.bottom() < owner.top() && owner.bottom() <= task.bottom());
+        assert!(selection.right() <= task.right() - px(10.), "{selection:?} {task:?}");
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Copy a terminal command"))
+        );
+        let mut bounds = |args: &str, purpose: &str| {
+            let command = format!("Copy crowbar system-copy {args}");
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.role() == Role::Button
+                    && n.label() == Some(&command)
+                    && n.description() == Some(purpose)),
+                "{width} {command} {purpose}"
+            );
+            let key = format!("copy-recovery:fix:{args}");
+            let button = control_bounds(&view, win, &key).unwrap_or_else(|| panic!("{width} {key}"));
+            assert!(
+                button.is_contained_within(&area),
+                "{width} {key} {button:?} in {area:?}"
+            );
+            button
+        };
+        let applied = bounds("applied", "Check applied files");
+        let list = bounds("list", "Check if it’s still available");
+        let changes = bounds("changes c-7f3a91d2", "Review changes");
+        let undo = bounds("undo a-52anm465", "Undo applied files");
+        let discard = bounds("discard c-7f3a91d2", "Discard the copy");
+        for check in [applied, list, changes] {
+            assert!(check.bottom() < undo.top(), "{width} {check:?} {undo:?}");
+        }
+        assert!(
+            discard.top() - undo.bottom() > undo.top() - changes.bottom(),
+            "{width} {changes:?} {undo:?} {discard:?}"
+        );
+    }
+}
+
+#[test]
+fn a_system_copy_card_names_the_actual_default_at_every_height() {
+    for (moves, first, action, second, other) in [
+        (
+            Some(MOVES[0]),
+            "In this folder",
+            "Edit this folder",
+            Some("Allow in a project copy"),
+            "Edit a project copy",
+        ),
+        (
+            Some(MOVES[1]),
+            "In a project copy",
+            "Edit a project copy",
+            Some(MOVES[1]),
+            "Edit project folder",
+        ),
+        (
+            Some(MOVES[2]),
+            "In a project copy",
+            "Edit a project copy",
+            Some(MOVES[2]),
+            "Edit shared copy",
+        ),
+        (None, "As shown", "As shown", None, ""),
+    ] {
+        let (mut cx, model) = large_text_drawer(child_drawer);
+        let (view, win) = card_drawer(&mut cx, &model, &system_copy_card("Check it.", moves));
+        for height in [480_u16, 900, 960] {
+            let viewport = size(px(360.), px(f32::from(height)));
+            win.simulate_resize(viewport);
+            win.run_until_parked();
+            win.update(gpui::Window::simulate_next_frame);
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let label = format!("Allow once · {first}");
+            for (key, name, effect) in [
+                ("once", Some(label.as_str()), action),
+                ("elsewhere", second, other),
+                (
+                    "in-system-copy",
+                    Some("Allow in a system copy"),
+                    "Root in a system copy",
+                ),
+                ("no", Some("Decline"), "Decline"),
+            ] {
+                let Some(name) = name else { continue };
+                let at = control_bounds(&view, win, &format!("answer:give:{key}")).unwrap();
+                assert!(
+                    at.right() <= viewport.width && at.bottom() <= viewport.height,
+                    "{height} {at:?}"
+                );
+                let button = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.role() == Role::Button && n.label() == Some(name))
+                    .unwrap_or_else(|| panic!("{moves:?} {name} {height}"));
+                if effect != name {
+                    assert_eq!(button.1.description(), Some(effect), "{moves:?} {key} {height}");
+                }
+                if height == 960 || at.size.width > viewport.width / 2. {
+                    let line = view.read_with(win, |v, cx| v.palette(cx).interface.line(18.));
+                    assert!(at.size.height < line * 2., "{moves:?} {effect} {height} {at:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_system_copy_brief_and_the_access_explanation_fit_above_all_four_answers() {
+    use crowbar_protocol::lever::TaskSystemCopy;
+    let brief = "OpenCode · Sonnet · high\n/home/crowbar/checkouts/tide\nAccess: Ask first\nAsks before commands and edits unless already allowed.\n\nTry a new login notice. Show me the files before applying them.";
+    let ask = system_copy_card(brief, Some(MOVES[0]));
+    for width in [360., 760.] {
+        let (mut cx, model) = large_text_drawer(child_drawer);
+        let (view, win) = card_drawer(&mut cx, &model, &ask);
+        win.simulate_resize(size(px(width), px(960.)));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let bounds = |label| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let details = bounds("Request details");
+        let placement = bounds(TaskSystemCopy::PLACEMENT);
+        let text = bounds(brief);
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let physical = |value: gpui::Pixels| f64::from(f32::from(value)) * scale;
+        let end = win.debug_bounds("request-detail").unwrap().bottom();
+        assert!(details.y0 <= placement.y0 && placement.y1 <= text.y0);
+        assert!(
+            physical(end) <= details.y1 + 1.,
+            "{width}: {details:?} {placement:?} {text:?} {end:?}"
+        );
+        for key in ["once", "elsewhere", "in-system-copy", "no"] {
+            let at = control_bounds(&view, win, &format!("answer:give:{key}")).unwrap();
+            assert!(
+                physical(at.top()) >= details.y1 && at.right() <= px(width) && at.bottom() <= px(960.),
+                "{width} {key} {at:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_system_copy_choice_shows_the_limits_before_the_long_brief_and_keeps_the_answers_reachable() {
+    use crowbar_protocol::lever::TaskSystemCopy;
+    let brief = format!(
+        "OpenCode · Sonnet · high\n/home/crowbar/checkouts/tide\nAccess: Ask first\n\n{}Check the ending.",
+        "Read the notes. ".repeat(60)
+    );
+    let ask = system_copy_card(&brief, Some(MOVES[0]));
+    for (width, height) in [(360., 960.), (760., 960.), (360., 480.)] {
+        let (mut cx, model) = large_text_drawer(child_drawer);
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        let (view, win) = card_drawer(&mut cx, &model, &ask);
+        win.simulate_resize(size(px(width), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        for label in [TaskSystemCopy::PLACEMENT, &brief] {
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.label() == Some(label)),
+                "{width} by {height}"
+            );
+        }
+        let details = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Request details"))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let physical = |value: gpui::Pixels| f64::from(f32::from(value)) * scale;
+        let placement = win.debug_bounds("system-copy-option").unwrap();
+        let text = win.debug_bounds("request-detail").unwrap();
+        assert!(placement.bottom() <= text.top() && physical(text.bottom()) > details.y1);
+        if height >= 960. {
+            assert!(
+                physical(placement.top()) >= details.y0 && physical(placement.bottom()) <= details.y1,
+                "{width} {placement:?} {details:?}"
+            );
+            let line = view.read_with(win, |v, cx| v.palette(cx).interface.line(17.));
+            assert!(
+                physical(text.top() + px(8.) + line * 3.) <= details.y1,
+                "Access outside {details:?} at {width}: {text:?}"
+            );
+        }
+        for key in ["once", "elsewhere", "in-system-copy", "no"] {
+            let at = control_bounds(&view, win, &format!("answer:give:{key}")).unwrap();
+            assert!(
+                at.right() <= px(width) && at.bottom() <= px(height),
+                "{width} by {height} {key} {at:?}"
+            );
+        }
+        super::asks::focus_request_details(win);
+        win.simulate_keystrokes("end");
+        win.run_until_parked();
+        let bottom = win.debug_bounds("request-detail").unwrap().bottom();
+        assert!(
+            physical(bottom) <= details.y1 + 1.,
+            "{width} by {height}: {bottom:?} {details:?}"
+        );
+        win.simulate_keystrokes("home");
+        win.run_until_parked();
+        assert_eq!(win.debug_bounds("system-copy-option").unwrap(), placement);
+        win.update(gpui::Window::simulate_next_frame);
+        win.simulate_keystrokes("alt-3");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert_eq!(
+                m.agent.state().turns()[0].requests[0].sending.as_deref(),
+                Some("in-system-copy")
+            );
+        });
+    }
+}
+
+#[test]
+fn the_system_copy_and_its_access_fit_in_both_threads_at_large_text() {
+    for ended in [false, true] {
+        let (mut cx, model) = large_text_drawer(child_drawer);
+        let line = model.read_with(&cx, |m, _| m.palette().interface.line(17.));
+        let mut drawer = Drawer::with_model(&mut cx, 360., model);
+        let copy = json!({"access":"commands","mode":"read-only+never",
+            "purpose":"Try a login notice",
+            "system_copy":{"state":"ready","ended":ended,"id":"c-01234567","owner":"t-d746ce823bd9"}});
+        let state = if ended { "done" } else { "working" };
+        drawer.hear(&parent(&task(state, &copy)));
+        drawer.win.simulate_resize(size(px(360.), px(960.)));
+        drawer.win.run_until_parked();
+        let place = drawer.win.debug_bounds("task-place-words").unwrap();
+        let access = drawer
+            .win
+            .debug_bounds(if ended {
+                "task-read-only-words"
+            } else {
+                "task-copy-root-words"
+            })
+            .unwrap();
+        let facts = drawer.win.debug_bounds("task-system-copy").unwrap();
+        let owner = drawer.win.debug_bounds("task-copy-owner").unwrap();
+        assert!(
+            owner.size.height <= line && facts.intersect(&owner) == owner,
+            "{owner:?} in {facts:?}"
+        );
+        assert!(
+            access.right() <= px(344.) && access.bottom() <= facts.top(),
+            "{place:?} {access:?} {facts:?}"
+        );
+        assert!(
+            place.right() <= access.left() || place.bottom() <= access.top(),
+            "{place:?} {access:?}"
+        );
+        let origin = joined(
+            link(),
+            &json!({"access":"commands","mode":"read-only+never","system_copy":copy["system_copy"]}),
+        );
+        drawer.hear(&threads(json!({}), json!({"mode":"read-only+never","parent":origin})));
+        drawer.open_child();
+        drawer.hear(
+            &json!({"reply":"resumed","thread":"child","mode":"read-only+never","parent":origin,
+            "instance":"work","model":"Sonnet 5.5","effort":"high",
+            "turns":[{"turn":1,"message":"Try the change","state":state}]}),
+        );
+        let mark = drawer.win.debug_bounds("child-place").unwrap();
+        let words = drawer.win.debug_bounds("child-place-words").unwrap();
+        assert_eq!(mark.intersect(&words), words, "{mark:?} {words:?}");
     }
 }
 

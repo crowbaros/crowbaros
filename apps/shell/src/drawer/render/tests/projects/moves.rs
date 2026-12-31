@@ -116,6 +116,40 @@ fn the_header_names_side_when_there_is_room_and_leaves_the_title_readable(cx: &m
 }
 
 #[gpui::test]
+fn side_keeps_the_folder_and_title_room_at_large_text_in_a_narrow_header(cx: &mut TestAppContext) {
+    let (view, win) = opened(cx, 360., 960.);
+    let model = view.read_with(win, |v, _| v.model.clone());
+    model.update(win, |m, _| {
+        let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+        catalog.active.text_size = super::super::text_size(20);
+        m.themes = Some(catalog);
+    });
+    let path = "/work/Books/Notes/chapters/bridge-and-footpath/revisions";
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":"first","title":"Book plans","cwd":path}]}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"first","title":"Book plans","cwd":path,"turns":[
+            {"turn":1,"state":"done","message":"Book notes","answer":"Ready"}
+        ]}),
+    );
+    let side = control_bounds(&view, win, "side").unwrap();
+    let folder = win.debug_bounds("current-thread-folder").unwrap();
+    let title = win.debug_bounds("current-thread-title").unwrap();
+    assert!(has(win, Role::Button, "Ask in Side") && has(win, Role::Label, path));
+    assert!(title.right() <= side.left() && folder.right() <= side.left());
+    assert!(
+        title.size.width >= px(128.) && folder.size.width >= px(128.),
+        "{title:?}, {folder:?}"
+    );
+    assert!(side.size.width <= px(28.) && side.size.width >= px(24.), "{side:?}");
+}
+
+#[gpui::test]
 fn a_shortened_heading_exposes_the_current_full_name_under_a_stationary_pointer(cx: &mut TestAppContext) {
     let (view, win) = opened(cx, 360., 760.);
     let first = "Check the first chapter about the bridge and the footpath through the old town";

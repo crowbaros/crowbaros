@@ -7,7 +7,7 @@ fn give(store: &Store, child: &str) -> String {
     let mut request = task();
     request.key = child.into();
     let plan = DelegatePlan::Limited {
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         why: None,
         session_id: None,
         access: DelegateAccess::FilesOnly,
@@ -82,7 +82,7 @@ fn give_both(store: &Store, report: &TaskReport) -> [String; 2] {
     request.report = report.clone();
     request.assignments.extend(task().assignments);
     let plans = ["chosen", "other"].map(|child| DelegatePlan::Limited {
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         why: None,
         session_id: None,
         access: DelegateAccess::FilesOnly,
@@ -204,6 +204,42 @@ fn only_results_descended_from_a_report_keep_its_chosen_limit_until_the_person_w
                 });
             }
         }
+    }
+}
+
+#[test]
+fn a_system_experiment_on_a_report_keeps_only_the_limit_the_person_chose() {
+    for chosen in [false, true] {
+        in_parent("system-report-limits", |store| {
+            if chosen {
+                let target = r#"{"instance":"work","model":"example","effort":"high","access":"files-only"}"#;
+                store.set_turn_delegate("parent", 1, target).unwrap();
+            }
+            let mut request = task();
+            request.turn = begins_verified_report(store);
+            request.assignments[0].access = Some(DelegateAccess::Parent);
+            request.assignments[0].workspace = Some(crowbar_protocol::lever::LaunchWorkspace::SystemCopy {});
+            let mut plan = super::limits::limited("experiment", DelegateAccess::Commands);
+            let DelegatePlan::Limited { tools, .. } = &mut plan else {
+                unreachable!()
+            };
+            *tools = crate::store::DelegateTools::SystemCopy;
+            let folder = CheckedFolder {
+                cwd: "/tmp".into(),
+                identity: "folder".into(),
+            };
+            let (_, tasks) = store
+                .begin_group(&request, &folder, &[plan], admission(true, 12))
+                .unwrap();
+            assert_eq!(tasks[0].access, DelegateAccess::Commands);
+            assert!(tasks[0].system_copy.is_some());
+            let returned = report(store, &end(store, "experiment", &TurnState::Done).unwrap());
+            let limits = store.report_limits("parent", returned).unwrap();
+            assert_eq!(limits.len(), usize::from(chosen), "{limits:?}");
+            if chosen {
+                assert_eq!(limits[0].access, DelegateAccess::FilesOnly);
+            }
+        });
     }
 }
 
@@ -571,7 +607,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
             let named = way != "approved without naming it";
             request.replaces = named.then(|| chosen.into()).into_iter().collect();
             let plan = |child: &str| DelegatePlan::Limited {
-                carries_tools: false,
+                tools: crate::store::DelegateTools::None,
                 why: None,
                 session_id: None,
                 access: DelegateAccess::FilesOnly,

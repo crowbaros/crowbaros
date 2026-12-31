@@ -252,6 +252,7 @@ pub(super) fn scene(name: &str) -> Scene {
             );
             wait_child.working = true;
             wait_child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                system_copy: None,
                 fleet: None,
                 access: crowbar_protocol::lever::DelegateAccess::Parent,
                 mode: String::new(),
@@ -2550,6 +2551,7 @@ fn delegates(name: &str) -> Scene {
             DelegateAccess::FilesOnly
         };
         let parent = TaskParent {
+            system_copy: None,
             fleet: (name == "delegate-paired-child").then(paired::source),
             access,
             mode: String::new(),
@@ -2608,6 +2610,7 @@ fn delegates(name: &str) -> Scene {
         let waits = retry.as_ref().is_some_and(|retry| retry.state == RetryState::Waiting);
         let mut task = TaskSummary {
             role: None,
+            system_copy: None,
             fleet: parent.fleet.clone(),
             access,
             mode: row.mode.clone().unwrap_or_default(),
@@ -3106,6 +3109,7 @@ fn waiting_delegates(name: &str) -> Scene {
         );
         let group = if turn == 1 { "recovery" } else { "retry" };
         row.parent = Some(Box::new(TaskParent {
+            system_copy: None,
             fleet: None,
             access,
             mode: String::new(),
@@ -3123,6 +3127,7 @@ fn waiting_delegates(name: &str) -> Scene {
         }
         TaskSummary {
             role: None,
+            system_copy: None,
             fleet: None,
             access,
             mode: row.mode.unwrap_or_default(),

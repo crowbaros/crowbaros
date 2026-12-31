@@ -185,6 +185,7 @@ fn an_update_is_one_ask_and_tells_each_part_as_it_goes() {
     assert_eq!(
         *backend.asked_acts.lock().unwrap(),
         [AskAct::Batch(BatchWords {
+            require_person: false,
             title: "Update everything".into(),
             acts: vec![
                 ActWords {

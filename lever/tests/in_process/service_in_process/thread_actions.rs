@@ -70,6 +70,15 @@ impl Pair {
         before_registration: Option<&str>,
         make_service: impl FnOnce(Store, &FakeHarnessHandle, &FakeShareFulcrum, &TempDir, &mut Log) -> Service,
     ) -> Self {
+        Self::in_folder(mode, before_registration, true, make_service)
+    }
+
+    fn in_folder(
+        mode: &str,
+        before_registration: Option<&str>,
+        register: bool,
+        make_service: impl FnOnce(Store, &FakeHarnessHandle, &FakeShareFulcrum, &TempDir, &mut Log) -> Service,
+    ) -> Self {
         let dir = TempDir::new();
         let fulcrum = FakeShareFulcrum::start(&dir.0);
         let state = dir.0.join("state");
@@ -116,23 +125,28 @@ impl Pair {
             std::fs::rename(&project, dir.0.join("Original")).unwrap();
             (session, thread)
         });
-        let open = json!({"op":"open-project","path":project,"create":true});
-        assert!(service.handle_request(1, true, false, &open, &mut log).reply.is_none());
-        project_reply(&mut service, &mut log, 1);
+        if register {
+            let open = json!({"op":"open-project","path":project,"create":true});
+            assert!(service.handle_request(1, true, false, &open, &mut log).reply.is_none());
+            project_reply(&mut service, &mut log, 1);
+        } else {
+            std::fs::create_dir(&project).unwrap();
+        }
         let [caller, target] = ["main", "chapter"].map(|session| match &early {
             Some((first, thread)) if session == *first => thread.clone(),
             _ => start(&mut service, &mut log, session),
         });
         let (auth, token) = mcp_credentials(&harness, &caller);
         let deadline = Instant::now() + LIMIT;
-        while db
-            .query_row(
-                "SELECT count(*) FROM threads WHERE project_id IS NOT NULL AND project_state='matched'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap()
-            < 2
+        while register
+            && db
+                .query_row(
+                    "SELECT count(*) FROM threads WHERE project_id IS NOT NULL AND project_state='matched'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+                < 2
         {
             service.on_wake(&mut log);
             assert!(Instant::now() < deadline, "project match");

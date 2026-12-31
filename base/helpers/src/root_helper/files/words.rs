@@ -85,7 +85,7 @@ fn sections(edit: &Edit) -> Vec<ActWords> {
 }
 
 /// The whole of an act on `edits`. `left` are the files an undo leaves alone.
-pub(super) fn ask(edits: &[Edit], undo: bool, left: &[String]) -> AskAct {
+pub(super) fn ask(edits: &[Edit], undo: bool, left: &[String], delegated_copy: Option<&str>) -> AskAct {
     let files = match edits.len() {
         1 => "1 file".to_owned(),
         count => format!("{count} files"),
@@ -95,7 +95,8 @@ pub(super) fn ask(edits: &[Edit], undo: bool, left: &[String]) -> AskAct {
     } else {
         (format!("Change {files} under /etc"), APPLIED)
     };
-    let mut acts = vec![every_file(edits, sentence)];
+    let source = delegated_copy.map(|id| format!("From system copy {id}. {sentence}"));
+    let mut acts = vec![every_file(edits, source.as_deref().unwrap_or(sentence))];
     if !left.is_empty() {
         acts.push(ActWords {
             title: "Leave these files".to_owned(),
@@ -107,5 +108,9 @@ pub(super) fn ask(edits: &[Edit], undo: bool, left: &[String]) -> AskAct {
         });
     }
     acts.extend(edits.iter().flat_map(sections));
-    AskAct::Batch(BatchWords { title, acts })
+    AskAct::Batch(BatchWords {
+        title,
+        acts,
+        require_person: delegated_copy.is_some(),
+    })
 }

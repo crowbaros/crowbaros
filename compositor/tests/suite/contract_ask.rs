@@ -66,6 +66,16 @@ fn fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel() {
     let persons = contract.request("ask.person");
     let threads = contract.request("ask.thread");
     let thread = field(&threads, "thread");
+    let delegated = contract.request("ask.delegate");
+    let approve_selection = |contract: &mut Contract, helper: &mut RootHelperClient| {
+        let ask = wait_for_ask_ready(&compositor);
+        assert_eq!(ask.id, field(&delegated, "id"));
+        assert_eq!(ask.allow_rect, None);
+        assert_eq!(ask.act.as_deref().map(Json::read), Some(act(&delegated)));
+        press_confirm_chord(&compositor, InputSource::Human);
+        contract.assert_reply("ask.yes.delegate", &helper.recv());
+        wait_for_no_ask(&compositor);
+    };
 
     helper.send(&persons);
     assert_eq!(shown(&compositor), (field(&persons, "id"), None, act(&persons)));
@@ -143,10 +153,14 @@ fn fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel() {
         OK
     );
     wait_for_ask_ready(&compositor);
+    helper.send(&delegated);
+    nothing_more(&mut helper);
     press_confirm_chord(&compositor, InputSource::Human);
-    wait_for_no_ask(&compositor);
+    approve_selection(&mut contract, &mut helper);
     helper.send(&threads);
     contract.assert_reply("ask.yes.root-allowance", &helper.recv());
+    helper.send(&delegated);
+    approve_selection(&mut contract, &mut helper);
 
     compositor.with(|state| state.set_wall_clock_for_tests(Some(AN_HOUR_BEFORE_THE_RECORDS_UNTIL)));
     record(&mut contract, &mut helper, "yolo.off");
@@ -157,6 +171,8 @@ fn fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel() {
     );
     helper.send(&persons);
     contract.assert_reply("ask.yes.yolo-mode", &helper.recv());
+    helper.send(&delegated);
+    approve_selection(&mut contract, &mut helper);
     turned_off(&mut contract, &mut control, &mut helper);
 
     record(&mut contract, &mut helper, "yolo.until-off");

@@ -261,6 +261,8 @@ fn any_changes() -> impl Strategy<Value = Vec<SystemCopyEdit>> {
 
 fn act(edits: Vec<Edit>, undoes: Option<&str>, left: Vec<String>) -> FilesAct {
     FilesAct {
+        delegated_copy: None,
+        pending_record: None,
         edits,
         undoes: undoes.map(str::to_owned),
         left,
@@ -609,6 +611,32 @@ fn a_change_is_applied_exactly_and_a_second_send_changes_nothing() {
     assert_eq!(machine.files.run(&act).unwrap_err().0, RootErrorCode::Conflict);
     assert_eq!(machine.everything(), after);
     assert_eq!(machine.files.applied().unwrap().records.len(), 1);
+}
+
+#[test]
+fn an_undo_precedes_what_it_undid_even_in_the_same_millisecond() {
+    let machine = Machine::new();
+    machine.put("/etc/one", "1\n", 0o644);
+    let ids = ["a-33333333", "a-22222222", "a-11111111"];
+    for (i, id) in ids.iter().enumerate() {
+        let mut act = if i == 0 {
+            machine.apply(&[to("/etc/one", file("1\n"), file("one\n"))]).unwrap()
+        } else {
+            machine.undo(ids[i - 1]).unwrap()
+        };
+        act.pending_record = Some((*id).to_owned());
+        let record = machine.files.run(&act).unwrap().record;
+        let path = machine.dir.path().join(format!("state/records/{record}.json"));
+        let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        saved["created_ms"] = 1_000.into();
+        fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    }
+    let files = Files::under(machine.dir.path());
+    let listed = files.applied().unwrap().records;
+    assert_eq!(
+        listed.iter().map(|r| r.record.as_str()).collect::<Vec<_>>(),
+        [ids[2], ids[1], ids[0]]
+    );
 }
 
 #[test]

@@ -64,7 +64,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
                 }
             } else {
                 DelegatePlan::Limited {
-                    carries_tools: false,
+                    tools: crate::store::DelegateTools::None,
                     why: None,
                     access,
                     child: child.into(),

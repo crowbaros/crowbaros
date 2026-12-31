@@ -275,7 +275,7 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
             ),
             (AskFace::Heading, "Unchanged".into()),
             (AskFace::Words, "\u{2022}".into()),
-            (AskFace::Words, "Other threads still ask.".into()),
+            (AskFace::Words, "Other threads still ask. Applying files from a delegate’s system copy always asks.".into()),
             (AskFace::Words, "\u{2022}".into()),
             (AskFace::Words, "Captures, the clipboard, and use of your windows keep their own shares.".into()),
             (AskFace::Heading, "While locked".into()),

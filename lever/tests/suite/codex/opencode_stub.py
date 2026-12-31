@@ -194,6 +194,11 @@ for line in sys.stdin:
         result = {"sessionId": opened, "configOptions": options(False)}
     elif method == "session/set_config_option":
         opts = options(False)
+        if (root / "hold-parent-change").exists():
+            (root / "changing-parent").touch()
+            while (root / "hold-parent-change").exists():
+                time.sleep(.01)
+            opts[2]["currentValue"] = "build"
         selected = next(opt for opt in opts if opt["id"] == params["configId"])
         selected["currentValue"] = params["value"]
         result = {"configOptions": opts}

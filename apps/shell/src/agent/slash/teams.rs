@@ -28,6 +28,7 @@ fn item(id: String, label: String, detail: String, tag: &str, take: Take) -> Ite
         current: false,
         refusal: matches!(take, Take::Refuse(_)).then(|| "Unavailable".into()),
         explanation: None,
+        access_mismatch: None,
         take,
     }
 }
@@ -83,7 +84,12 @@ fn pick(prefix: &str, choice: SavedChoice, state: &AgentState) -> Take {
     }
 }
 
-fn member_access(state: &AgentState, instance: &str, access: DelegateAccess, mode: Option<&str>) -> (String, String) {
+fn member_access(
+    state: &AgentState,
+    instance: &str,
+    access: DelegateAccess,
+    mode: Option<&str>,
+) -> (String, String, Option<DelegateAccess>) {
     let target = state
         .delegate_targets()
         .iter()
@@ -93,11 +99,11 @@ fn member_access(state: &AgentState, instance: &str, access: DelegateAccess, mod
             .and_then(|target| target.mode.as_deref())
             .is_none_or(|offered| !same_access(mode, offered))
     {
-        return (full_mode_name(mode), mode_description(mode));
+        return (full_mode_name(mode), mode_description(mode), None);
     }
     match target {
         Some(target) => super::delegate_access(target, access, state),
-        None => (access.label().into(), access.description().into()),
+        None => (access.label().into(), access.description().into(), None),
     }
 }
 
@@ -122,7 +128,8 @@ fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &Ag
         .team
         .as_ref()
         .map_or_else(|| member.role.clone(), |team| format!("{} · {team}", member.role));
-    let (shown, allows) = member_access(state, &member.target.instance, member.access, member.mode.as_deref());
+    let (shown, allows, access_mismatch) =
+        member_access(state, &member.target.instance, member.access, member.mode.as_deref());
     let mut detail = format!("{} · {}", member.target.model, member.target.effort);
     if member.mode.is_some() {
         detail.insert_str(0, &format!("{shown} · "));
@@ -137,6 +144,7 @@ fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &Ag
         "Return",
         pick(prefix, choice, state),
     );
+    row.access_mismatch = access_mismatch.filter(|_| member.mode.is_some());
     row.explanation = Some(format!(
         "Resume {} · {shown} · {allows} · {}",
         member.target.instance, member.task
@@ -279,7 +287,7 @@ fn manage(
         } else {
             let team = saved.teams.iter().find(|t| Some(&t.name) == choice.team.as_ref());
             for (index, member) in choice.members.iter().enumerate() {
-                let (shown, allows) =
+                let (shown, allows, access_mismatch) =
                     member_access(state, &member.target.instance, member.access, member.mode.as_deref());
                 let mut row = item(
                     format!("member:{}", member.role),
@@ -293,6 +301,7 @@ fn manage(
                         picked: choice.members.clone(),
                     }),
                 );
+                row.access_mismatch = access_mismatch;
                 row.explanation = Some(format!(
                     "{} · {} · {} · {allows}",
                     member.target.instance, member.target.model, row.detail
@@ -341,11 +350,11 @@ impl MemberMenu<'_> {
     fn fill(&self, menu: &mut Menu) {
         menu.title = Some(match self.team {
             Some(team) => format!(
-                "{} · {} of {} · {}",
+                "Choose a Model · {}\n{} · {} of {}",
+                self.role,
                 team.name,
                 self.index + 1,
-                team.members.len(),
-                self.role
+                team.members.len()
             ),
             None => format!("Choose a Model · {}", self.role),
         });
@@ -379,7 +388,8 @@ impl MemberMenu<'_> {
         let Some(role) = self.saved.role(instance, self.role) else {
             return;
         };
-        let (shown, allows) = member_access(self.state, instance, access, None);
+        let (shown, allows, access_mismatch) = member_access(self.state, instance, access, None);
+        let display = super::delegate_name(offered, self.state.delegate_targets());
         let pinned = self.team.and_then(|team| team.members.get(self.index)?.target.as_ref());
         for model in models {
             for effort in model.efforts.iter().flatten() {
@@ -408,8 +418,10 @@ impl MemberMenu<'_> {
                     continue_child: None,
                 };
                 let id = format!("pick:{}:{instance}:{}:{effort}:{}", self.role, model.id, access.id());
-                let label = format!("{instance} · {}", model.id);
-                let mut row = item(id, label, shown.clone(), effort, self.take(&member));
+                let label = format!("{display} · {}", model.id);
+                let tag = self.state.effort_label(None, effort);
+                let mut row = item(id, label, shown.clone(), &tag, self.take(&member));
+                row.access_mismatch = access_mismatch;
                 row.current = self.picked.get(self.index) == Some(&member);
                 row.explanation = Some(format!("{shown} · {allows} · {}", role.details()));
                 menu.items.push(row);

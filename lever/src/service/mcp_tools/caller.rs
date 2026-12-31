@@ -135,6 +135,13 @@ impl MainCaller {
                 .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
     }
 
+    pub(in crate::service) fn system_copy_valid(&self, service: &Service, thread: &str) -> bool {
+        matches!(self.proof, MainProof::Call { .. })
+            && service.limited_tools(thread) == crate::mcp::SYSTEM_COPY_TOOLS
+            && self.limited_bridge_ready(service, thread)
+            && self.current(service, thread)
+    }
+
     pub(super) fn discussion_valid(&self, service: &Service, thread: &str) -> bool {
         matches!(self.proof, MainProof::Call { .. })
             && (service.offers_main_tools(thread)
@@ -272,7 +279,11 @@ impl Service {
             token: call.session.into(),
             arrived: std::time::Instant::now(),
         });
-        let valid = if crate::mcp::DISCUSSION_TOOLS.contains(&call.tool) {
+        let valid = if crate::mcp::SYSTEM_COPY_TOOLS.contains(&call.tool)
+            && self.limited_tools(thread) == crate::mcp::SYSTEM_COPY_TOOLS
+        {
+            confirmed.is_none() && caller.system_copy_valid(self, thread)
+        } else if crate::mcp::DISCUSSION_TOOLS.contains(&call.tool) {
             confirmed.is_none() && caller.discussion_valid(self, thread)
         } else {
             caller.valid(self, thread)

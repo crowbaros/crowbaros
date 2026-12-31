@@ -26,7 +26,11 @@ impl Working {
 }
 
 pub(super) fn fleet(parent: HarnessKind, mode: &str) -> Pair {
-    let mut pair = Pair::build(mode, None, |store, harness, fulcrum, dir, log| {
+    fleet_in_folder(parent, mode, true)
+}
+
+fn fleet_in_folder(parent: HarnessKind, mode: &str, register: bool) -> Pair {
+    let mut pair = Pair::in_folder(mode, None, register, |store, harness, fulcrum, dir, log| {
         serve_fleet(parent, store, harness, fulcrum.sock.clone(), &dir.0, log)
     });
     pair.harness.send_models_to_the_asker();
@@ -199,14 +203,14 @@ fn give_work(pair: &mut Pair, arguments: Value) -> Answer {
     }
 }
 
-fn reply(pair: &mut Pair, arguments: Value) -> Value {
+pub(super) fn reply(pair: &mut Pair, arguments: Value) -> Value {
     match give_work(pair, arguments) {
         Answer::Reply(reply) => reply,
         Answer::Card(card) => panic!("unexpected card: {card}"),
     }
 }
 
-fn card(pair: &mut Pair, arguments: Value) -> Value {
+pub(super) fn card(pair: &mut Pair, arguments: Value) -> Value {
     match give_work(pair, arguments) {
         Answer::Card(card) => card,
         Answer::Reply(reply) => panic!("no card: {reply}"),
@@ -490,7 +494,11 @@ fn an_answer_covers_only_the_access_its_card_showed() {
 }
 
 pub(super) fn parent_on(kind: HarnessKind, mode: &str) -> Working {
-    let pair = fleet(kind, mode);
+    parent_in_folder(kind, mode, true)
+}
+
+pub(super) fn parent_in_folder(kind: HarnessKind, mode: &str, register: bool) -> Working {
+    let pair = fleet_in_folder(kind, mode, register);
     let mut working = Working {
         parent: pair.caller.clone(),
         child: pair.caller.clone(),
@@ -1676,4 +1684,24 @@ fn auto_respects_forbidden_modes_and_an_explicit_read_only_request() {
     }
     let given = receipt(&reply(&mut pair, request("read", &[asks("antigravity", "files-only")])));
     assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
+}
+
+#[test]
+fn a_mixed_group_keeps_consent_for_the_full_access_delegate_moved_into_a_project_copy() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+    let pair = &mut work.pair;
+    super::experiments::install_copy_tools(pair);
+    let system = with("codex", &json!({"access":"parent","workspace":{"type":"system_copy"}}));
+    let approved = card(pair, request("both", &[system, assign("opencode")]));
+    assert!(
+        approved["detail"].as_str().unwrap().contains("Nothing will review"),
+        "{approved}"
+    );
+    assert!(approved.to_string().contains("elsewhere"), "{approved}");
+    assert_eq!(pair.answer(&approved, "elsewhere")["reply"], "ok");
+    let given = receipt(&pair.next());
+    assert_eq!(given["tasks"][0]["mode"], READS, "{given}");
+    assert_eq!(given["tasks"][0]["system_copy"]["state"], "preparing", "{given}");
+    assert_eq!(given["tasks"][1]["mode"], FULL, "{given}");
+    assert!(given["tasks"][1]["copy"]["copy_path"].is_string(), "{given}");
 }

@@ -8,6 +8,7 @@ mod recovery;
 mod retries;
 mod rows;
 mod search;
+mod system_copy;
 
 use super::compaction::{COMPACT, Candidate};
 use super::journal::HelperStop;
@@ -39,6 +40,7 @@ pub(super) use retries::{Missing, NextRead};
 pub(super) use search::{SearchAccess, SearchHits, SearchPage, SearchRecipient};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
+pub(super) use system_copy::COPY_SAVE_FAILED;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TaskContext {
@@ -169,6 +171,7 @@ pub(super) struct RecoveryBinding {
 }
 
 pub(super) struct WorkingTurn {
+    pub(super) system_copy: Option<Box<system_copy::CopySession>>,
     pub(super) recovery: Option<Box<RecoveryBinding>>,
     pub(super) wait_spec: Option<String>,
     pub(super) private_input: Option<String>,
@@ -278,6 +281,7 @@ impl WorkingTurn {
 
     pub(super) fn harness(turn: u64, meta: ThreadMeta, dispatch: TurnDispatch) -> Self {
         Self {
+            system_copy: None,
             turn,
             message: String::new(),
             harness_command: false,
@@ -1897,6 +1901,10 @@ impl TurnTracker {
     }
 
     pub(super) fn levels_above(&self, thread: &str) -> usize {
+        self.parents_above(thread).count()
+    }
+
+    pub(super) fn parents_above<'a>(&'a self, thread: &'a str) -> impl Iterator<Item = &'a str> {
         let parent = |thread: &&str| {
             let side = || self.side_parents.get(*thread).map(String::as_str);
             self.attached_task_parent(thread).or_else(side)
@@ -1904,7 +1912,6 @@ impl TurnTracker {
         std::iter::successors(Some(thread), parent)
             .skip(1)
             .take(self.task_parents.len() + self.side_parents.len())
-            .count()
     }
 
     pub(super) fn attached_task_children(&self) -> impl Iterator<Item = &str> {
@@ -2452,8 +2459,14 @@ impl Service {
                 active.dispatch,
                 TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
             )
-        }) || self.catalog.has_pending_set_model(thread_id)
-            || self.catalog.has_mode_in_flight(thread_id)
+        }) || self.changing_model_or_mode(thread_id)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn checking_prompt_folder_for_test(&self, child: &str) -> bool {
+        self.turns
+            .working_turn(child)
+            .is_some_and(|turn| matches!(turn.dispatch, TurnDispatch::CheckingFolder))
     }
 
     /// Leaves folder comparisons unfinished for as long as `hold` stands.
@@ -3440,6 +3453,7 @@ impl Service {
                     active.dispatch = TurnDispatch::WaitingForModel;
                     active.model_before_switch = current_model;
                 }
+                self.invalidate_held_isolation_checks();
                 Vec::new()
             } else {
                 self.continue_turn(thread_id, log)
@@ -3520,6 +3534,7 @@ impl Service {
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForSession;
             }
+            self.invalidate_held_isolation_checks();
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.ensure_session(thread_id, turn, &cwd, effective_existing, &mcp_servers);
             }
@@ -3632,6 +3647,7 @@ impl Service {
                     active.auto_verified = false;
                     active.dispatch = TurnDispatch::WaitingForEffort;
                 }
+                self.invalidate_held_isolation_checks();
                 return Vec::new();
             }
         }
@@ -3645,6 +3661,7 @@ impl Service {
                 active.auto_verified = false;
                 active.dispatch = TurnDispatch::WaitingForSwitches;
             }
+            self.invalidate_held_isolation_checks();
             return Vec::new();
         }
         let mut verify_auto = false;
@@ -3678,6 +3695,7 @@ impl Service {
                 active.auto_verified = false;
                 active.dispatch = TurnDispatch::WaitingForMode;
             }
+            self.invalidate_held_isolation_checks();
             return Vec::new();
         }
         if self.starting_own_turn(thread_id) || in_batch && self.harness_ends_its_own_turns(thread_id) {

@@ -54,9 +54,14 @@ const TOLD_TURN: &str = "COALESCE(t.return_turn,t.read_turn,(
     SELECT COALESCE(g.heard_turn,g.parent_turn) FROM task_arrivals WHERE task=t.id AND arrival='never'))";
 
 fn standing_choices_of(columns: &str) -> String {
+    chosen_tasks(columns, "m.value->>'$.claim' IS NOT 'limit'")
+}
+
+fn chosen_tasks(columns: &str, matches: &str) -> String {
     format!(
         "SELECT {columns} FROM task_groups g JOIN tasks t ON t.group_id=g.id
-         WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND {CHOICE_CAN_STAND}
+         LEFT JOIN meta m ON m.key='message_member:'||t.id
+         WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND {CHOICE_CAN_STAND} AND {matches}
            AND ({STILL_REPORTS} OR (t.replaced_turn IS NULL OR t.replaced_turn>=?2)
              AND (EXISTS (SELECT 1 FROM tasks r WHERE r.group_id=g.id AND r.return_turn=?2) OR NOT EXISTS (
                SELECT 1 FROM turns p WHERE p.thread_id=g.parent_thread AND p.turn_number<=?2
@@ -67,12 +72,25 @@ fn standing_choices_of(columns: &str) -> String {
 fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
     Ok(TurnDelegate {
         saved: None,
-        access: limited_to(row)?,
+        access: if row.get("in_system_copy")? {
+            DelegateAccess::Parent
+        } else {
+            limited_to(row)?
+        },
         instance: row.get("instance")?,
         name: String::new(),
         model: row.get("model")?,
         effort: row.get("effort")?,
     })
+}
+
+fn chosen_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
+    let mut target = task_target(row)?;
+    target.saved = row
+        .get::<_, Option<String>>("choice")?
+        .map(|value| from_json(row, "choice", &value))
+        .transpose()?;
+    Ok(target)
 }
 
 fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> DelegateReceipt {
@@ -92,6 +110,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     why: task.why.clone(),
                     overlaps: task.overlaps.clone(),
                     copy: task.copy.clone(),
+                    system_copy: task.system_copy.clone(),
                 },
                 (None, _) if task.waits_to_start() => DelegateOutcome::Waits {
                     project_limit: task.project_limit,
@@ -101,6 +120,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     mode: task.mode.clone(),
                     why: task.why.clone(),
                     copy: task.copy.clone(),
+                    system_copy: task.system_copy.clone(),
                 },
                 (None, _) => DelegateOutcome::Refused {
                     refusal: task.error.clone().unwrap_or_else(|| {
@@ -121,6 +141,25 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
         group,
         tasks,
     }
+}
+
+pub(super) fn system_copy_start(plan: &DelegatePlan, child: Option<&str>) -> Result<Option<String>, String> {
+    use crowbar_protocol::lever::{SystemCopyState, TaskSystemCopy};
+    if plan.tools() != crate::store::DelegateTools::SystemCopy {
+        return Ok(None);
+    }
+    let copy = TaskSystemCopy {
+        owner: child.map(str::to_owned),
+        state: if child.is_some() {
+            SystemCopyState::Preparing
+        } else {
+            SystemCopyState::Waiting
+        },
+        ..TaskSystemCopy::default()
+    };
+    serde_json::to_string(&copy)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
@@ -521,22 +560,23 @@ impl Store {
         let mut chosen = self
             .conn
             .prepare(&standing_choices_of(
-                "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to,
+                "t.id,t.instance,t.model,t.effort,
+                 m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
+                 coalesce(m.value->>'$.access',t.limited_to) AS limited_to,
+                 t.system_copy IS NOT NULL AS in_system_copy,
+                 EXISTS (SELECT 1 FROM meta WHERE key='refused_system_copy:'||t.id) AS refused_system_copy,
                  (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
-                 (SELECT value->>'$.choice' FROM meta WHERE key='task_role:'||t.id) AS choice,
+                 coalesce(m.value->>'$.saved',(SELECT value->>'$.choice' FROM meta WHERE key='task_role:'||t.id)) AS choice,
                  t.replaced_turn IS NOT NULL OR EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id) AS retried",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
-                let mut target = task_target(row)?;
-                target.saved = row
-                    .get::<_, Option<String>>("choice")?
-                    .map(|value| from_json(row, "choice", &value))
-                    .transpose()?;
                 Ok(StandingChoice {
                     task: row.get(0)?,
                     retried: row.get("retried")?,
-                    target,
+                    message_member: row.get::<_, Option<i64>>("message_turn")?.zip(row.get("member")?),
+                    system_copy: row.get("in_system_copy")? || row.get("refused_system_copy")?,
+                    target: chosen_target(row)?,
                     remote: row
                         .get::<_, Option<String>>("remote")?
                         .map(|value| from_json(row, "remote", &value))
@@ -584,7 +624,7 @@ impl Store {
                  request(turn) AS (
                     SELECT turn_number FROM turns WHERE thread_id=?1 AND from_person AND turn_number<=?2
                     ORDER BY turn_number DESC LIMIT 1)
-                 SELECT DISTINCT request.turn,t.instance,t.model,t.effort,t.limited_to,
+                 SELECT DISTINCT request.turn,t.instance,t.model,t.effort,t.limited_to,t.system_copy IS NOT NULL AS in_system_copy,
                         t.id IN (SELECT task FROM fleet_outbox) AS paired
                  FROM request JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn>request.turn
                  JOIN turns h ON h.thread_id=g.parent_thread AND h.turn_number=g.parent_turn
@@ -609,6 +649,20 @@ impl Store {
             if target.has_limited_member() {
                 limits.push(target);
             }
+        }
+        let mut held = self
+            .conn
+            .prepare_cached(&chosen_tasks(
+                "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
+             m.value->>'$.saved' AS choice",
+                "m.value->>'$.claim'='limit'",
+            ))
+            .map_err(failed)?;
+        for row in held
+            .query_map(params![thread, turn as i64], chosen_target)
+            .map_err(failed)?
+        {
+            limits.push(row.map_err(failed)?);
         }
         Ok(limits)
     }
@@ -871,7 +925,8 @@ impl Store {
         self.conn
             .query_row(
                 &format!(
-                    "{DELEGATE_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile,can_delegate
+                    "{DELEGATE_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile,can_delegate,
+                      EXISTS (SELECT 1 FROM tasks WHERE id=delegates.task_id AND system_copy IS NOT NULL)
                       FROM delegates WHERE child_thread=?1 AND limited_to<>'parent'"
                 ),
                 [thread],
@@ -881,6 +936,7 @@ impl Store {
                         LimitedSession {
                             collaborate: row.get(6)?,
                             delegates: row.get(7)?,
+                            system_copy: row.get(8)?,
                             access: limited_to(row)?,
                             model: row.get(1)?,
                             effort: row.get(2)?,
@@ -1001,6 +1057,14 @@ impl Store {
         if recorded != 1 {
             return Err("That assignment already has a retry or replacement. Check the task again.".into());
         }
+        self.conn
+            .execute(
+                "INSERT INTO meta (key,value)
+                 SELECT 'message_member:'||?2,json_object('turn',value->>'$.turn','member',value->>'$.member','retry',1)
+                 FROM meta WHERE key='message_member:'||?1",
+                params![prior, retry],
+            )
+            .map_err(|e| format!("could not keep the retry’s chosen member: {e}"))?;
         Ok(())
     }
 
@@ -1131,9 +1195,15 @@ impl Store {
                     .map_err(|e| format!("could not start the task discussion: {e}"))?;
             }
             let mut places = self.reserve_project_places(&request.thread, &group, project_limit)?;
+            let members = if person_chose { self.message_members(request)? } else { Default::default() };
             let mut given = Vec::new();
             for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
                 let id = format!("task-{}", sys::random_hex(12));
+                let pick = members.get(&index);
+                if let Some(member) = pick {
+                    self.save_message_member(&id, member)?;
+                }
+                let person_chose = person_chose && (pick.is_some() || !request.unapproved.contains_key(&index));
                 if !choice.after.is_empty()
                     && !matches!(plan, DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. })
                 {
@@ -1175,9 +1245,9 @@ impl Store {
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
                                         child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose,limited_to,
-                                        why,can_delegate)
+                                        why,can_delegate,system_copy)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,COALESCE((
-                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21))",
+                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21),?22)",
                         params![
                             id,
                             group,
@@ -1199,12 +1269,20 @@ impl Store {
                             person_chose,
                             plan.access().id(),
                             plan.why(),
-                            request.fleet.is_none() && below_last_level && plan.carries_tools(),
+                            request.fleet.is_none() && below_last_level && plan.tools() == crate::store::DelegateTools::Tasks,
+                            system_copy_start(plan,child.as_deref())?,
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
+                if person_chose && matches!(plan, DelegatePlan::Refused { system_copy: true, .. }) {
+                    self.conn.execute(
+                        "INSERT INTO meta (key,value) VALUES ('refused_system_copy:'||?1,'1')",
+                        [&id],
+                    ).map_err(|e| format!("could not save the experiment’s placement: {e}"))?;
+                }
                 if let Some(role) = request.role(choice) {
-                    let data = members::assigned_role(request, choice, role, prior.as_deref(), person_chose.then_some(plan))?;
+                    let approved = person_chose && !request.unapproved.contains_key(&index);
+                    let data = members::assigned_role(request, choice, role, prior.as_deref(), approved.then_some(plan))?;
                     self.conn.execute(
                         "INSERT INTO meta (key,value) VALUES ('task_role:'||?1,?2)",
                         params![id, data],
@@ -1222,7 +1300,7 @@ impl Store {
                 }
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
-                    self.save_waiting(&id, &request.expanded(choice), (*allowed, copy.as_deref()), &given)?;
+                    self.save_waiting(&id, &request.expanded(choice), (*allowed, copy.as_deref(), plan.tools()), &given)?;
                     if choice.after.is_empty() {
                         self.note_project_wait(&id, project_limit)?;
                     }

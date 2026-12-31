@@ -65,6 +65,7 @@ impl Selection {
             detail,
             replaces: Vec::new(),
             elsewhere: None,
+            system_copy: None,
         }
     }
 
@@ -202,7 +203,7 @@ impl Service {
         };
         let cgroup_dir = self.cgroups.prepare_thread_group(thread, log);
         self.pending_actions.spawn(ActionInvocationRequest {
-            peer_id,
+            target: crate::service::action_worker::ActionTarget::Bridge(peer_id),
             thread_id: thread.into(),
             turn: Some(caller.turn),
             bin,

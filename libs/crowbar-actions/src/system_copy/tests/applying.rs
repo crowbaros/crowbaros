@@ -90,3 +90,120 @@ fn an_answer_the_root_helper_never_gives_is_not_taken_for_one() {
     assert!(read(json!({"record": "a-0123abcz", "changed": ["/etc/motd"]})).is_ok());
     assert!(read(json!({"ok": true})).is_err());
 }
+
+#[test]
+fn the_persons_direct_apply_of_a_retained_delegated_copy_still_requires_a_personal_yes() {
+    let fixture = Fixture::new();
+    let owner = fixture.thread("child");
+    let id = owner
+        .create_for(SystemCopyCreateArgs { delegated: true }, &|| false)
+        .unwrap()
+        .id;
+    assert!(fixture.copies.list().unwrap().copies[0].delegated);
+    put(&fixture.root_of(&id), "etc/motd", "hello\n");
+    let digest = fixture.changes(&id).digest;
+    let act = to_apply(&fixture, &id, &["/etc/motd"], &digest).unwrap();
+    let crowbar_ipc::root_helper::RootAct::Action { args, .. } = act else {
+        panic!()
+    };
+    assert_eq!(args["delegated_copy"], id, "{args}");
+}
+
+#[test]
+fn a_retained_delegated_copy_requires_the_same_files_after_approval_and_a_matching_record() {
+    use crowbar_ipc::frames::{FramedStream, states_version};
+    use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootRequest, SelectionCheck};
+    use std::os::unix::net::UnixListener;
+
+    for case in ["approved", "changed", "early", "wrong-record", "invalid-id", "lost"] {
+        let fixture = Fixture::new();
+        let owner = fixture.thread("child");
+        let id = owner
+            .create_for(SystemCopyCreateArgs { delegated: true }, &|| false)
+            .unwrap()
+            .id;
+        let root = fixture.root_of(&id);
+        put(&root, "etc/motd", "hello\n");
+        let before = fingerprint(fixture.system());
+        let args = SystemCopyApplyArgs {
+            digest: fixture.changes(&id).digest,
+            id: id.clone(),
+            paths: vec!["/etc/motd".into()],
+        };
+        let socket = fixture.dir.path().join("helper.sock");
+        let denied = owner.apply(&socket, &args, &|| false, |_, _| {}).unwrap_err();
+        assert_eq!(denied.kind, ErrorKind::PermissionDenied);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut io = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let hello = io.read_frame_bytes_before(deadline).unwrap();
+            assert!(states_version(&hello, PROTOCOL_VERSION));
+            io.write_frame_before(&json!({"version":PROTOCOL_VERSION}), deadline)
+                .unwrap();
+            let request: RootRequest = io.read_frame_before(deadline).unwrap();
+            assert_eq!(request.delegated_copy(), Some(id.as_str()));
+            assert_eq!(request.thread_id(), None);
+            let record = if case == "invalid-id" { "invalid" } else { "a-1a2b3c4d" };
+            let reply = json!({"reply":"ok","result":{"record":if case == "wrong-record" {"a-01234567"} else {record},
+                "changed":["/etc/motd"]}});
+            if case == "early" {
+                io.write_frame_before(&reply, deadline).unwrap();
+                return;
+            }
+            if case == "changed" {
+                put(&root, "etc/motd", "another\n");
+            }
+            io.write_frame_before(&json!({"reply":"check_selection","record":record}), deadline)
+                .unwrap();
+            let answer: SelectionCheck = io.read_frame_before(deadline).unwrap();
+            assert_eq!(answer.current, !matches!(case, "changed" | "invalid-id"));
+            if answer.current {
+                io.write_frame_before(&json!({"reply":"running"}), deadline).unwrap();
+                if case != "lost" {
+                    io.write_frame_before(&reply, deadline).unwrap();
+                }
+            }
+        });
+        let result = fixture.copies.apply(&socket, &args, &|| false, |_, _| {});
+        server.join().unwrap();
+        match case {
+            "approved" => assert_eq!(result.unwrap().changed, ["/etc/motd"]),
+            "changed" | "invalid-id" => assert_eq!(result.unwrap_err().kind, ErrorKind::Conflict),
+            "early" => assert_eq!(result.unwrap_err().kind, ErrorKind::CorruptState),
+            _ => assert!(
+                result
+                    .unwrap_err()
+                    .message
+                    .contains(crowbar_ipc::root_helper::APPLIED_ANSWER_LOST)
+            ),
+        }
+        assert_eq!(fingerprint(fixture.system()), before);
+    }
+}
+
+#[test]
+fn a_damaged_record_cannot_turn_delegated_files_into_an_ordinary_application() {
+    let fixture = Fixture::new();
+    let owner = fixture.thread("child");
+    let args = SystemCopyCreateArgs { delegated: true };
+    assert_eq!(
+        fixture.copies.create_for(args, &|| false).unwrap_err().kind,
+        ErrorKind::PermissionDenied
+    );
+    let id = owner.create_for(args, &|| false).unwrap().id;
+    put(&fixture.root_of(&id), "etc/motd", "hello\n");
+    let digest = fixture.changes(&id).digest;
+    std::fs::remove_file(fixture.copies.store.join(&id).join(RECORD)).unwrap();
+    assert_eq!(
+        to_apply(&fixture, &id, &["/etc/motd"], &digest).unwrap_err().kind,
+        ErrorKind::CorruptState
+    );
+    let ordinary = owner.create(&|| false).unwrap().id;
+    put(&fixture.root_of(&ordinary), "etc/motd", "hello\n");
+    let digest = fixture.changes(&ordinary).digest;
+    let act = to_apply(&fixture, &ordinary, &["/etc/motd"], &digest).unwrap();
+    let RootAct::Action { args, .. } = act else { panic!() };
+    assert!(args.get("delegated_copy").is_none());
+}

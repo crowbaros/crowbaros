@@ -53,6 +53,8 @@ pub struct SideSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_copy: Option<Box<TaskSystemCopy>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet: Option<Box<super::FleetTaskView>>,
     pub access: DelegateAccess,
     /// The mode the child has now.
@@ -305,6 +307,8 @@ pub struct TaskSummary {
     /// parent's folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<Box<TaskCopy>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_copy: Option<Box<TaskSystemCopy>>,
     /// Files that changed while a child with its parent's access worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Box<TaskChanges>>,
@@ -391,6 +395,259 @@ pub const SHARE_INSTEAD: &str = "Give workspace as root to share the folder.";
 
 /// Status while a waiting task's copy is being made and checked.
 pub const PREPARING_COPY: &str = "Preparing its copy";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemCopyState {
+    #[default]
+    Waiting,
+    Preparing,
+    Ready,
+    Running,
+    Comparing,
+    Selecting,
+    Asking,
+    Checking,
+    Applying,
+    Applied,
+    Partial,
+    NotApplied,
+    Undone,
+    ChangedSince,
+    Stopped,
+    Missing,
+    Refused,
+    Stale,
+    Failed,
+    Unavailable,
+    Interrupted,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemCopyApplication {
+    pub record: String,
+    pub changed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undone: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_since: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSystemCopy {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_record: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    pub state: SystemCopyState,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied: Vec<SystemCopyApplication>,
+}
+
+#[derive(Default)]
+pub struct SystemCopyReceipt<'a> {
+    pub files: Vec<(&'static str, &'a [String])>,
+    pub notes: Vec<String>,
+    pub commands: Vec<SystemCopyCommand<'a>>,
+}
+
+pub struct SystemCopyCommand<'a> {
+    pub purpose: &'static str,
+    pub verb: &'static str,
+    pub target: Option<&'a str>,
+}
+
+impl SystemCopyCommand<'_> {
+    pub const PROGRAM: &str = "crowbar system-copy";
+
+    pub fn arguments(&self) -> String {
+        match self.target {
+            Some(id) => format!("{} {id}", self.verb),
+            None => self.verb.to_owned(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        format!("{} {}", Self::PROGRAM, self.arguments())
+    }
+}
+
+impl<'a> SystemCopyReceipt<'a> {
+    fn command(&mut self, purpose: &'static str, verb: &'static str, target: Option<&'a str>) {
+        self.commands.push(SystemCopyCommand { purpose, verb, target });
+    }
+}
+
+impl TaskSystemCopy {
+    pub const PLACEMENT: &str = "In a system copy the delegate can run commands as root offline. The original stays read-only unless you approve selected files in a separate protected ask. The copy uses disk space and stays for review.";
+    pub const FOLLOW_UP: &str = "The experiment ended. Follow-up messages are read-only.";
+    pub const SCOPE: &str = "Commands run as root in the copy, offline and without home files. They use real disk space and time. Applying files needs your separate approval.";
+    pub const UNDO_LIMIT: &str = "Undo can restore files that still match. Programs may already have acted on them.";
+
+    pub fn can_prepare(&self, child: &str) -> bool {
+        self.owner.as_deref() == Some(child)
+            && matches!(self.state, SystemCopyState::Preparing | SystemCopyState::Ready)
+            && self.selected.is_empty()
+            && self.applied.is_empty()
+            && self.pending_record.is_none()
+    }
+
+    pub fn summary(&self) -> String {
+        let mut line = "System copy".to_owned();
+        if let Some(id) = &self.id {
+            line.push(' ');
+            line.push_str(id);
+        }
+        if let Some(owner) = &self.owner {
+            line.push_str(" · Owner ");
+            line.push_str(owner);
+        }
+        line.push_str(" · ");
+        line.push_str(&self.status());
+        line
+    }
+
+    pub fn status(&self) -> String {
+        let ended = self.ended;
+        use SystemCopyState as State;
+        let status = match self.state {
+            State::Waiting if ended => "Didn’t start",
+            State::Waiting => "Waiting to start",
+            State::Preparing if ended => "Setup interrupted",
+            State::Preparing => "Checking isolation",
+            State::Ready if ended => "Copy kept when the task ended",
+            State::Ready => "Ready",
+            State::Running | State::Comparing | State::Selecting | State::Asking | State::Checking if ended => {
+                "Stopped"
+            }
+            State::Running => "Running in the copy",
+            State::Comparing => "Comparing files",
+            State::Selecting => "Checking selected files",
+            State::Asking => "Waiting for your approval",
+            State::Checking => "Checking the selection again",
+            State::Applying if !ended => "Applying selected files",
+            State::Applying | State::Interrupted => "Application interrupted · Check what changed",
+            State::Applied => "Selection applied",
+            State::Partial => "Some files applied",
+            State::NotApplied => "No files applied",
+            State::Undone => "Selection undone",
+            State::ChangedSince => "Files changed since the attempt",
+            State::Refused => "Declined · No files applied",
+            State::Stopped => "Stopped before application",
+            State::Stale => "Selection or access changed · No files applied",
+            State::Failed => "Operation failed",
+            State::Unavailable => "Isolation unavailable",
+            State::Missing => "No longer available",
+        };
+        if ended && self.id.is_some() && !matches!(self.state, State::Ready | State::Missing) {
+            format!("{status} · Copy kept when the task ended")
+        } else {
+            status.to_owned()
+        }
+    }
+
+    pub fn approval_prompt(&self) -> Option<&'static str> {
+        (self.state == SystemCopyState::Asking && !self.ended)
+            .then_some("Review the files in the protected prompt. It appears over the Agent when there’s room and nothing covers it.")
+    }
+
+    pub fn details(&self) -> Vec<String> {
+        let receipt = self.receipt();
+        let mut lines = vec![self.summary()];
+        lines.extend(
+            receipt
+                .files
+                .iter()
+                .map(|(label, paths)| format!("{label}  {}", paths.join(", "))),
+        );
+        lines.extend(self.approval_prompt().map(str::to_owned));
+        lines.extend(receipt.notes);
+        lines.extend(
+            receipt
+                .commands
+                .iter()
+                .map(|cmd| format!("{} with {}", cmd.purpose, cmd.text())),
+        );
+        lines
+    }
+
+    pub fn receipt(&self) -> SystemCopyReceipt<'_> {
+        use SystemCopyState as State;
+        use crowbar_ipc::root_helper::{is_valid_applied_record, is_valid_system_copy};
+        let mut receipt = SystemCopyReceipt::default();
+        if !self.selected.is_empty() && self.state != State::Applied {
+            receipt.files.push(("Selected", &self.selected));
+        }
+        if matches!(self.state, State::Interrupted | State::Partial | State::ChangedSince)
+            || self.ended && self.state == State::Applying
+        {
+            if let Some(record) = &self.pending_record {
+                receipt.notes.push(format!("Look for record {record}."));
+            }
+            receipt.notes.push("No automatic retry.".into());
+            receipt.command("Check applied files", "applied", None);
+        }
+        let kept = self.ended && self.state != State::Missing;
+        let retained = self.id.as_deref().filter(|_| kept);
+        if retained.is_some() {
+            receipt.command("Check if it’s still available", "list", None);
+        } else if kept && self.owner.is_some() {
+            receipt.command("Check for a copy", "list", None);
+        }
+        let valid_id = retained.filter(|id| is_valid_system_copy(id));
+        if let Some(id) = valid_id {
+            receipt.command("Review changes", "changes", Some(id));
+        } else if retained.is_some() {
+            receipt
+                .notes
+                .push("Can’t identify the copy to review or discard.".into());
+        }
+        for change in &self.applied {
+            if self.applied.len() > 1 {
+                receipt.files.push(("Record", std::slice::from_ref(&change.record)));
+            }
+            for (label, paths) in [
+                ("Applied", &change.changed),
+                ("Unchanged", &change.unchanged),
+                ("Undone", &change.undone),
+                ("Changed since", &change.changed_since),
+            ] {
+                if !paths.is_empty() {
+                    receipt.files.push((label, paths));
+                }
+            }
+            if !change.changed.is_empty() {
+                if is_valid_applied_record(&change.record) {
+                    receipt.command("Undo applied files", "undo", Some(&change.record));
+                } else {
+                    receipt.notes.push("Can’t identify the record to undo.".into());
+                }
+            }
+        }
+        if !self.applied.is_empty()
+            || matches!(
+                self.state,
+                State::Interrupted | State::Partial | State::Applying | State::Asking | State::Checking
+            )
+        {
+            receipt.notes.push(Self::UNDO_LIMIT.into());
+        }
+        if let Some(id) = valid_id {
+            receipt.command("Discard the copy", "discard", Some(id));
+        }
+        receipt
+    }
+}
 
 /// The copy of a project that a task works in by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -762,6 +1019,14 @@ impl TaskSummary {
     }
 
     pub fn dispatch_warning(&self) -> Option<&'static str> {
+        if self.state == TaskState::Interrupted
+            && self.system_copy.is_some()
+            && self.recovery.is_some_and(|r| r.state == RecoveryState::Uncertain)
+        {
+            return Some(
+                "Check the experiment’s files and return the saved results. To run it again, start a new assignment.",
+            );
+        }
         match (&self.state, self.prompt_may_have_been_sent) {
             (TaskState::Failed | TaskState::Stopped, Some(true)) => {
                 Some("An earlier prompt may have been sent. This repeat wasn’t sent.")
@@ -985,6 +1250,8 @@ impl TaskSummary {
             && next_turn;
         self.id == previous.id
             && stop_revision(self) >= stop_revision(previous)
+            && self.system_copy.as_ref().map(|copy| copy.revision)
+                >= previous.system_copy.as_ref().map(|copy| copy.revision)
             && decision >= prior_decision
             && revision >= before
             && (revision > before || arrival >= prior_arrival)
@@ -1021,6 +1288,7 @@ impl TaskSummary {
                             || self.return_pending != previous.return_pending
                             || arrival > prior_arrival
                             || self.changes != previous.changes
+                            || self.system_copy != previous.system_copy
                             || self.overlaps != previous.overlaps
                             || self.mode != previous.mode
                             || self.recovery.is_some_and(|r| r.state.held())
@@ -2619,6 +2887,7 @@ mod proofs {
         };
         TaskSummary {
             role: None,
+            system_copy: None,
             fleet: None,
             access: DelegateAccess::Commands,
             mode: String::new(),
@@ -2684,6 +2953,7 @@ mod proofs {
             turn: 1,
         });
         let link = TaskParent {
+            system_copy: None,
             fleet: None,
             access: access(current),
             mode: String::new(),

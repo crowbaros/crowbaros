@@ -87,7 +87,8 @@ fn saved_member_choices_show_the_same_access_and_warning_as_an_individual_delega
             .iter()
             .find(|item| item.id == "target:codex:gpt-5.4:high:parent")
             .unwrap();
-        assert!(individual.detail.contains("Full access"));
+        assert_eq!(individual.detail, "Full access · No Auto review");
+        assert_eq!(individual.access_mismatch, Some(DelegateAccess::Parent));
         let reported = individual.explanation.as_deref().unwrap();
         assert!(reported.contains(warning));
         let returning = originals
@@ -96,6 +97,7 @@ fn saved_member_choices_show_the_same_access_and_warning_as_an_individual_delega
             .find(|item| item.id == "return:child-one")
             .unwrap();
         let explanation = returning.explanation.as_deref().unwrap();
+        assert_eq!(returning.access_mismatch, Some(DelegateAccess::Parent));
         assert!(explanation.contains(&individual.detail) && explanation.contains(reported));
         take(&mut ctrl, id);
         let rows = ctrl.render_snapshot().menu.unwrap();
@@ -106,6 +108,9 @@ fn saved_member_choices_show_the_same_access_and_warning_as_an_individual_delega
             .collect::<Vec<_>>();
         assert!(!models.is_empty());
         for row in models {
+            assert_eq!(row.access_mismatch, Some(DelegateAccess::Parent));
+            assert_eq!(row.label, "Codex · gpt-5.4");
+            assert!(matches!(row.tag.as_deref(), Some("High" | "Low")));
             assert_eq!(row.detail, individual.detail, "{id}");
             let explanation = row.explanation.as_deref().unwrap();
             assert!(explanation.contains(reported), "{id}");
@@ -165,6 +170,7 @@ fn a_planning_reviewer_shows_its_own_mode_when_the_parent_has_full_access() {
     let menu = ctrl.render_snapshot().menu.unwrap();
     let row = menu.items.iter().find(|item| item.id == "return:child-one").unwrap();
     let shown = format!("{} {}", row.detail, row.explanation.as_deref().unwrap());
+    assert!(row.access_mismatch.is_none());
     assert!(shown.contains("Plan") && !shown.contains("Full access"), "{shown}");
     take(&mut ctrl, "return:child-one");
     assert!(staged(&ctrl).details().contains("Plan"));

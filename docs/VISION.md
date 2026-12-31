@@ -309,9 +309,10 @@ asked. Suggestions start on. With them off no lookup is made.
    may give one thread a root allowance, or turn on one switch for the whole
    machine, YOLO mode, to let acts as root through without an ask and `sudo`
    take no password, for a time or until turned off; only a yes turns either
-   on. Neither lets the Agent record the person's microphone: that takes a yes
-   each time. Nothing lets the Agent click or type in the windows of an app
-   that keeps the person's secrets, such as 1Password.
+   on. Recording the person's microphone and applying a selection from a
+   delegate's system copy take the person's own yes each time, even after
+   the assignment ends. Nothing lets the Agent click or type in the windows
+   of an app that keeps the person's secrets, such as 1Password.
    A person can take a thread back to before any of its turns. Lever keeps
    the thread's project as it was before each one.
 7. **Hands of its own.** The Agent can use any app, as a person does. A
@@ -360,7 +361,8 @@ asked. Suggestions start on. With them off no lookup is made.
    Linux desktop, then macOS, then Windows.
 10. **Room to try.** A thread can make a copy of its project, or of the
     whole system, and work there. In a copy of the system it acts as root
-    with no ask, and one ask brings what it did to the real system.
+    with no ask. One protected ask shows the selection and what it will do
+    before the real system takes it.
 11. **Better at its work.** The Agent learns from work the person lets it
     study. It tests what helps, keeps the evidence and revisits its choices
     when the Model, the work or the person's needs change. Sometimes the

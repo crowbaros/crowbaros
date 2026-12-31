@@ -97,10 +97,9 @@ impl DrawerAction for Own {
                 Some("Send the question first. Side starts with the parent’s Model, effort and access.".into())
             }
             Own::Project if state.in_side() => Some("Side stays in its parent’s folder.".into()),
-            Own::Mode if let Some(parent) = state.task_parent().filter(|p| p.access.limited()) => Some(format!(
-                "The assignment sets this thread’s access. {}",
-                parent.access.description()
-            )),
+            Own::Mode if let Some(limit) = state.assignment_access_limit() => {
+                Some(format!("The assignment sets this thread’s access. {limit}"))
+            }
             Own::Mode
                 if state.task_parent().is_some()
                     && let Some(problem) = state.instance_unusable() =>
@@ -253,6 +252,7 @@ pub(crate) struct Item {
     /// Why it cannot be taken now.
     pub(crate) refusal: Option<String>,
     pub(crate) explanation: Option<String>,
+    pub(crate) access_mismatch: Option<DelegateAccess>,
     pub(crate) take: Take,
 }
 
@@ -535,18 +535,50 @@ fn target_status_refusal(name: &str, target: &DelegateTarget) -> (&'static str, 
     }
 }
 
-fn delegate_access(target: &DelegateTarget, access: DelegateAccess, state: &AgentState) -> (String, String) {
-    let access = if access.limited() {
+fn delegate_access(
+    target: &DelegateTarget,
+    access: DelegateAccess,
+    state: &AgentState,
+) -> (String, String, Option<DelegateAccess>) {
+    let mode = target.mode.as_deref().unwrap_or_default();
+    let label = if access.limited() {
         access.label().to_owned()
     } else {
-        full_mode_name(target.mode.as_deref().unwrap_or_default())
+        full_mode_name(mode)
     };
     let allows = target.allows.clone().unwrap_or_default();
     let Some(why) = &target.why else {
-        return (access, allows);
+        return (label, allows, None);
     };
-    let parent = agent::mode_name(state.delegate_parent_mode(), state.modes());
-    (format!("{access} · Can’t match {parent}"), format!("{why} {allows}"))
+    let parent = state.delegate_parent_mode();
+    let mismatch = format!("Can’t match {}", agent::mode_name(parent, state.modes()));
+    let impact = if access.limited() {
+        "No project edits"
+    } else if crowbar_protocol::lever::is_auto_mode(parent) && crowbar_protocol::lever::same_access(mode, "full-access")
+    {
+        "No Auto review"
+    } else {
+        &mismatch
+    };
+    (
+        format!("{label} · {impact}"),
+        format!("{mismatch}. {why} {allows}"),
+        Some(access),
+    )
+}
+
+fn delegate_name(target: &DelegateTarget, targets: &[DelegateTarget]) -> String {
+    let name = target.name.trim();
+    if name.is_empty() {
+        target.instance.clone()
+    } else if targets
+        .iter()
+        .any(|other| other.instance != target.instance && other.name.trim() == name)
+    {
+        format!("{name} ({})", target.instance)
+    } else {
+        name.to_owned()
+    }
 }
 
 fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
@@ -560,6 +592,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
             current: false,
             refusal: None,
             explanation: None,
+            access_mismatch: None,
             take: Take::Run(Run::ReferenceFiles {
                 prefix: prefix.to_owned(),
             }),
@@ -603,21 +636,11 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
         menu.note = Some("No harness can take a task in this folder.".into());
     }
     for target in targets {
-        let name = target.name.trim();
-        let display = if name.is_empty() {
-            target.instance.clone()
-        } else if targets
-            .iter()
-            .any(|other| other.instance != target.instance && other.name.trim() == name)
-        {
-            format!("{name} ({})", target.instance)
-        } else {
-            name.to_owned()
-        };
+        let display = delegate_name(target, targets);
         if target.status == DelegateStatus::Available
             && let Some(access) = target.access
         {
-            let (shown, explanation) = delegate_access(target, access, state);
+            let (shown, explanation, access_mismatch) = delegate_access(target, access, state);
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
                     let delegate = TurnDelegate {
@@ -640,10 +663,11 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
                             id,
                             label: format!("{display} · {}", model.id),
                             detail: shown.clone(),
-                            tag: Some(effort.clone()),
+                            tag: Some(state.effort_label(None, effort)),
                             current: false,
                             refusal: None,
                             explanation: Some(explanation.clone()),
+                            access_mismatch,
                             take: Take::Run(Run::PickDelegate {
                                 prefix: prefix.to_owned(),
                                 delegate,
@@ -665,6 +689,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
                     current: false,
                     refusal: Some(hint.into()),
                     explanation: None,
+                    access_mismatch: None,
                     take: Take::Refuse(reason),
                 },
                 search,
@@ -703,6 +728,7 @@ fn skills(prefix: &str, query: &str, state: &AgentState, keep_listed: bool) -> O
                     current: false,
                     refusal: None,
                     explanation: None,
+                    access_mismatch: None,
                     take: Take::Fill(format!("{prefix}${name} ")),
                 },
                 name.clone(),
@@ -767,6 +793,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                     _ => refusal,
                 },
                 explanation: None,
+                access_mismatch: None,
                 take,
             },
             own.name().to_string(),
@@ -791,6 +818,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 current: false,
                 refusal: None,
                 explanation: None,
+                access_mismatch: None,
                 take: Take::Fill("$".into()),
             },
             "skills".into(),
@@ -822,6 +850,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 current: false,
                 refusal: None,
                 explanation: None,
+                access_mismatch: None,
                 take: Take::Fill(format!("/{} ", command.name)),
             },
             command.name.clone(),
@@ -855,6 +884,7 @@ fn choice(value: &str, label: String, detail: String, current: bool, run: Run) -
             current,
             refusal: None,
             explanation: None,
+            access_mismatch: None,
             take: Take::Run(run),
         },
         label,

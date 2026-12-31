@@ -658,7 +658,7 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let later = |copy: Option<ChosenCopy>| DelegatePlan::Waits {
         access: DelegateAccess::Parent,
         mode: "full-access".into(),
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         allowed: true,
         why: None,
         copy: copy.map(Box::new),
@@ -1457,7 +1457,7 @@ mod removal {
         let later = DelegatePlan::Waits {
             access: DelegateAccess::Parent,
             mode: "full-access".into(),
-            carries_tools: false,
+            tools: crate::store::DelegateTools::None,
             allowed: true,
             why: None,
             copy: None,
@@ -1501,7 +1501,7 @@ mod removal {
         let later = DelegatePlan::Waits {
             access: DelegateAccess::Parent,
             mode: "full-access".into(),
-            carries_tools: false,
+            tools: crate::store::DelegateTools::None,
             allowed: true,
             why: None,
             copy: None,

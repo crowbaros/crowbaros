@@ -180,6 +180,14 @@ pub(crate) fn access_name(access: DelegateAccess, mode: &str) -> String {
     }
 }
 
+fn system_copy_lines(copy: &crowbar_protocol::lever::TaskSystemCopy) -> Vec<String> {
+    let mut lines: Vec<_> = copy.details().iter().map(|line| plain(line).into_owned()).collect();
+    if !copy.ended {
+        lines.push(crowbar_protocol::lever::TaskSystemCopy::SCOPE.into());
+    }
+    lines
+}
+
 pub(crate) fn handoff_advice(view: &FleetTaskView) -> Option<&'static str> {
     let FleetTaskView::Outgoing {
         handoff: true, child, ..
@@ -221,8 +229,15 @@ pub(crate) fn task_origin(parent: &TaskParent) -> String {
     let status = if parent.independent { "Independent · " } else { "" };
     let known = parent.access.limited() || !parent.independent && !parent.mode.is_empty();
     let access = known.then(|| access_name(parent.access, &parent.mode));
+    let system = parent.system_copy.as_ref().map_or_else(String::new, |copy| {
+        let mut lines = system_copy_lines(copy);
+        if copy.ended {
+            lines.push(crowbar_protocol::lever::TaskSystemCopy::FOLLOW_UP.into());
+        }
+        format!(" · {}", lines.join("\n    "))
+    });
     format!(
-        "{status}{} from {} · turn {} · {}{}{source}",
+        "{status}{} from {} · turn {} · {}{}{source}{system}",
         plain(&parent.task),
         plain(&parent.thread),
         parent.turn,
@@ -241,6 +256,7 @@ fn assignment_link(parent: &str, task: &TaskSummary) -> TaskParent {
         mode: task.mode.clone(),
         independent: task.independent,
         fleet: task.fleet.clone(),
+        system_copy: task.system_copy.clone(),
         activity: None,
     }
 }
@@ -406,6 +422,12 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
     if let Some(warning) = warning {
         line.push_str("\n    ");
         line.push_str(warning);
+    }
+    if let Some(copy) = &task.system_copy {
+        for detail in system_copy_lines(copy) {
+            line.push_str("\n    ");
+            line.push_str(&detail);
+        }
     }
     let changes = task.changes.iter();
     let changes = changes
@@ -2188,6 +2210,66 @@ mod tests {
     }
 
     #[test]
+    fn a_system_copy_survives_the_child_and_keeps_the_result_and_limits_of_recovery() {
+        let mut task: super::TaskSummary = serde_json::from_value(serde_json::json!({
+            "id":"experiment","group":"g","position":1,"turn":1,"state":"working","access":"commands",
+            "mode":"read-only+never","instance":"test","model":"example","started":1,
+            "child":{"thread":"child","turn":1},"system_copy":{"owner":"child","id":"c-12345678","state":"asking",
+                "selected":["/etc/issue","/etc/motd"],"revision":2}
+        }))
+        .unwrap();
+        let asking = super::task_line(&task, None);
+        assert!(
+            asking.contains("System copy c-12345678 · Owner child · Waiting for your approval"),
+            "{asking}"
+        );
+        assert!(asking.contains("Selected  /etc/issue, /etc/motd"));
+        let before = task.clone();
+        task.ended = Some(2);
+        task.child = None;
+        task.state = crowbar_protocol::lever::TaskState::Interrupted;
+        let copy = task.system_copy.as_mut().unwrap();
+        copy.revision += 1;
+        copy.ended = true;
+        copy.state = crowbar_protocol::lever::SystemCopyState::Partial;
+        copy.applied.push(crowbar_protocol::lever::SystemCopyApplication {
+            record: "a-abcdefgh".into(),
+            changed: vec!["/etc/issue".into()],
+            unchanged: vec!["/etc/motd".into()],
+            ..Default::default()
+        });
+        let done = super::task_line(&task, None);
+        for fact in [
+            "Owner child",
+            "Some files applied",
+            "Applied  /etc/issue",
+            "Unchanged  /etc/motd",
+            "crowbar system-copy undo a-abcdefgh",
+            "Programs may already have acted",
+            "crowbar system-copy changes c-12345678",
+            "crowbar system-copy discard c-12345678",
+        ] {
+            assert!(done.contains(fact), "{done}");
+        }
+        for (snapshot, ended) in [(&before, false), (&task, true)] {
+            let parent = serde_json::from_value(serde_json::json!({
+                "thread":"parent","turn":1,"group":"g","task":"experiment","access":"commands",
+                "mode":"read-only+never","system_copy":snapshot.system_copy
+            }))
+            .unwrap();
+            let origin = super::task_origin(&parent);
+            let mut earlier = super::assignment_link("parent", snapshot);
+            earlier.task = "earlier".into();
+            earlier.system_copy = None;
+            assert_eq!(super::assignment_origin(&earlier, Some(snapshot)), origin);
+            assert!(origin.contains("System copy c-12345678 · Owner child"), "{origin}");
+            assert_eq!(origin.contains("Follow-up messages are read-only."), ended);
+            assert_eq!(origin.contains("Commands run as root in the copy"), !ended);
+        }
+        assert!(!before.supersedes(&task));
+    }
+
+    #[test]
     fn a_task_says_where_its_child_works() {
         use super::{TaskSummary, task_line_in, writes_in_a_shared_folder};
         use serde_json::{Value, json};
@@ -2441,6 +2523,7 @@ mod tests {
         let mut answer = Answer::new();
         let base = TaskSummary {
             role: None,
+            system_copy: None,
             fleet: None,
             access: crowbar_protocol::lever::DelegateAccess::Commands,
             mode: "read-only+never".into(),

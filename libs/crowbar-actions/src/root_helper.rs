@@ -169,7 +169,7 @@ fn map_error_code(code: RootErrorCode) -> ErrorKind {
         RootErrorCode::Unavailable => ErrorKind::Unavailable,
         RootErrorCode::PermissionDenied => ErrorKind::PermissionDenied,
         RootErrorCode::CorruptState => ErrorKind::CorruptState,
-        RootErrorCode::IoError => ErrorKind::IoError,
+        RootErrorCode::NotApplied | RootErrorCode::IoError => ErrorKind::IoError,
         RootErrorCode::Internal => ErrorKind::Internal,
     }
 }
@@ -482,6 +482,48 @@ fn run_acts_told_with_thread(
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
         _ => Err(ActionError::internal("Unexpected reply from the root helper.")),
+    }
+}
+
+pub(crate) fn apply_selection(
+    socket: &Path,
+    act: &RootAct,
+    current: impl FnOnce() -> bool,
+) -> Result<(String, Value), ActionError> {
+    use crowbar_ipc::root_helper::{APPLIED_ANSWER_LOST, is_valid_applied_record};
+    let request = RootRequest::Act {
+        act: act.clone(),
+        thread_id: None,
+    };
+    let mut exchange = begin(socket, &request, Instant::now() + CALL_TIMEOUT)?;
+    exchange
+        .wait_without_limit()
+        .map_err(|error| ActionError::io(error.to_string()))?;
+    let next = |exchange: &mut Exchange| match exchange.next_reply() {
+        Ok(RootReply::Error { code, message }) => Err(ActionError::new(map_error_code(code), message)),
+        Ok(reply) => Ok(reply),
+        Err(error) => Err(ActionError::unavailable(format!("{error}. {APPLIED_ANSWER_LOST}"))),
+    };
+    let RootReply::CheckSelection { record } = next(&mut exchange)? else {
+        return Err(ActionError::corrupt_state(
+            "The root helper did not check the selection.",
+        ));
+    };
+    let confirmed = is_valid_applied_record(&record) && current();
+    exchange
+        .answer_selection(confirmed, Instant::now() + TURN_SEND_TIMEOUT)
+        .map_err(|error| ActionError::unavailable(format!("{error}. {APPLIED_ANSWER_LOST}")))?;
+    if !confirmed {
+        return Err(ActionError::conflict(
+            "The system copy or selection changed. No files were applied.",
+        ));
+    }
+    if next(&mut exchange)? != RootReply::Running {
+        return Err(ActionError::corrupt_state(APPLIED_ANSWER_LOST));
+    }
+    match next(&mut exchange)? {
+        RootReply::Ok { result } => Ok((record, result)),
+        _ => Err(ActionError::corrupt_state(APPLIED_ANSWER_LOST)),
     }
 }
 

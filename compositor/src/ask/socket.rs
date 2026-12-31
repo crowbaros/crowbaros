@@ -214,7 +214,9 @@ impl State {
                 if caller.is_thread() && self.agent_input_stopped() {
                     return Some(decision_reply(&id, "no", Some("stopped"), &act));
                 }
-                if let Some(reason) = self.root_passes(&caller) {
+                if !act.requires_person()
+                    && let Some(reason) = self.root_passes(&caller)
+                {
                     log::info!("an act as root passes with no ask id={id} by={reason}");
                     return Some(decision_reply(&id, "yes", Some(reason), &act));
                 }

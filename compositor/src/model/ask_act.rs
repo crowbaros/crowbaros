@@ -78,7 +78,11 @@ pub(crate) struct Act {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Sent {
     One(Act),
-    Batch { title: String, acts: Vec<Act> },
+    Batch {
+        title: String,
+        acts: Vec<Act>,
+        require_person: bool,
+    },
 }
 
 /// One section of an ask of Fulcrum's own: a heading, and its lines, set as
@@ -129,6 +133,16 @@ impl AskAct {
 }
 
 impl Sent {
+    pub(crate) fn requires_person(&self) -> bool {
+        matches!(
+            self,
+            Self::Batch {
+                require_person: true,
+                ..
+            }
+        )
+    }
+
     /// Reads the `act` of an ask or an update: every field it holds, and
     /// nothing more.
     pub(crate) fn read(value: Option<&Value>) -> Result<Self, String> {
@@ -137,7 +151,12 @@ impl Sent {
         };
         let mut bytes = 0;
         let sent = if object.contains_key("acts") {
-            only(object, &["title", "acts"])?;
+            only(object, &["title", "acts", "require_person"])?;
+            let require_person = match object.get("require_person") {
+                None => false,
+                Some(Value::Bool(true)) => true,
+                _ => return Err("require_person must be true when given".into()),
+            };
             let title = label(object.get("title"), "a batch's title", &mut bytes)?;
             let Some(Value::Array(items)) = object.get("acts") else {
                 return Err("a batch's acts are an array".into());
@@ -152,7 +171,11 @@ impl Sent {
                     _ => Err("each act of a batch is an object".into()),
                 })
                 .collect::<Result<_, String>>()?;
-            Self::Batch { title, acts }
+            Self::Batch {
+                title,
+                acts,
+                require_person,
+            }
         } else {
             Self::One(read_act(object, &mut bytes)?)
         };
@@ -166,10 +189,19 @@ impl Sent {
     pub(crate) fn json(&self) -> String {
         match self {
             Self::One(act) => act_json(act),
-            Self::Batch { title, acts } => format!(
-                "{{\"title\":{},\"acts\":[{}]}}",
+            Self::Batch {
+                title,
+                acts,
+                require_person,
+            } => format!(
+                "{{\"title\":{},\"acts\":[{}]{}}}",
                 quote(title),
-                acts.iter().map(act_json).collect::<Vec<_>>().join(",")
+                acts.iter().map(act_json).collect::<Vec<_>>().join(","),
+                if *require_person {
+                    ",\"require_person\":true"
+                } else {
+                    ""
+                }
             ),
         }
     }
@@ -276,7 +308,7 @@ pub(crate) fn yolo_words(duration: YoloDuration) -> OwnWords {
     };
     OwnWords {
         title,
-        sentence: "For the whole machine. While it is on, nothing asks but the Agent for your microphone.".into(),
+        sentence: "For the whole machine. The Agent still asks to use your microphone or apply a delegate’s system copy.".into(),
         sections: vec![
             Section {
                 heading: "Opens",
@@ -370,7 +402,7 @@ pub(crate) fn root_allowance_words(thread: &str, title: Option<&str>) -> OwnWord
             Section {
                 heading: "Unchanged",
                 lines: vec![
-                    "Other threads still ask.".into(),
+                    "Other threads still ask. Applying files from a delegate’s system copy always asks.".into(),
                     "Captures, the clipboard, and use of your windows keep their own shares.".into(),
                 ],
             },

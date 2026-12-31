@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 pub(super) use tasks::{stale_caller, task_reply};
 
 const ELSEWHERE: &str = "elsewhere";
+const IN_SYSTEM_COPY: &str = "in-system-copy";
 
 const NOT_A_HELPERS_PROJECT: &str = "Only the main thread can be made into a project, not a subagent.";
 
@@ -483,8 +484,17 @@ impl Service {
     }
 
     fn assignment_tools(&self, thread: &str) -> Option<Vec<Value>> {
-        self.restricted_bridge(thread)
-            .then(|| mcp::limited_tool_definitions(self.limited_tools(thread)))
+        self.restricted_bridge(thread).then(|| {
+            let tools = self.limited_tools(thread);
+            if tools == mcp::SYSTEM_COPY_TOOLS {
+                return tools
+                    .iter()
+                    .filter_map(|name| self.actions.copy_action(name))
+                    .map(crate::actions::ActionTool::to_mcp_tool_json)
+                    .collect();
+            }
+            mcp::limited_tool_definitions(tools)
+        })
     }
 
     fn task_tools(&self, thread: &str) -> Vec<Value> {
@@ -609,10 +619,12 @@ impl Service {
             Confirmation::Project(action) if accepted => self.approve_project_action(peer, *action),
             Confirmation::Launch(launch) if accepted => self.approve_launch(peer, *launch),
             Confirmation::Action(mut held) if accepted => {
-                if answer != ELSEWHERE
-                    && let Some(work) = &mut held.approval.work
-                {
-                    work.elsewhere = None;
+                if let Some(work) = &mut held.approval.work {
+                    work.elsewhere = match answer {
+                        ELSEWHERE => work.elsewhere.take(),
+                        IN_SYSTEM_COPY => work.system_copy.take(),
+                        _ => None,
+                    };
                 }
                 self.dispatch_bridge_call(
                     peer,
@@ -758,6 +770,18 @@ impl Service {
             && let Ok((_, turn, _)) = self.request_caller(&owner_tid, &call)
         {
             self.record().private_prompt_accepted(&owner_tid, turn, log);
+        }
+        if self.limited_tools(&owner_tid) == mcp::SYSTEM_COPY_TOOLS {
+            if !mcp::SYSTEM_COPY_TOOLS.contains(&tool) {
+                return mcp_error("Only run, changes and apply for the assigned system copy are available.");
+            }
+            let Some(caller) = self.claim_main_call(&owner_tid, &call, None) else {
+                return mcp_error("Only the verified delegate can use this system copy.");
+            };
+            if !super::requests::task_scope(self.secret_files(), &owner_tid, arguments) {
+                return mcp_error("Keep private input and shares out of system copy tools.");
+            }
+            return self.call_in_system_copy(&owner_tid, caller, peer_id, tool, arguments, log);
         }
         if mcp::DISCUSSION_TOOLS.contains(&tool) {
             return self.start_discussion(peer_id, &owner_tid, &call);
@@ -942,11 +966,13 @@ impl Service {
                     detail,
                     replaces,
                     elsewhere,
+                    system_copy,
                 } = card.unwrap_or_else(|| Card {
                     title: tool.to_owned(),
                     detail: arguments.to_string(),
                     replaces: Vec::new(),
                     elsewhere: None,
+                    system_copy: None,
                 });
                 let allow = if proposal.is_some_and(|work| work.unreviewed) {
                     "Allow for this thread"
@@ -957,6 +983,12 @@ impl Service {
                 if let Some(elsewhere) = &elsewhere {
                     answers.insert(1, (ELSEWHERE.into(), elsewhere.label.into()));
                 }
+                if system_copy.is_some() {
+                    answers.insert(
+                        answers.len() - 1,
+                        (IN_SYSTEM_COPY.into(), "Allow in a system copy".into()),
+                    );
+                }
                 let work = proposal.map(|proposal| AllowedWork {
                     goal: proposal.request.goal.clone(),
                     inherited_goal: proposal.request.inherited_goal,
@@ -964,6 +996,7 @@ impl Service {
                     definition_blobs: proposal.definition_blobs(),
                     members: proposal.members.clone(),
                     elsewhere: elsewhere.map(|elsewhere| elsewhere.members),
+                    system_copy,
                 });
                 if detail.len() > 16 * 1024 {
                     return mcp_error(if work.is_some() {
@@ -1353,7 +1386,7 @@ impl Service {
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
                 self.pending_actions.spawn(super::ActionInvocationRequest {
-                    peer_id,
+                    target: super::action_worker::ActionTarget::Bridge(peer_id),
                     thread_id,
                     turn: Some(turn),
                     bin,

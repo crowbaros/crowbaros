@@ -1059,6 +1059,7 @@ impl AgentSurface {
                                 .gap(px(6.))
                                 .mb(px(-3.))
                                 .child(div().min_w_0().text_ellipsis().child(turn))
+                                .child("·")
                                 .child(self.hide_child(parent, state.connected() && !state.is_busy(), p, cx));
                         } else {
                             let name = state
@@ -1084,7 +1085,8 @@ impl AgentSurface {
                                 .font(literal_font(p.mono))
                                 .text_size(p.mono.px(style::META))
                                 .text_color(rgb(p.muted))
-                                .text_ellipsis()
+                                .truncate()
+                                .text_ellipsis_middle()
                                 .child(folder),
                         )
                     }),
@@ -1097,9 +1099,9 @@ impl AgentSurface {
         }
         if let Some(thread) = options {
             let full_label_width = if show_actions { 720. } else { 520. };
-            let (label, glyph) = if available >= full_label_width {
+            let (label, glyph) = if available >= f32::from(p.grow(full_label_width)) {
                 ("Ask in Side", true)
-            } else if available >= 360. {
+            } else if available >= f32::from(p.grow(360.)) {
                 ("Side", false)
             } else {
                 ("", true)

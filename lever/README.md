@@ -2419,6 +2419,10 @@ ACP today:
   answer gives no permission to run it again. When the root helper is
   unavailable, as at boot, Lever keeps the ask and tries again every
   2 seconds.
+  An [assignment in a system copy](#system-experiments) needs the same
+  live child session throughout approval. Lever never parks or repeats its
+  ask. A timeout or restart withdraws it. After a yes, Lever checks for a
+  matching application record if it loses the answer.
   Stopping, archiving or deleting the thread withdraws its acts as root.
   Stop all does the same for every thread. Lever closes the connections
   and tells any waiting tool. The root helper cancels each ask with Fulcrum.
@@ -5024,7 +5028,9 @@ ordinary single assignment and group paths available.
 **Return to a teammate.** Ask to return to the reviewer from this thread.
 `delegate_targets` lists the latest idle teammate for each team and role
 under `saved.members`, including the earlier task, child thread and exact
-choice. An individual role can also have an idle teammate. Pass that
+choice. Return skips system experiments, so an earlier idle teammate with
+the same role stays available. An individual role can also have an idle
+teammate. Pass that
 `child` as `continue_child` with the same `role`, instance, Model and effort.
 Copy the teammate’s `messages` value to the group request. For a read-only
 teammate, repeat its `access` as well. When the listing says `parent`,
@@ -5206,9 +5212,10 @@ different starting commit needs a fresh copy.
 
 ##### Where a delegate works
 
-A delegate shares the parent's folder or gets its own [project
-copy](#create-project-copy-project-copies-cancel-project-copy), so that its
-edits and builds reach nobody else. For example, an assignment can hold
+A delegate shares the parent's folder, gets its own [project
+copy](#create-project-copy-project-copies-cancel-project-copy) for edits and
+builds or tries a [system experiment](#system-experiments). For example, an
+assignment can hold
 
 ```json
 {"instance":"work","model":"work/one","effort":"high","brief":"Review the change since lever-base and run its tests.","workspace":{"type":"copy","compare_with":"40dade2f1c0b7a6e5d4c3b2a19087f6e5d4c3b2a"}}
@@ -5219,7 +5226,74 @@ edits and builds reach nobody else. For example, an assignment can hold
 | `{"type":"root"}` | In the parent's folder, also where Lever would choose a copy |
 | `{"type":"copy"}` | In a new copy of the project folder that holds the parent's folder, with its files as they are now, uncommitted and untracked ones included. `start`, `base_ref`, `start_from_origin`, `branch` and `exclude` mean what they do for a [launch](#launch-thread). `compare_with` adds [a commit to compare with](#create-project-copy-project-copies-cancel-project-copy) |
 | `{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":3}}}` | In a new copy of the files saved before turn 3 of `t-book`. The point must belong to the folder the parent would copy. The child receives the saved files only if the harness settings and the files that enforce its limits still match. |
+| `{"type":"system_copy"}` | In a disposable [system copy](#system-experiments) owned by the new child |
 | Left out | In the parent's folder, or in a copy that Lever chooses |
+
+###### System experiments
+
+Give a fresh local delegate `"workspace":{"type":"system_copy"}` to try a
+system change. Leave out project files and group messages. The assignment
+must be allowed to edit. When Lever asks about an eligible single assignment,
+the person can also choose **Root in a system copy** in the drawer or
+**Allow in a system copy** in the terminal. Lever checks the
+choice again before starting, including for a task that waits.
+
+A saved role must fit the child’s read-only access to the project.
+A role that requires edits to project files cannot run in a system copy.
+The task keeps the role and the copy owner. Start a fresh assignment to
+use that role again.
+
+Lever opens a verified read-only session for the child. Before sending the
+brief, it creates a [system copy](../libs/crowbar-actions/README.md#copies-of-the-system),
+checks the child owns it and runs a short command there to verify isolation.
+If a check fails, the brief stays unsent. Lever makes one copy at a time
+and waits up to the action timeout if someone else is making one.
+If a child needs another start, Lever checks its copy and isolation again.
+While the parent reopens its session or changes Model or access, the next
+step waits for Lever to confirm access. If the brief is still unsent, Lever
+checks the same copy and its isolation again before sending it. Lever
+also repeats a selection check that succeeded during the wait. It never
+repeats the child’s command or the protected ask. The child gets only
+`system_copy_run`, `system_copy_changes` and `system_copy_apply` from
+Lever, bound to this copy. The command runs as root inside the copy,
+offline and without home files. It uses real disk space and time. The
+assignment cannot become independent or give work to another thread.
+After it ends, you can ask the child about the result with read-only
+access. It cannot use the copy tools again. Give a new assignment to try
+another change.
+
+To ask to apply files, choose eligible paths under `/etc` and the digest
+from `system_copy_changes`. Fulcrum shows the copy, files, text and
+permissions in a protected prompt over the Agent. Keep the Agent visible,
+uncovered and large enough for the prompt. Only the person's yes can allow
+the selection, even with an allowance for acts as root. A refusal leaves
+the files alone. After a yes, Lever checks the live assignment, access
+and exact selection again.
+The helper checks the original files before changing any. A stale selection
+needs a new review.
+
+Stop cancels a wait for the copy store or withdraws an open ask. An
+application already under way may finish. On interruption or restart,
+Lever checks the helper's record for that attempt, owner and selection.
+If the helper is still starting, Lever waits for it. It never repeats
+the act. Resume can start an experiment only when its brief was never
+sent and no files were selected or applied. Otherwise, return the saved
+results and start a new assignment for another experiment.
+`tasks` shows the copy ID and owner, the selection and what the helper
+confirmed. Under **Copy a terminal command**, choose an action to put its
+whole command on the clipboard. Paste it into a terminal to run it.
+If the result is uncertain, check `crowbar system-copy applied`.
+`crowbar system-copy undo RECORD` asks to restore files that still match.
+Programs may already have acted on them.
+
+Lever leaves the copy for review when the task ends or the child is
+deleted. The task shows what Lever kept at the time. Check what remains with
+`crowbar system-copy list`, review with `crowbar system-copy changes ID`
+and remove it with `crowbar system-copy discard ID`. Discard leaves any
+files already applied to the real system in place. Applying files yourself
+from a retained experiment still needs your own yes at Fulcrum's ask.
+
+###### Project copies
 
 **When Lever chooses.** A fresh delegate that can write, and for which nobody
 chose, gets a copy of current work in two cases. `why` in `copy` names the one
@@ -5649,10 +5723,12 @@ An assignment can ask for less with `access`. Lever then opens a
 | `commands` | Also run commands offline that change nothing, for example to inspect a Git diff. Codex offers this. |
 | `commands-with-scratch` | Also write private temporary files under `$TMPDIR`, for example for test output. Claude Code offers this where its command sandbox works. |
 
-A read-only delegate gets no shares, project notes or root allowance. Of
-Lever's tools it gets [task messages](#task-messages) when its group exchanges
-them and, on Codex and OpenCode, the [task tools](#the-agents-task-tools) to
-[pass work on](#passing-work-on). A harness can still send the brief and what it reads to its Model
+A read-only delegate gets no shares, project notes or root allowance.
+It gets [task messages](#task-messages) when its group exchanges them and,
+on Codex and OpenCode, the [task tools](#the-agents-task-tools) to
+[pass work on](#passing-work-on). For a [system experiment](#system-experiments)
+Lever offers only the three copy tools during the assignment and refuses
+promotion. A harness can still send the brief and what it reads to its Model
 provider. The read-only choice follows the child through follow-ups, restarts
 and [promotion](#promote). If the harness can no longer open it, the message
 stays unsent.
@@ -6102,7 +6178,7 @@ the version check. If the keyring sets `PATH`, use an absolute program
 path. The session omits project configuration and the instance
 environment, including proxy and certificate variables.
 Lever verifies the folder, that no configuration adds a tool server and the
-session permissions that allow only `read`. It checks the selected
+session permissions that allow only `read` and the agreed Lever tools. It checks the selected
 Model, effort and agent on resume. Follow-ups queue and repeat every
 check. If a later version answers any of them differently, Lever withholds
 the message. [2.4.5 and 2.6.7](../docs/development/lever-opencode-versions-2026-12-23.md)
@@ -6136,8 +6212,8 @@ the same session. Deleting the child removes its private home.
 If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.
 
-A read-only Codex or OpenCode child with the task or message tools opens
-Lever's `crowbar` tool server and nothing else. Lever checks the exact list of
+A read-only Codex or OpenCode child with task, message or system copy
+tools opens Lever's `crowbar` tool server and nothing else. Lever checks the exact list of
 tools before the brief goes out. The list stays with the session, so a changed
 limit applies to new children. Codex can't open such a child when the
 instance's own configuration has a server named `crowbar`.
@@ -10192,8 +10268,13 @@ Request:
   fail, each can retry separately, with or without roles. A retry uses
   the original choice once, even if another member reports while the
   retry is running. A refusal in a partial group leaves one chance to
-  retry that assignment. A replacement or an extra assignment still
-  needs confirmation.
+  retry that assignment. If the card says an assignment won’t start,
+  it keeps the placement the person chose. Retrying a system
+  experiment starts a fresh system copy, even when a read-only sibling
+  uses the same harness, Model and effort. The read-only limit outside
+  that copy applies to the child’s session. Moving the retry into the
+  project or switching an ordinary assignment to a system copy needs
+  confirmation, as does any other replacement or extra assignment.
 
 Reply:
 

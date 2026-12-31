@@ -31,6 +31,11 @@ pub struct Exchange {
 }
 
 impl Exchange {
+    pub fn answer_selection(&mut self, current: bool, deadline: Instant) -> Result<(), FrameError> {
+        self.framed
+            .write_frame_before(&super::SelectionCheck { current }, deadline)
+    }
+
     /// On `framed`, a stream connected to the root helper, states
     /// [`PROTOCOL_VERSION`], hears the root helper state it, and sends
     /// `request`, all before `deadline`.

@@ -85,7 +85,7 @@ pub(super) fn ask_fulcrum_on_socket(
                 FulcrumAskDecision::No if reason.as_deref() == Some("stopped") => AskOutcome::Stopped,
                 FulcrumAskDecision::No => AskOutcome::Refused,
                 FulcrumAskDecision::Yes => {
-                    if id == ask_id && echoed == *act {
+                    if id == ask_id && echoed == *act && (!act.requires_person() || reason.is_none()) {
                         AskOutcome::Approved
                     } else {
                         AskOutcome::MismatchedAct

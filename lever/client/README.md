@@ -846,6 +846,26 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   over](../README.md#where-a-delegate-works). Lever keeps the copy by
   default, and `tasks` shows its path.
 
+  **In a system copy.** Use `--copy system` for a fresh local assignment
+  allowed to edit. For example,
+
+  ```sh
+  crowbar-agent delegate t-example 2 --harness codex --model gpt-5.5 --effort high \
+    --copy system 'Try a new welcome message in /etc/motd and show me the difference.'
+  ```
+
+  The child gets a read-only session and [three tools for its own system
+  copy](../README.md#system-experiments). Only your separate yes can apply
+  files. `tasks` gives the copy ID, owner, state and what took effect.
+  After Stop or restart, check `crowbar system-copy applied` for an
+  interrupted application. Undo can restore matching files. Programs may
+  have acted on them already. Resume only an experiment whose brief
+  was never sent. Otherwise, return the saved results. Even if you delete
+  the child, use `crowbar system-copy list` to check what remains,
+  `crowbar system-copy changes ID` to review the copy and
+  `crowbar system-copy discard ID` to remove it. Applying a selection
+  from a retained experiment still needs your own yes.
+
   <a id="comparing-versions"></a>
 
 - **Compare versions.** Give two or three briefs, one per version. The

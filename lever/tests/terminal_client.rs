@@ -2527,6 +2527,83 @@ fn project_definitions_keep_only_the_id_and_authored_text_in_git() {
     assert_eq!(blobs, [text.as_bytes()]);
 }
 
+#[test]
+fn the_terminal_requests_a_system_copy_and_shows_the_same_recovery_on_both_threads() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let exchange = |args: &[&str], reply: Value| {
+        let mut client = Running::start(lab.agent(args));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(read_framed(&mut peer), json!({"version":1}));
+        write_framed(&mut peer, &json!({"version":1}));
+        let request = read_framed(&mut peer);
+        write_framed(&mut peer, &reply);
+        drop(peer);
+        assert_eq!(client.ended(), 0, "{:?}", client.err.lock().unwrap());
+        let output = client.out.lock().unwrap().clone();
+        (request, output)
+    };
+    let (sent, receipt) = exchange(
+        &[
+            "delegate",
+            "t-parent",
+            "1",
+            "--key",
+            "test",
+            "--harness",
+            "work",
+            "--model",
+            "work/one",
+            "--effort",
+            "high",
+            "--copy",
+            "system",
+            "Try a new welcome message.",
+        ],
+        json!({
+            "reply":"delegated","thread":"t-parent","turn":1,"key":"test","group":"g-test",
+            "tasks":[{"task":"experiment","child":"t-child","access":"commands","mode":"read-only+never",
+                "system_copy":{"owner":"t-child","state":"preparing"}}]
+        }),
+    );
+    assert_eq!(sent["op"], "delegate");
+    assert_eq!(sent["assignments"][0]["workspace"], json!({"type":"system_copy"}));
+    assert!(receipt.contains("Owner t-child · Checking isolation"), "{receipt}");
+    assert!(receipt.contains("separate approval"), "{receipt}");
+    let copy = json!({"id":"c-12345678","owner":"t-child","state":"partial","ended":true,
+        "selected":["/etc/issue","/etc/motd"],
+        "applied":[{"record":"a-abcd1234","changed":["/etc/issue"],"unchanged":["/etc/motd"]}]});
+    let task = json!({"id":"experiment","group":"g-test","turn":1,"position":1,"state":"interrupted",
+        "instance":"work","model":"work/one","started":1,"ended":2,"access":"commands",
+        "mode":"read-only+never","system_copy":copy});
+    let parent = json!({"task":"experiment","thread":"t-parent","group":"g-test","turn":1,
+        "access":"commands","mode":"read-only+never","system_copy":copy});
+    for (id, reply) in [
+        ("t-parent", json!({"reply":"tasks","thread":"t-parent","tasks":[task]})),
+        (
+            "t-child",
+            json!({"reply":"tasks","thread":"t-child","tasks":[],"parent":parent}),
+        ),
+    ] {
+        let (query, text) = exchange(&["tasks", id], reply);
+        assert_eq!(query, json!({"op":"tasks","thread":id}));
+        for fact in [
+            "System copy c-12345678 · Owner t-child · Some files applied",
+            "Selected  /etc/issue, /etc/motd",
+            "Applied  /etc/issue",
+            "Unchanged  /etc/motd",
+            "crowbar system-copy undo a-abcd1234",
+            "crowbar system-copy changes c-12345678",
+            "crowbar system-copy discard c-12345678",
+            "Programs may already have acted",
+        ] {
+            assert!(text.contains(fact), "{id} {text}");
+        }
+    }
+}
+
 fn endings_reply(saved: bool) -> Value {
     let versions = [("task-quiet", "t-first"), ("task-practical", "t-second")].map(|(task, thread)| {
         let mut row = json!({

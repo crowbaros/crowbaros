@@ -3292,6 +3292,96 @@ fn held_assignment() -> TaskSummary {
 }
 
 #[test]
+fn a_saved_copy_id_is_a_reason_to_check_availability_before_using_it() {
+    let mut copy = TaskSystemCopy {
+        state: SystemCopyState::Ready,
+        owner: Some("child".into()),
+        ended: true,
+        ..Default::default()
+    };
+    let steps = |copy: &TaskSystemCopy| copy.details().into_iter().skip(1).collect::<Vec<_>>();
+    assert_eq!(steps(&copy), ["Check for a copy with crowbar system-copy list"]);
+    copy.id = Some("c-12345678".into());
+    assert_eq!(
+        steps(&copy),
+        [
+            "Check if it’s still available with crowbar system-copy list",
+            "Review changes with crowbar system-copy changes c-12345678",
+            "Discard the copy with crowbar system-copy discard c-12345678",
+        ]
+    );
+    copy.ended = false;
+    assert!(steps(&copy).is_empty());
+    copy.ended = true;
+    copy.state = SystemCopyState::Missing;
+    assert!(steps(&copy).is_empty());
+}
+
+#[test]
+fn only_an_unsent_experiment_without_a_selection_or_history_may_resume() {
+    use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
+    use SystemCopyState as State;
+    for state in [
+        State::Preparing,
+        State::Ready,
+        State::Waiting,
+        State::Running,
+        State::Comparing,
+        State::Selecting,
+        State::Asking,
+        State::Checking,
+        State::Applying,
+        State::Applied,
+        State::Partial,
+        State::NotApplied,
+        State::Undone,
+        State::ChangedSince,
+        State::Stopped,
+        State::Missing,
+        State::Refused,
+        State::Stale,
+        State::Failed,
+        State::Unavailable,
+        State::Interrupted,
+    ] {
+        for flags in 0..32 {
+            let mut task = held_assignment();
+            if flags & 1 != 0 {
+                task.recovery.as_mut().unwrap().state = RecoveryState::Uncertain;
+            }
+            let mut copy = TaskSystemCopy {
+                state,
+                owner: Some(if flags & 2 == 0 { "child" } else { "other" }.into()),
+                id: Some("c-12345678".into()),
+                ended: true,
+                ..Default::default()
+            };
+            if flags & 4 != 0 {
+                copy.selected.push("/etc/motd".into());
+            }
+            if flags & 8 != 0 {
+                copy.pending_record = Some("a-12345678".into());
+            }
+            if flags & 16 != 0 {
+                copy.applied.push(SystemCopyApplication::default());
+            }
+            task.system_copy = Some(Box::new(copy));
+            let allowed = flags == 0 && matches!(state, State::Preparing | State::Ready);
+            let request = |action: RecoveryAction| action.request("parent", std::slice::from_ref(&task));
+            assert_eq!(
+                request(Resume { task: task.id.clone() }).is_some(),
+                allowed,
+                "{state:?} {flags}"
+            );
+            assert_eq!(request(ResumeRemaining {}).is_some(), allowed, "{state:?} {flags}");
+            assert!(request(SendAgain { task: task.id.clone() }).is_none());
+            assert!(request(ReturnResults {}).is_some());
+            assert_eq!(RecoveryAction::for_task(&task).is_some(), allowed);
+        }
+    }
+}
+
+#[test]
 fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_uncertain_prompt() {
     use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
     use RecoveryState::{Claimed, Held, Read, Resumed, ReturnInterrupted, Returning, Suppressed, Uncertain, Unsent};
@@ -3463,6 +3553,7 @@ fn a_row_follows_its_child_to_the_turn_that_answers_and_never_back() {
         .chain([TaskState::from("future")])
         .collect();
     let at = |state: &TaskState, thread: &str, turn, independent| TaskSummary {
+        system_copy: None,
         state: state.clone(),
         ended: (!state.is_active()).then_some(2),
         child: Some(TaskChild {
@@ -3495,6 +3586,7 @@ fn a_row_follows_its_child_to_the_turn_that_answers_and_never_back() {
 #[test]
 fn a_waiting_task_says_what_it_waits_for_until_it_ends() {
     let working = TaskSummary {
+        system_copy: None,
         state: TaskState::Working,
         ended: None,
         recovery: None,
@@ -3663,6 +3755,7 @@ fn a_group_says_one_thing_about_its_reports_only_when_its_tasks_agree() {
     use RecoveryState::{Claimed, Held, Read, Returning, Uncertain, Unsent};
     let group = |states: [Option<RecoveryState>; 2]| {
         states.map(|state| TaskSummary {
+            system_copy: None,
             recovery: state.map(|state| TaskRecovery {
                 return_hold: None,
                 revision: 2,
@@ -3688,6 +3781,7 @@ fn a_group_says_one_thing_about_its_reports_only_when_its_tasks_agree() {
         assert_eq!(TaskSummary::group_recovery(&tasks), whole, "{states:?}");
         assert_eq!(tasks.each_ref().map(|task| task.own_recovery(whole)), own, "{states:?}");
         let working = tasks.map(|task| TaskSummary {
+            system_copy: None,
             state: TaskState::Working,
             ..task
         });
@@ -3740,6 +3834,7 @@ fn a_result_only_moves_on_to_the_turn_that_got_it_while_the_group_stays_as_it_wa
         TaskState::Interrupted,
     ] {
         let task = |recovery: Option<RecoveryState>| TaskSummary {
+            system_copy: None,
             state: state.clone(),
             recovery: recovery.map(|state| TaskRecovery {
                 return_hold: None,
@@ -3943,6 +4038,7 @@ fn an_update_shows_that_a_waiting_task_started_and_never_takes_it_back() {
 #[test]
 fn a_waiting_task_names_only_what_has_yet_to_succeed() {
     let waiting = |after: Vec<TaskPrerequisite>| TaskSummary {
+        system_copy: None,
         state: TaskState::Starting,
         ended: None,
         child: None,

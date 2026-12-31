@@ -1,0 +1,42 @@
+{
+  "reply": "ask",
+  "id": "rh-4242-6",
+  "decision": "yes",
+  "act": {
+    "title": "Change 1 file under /etc",
+    "require_person": true,
+    "acts": [
+      {
+        "title": "What changes",
+        "sentence": "From system copy c-1a2B3c4D. The files change now. Programs may use them at once or when they next start. An undo gives back the files, not what a running program did with them.",
+        "rows": [
+          {
+            "label": "Changes",
+            "value": "/etc/motd",
+            "machine": true
+          }
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {
+            "label": "File",
+            "value": "/etc/motd",
+            "machine": true
+          },
+          {
+            "label": "Removes line 1",
+            "value": "welcome",
+            "machine": true
+          },
+          {
+            "label": "Adds line 1",
+            "value": "hello",
+            "machine": true
+          }
+        ]
+      }
+    ]
+  }
+}

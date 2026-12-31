@@ -58,7 +58,10 @@ type Share = fn(&File, &File) -> rustix::io::Result<()>;
 /// Typed arguments for `system-copy create`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SystemCopyCreateArgs {}
+pub struct SystemCopyCreateArgs {
+    #[serde(default)]
+    pub delegated: bool,
+}
 
 /// Typed arguments for `system-copy list`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -101,6 +104,8 @@ pub struct SystemCopyInfo {
     /// The thread that made it. The person's own has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delegated: bool,
     pub in_use: bool,
 }
 
@@ -209,13 +214,26 @@ impl SystemCopies {
 
     /// Makes a copy (`system-copy create`).
     pub fn create(&self, cancelled: &dyn Fn() -> bool) -> Result<SystemCopyCreated, ActionError> {
+        self.create_for(SystemCopyCreateArgs::default(), cancelled)
+    }
+
+    pub(crate) fn create_for(
+        &self,
+        args: SystemCopyCreateArgs,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<SystemCopyCreated, ActionError> {
+        if args.delegated && self.caller == Caller::Person {
+            return Err(ActionError::permission_denied(
+                "Only a delegate can start a delegated system copy.",
+            ));
+        }
         let store = Store::make(&self.store)?;
         let _alone = store.begin(cancelled)?;
         let watch = Watch::new(cancelled);
         store.room_for(&self.caller)?;
         let (id, copy) = store.start()?;
         let made = self
-            .fill(&store, &copy, watch)
+            .fill(&store, &copy, args.delegated, watch)
             .and_then(|made| store.finish(&id).map(|()| made));
         match made {
             Ok((holds, left_out)) => Ok(SystemCopyCreated { id, holds, left_out }),
@@ -226,9 +244,15 @@ impl SystemCopies {
         }
     }
 
-    fn fill(&self, store: &Store, copy: &File, watch: Watch<'_>) -> Result<(u64, LeftOut), ActionError> {
-        let record =
-            serde_json::to_vec(&Record::new(&self.caller)).map_err(|error| ActionError::internal(error.to_string()))?;
+    fn fill(
+        &self,
+        store: &Store,
+        copy: &File,
+        delegated: bool,
+        watch: Watch<'_>,
+    ) -> Result<(u64, LeftOut), ActionError> {
+        let record = serde_json::to_vec(&Record::new(&self.caller, delegated))
+            .map_err(|error| ActionError::internal(error.to_string()))?;
         write(copy, RECORD, &record)?;
         write(copy, LOCK, &[])?;
         let system: File = rustix::fs::open(
@@ -264,6 +288,7 @@ impl SystemCopies {
                     .as_ref()
                     .and_then(|record| jiff::Timestamp::from_second(record.created).ok())
                     .map(|created| created.to_string()),
+                delegated: copy.record.as_ref().is_some_and(|record| record.delegated),
                 thread: copy.record.and_then(|record| record.thread),
                 in_use: copy.in_use,
             })
@@ -291,10 +316,14 @@ impl SystemCopies {
         args: &SystemCopyChangesArgs,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<SystemCopyChanges, ActionError> {
-        page(self.compared(&args.id, cancelled)?, args.from)
+        page(self.compared(&args.id, cancelled)?.0, args.from)
     }
 
-    fn compared(&self, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<SystemCopyChange>, ActionError> {
+    fn compared(
+        &self,
+        id: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Vec<SystemCopyChange>, Option<Record>), ActionError> {
         let held = self.existing(id)?.hold(id, &self.caller)?;
         let corrupt = || ActionError::corrupt_state("This system copy is damaged and cannot be compared. Discard it.");
         let open = |name: &str| tree::open_folder(&held.folder, OsStr::new(name)).map_err(|_| corrupt());
@@ -308,7 +337,7 @@ impl SystemCopies {
         let index = index::decode(&bytes).ok_or_else(corrupt)?;
         let watch = Watch::new(cancelled);
         let now = compare::read_tree(&root, &watch)?;
-        compare::compare(
+        let changes = compare::compare(
             &index,
             &now,
             &compare::Files {
@@ -316,7 +345,8 @@ impl SystemCopies {
                 root: &root,
             },
             &watch,
-        )
+        )?;
+        Ok((changes, held.record))
     }
 
     /// Removes a copy (`system-copy discard`).

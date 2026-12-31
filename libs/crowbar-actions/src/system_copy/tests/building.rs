@@ -429,10 +429,18 @@ fn the_number_of_copies_is_bounded_for_a_thread_and_for_all() {
         let thread = fixture.thread(&format!("t-{}", made / MAX_COPIES_OF_A_THREAD));
         thread.create(&|| false).unwrap();
         if made % MAX_COPIES_OF_A_THREAD == MAX_COPIES_OF_A_THREAD - 1 {
-            assert_eq!(thread.create(&|| false).unwrap_err().kind, ErrorKind::Conflict);
+            let error = thread.create(&|| false).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Conflict);
+            assert!(
+                error
+                    .message
+                    .contains(&format!("{MAX_COPIES_OF_A_THREAD} system copies"))
+            );
         }
     }
-    assert_eq!(fixture.copies.create(&|| false).unwrap_err().kind, ErrorKind::Conflict);
+    let error = fixture.copies.create(&|| false).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conflict);
+    assert!(error.message.contains(&format!("{MAX_COPIES} system copies")));
     assert_eq!(fixture.left_in_store().len(), MAX_COPIES);
 }
 

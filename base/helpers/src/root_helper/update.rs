@@ -129,6 +129,7 @@ impl UpdatePlan {
             None => "Install packages for apps",
         };
         AskAct::Batch(BatchWords {
+            require_person: false,
             title: title.into(),
             acts,
         })
