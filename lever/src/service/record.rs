@@ -90,7 +90,7 @@ pub(super) struct Recorder<'a> {
 pub(super) enum DesktopSource {
     Withdrawn,
     Personal,
-    Assigned(TaskChild),
+    Assigned(Vec<TaskChild>),
 }
 
 pub(super) struct ReadOnlyLink {
@@ -1841,18 +1841,20 @@ impl<'a> Recorded<'a> {
         if owners.is_empty() {
             return Ok(DesktopSource::Personal);
         }
-        let mut source = DesktopSource::Withdrawn;
+        let mut assignments = Vec::with_capacity(owners.len());
         for owner in owners {
             if self.input_owner_stopped(&owner)
                 || !self.assignment_project_matches(&owner.child.thread, owner.child.turn)?
             {
                 return Ok(DesktopSource::Withdrawn);
             }
-            if owner.child.thread == thread {
-                source = DesktopSource::Assigned(owner.child);
-            }
+            assignments.push(owner.child);
         }
-        Ok(source)
+        assignments.sort_by(|a, b| a.thread.cmp(&b.thread));
+        if !assignments.iter().any(|child| child.thread == thread) {
+            return Ok(DesktopSource::Withdrawn);
+        }
+        Ok(DesktopSource::Assigned(assignments))
     }
 
     pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> bool {

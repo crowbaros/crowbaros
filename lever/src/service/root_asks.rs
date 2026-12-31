@@ -21,7 +21,7 @@ mod recovery;
 mod selection;
 
 use super::Service;
-use super::instances::{DesktopCheck, ProjectCheck, ProjectResult};
+use super::instances::{DesktopAccess, DesktopCheck, ProjectCheck, ProjectResult};
 use super::record::DesktopSource;
 use super::wire::{Effects, PeerReply, RequestOutcome, default_cwd, mcp_result, unix_now};
 use crate::actions::IN_TURN_ROOT_WAIT;
@@ -798,8 +798,9 @@ impl Service {
         self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
     }
 
-    pub(super) fn resume_root_asks(&mut self, checked: Option<(&DesktopCheck, &ProjectResult)>, log: &mut Log) {
+    pub(super) fn resume_root_asks(&mut self, mut checked: Option<(DesktopCheck, ProjectResult)>, log: &mut Log) {
         if checked
+            .as_ref()
             .is_some_and(|(check, result)| result.unanswered || !self.project_settings_current(check.folders.revision))
         {
             self.retry_desktop_questions();
@@ -816,8 +817,9 @@ impl Service {
                 return;
             }
         };
+        let only = checked.as_ref().map(|(check, _)| check.id.clone());
         for record in records {
-            if checked.is_some_and(|(check, _)| check.id != record.id)
+            if only.as_ref().is_some_and(|id| *id != record.id)
                 || self.root_asks.asks.contains_key(&record.id)
                 || self.checking_desktop_question(&record.id)
                 || self.recorded().finding_desktop_asks(&record.thread_id)
@@ -832,7 +834,7 @@ impl Service {
                 self.retire_desktop_question(&record);
                 continue;
             }
-            if let Err(err) = self.resume_desktop_question(record, checked, log) {
+            if let Err(err) = self.resume_desktop_question(record, checked.take(), log) {
                 let _ = log.write(Event::Error, &format!("could not check a parked act as root: {err}"));
                 self.retry_desktop_questions();
             }
@@ -842,7 +844,7 @@ impl Service {
     fn resume_desktop_question(
         &mut self,
         record: RootAskRecord,
-        checked: Option<(&DesktopCheck, &ProjectResult)>,
+        checked: Option<(DesktopCheck, ProjectResult)>,
         log: &mut Log,
     ) -> Result<(), String> {
         let thread = &record.thread_id;
@@ -855,33 +857,54 @@ impl Service {
             self.retire_desktop_question(&record);
             return Ok(());
         }
+        let DesktopSource::Assigned(assignments) = source else {
+            if checked.is_some() {
+                self.retry_desktop_questions();
+            } else {
+                self.restore_desktop_question(record, log);
+            }
+            return Ok(());
+        };
+        let mut completed = Vec::new();
         if let Some((check, result)) = checked {
+            completed = check.completed;
+            completed.push((check.assignment, check.folders, result));
             if check.turn != record.turn
-                || !matches!(source, DesktopSource::Assigned(child) if child == check.assignment)
+                || !assignments
+                    .iter()
+                    .take(completed.len())
+                    .eq(completed.iter().map(|item| &item.0))
             {
                 self.retry_desktop_questions();
-            } else if self.verify_desktop_assignment(check, result)? {
-                self.restore_desktop_question(record, log);
-            } else {
-                self.retire_desktop_question(&record);
+                return Ok(());
             }
-        } else if let DesktopSource::Assigned(assignment) = source {
-            let Some(meta) = saved.meta(thread)? else {
+        }
+        if let Some(assignment) = assignments.get(completed.len()) {
+            let Some(meta) = saved.meta(&assignment.thread)? else {
                 self.retire_desktop_question(&record);
                 return Ok(());
             };
             let check = ProjectCheck::DesktopQuestion(DesktopCheck {
                 id: record.id,
                 turn: record.turn,
-                assignment,
+                assignment: assignment.clone(),
                 folders: self.folder_rules(meta.cwd),
+                completed,
             });
             if self.start_project_check(None, check).reply.is_some() {
                 self.retry_desktop_questions();
             }
-        } else {
-            self.restore_desktop_question(record, log);
+            return Ok(());
         }
+        for (assignment, folders, result) in &completed {
+            match self.verify_desktop_assignment(assignment, folders, result)? {
+                DesktopAccess::Current => continue,
+                DesktopAccess::Withdrawn => self.retire_desktop_question(&record),
+                DesktopAccess::Retry => self.retry_desktop_questions(),
+            }
+            return Ok(());
+        }
+        self.restore_desktop_question(record, log);
         Ok(())
     }
 

@@ -522,6 +522,7 @@ fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
     for (table, after_check) in [
         ("task_input_turns", false),
         ("thread_sides", false),
+        ("project_folders", true),
         ("shared_copy_folders", true),
     ] {
         for revoke in [false, true] {
@@ -555,16 +556,85 @@ fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
             let pair = &mut plan.working.pair;
             let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
             pair.service.set_root_helper_socket(helper.path.clone());
-            pair.service.retry_parked_questions_for_test();
-            plan.until("the question is settled", |p| p.working.pair.count("root_asks") == 0);
-            plan.working.pair.service.retry_parked_questions_for_test();
-            plan.rest();
-            assert_eq!(helper.requests().len(), usize::from(!revoke));
-            assert_eq!(
-                plan.working.pair.count("queued WHERE state='queued'"),
-                i64::from(!revoke)
-            );
+            retry_desktop_question(&mut plan, &helper, revoke);
         }
+    }
+}
+
+#[test]
+fn recovery_keeps_a_desktop_question_while_its_parent_starts_a_turn() {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let mut plan = waiting::again(plan);
+    let parent = plan.working.parent.clone();
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    let release = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    let sent = json!({"op":"send","thread":parent,"text":"How is it going?"});
+    assert_eq!(person(pair, &sent)["reply"], "sent");
+    plan.until("the parent starts its next turn", |p| {
+        p.working.pair.count("turns WHERE state='working'") > 0
+    });
+    release(&mut plan.working.pair.service);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("root_asks"), 1);
+    assert!(helper.requests().is_empty());
+    open_on(&mut plan.working, &parent, "main", FULL, MODEL);
+    retry_desktop_question(&mut plan, &helper, false);
+}
+
+#[test]
+fn recovery_keeps_a_desktop_question_while_a_rule_folder_is_unavailable() {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    let other = pair._dir.0.join("other");
+    let away = pair._dir.0.join("away");
+    std::fs::create_dir(&other).unwrap();
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":other,"allowed":["codex"]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    std::fs::rename(&other, &away).unwrap();
+    pair.service.retry_parked_questions_for_test();
+    plan.rest();
+    assert_eq!(plan.working.pair.count("root_asks"), 1);
+    assert!(helper.requests().is_empty());
+    std::fs::rename(&away, &other).unwrap();
+    retry_desktop_question(&mut plan, &helper, false);
+}
+
+fn retry_desktop_question(plan: &mut Plan, helper: &FakeRootHelper, revoke: bool) {
+    plan.working.pair.service.retry_parked_questions_for_test();
+    plan.until("the question is settled", |p| p.working.pair.count("root_asks") == 0);
+    plan.working.pair.service.retry_parked_questions_for_test();
+    plan.rest();
+    assert_eq!(helper.requests().len(), usize::from(!revoke));
+    assert_eq!(
+        plan.working.pair.count("queued WHERE state='queued'"),
+        i64::from(!revoke)
+    );
+}
+
+#[test]
+fn recovery_checks_the_project_rule_for_the_middle_assignment() {
+    for revoke in [false, true] {
+        let mut plan = Plan::new(FULL, "group", &[assign("opencode")]);
+        let middle = plan.child(0).unwrap();
+        plan.working.opens(&middle, 1, MODEL);
+        let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
+        let _answer = park_desktop_ask(&mut plan, &child);
+        change(&mut plan, "pause-group");
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let allowed = if revoke { vec!["fake"] } else { vec!["fake", "opencode"] };
+        let rules = json!({"op":"set-project-delegation","expected":[],
+            "projects":[{"folder":pair.project,"allowed":allowed}]});
+        assert_eq!(by_person(pair, &rules)["reply"], "ok");
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        retry_desktop_question(&mut plan, &helper, revoke);
     }
 }
 

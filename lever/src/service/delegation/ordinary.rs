@@ -1,10 +1,10 @@
 use super::super::delegate_access::{Giver, UNCONFIRMED, Unreviewed};
-use super::super::instances::{DesktopCheck, FolderRules, ProjectResult};
+use super::super::instances::{DesktopAccess, FolderRules, ProjectResult};
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{DelegateSession, Service, ThreadMeta, refused, storage};
 use crate::store::TaskEvidence;
-use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig};
+use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig, TaskChild};
 use std::borrow::Cow;
 
 pub(super) const CHANGED: &str =
@@ -125,23 +125,44 @@ impl Service {
 
     pub(in crate::service) fn verify_desktop_assignment(
         &self,
-        check: &DesktopCheck,
+        assignment: &TaskChild,
+        folders: &FolderRules,
         result: &ProjectResult,
-    ) -> Result<bool, String> {
-        let child = &check.assignment.thread;
-        let Some(meta) = self.recorded().meta(child)? else {
-            return Ok(false);
+    ) -> Result<DesktopAccess, String> {
+        let child = &assignment.thread;
+        let record = self.recorded();
+        let Some(meta) = record.meta(child)? else {
+            return Ok(DesktopAccess::Withdrawn);
         };
-        let active = DelegateSession::saved(&meta, check.turn, check.assignment.turn);
-        match self.verify_delegate_access(child, active, &meta.harness_instance, &check.folders, result) {
-            Ok(_) => Ok(true),
+        let Some(link) = record.delegate_link(child)? else {
+            return Ok(DesktopAccess::Withdrawn);
+        };
+        let Some(parent) = record.meta(&link.parent)? else {
+            return Ok(DesktopAccess::Withdrawn);
+        };
+        if !self.project_settings_current(folders.revision)
+            || result.matches().is_none()
+            || matches!(
+                &result.destination,
+                Some(Err(
+                    crate::project::ProjectError::Filesystem(_) | crate::project::ProjectError::MissingFolder(_)
+                ))
+            )
+            || self.giver_changes(&link.parent)
+            || !thread_access::live_session(self, &link.parent, &parent)
+        {
+            return Ok(DesktopAccess::Retry);
+        }
+        let active = DelegateSession::saved(&meta, assignment.turn, assignment.turn);
+        match self.verify_delegate_access(child, active, &meta.harness_instance, folders, result) {
+            Ok(_) => Ok(DesktopAccess::Current),
             Err(outcome)
                 if outcome.reply.as_ref().and_then(|reply| reply.refusal_code())
                     == Some(&super::ErrorCode::StorageError) =>
             {
                 Err("The assignment could not be read.".into())
             }
-            Err(_) => Ok(false),
+            Err(_) => Ok(DesktopAccess::Withdrawn),
         }
     }
 

@@ -513,7 +513,7 @@ impl Service {
                     continue;
                 }
                 ProjectCheck::DesktopQuestion(check) => {
-                    self.resume_root_asks(Some((&check, &result)), log);
+                    self.resume_root_asks(Some((check, result)), log);
                     continue;
                 }
                 ProjectCheck::ReleaseGroup(resume) => {

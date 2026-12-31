@@ -316,11 +316,18 @@ impl ResumeFolder {
     }
 }
 
+pub(in super::super) enum DesktopAccess {
+    Current,
+    Withdrawn,
+    Retry,
+}
+
 pub(in super::super) struct DesktopCheck {
     pub(in super::super) id: String,
     pub(in super::super) turn: u64,
     pub(in super::super) assignment: TaskChild,
     pub(in super::super) folders: FolderRules,
+    pub(in super::super) completed: Vec<(TaskChild, FolderRules, ProjectResult)>,
 }
 
 pub(in super::super) struct GroupResume {
