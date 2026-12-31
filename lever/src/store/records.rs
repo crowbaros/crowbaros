@@ -824,6 +824,7 @@ impl TaskStop {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct GroupStop {
     pub parent: String,
+    pub parent_turn: u64,
     pub group: String,
     pub children: Vec<TaskChild>,
     pub attached: Vec<String>,

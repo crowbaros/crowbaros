@@ -62,7 +62,7 @@ pub(super) enum PendingStop {
     Queue(String),
     GroupQueue {
         thread: String,
-        group: Option<String>,
+        group: Option<(String, TaskChild)>,
     },
     Turn {
         thread: String,
@@ -249,12 +249,26 @@ impl WriteBehindJournal {
         }
     }
 
-    pub(super) fn group_stop_pending(&self, group: &str) -> bool {
-        self.stops.iter().any(|stop| match stop {
-            PendingStop::Group(stop) => stop.group == group,
-            PendingStop::GroupQueue { group: Some(id), .. } => id == group,
-            _ => false,
+    fn stopping_groups(&self) -> impl Iterator<Item = (&str, &str, u64)> {
+        self.stops.iter().filter_map(|stop| match stop {
+            PendingStop::Group(stop) => Some((stop.group.as_str(), stop.parent.as_str(), stop.parent_turn)),
+            PendingStop::GroupQueue {
+                group: Some((id, parent)),
+                ..
+            } => Some((id.as_str(), parent.thread.as_str(), parent.turn)),
+            _ => None,
         })
+    }
+
+    pub(super) fn group_stop_pending(&self, group: &str) -> bool {
+        self.stopping_groups().any(|(id, _, _)| id == group)
+    }
+
+    pub(super) fn parent_stop_pending(&self, thread: &str, turn: Option<u64>) -> bool {
+        self.work_stop_pending(thread)
+            || self
+                .stopping_groups()
+                .any(|(_, parent, assigned)| thread == parent && turn.is_none_or(|n| n == assigned))
     }
 
     pub(super) fn input_stop_pending(&self, store: &Store, owner: &InputOwner) -> bool {
@@ -622,9 +636,9 @@ impl WriteBehindJournal {
 
 #[cfg(test)]
 mod tests {
-    use super::{UNSAVED_RETRY, WriteBehindJournal};
+    use super::{PendingStop, UNSAVED_RETRY, WriteBehindJournal};
     use crate::store::{NewRequest, NewThread, Store};
-    use crowbar_protocol::lever::{RequestQuestion, RequestState};
+    use crowbar_protocol::lever::{RequestQuestion, RequestState, TaskChild};
     use std::collections::BTreeMap;
 
     #[test]
@@ -707,6 +721,26 @@ mod tests {
         assert_eq!(kept.turns[0].requests[0], *overlaid);
         store.close().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_group_cleanup_keeps_only_the_assigning_parent_turn_from_confirming_stop() {
+        let mut journal = WriteBehindJournal::default();
+        let parent = TaskChild {
+            thread: "parent".into(),
+            turn: 2,
+        };
+        journal.retry_stop(PendingStop::GroupQueue {
+            thread: "child".into(),
+            group: Some(("group".into(), parent)),
+        });
+        assert!(journal.group_stop_pending("group"));
+        assert!(journal.work_stop_pending("child"));
+        assert!(!journal.work_stop_pending("parent"));
+        assert!(journal.parent_stop_pending("parent", None));
+        assert!(journal.parent_stop_pending("parent", Some(2)));
+        assert!(!journal.parent_stop_pending("parent", Some(3)));
+        assert!(!journal.parent_stop_pending("other", Some(2)));
     }
 
     #[test]

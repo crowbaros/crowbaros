@@ -824,10 +824,10 @@ fn saved_input_after_restart(plan: Plan, child: &str, pending: &str, revoke: boo
 
 fn failed_group_queue_drop(plan: &mut Plan, child: &str, expected: &[&str]) {
     let stop = json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]});
-    failed_queue_drop(plan, child, expected, &stop);
+    failed_queue_drop(plan, child, expected, &stop, &[]);
 }
 
-fn failed_queue_drop(plan: &mut Plan, child: &str, expected: &[&str], stop: &Value) {
+fn failed_queue_drop(plan: &mut Plan, child: &str, expected: &[&str], stop: &Value, repeated: &[&Value]) {
     let group = plan.row(0)["group"].as_str().unwrap().to_owned();
     let group_stop = stop["op"] == "stop-group";
     let pair = &mut plan.working.pair;
@@ -846,8 +846,10 @@ fn failed_queue_drop(plan: &mut Plan, child: &str, expected: &[&str], stop: &Val
     assert_eq!(pair.count("queued WHERE state='queued'"), expected.len() as i64);
     let send = json!({"op":"send","thread":child,"text":"A new question."});
     assert_eq!(by_person(pair, &send)["code"], "storage-error");
-    if !group_stop {
-        assert_eq!(by_person(pair, stop)["code"], "storage-error");
+    for &request in repeated {
+        let reply = by_person(pair, request);
+        assert_eq!(reply["code"], "storage-error", "{request} {reply}");
+        assert_eq!(pair.count("queued WHERE state='queued'"), expected.len() as i64);
     }
     pair.db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
     let path = pair._dir.0.join("restart.sqlite");

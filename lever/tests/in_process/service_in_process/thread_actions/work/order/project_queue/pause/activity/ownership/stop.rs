@@ -377,7 +377,7 @@ fn ownership_parent_turn_stop_reports_failed_cleanup_of_a_finished_childs_answer
     change(&mut plan, "resume-group");
     let stop = json!({"op":"stop","thread":plan.working.parent,"turn":1});
     queue(&mut plan, &child, "Please continue.");
-    failed_queue_drop(&mut plan, &child, &["dropped", "queued"], &stop);
+    failed_queue_drop(&mut plan, &child, &["dropped", "queued"], &stop, &[&stop]);
     assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
     assert_eq!(plan.working.turn_state(&child, 2), "working");
 }
@@ -398,18 +398,33 @@ fn ownership_group_stop_drops_an_answer_before_its_cancelled_assignment_settles(
     assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
 }
 
-#[test]
-fn ownership_a_personal_turn_keeps_the_answer_of_a_finished_assignment_when_the_agent_cancels() {
+fn answer_behind_personal_turn() -> (Plan, String) {
     let (mut plan, child, answer) = outstanding_desktop_ask(false);
     plan.working.follows_up(&child, 2);
     answer.send(Answer::No).unwrap();
     plan.until("the desktop reply waits behind the personal turn", |p| {
         p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
     });
+    (plan, child)
+}
+
+#[test]
+fn ownership_a_personal_turn_keeps_the_answer_of_a_finished_assignment_when_the_agent_cancels() {
+    let (mut plan, child) = answer_behind_personal_turn();
     let parent = plan.working.parent.clone();
     plan.working.cancels_the("group", &parent, &child);
     plan.working.finishes(&child, 2);
     assert!(plan.working.prompt_in(&child, 3).is_some());
     let given = plan.working.passes_on(&child, "more", &assign("fake"));
     assert_eq!(given["ok"], true, "{given}");
+}
+
+#[test]
+fn ownership_parent_stop_reports_a_pending_group_stop_on_a_finished_childs_answer() {
+    let (mut plan, child) = answer_behind_personal_turn();
+    let group = json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]});
+    let turn = json!({"op":"stop","thread":plan.working.parent,"turn":1});
+    let whole = json!({"op":"stop","thread":plan.working.parent});
+    failed_queue_drop(&mut plan, &child, &["dropped"], &group, &[&turn, &whole]);
+    assert_eq!(by_person(&mut plan.working.pair, &turn)["reply"], "ok");
 }

@@ -403,7 +403,8 @@ impl Service {
             &mut broadcasts,
             log,
         );
-        let reply = if !tasks_saved || !children_saved || self.recorded().work_stop_pending(thread_id) {
+        let reply = if !tasks_saved || !children_saved || self.recorded().parent_stop_pending(thread_id, requested_turn)
+        {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else if unreadable {
             error_reply(
@@ -706,7 +707,13 @@ impl Service {
                 }
                 for thread in inputs.queues {
                     let group = match &stop {
-                        PendingStop::Group(stop) => Some(stop.group.clone()),
+                        PendingStop::Group(stop) => Some((
+                            stop.group.clone(),
+                            TaskChild {
+                                thread: stop.parent.clone(),
+                                turn: stop.parent_turn,
+                            },
+                        )),
                         _ => None,
                     };
                     saved &= self.record_stop(PendingStop::GroupQueue { thread, group }, &mut events, log);

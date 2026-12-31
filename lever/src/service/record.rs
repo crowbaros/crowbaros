@@ -960,6 +960,10 @@ impl<'a> Recorded<'a> {
         self.journal.work_stop_pending(thread)
     }
 
+    pub(super) fn parent_stop_pending(&self, thread: &str, turn: Option<u64>) -> bool {
+        self.journal.parent_stop_pending(thread, turn)
+    }
+
     pub(super) fn task_pending(&self, thread: &str) -> bool {
         self.journal.task_pending(thread)
     }
