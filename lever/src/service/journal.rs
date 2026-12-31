@@ -101,6 +101,10 @@ impl PendingStop {
         matches!(self, Self::Turn {thread, turn, ..} if thread == id && *turn == number)
     }
 
+    fn stops_groups(&self) -> bool {
+        matches!(self, Self::Tasks { .. }) || matches!(self, Self::Group(stop) if stop.by_person)
+    }
+
     fn supersedes_steer(&self, thread: &str, turn: u64) -> bool {
         let selected = |input: &TaskChild| input.thread == thread && input.turn == turn;
         match self {
@@ -151,6 +155,7 @@ pub(super) struct WriteBehindJournal {
     unsaved_ask_ends: BTreeSet<String>,
     task_endings: BTreeSet<(String, u64)>,
     retry_tasks: bool,
+    retry_steers: bool,
     returns: Vec<(TaskReturn, Option<Instant>)>,
     announced_returns: HashSet<(String, String)>,
     changed_groups: HashSet<(String, String)>,
@@ -169,6 +174,10 @@ impl WriteBehindJournal {
         std::mem::take(&mut self.recorded_recoveries)
     }
 
+    pub(super) fn retry_steers(&mut self, retry: bool) {
+        self.retry_steers = retry;
+    }
+
     pub(super) fn retry_wait(&self) -> Option<Duration> {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
@@ -179,6 +188,7 @@ impl WriteBehindJournal {
             || !self.withdrawals.is_empty()
             || !self.recorded_recoveries.is_empty()
             || self.retry_return_updates
+            || self.retry_steers
             || self.retry_tasks)
             .then_some(UNSAVED_RETRY)
             .into_iter()
@@ -374,37 +384,46 @@ impl WriteBehindJournal {
         self.stops.iter().any(|s| thread.is_none_or(|t| s.covers(t)))
     }
 
-    pub(super) fn can_release_steer(&self, store: &Store, thread: &str) -> Result<bool, String> {
-        if self.stops.is_empty() {
-            return Ok(true);
-        }
-        if self.stop_pending(Some(thread)) {
-            return Ok(false);
-        }
-        for group in store.deferred_hold_groups(thread)? {
+    fn stopping_input_groups(&self, store: &Store, groups: Vec<String>) -> Result<bool, String> {
+        for group in groups {
             for stop in &self.stops {
                 let covered = match stop {
                     PendingStop::Group(stop) if stop.by_person => {
                         store.group_stop_includes_group(&stop.group, &group)?
                     }
-                    PendingStop::Tasks {
-                        thread: Some(parent),
-                        turn,
-                        ..
-                    } => store.thread_stop_includes_group(parent, *turn, &group)?,
+                    PendingStop::Tasks { thread, turn, .. } => match thread {
+                        Some(parent) => store.thread_stop_includes_group(parent, *turn, &group)?,
+                        None => true,
+                    },
                     _ => false,
                 };
                 if covered {
-                    return Ok(false);
+                    return Ok(true);
                 }
             }
         }
-        Ok(true)
+        Ok(false)
+    }
+
+    pub(super) fn can_release_steer(&self, store: &Store, thread: &str) -> Result<bool, String> {
+        if self.stop_pending(Some(thread)) {
+            return Ok(false);
+        }
+        Ok(!self.stops.iter().any(PendingStop::stops_groups)
+            || !self.stopping_input_groups(store, store.deferred_hold_groups(thread)?)?)
     }
 
     pub(super) fn steer_stop_pending(&self, store: &Store, thread: &str, turn: u64) -> bool {
-        self.stops.iter().any(|stop| stop.supersedes_steer(thread, turn))
-            && store.has_deferred_steer(thread, Some(turn)).unwrap_or(true)
+        let direct = self.stops.iter().any(|stop| stop.supersedes_steer(thread, turn));
+        if !direct && !self.stops.iter().any(PendingStop::stops_groups) {
+            return false;
+        }
+        store.has_deferred_steer(thread, Some(turn)).unwrap_or(true)
+            && (direct
+                || store
+                    .releasable_input_groups(thread)
+                    .and_then(|groups| self.stopping_input_groups(store, groups))
+                    .unwrap_or(true))
     }
 
     pub(super) fn finding_desktop_asks(&self, thread: &str) -> bool {

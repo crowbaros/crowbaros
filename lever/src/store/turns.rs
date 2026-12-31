@@ -909,6 +909,13 @@ impl Store {
             .map_err(|e| format!("could not check the held reminders: {e}"))
     }
 
+    pub(crate) fn releasable_input_groups(&self, thread: &str) -> Result<Vec<String>, String> {
+        self.conn
+            .prepare_cached("SELECT DISTINCT group_id FROM releasable_inputs WHERE thread_id=?1")
+            .and_then(|mut query| query.query_map([thread], |row| row.get(0))?.collect())
+            .map_err(|e| format!("could not check the assignment’s inputs: {e}"))
+    }
+
     pub(crate) fn settled_steers(&self) -> Result<Vec<String>, String> {
         let failed = |e| format!("could not check the accepted messages: {e}");
         self.conn

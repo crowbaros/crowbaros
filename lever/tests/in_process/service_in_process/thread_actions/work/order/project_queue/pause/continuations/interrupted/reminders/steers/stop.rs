@@ -193,3 +193,122 @@ fn ownership_an_unsaved_stop_leaves_another_groups_reminder_free_to_resume() {
     plan.rest();
     assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
 }
+
+fn steered_after_nested_cancellation(queued_reply: bool) -> (Plan, String) {
+    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
+    let parent = plan.working.parent.clone();
+    let middle = plan.child(0).unwrap();
+    plan.working.opens(&middle, 1, MODEL);
+    plan.open(1);
+    let given = plan.working.calls_tool(
+        &middle,
+        "delegate",
+        json!({"key":"inner","assignments":[assign("fake"),assign("fake")]}),
+    );
+    let given = receipt(&given);
+    let child = given["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let other = given["tasks"][1]["child"].as_str().unwrap().to_owned();
+    plan.working.opens(&child, 1, MODEL);
+    plan.working.opens(&other, 1, MODEL);
+    if !queued_reply {
+        set_reminder(&mut plan, &child);
+    }
+    plan.working.finishes(&child, 1);
+    plan.rest();
+    plan.working.cancels(&parent, &middle);
+    plan.working.stops(&other, 1);
+    plan.working.finishes(&middle, 1);
+    plan.rest();
+    plan.working.follows_up(&middle, 2);
+    let next = with("fake", &json!({"continue_child":child}));
+    let accepted = receipt(&plan.working.passes_on(&middle, "again", &next));
+    let later = &accepted["tasks"][0]["task"];
+    assert!(plan.working.prompt_in(&child, 2).is_some());
+    let steer = send_personal_steer(&mut plan, &child);
+    let cancelled = plan.working.calls_tool(&middle, "cancel_task", json!({"task":later}));
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    acknowledge_steer(&mut plan, steer);
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_steer:*'"), 1);
+    if queued_reply {
+        let db = &plan.working.pair.db;
+        db.execute(
+            "INSERT INTO queued(id,thread_id,turn_number,text,return_from,state,created_at)
+             VALUES ('reply',?1,2,'The person declined.',1,'queued',unixepoch())",
+            [&child],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO meta(key,value) VALUES ('queued_assignment:reply',?1)",
+            [given["tasks"][0]["task"].as_str().unwrap()],
+        )
+        .unwrap();
+    } else {
+        assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 1);
+    }
+    (plan, child)
+}
+
+#[test]
+fn ownership_an_outer_stop_keeps_a_nested_reminder_with_its_cancelled_assignment() {
+    stop_after_nested_cancellation(false);
+}
+
+#[test]
+fn ownership_an_outer_stop_drops_a_nested_reply_after_its_assignment_ends() {
+    stop_after_nested_cancellation(true);
+}
+
+fn stop_after_nested_cancellation(queued_reply: bool) {
+    for (parent, fail) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut plan, child) = steered_after_nested_cancellation(queued_reply);
+        let stop = if parent {
+            json!({"op":"stop","thread":plan.working.parent,"turn":1})
+        } else {
+            json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]})
+        };
+        if fail {
+            fail_while_saving_stop(&mut plan, &stop);
+        } else {
+            assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        }
+        plan.working.pair.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: child.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Done,
+        });
+        plan.rest();
+        if fail {
+            assert_eq!(plan.working.turn_state(&child, 2), "working");
+            plan.working.pair.db.execute_batch("DROP TRIGGER refuse_stop").unwrap();
+            plan.rest();
+        }
+        assert_eq!(plan.working.turn_state(&child, 2), "done");
+        if queued_reply {
+            assert_eq!(
+                plan.working.pair.count("queued WHERE id='reply' AND state='dropped'"),
+                1
+            );
+            assert_eq!(plan.working.pair.count("meta WHERE key='queued_assignment:reply'"), 0);
+        } else {
+            assert_eq!(
+                plan.working
+                    .pair
+                    .db
+                    .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
+                    .unwrap(),
+                1
+            );
+        }
+        let mut plan = waiting::again(plan);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
+        if !queued_reply {
+            assert_eq!(
+                plan.working.pair.count("waits WHERE held='stop' AND pending IS NULL"),
+                1
+            );
+            assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 1);
+        }
+    }
+}

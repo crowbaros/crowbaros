@@ -3065,6 +3065,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn retry_steers(&mut self, retry: bool) {
+        self.journal.retry_steers(retry);
+    }
+
     /// Tries again to save each end the store did not take.
     pub(super) fn save_endings(&mut self) {
         self.journal.flush(self.store);

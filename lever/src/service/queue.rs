@@ -69,14 +69,20 @@ impl Service {
 
     pub(super) fn apply_settled_steers(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
-        match self.recorded().settled_steers() {
+        let retry = match self.recorded().settled_steers() {
+            Ok(threads) if threads.is_empty() => false,
             Ok(threads) => {
                 for thread in threads {
                     events.extend(self.accept_personal_message(&thread, WaitLift::DeferredSteer, log));
                 }
+                !self.recorded().settled_steers().is_ok_and(|left| left.is_empty())
             }
-            Err(error) => store_failed(log, &error),
-        }
+            Err(error) => {
+                store_failed(log, &error);
+                true
+            }
+        };
+        self.record().retry_steers(retry);
         events
     }
 

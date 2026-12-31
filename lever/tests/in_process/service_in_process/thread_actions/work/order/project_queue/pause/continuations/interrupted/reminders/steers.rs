@@ -140,6 +140,8 @@ fn ownership_a_late_steer_retries_a_failed_reminder_release_after_restart() {
     plan.working.finishes(&child, 2);
     plan.rest();
     assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+    let delay = plan.working.pair.service.poll_timeout_ms();
+    assert!((1..=250).contains(&delay), "Retry in {delay} ms");
     let plan = waiting::again(plan);
     plan.working.pair.db.execute_batch("DROP TRIGGER refuse_lift").unwrap();
     check_released_reminder(plan, &child, 3);
