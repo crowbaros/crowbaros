@@ -1,5 +1,7 @@
 use super::*;
 
+mod replacements;
+
 fn hold_ending(work: &mut Working) {
     let thread = work.pair.target.clone();
     work.pair

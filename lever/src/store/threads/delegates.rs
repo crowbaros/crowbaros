@@ -613,13 +613,15 @@ impl Store {
                  (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
                  m.value->>'$.saved' AS choice,
                  CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
-                 t.replaced_turn IS NOT NULL OR EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id) AS retried",
+                 t.replaced_turn IS NOT NULL AS replaced,
+                 (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
                 Ok(StandingChoice {
                     task: row.get(0)?,
-                    retried: row.get("retried")?,
+                    replaced: row.get("replaced")?,
+                    retry: row.get("retry")?,
                     message_member: row.get::<_, Option<i64>>("message_turn")?.zip(row.get("member")?),
                     system_copy: row.get("in_system_copy")? || row.get("refused_system_copy")?,
                     target: chosen_target(row)?,

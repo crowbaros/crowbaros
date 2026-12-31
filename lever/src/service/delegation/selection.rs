@@ -4,7 +4,7 @@ use super::super::wire::RequestOutcome;
 use super::{Service, storage};
 use crate::store::{DelegateGroup, StandingChoice};
 use crowbar_protocol::lever::{Assignment, DelegateAccess, LaunchWorkspace, SavedChoice, SavedMember, TurnDelegate};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn in_system_copy(choice: &Assignment, shown: Option<&Place>) -> bool {
     matches!(choice.workspace, Some(LaunchWorkspace::SystemCopy {})) || shown == Some(&Place::SystemCopy)
@@ -187,13 +187,26 @@ fn take_retry<'a>(
 ) -> Option<&'a StandingChoice> {
     let system_copy = in_system_copy(&request.assignments[index], member.and_then(Proposed::place));
     let matched = remaining.iter().position(|item| {
-        !item.retried && item.system_copy == system_copy && matches_retry(request, &item.target, index, member)
+        item.retry_available() && item.system_copy == system_copy && matches_retry(request, &item.target, index, member)
     })?;
     Some(remaining.swap_remove(matched))
 }
 
 fn starts_and_refusals(members: &[Proposed]) -> (Vec<usize>, Vec<usize>) {
     (0..members.len()).partition(|&index| members[index].place().is_some())
+}
+
+fn replaced_choices<'a>(choices: &'a [StandingChoice], started: &[(usize, &'a StandingChoice)]) -> BTreeSet<&'a str> {
+    let mut replaced = BTreeSet::new();
+    for &(_, mut choice) in started {
+        while replaced.insert(choice.task.as_str()) {
+            let Some(prior) = choices.iter().find(|prior| prior.retried_by(choice)) else {
+                break;
+            };
+            choice = prior;
+        }
+    }
+    replaced
 }
 
 fn keep_unassigned_choices(
@@ -212,10 +225,13 @@ fn keep_unassigned_choices(
             && item.role() == assignment.role.as_deref()
             && item.target.chosen_access(assignment).is_some()
     };
-    let starts_copy = starts
-        .iter()
-        .any(|&index| members[index].place() == Some(&Place::SystemCopy));
-    let ordinary_limit = |item: &StandingChoice| starts_copy && !item.system_copy && item.target.access.limited();
+    let repeats_copy = starts.iter().any(|&index| {
+        members[index].place() == Some(&Place::SystemCopy)
+            && remaining
+                .iter()
+                .any(|item| item.system_copy && matches_retry(request, &item.target, index, Some(&members[index])))
+    });
+    let ordinary_limit = |item: &StandingChoice| repeats_copy && !item.system_copy && item.target.access.limited();
     let mut claim = |indices: &[usize]| {
         let mut claimed = Vec::new();
         let mut changed = Vec::new();
@@ -249,7 +265,7 @@ fn keep_unassigned_choices(
                     (
                         item.role() != assignment.role.as_deref(),
                         reserved,
-                        item.retried,
+                        !item.retry_available(),
                         item.target.access.limited() != was_refused,
                     )
                 });
@@ -261,7 +277,10 @@ fn keep_unassigned_choices(
     };
     let started = claim(starts);
     let kept = claim(refused);
-    let ordinary_limits = remaining.iter().filter(|item| ordinary_limit(item));
+    let replaced = replaced_choices(chosen, &started);
+    let ordinary_limits = remaining
+        .iter()
+        .filter(|item| ordinary_limit(item) && !replaced.contains(item.task.as_str()));
     request.replaces.retain(|task| {
         kept.iter().all(|(_, item)| task != &item.task) && ordinary_limits.clone().all(|item| task != &item.task)
     });

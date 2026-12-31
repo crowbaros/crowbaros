@@ -212,7 +212,8 @@ pub(crate) enum TaskEvidence<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
-    pub retried: bool,
+    pub(super) replaced: bool,
+    pub(super) retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,
     pub target: TurnDelegate,
@@ -220,6 +221,14 @@ pub(crate) struct StandingChoice {
 }
 
 impl StandingChoice {
+    pub(crate) fn retry_available(&self) -> bool {
+        !self.replaced && self.retry.is_none()
+    }
+
+    pub(crate) fn retried_by(&self, other: &Self) -> bool {
+        self.retry.as_deref() == Some(&other.task) && self.same_target(other)
+    }
+
     fn machine(&self) -> Option<&MachineId> {
         self.remote.as_ref().map(|view| &view.machine().id)
     }
