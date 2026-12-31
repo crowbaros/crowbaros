@@ -3410,17 +3410,70 @@ today from the deliveries that establish these guarantees.
   `guidance_files`, and folders of skills in `also_reads_skills`, only after
   checking which ones it reads.
 
+### Which work belongs to a run
+
+Use the [thread record](../lever/src/service/record.rs) to decide what
+belongs to a run. `Recorder` writes through the [store](../lever/src/store/).
+`Recorded` reads those decisions together with the work still in memory
+and the writes waiting in the [journal](../lever/src/service/journal.rs).
+A pending Stop can hold back new work. Only a saved Stop can be
+acknowledged. These rules apply at each step of a
+[delegation](#delegation-between-threads).
+
+- **Claim one attempt.** In the [store](../lever/src/store/schema.rs),
+  `task_groups` identifies the parent and the turn that gave the work.
+  Each row in `tasks` identifies one assignment. Save the project, choice
+  of copy and access at admission. A queued task can wait for a child.
+  Claim the start once, in the transaction that binds the child and its
+  turn to the task. A new attempt gets a new turn. Promotion changes who
+  controls the work. It preserves the origin and the limits on access.
+  Match a late answer to the assignment and turn that asked. For a live
+  harness also match the [slot generation](../lever/src/service/slots.rs).
+  Drop an answer for a replaced run.
+- **Keep a process with the work that started it.** The
+  [control group manager](../lever/src/cgroup.rs) owns placement. A
+  thread move governs new work. A surviving command and its later
+  children still count once against the original project. Activity,
+  accounting, Stop and copy cleanup must use the same observation.
+  Verify the process and its start time or the identity of the saved
+  control group. Recheck membership before signalling. A process or group
+  number alone proves neither. If a leader exits, a group changes or
+  the list is incomplete, keep unresolved work visible and its copy
+  reserved. Show an unknown count when it cannot be measured. Signal
+  only verified members. A signal to the whole group requires proof that
+  the entire group belongs to the run.
+- **Pause before the next start.** A running operation can finish.
+  Before releasing held work, check the original
+  assignment, pause revision, access and destination again.
+  Stop wins over a pending release. For a system copy, bind the person's
+  decision to its owner, copy and exact selection. Check all three and
+  current permission again before applying it. A changed choice needs a
+  new decision. Keep the helper's receipt even for a partial result.
+- **Recover the outcome separately from cleanup.** Record Stop for the
+  affected working turns before replying. Keep a completed outcome.
+  When a working turn loses its harness, a saved Stop means `stopped`
+  and an unexpected loss means `interrupted`. Reconcile any surviving
+  processes separately. Finding one cannot reopen a turn. Losing sight
+  of one cannot establish that cleanup finished.
+- **Deliver once.** The saved claim identifies the recipient and the
+  attempt. Use `task_arrivals` for results. For a queued answer or
+  reminder, check the original recipient, claim and access at delivery.
+  Recover known unsent work only while it is still authorized. Retire
+  stale claims and leave an uncertain delivery for the person to decide.
+  Repeating Stop or recovery must never send a second prompt or perform
+  an act twice.
+
 ### Delegation between threads
 
 Design for [threads working together](VISION.md#when-threads-work-together).
 The [Lever plan](development/lever-plan.md) separates the proposed work
 from what [Lever supports today](../lever/README.md#delegate).
 
-- **Lever owns the assignment.** A task connects a particular parent turn
-  to work in an ordinary child thread. The child has its own record, harness
-  session and process group. A task's origin stays fixed even if the child
-  becomes independent. A harness owns its subagents as before. They stay
-  in the owning thread's record.
+- **Lever owns the [assignment](#which-work-belongs-to-a-run).** A task
+  connects a particular parent turn to work in an ordinary child thread.
+  The child has its own record, harness session and process group. A task's
+  origin stays fixed even if the child becomes independent. A harness
+  owns its subagents. They stay in the owning thread's record.
 - **The person can make a branch independent.** Track control by child
   thread and origin by assignment. Confirm the current assignment before
   changing control. Stop follows attached links and ends at an independent
