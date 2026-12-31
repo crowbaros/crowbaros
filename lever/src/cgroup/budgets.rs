@@ -184,6 +184,17 @@ impl History {
         self.unresolved = Mutex::new(groups);
     }
 
+    fn record_unresolved_descendant(&self, ancestor: Identity, child: Identity) -> bool {
+        let mut found = false;
+        for group in self.unresolved().values_mut() {
+            if group.members.contains(&ancestor) {
+                group.members.insert(child);
+                found = true;
+            }
+        }
+        found
+    }
+
     fn unresolved_exit(&self, member: sys::GroupMember) -> Vec<Identity> {
         self.unresolved()
             .iter()
@@ -801,15 +812,16 @@ impl CgroupManager {
                 },
             );
         }
-        if !history.commands().is_empty()
+        if let Some(previous) = previous {
+            history.carry_unresolved(previous);
+        }
+        let check_ancestry = !history.commands().is_empty() || !history.unresolved().is_empty();
+        if check_ancestry
             && candidates
                 .into_iter()
                 .any(|process| self.record_command_branch(thread, &history, process, None).is_err())
         {
             return false;
-        }
-        if let Some(previous) = previous {
-            history.carry_unresolved(previous);
         }
         let mut placement = Placement::new(project);
         placement.history = Some(Arc::new(history));
@@ -902,6 +914,11 @@ impl CgroupManager {
                 if let Some(&source) = commands.get(&current) {
                     commands.entry(id).or_insert(source);
                     return Ok(CommandBranch::Recorded);
+                }
+            }
+            if root.is_none() {
+                if history.record_unresolved_descendant(current, id) {
+                    return Ok(CommandBranch::Unresolved);
                 }
                 if history.earlier.contains_key(&current) {
                     branch = CommandBranch::EarlierPeer;

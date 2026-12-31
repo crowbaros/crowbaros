@@ -2906,8 +2906,17 @@ fn one_cleanup_pass_keeps_a_split_fork_after_two_exits_in_a_leaderless_group() {
 #[test]
 fn one_cleanup_pass_keeps_a_split_fork_across_another_project_move() {
     if sys::in_reaper_test() {
-        surviving_generation("move");
         surviving_generation("move-original");
+        surviving_generation("move-before-fork");
+        surviving_generation("move-after-fork");
+    }
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_fork_that_regroups_after_another_project_move() {
+    if sys::in_reaper_test() {
+        surviving_generation("move-before-fork-regroup");
+        surviving_generation("move-after-fork-regroup");
     }
 }
 
@@ -2928,6 +2937,7 @@ fn one_cleanup_pass_keeps_an_unverified_child_that_changes_session_after_the_sca
 
 const MOVED_GENERATIONS: &str = r#"import os, signal, sys
 mode = sys.argv[1]
+fork_first = mode.startswith("move-after-fork")
 first = os.fork()
 if first:
     signal.alarm(30)
@@ -2939,13 +2949,16 @@ if os.fork():
     os._exit(0)
 for generation in range(4):
     signal.alarm(30)
-    delayed = generation == 1 and mode in ("regroup", "detach", "detach-live")
+    delayed = (generation == 1 and mode in ("regroup", "detach", "detach-live")
+               or generation == 2 and mode.endswith("-regroup"))
     if not delayed and (generation == 3 or mode not in ("original", "move-original", "leaderless")):
         os.setpgid(0, 0)
     print(os.getpid(), flush=True)
+    if fork_first and generation == 2:
+        os.read(released, 1)
     input()
     if delayed:
-        if mode == "regroup":
+        if mode.endswith("regroup"):
             os.setpgid(0, 0)
         else:
             os.setsid()
@@ -2957,7 +2970,13 @@ for generation in range(4):
             signal.alarm(30)
             signal.pause()
         print(sibling, flush=True)
-    if os.fork():
+    if fork_first and generation == 1:
+        released, hold = os.pipe()
+        if os.fork():
+            input()
+            os._exit(0)
+        os.close(hold)
+    elif os.fork():
         os._exit(0)
 "#;
 
@@ -3010,30 +3029,53 @@ fn surviving_generation(mode: &str) {
     let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, mode, MOVED_GENERATIONS);
     until(|| sys::parent_group_session(worker).is_some_and(|(parent, _, _)| parent == std::process::id()));
     let leader = harness.id();
-    let live_harness = matches!(mode, "live" | "move" | "detach-live");
     let original = matches!(mode, "original" | "move-original");
-    let second_move = matches!(mode, "move" | "move-original");
+    let second_move = mode.starts_with("move-");
+    let fork_first = mode.starts_with("move-after-fork");
+    let live_harness = matches!(mode, "live" | "detach-live") || second_move && !original;
     if mode == "leaderless" {
         let group = sys::process_group(worker).unwrap();
         until(|| sys::pid_is_dead(group));
     }
-    if mode != "move" {
+    if !second_move || original {
         service.cgroups.retire("thread", Some(leader));
     }
-    let mut retire = |service: &mut Service, log: &mut Log| {
+    let retire = |service: &mut Service, log: &mut Log, harness: &mut std::process::Child| {
         harness.kill().unwrap();
         harness.wait().unwrap();
         service.frames_on_wake(log);
     };
     if !live_harness {
-        retire(&mut service, &mut log);
+        retire(&mut service, &mut log, &mut harness);
     }
+    let move_and_retire = |service: &mut Service, log: &mut Log, harness: &mut std::process::Child, count| {
+        if second_move {
+            assert!(
+                !service
+                    .cgroups
+                    .needs_new_group("thread", Some("later"), Default::default)
+            );
+            assert_eq!(service.cgroups.placed_project("thread"), Some("later"));
+            if live_harness {
+                service.cgroups.retire("thread", Some(leader));
+            }
+        }
+        assert_eq!(service.retirement("thread").map(|(_, count)| count), Some(Some(count)));
+        if live_harness {
+            retire(service, log, harness);
+        }
+    };
     let mut parent = worker;
     let mut protected = Vec::new();
     for generation in 0..3 {
         std::io::Write::write_all(&mut input, b"\n").unwrap();
         let sibling = (generation == 0 && mode == "leaderless").then(|| sys::PidFd::open(read_pid()).unwrap());
         let child = read_pid();
+        if generation == 1 && fork_first {
+            assert_eq!(sys::parent_group_session(child).unwrap().0, parent);
+            move_and_retire(&mut service, &mut log, &mut harness, 2);
+            std::io::Write::write_all(&mut input, b"\n").unwrap();
+        }
         until(|| {
             service.harvest_reaped_orphans();
             sys::pid_is_dead(parent)
@@ -3043,41 +3085,33 @@ fn surviving_generation(mode: &str) {
             sibling.terminate(true).unwrap();
             assert!(reap_stopped_command(&mut service, sibling));
         }
-        if generation == 0 && matches!(mode, "regroup" | "detach" | "detach-live") {
+        if generation == 0 && matches!(mode, "regroup" | "detach" | "detach-live")
+            || generation == 1 && mode.ends_with("-regroup")
+        {
             assert_eq!(sys::process_group(child), Some(parent));
             assert!(service.processes_using_copy("thread"));
             assert_eq!(
                 service.cgroups.thread_id_for_pid(child).as_deref(),
-                live_harness.then_some("thread")
+                (generation == 0 && live_harness).then_some("thread")
             );
             std::io::Write::write_all(&mut input, b"\n").unwrap();
             assert_eq!(read_pid(), child);
             let (_, group, session) = sys::parent_group_session(child).unwrap();
             assert_eq!(group, child);
-            assert_eq!(session == child, mode != "regroup");
+            assert_eq!(session == child, mode.starts_with("detach"));
             service.frames_on_wake(&mut log);
-            if live_harness {
+            if generation == 0 && live_harness {
                 assert!(service.processes_using_copy("thread"));
                 assert_eq!(service.cgroups.thread_id_for_pid(child), None);
-                retire(&mut service, &mut log);
+                retire(&mut service, &mut log, &mut harness);
             }
         } else if generation == 0 && (live_harness || second_move) {
             assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
-            if second_move {
-                assert!(
-                    !service
-                        .cgroups
-                        .needs_new_group("thread", Some("later"), Default::default)
-                );
-                assert_eq!(service.cgroups.placed_project("thread"), Some("later"));
-                if live_harness {
-                    service.cgroups.retire("thread", Some(leader));
-                }
+            if fork_first {
+                parent = child;
+                continue;
             }
-            assert_eq!(service.retirement("thread").map(|(_, count)| count), Some(Some(1)));
-            if live_harness {
-                retire(&mut service, &mut log);
-            }
+            move_and_retire(&mut service, &mut log, &mut harness, 1);
         }
         parent = child;
         if original && generation < 2 {
@@ -3104,7 +3138,13 @@ fn surviving_generation(mode: &str) {
     assert!(!service.processes_using_copy("thread"));
     assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
     fs::remove_dir_all(dir).unwrap();
-    let expected = if original { 1 } else { 3 };
+    let expected = if original {
+        1
+    } else if fork_first {
+        2
+    } else {
+        3
+    };
     assert_eq!(protected, vec![(true, true, true, None); expected], "{mode}");
 }
 
