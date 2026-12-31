@@ -501,6 +501,8 @@ class Sandbox(unittest.TestCase):
         self.assertIn(('ro-bind', Path(root) / 'codex', Path(root) / 'codex'), said)
         self.assertEqual([row[1] for row in said if row[-1].name == 'crowbar-launcher'],
                          [live_session.PROGRAMS / 'crowbar-launcher'])
+        with patch.object(live_session, 'LOCAL_PROGRAMS', Path('/usr/local/none')):
+            self.assertEqual(live_session.local_programs()[0], ('tmpfs', Path('/usr/local')))
 
     def test_only_a_real_harness_has_the_network(self):
         self.assertIn('--unshare-net', self.kept()[1][1])
@@ -885,7 +887,7 @@ class Driving(unittest.TestCase):
             session.stop('app')
 
     def test_a_theme_is_a_success_once_the_shell_draws_with_it_or_had_it(self):
-        for revision, themed, said in ((8, [1, 1, 1, 2], 'Saved with light'), (7, [1], 'It was so already: light')):
+        for revision, themed, said in ((8, [1, 1, 1, 2], 'Now light'), (7, [1], 'It was light already')):
             session = self.session(drawer())
             session.settled = Mock()
             session.times_logged = lambda *_, themed=themed: themed.pop(0) if len(themed) > 1 else themed[0]

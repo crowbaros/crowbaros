@@ -692,26 +692,26 @@ class Session:
         return [*said, *live_picture.report(read), *full, f'{samples} samples. Every frame is in {folder}',
                 f"{path} shows {', '.join(map(str, shown))} ms"]
 
-    def choose(self, request):
+    def choose(self, request, choice):
         """Saves a choice of the person's as the shell does, and waits until the shell draws with it."""
         before = self.times_logged('shell', THEMED)
         saved = ask_launcher(dict(op='appearance'))['revision']
         answer = ask_launcher(request)
         if answer['revision'] == saved:
-            return [f"It was so already: {answer['theme_id']}"]
+            return [f'It was {choice} already']
         while self.times_logged('shell', THEMED) == before:
             time.sleep(0.02)
         self.settled()
-        return [f"Saved with {answer['theme_id']}", *([answer['notice']] if answer.get('notice') else [])]
+        return [f'Now {choice}', *([answer['notice']] if answer.get('notice') else [])]
 
     def do_theme(self, name):
         known = [theme['id'] for theme in ask_launcher(dict(op='appearance'))['themes']]
         if name not in known:
             raise ValueError(f"No theme {name!r}. Themes: {' '.join(known)}")
-        return self.choose(dict(op='apply_theme', id=name))
+        return self.choose(dict(op='apply_theme', id=name), name)
 
     def do_text_size(self, px):
-        return self.choose(dict(op='set_text_size', px=int(px)))
+        return self.choose(dict(op='set_text_size', px=int(px)), f'{px} px')
 
     def redraw(self):
         """Has the pointer cross the bar and a control and come back, since each writes the time anew only as it draws."""
@@ -1152,11 +1152,14 @@ def out_of_reach(folder):
 
 def local_programs():
     """The host's /usr/local/bin with this checkout's programs in it, as links, so that a new build is found."""
+    links = [('symlink', PROGRAMS / name, LOCAL_PROGRAMS / name) for name in INSTALLED]
+    if not LOCAL_PROGRAMS.is_dir():
+        return [('tmpfs', LOCAL_PROGRAMS.parent), *links]
     options = [('tmpfs', LOCAL_PROGRAMS)]
-    for entry in sorted(LOCAL_PROGRAMS.iterdir()) if LOCAL_PROGRAMS.is_dir() else ():
+    for entry in sorted(LOCAL_PROGRAMS.iterdir()):
         if entry.name not in INSTALLED:
             options.append(('symlink', os.readlink(entry), entry) if entry.is_symlink() else ('ro-bind', entry, entry))
-    return options + [('symlink', PROGRAMS / name, LOCAL_PROGRAMS / name) for name in INSTALLED]
+    return options + links
 
 
 def write_entry(folder, clock):
