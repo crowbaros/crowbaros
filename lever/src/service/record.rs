@@ -4816,10 +4816,15 @@ impl<'a> Recorder<'a> {
         pending: u64,
         parent: Option<u64>,
         owner: Option<u64>,
+        stopping: impl Fn(&str) -> bool,
     ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
-        let records = self.store.identify_launch(thread, pending, parent, owner)?;
+        let records = self.store.identify_launch(thread, pending, parent, owner, &stopping)?;
         for (session, turn, record) in &records {
             self.turns.identify_helper(thread, session, &record.id, *turn, parent);
+            if record.state == SubagentState::Working && stopping(&record.id) {
+                self.turns.subagent_stop_saved(&record.id, true);
+                self.journal.clear_subagent_stop(&record.id);
+            }
         }
         Ok(records)
     }
@@ -4900,8 +4905,13 @@ impl<'a> Recorder<'a> {
         &mut self,
         patch: &SubagentPatch<'_>,
         now: i64,
+        stopping: bool,
     ) -> Result<(u64, SubagentRecord, bool), String> {
-        let (turn, mut record) = self.store.upsert_subagent(patch, now)?;
+        let (turn, mut record) = if stopping {
+            self.store.upsert_stopping_subagent(patch, now)?
+        } else {
+            self.store.upsert_subagent(patch, now)?
+        };
         if let crate::store::SubagentOrigin::Pending(run) = patch.origin
             && !self.turns.is_working_subagent(&record.id)
         {

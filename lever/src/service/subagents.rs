@@ -133,7 +133,10 @@ impl Service {
         launch: Option<SubagentLaunch>,
     ) -> bool {
         let previous = self.recorded().working_subagent(&record.id);
-        let stop_saved = previous.and_then(|sub| sub.stop_saved);
+        let stop_saved = match previous {
+            Some(sub) => sub.stop_saved,
+            None => stop_asked.map(|_| true),
+        };
         let first_turn = launch.is_some()
             && previous.is_some_and(|sub| sub.controls.is_none())
             && self
@@ -249,7 +252,16 @@ impl Service {
             state: None,
             error: None,
         };
-        let saved = self.record().subagent(&patch, unix_now());
+        let inherited = if self
+            .recorded()
+            .working_subagent_of_session(thread_id, harness_subagent_id)
+            .is_none()
+        {
+            self.stop_for_new_subagent(thread_id, harness_subagent_id, turn, None)
+        } else {
+            None
+        };
+        let saved = self.record().subagent(&patch, unix_now(), inherited.is_some());
         let (recorded_turn, mut record, _) = match saved {
             Ok(saved) => saved,
             Err(err) => {
@@ -268,7 +280,7 @@ impl Service {
                 recorded_turn,
                 harness_subagent_id,
                 &mut record,
-                prev_stop,
+                prev_stop.or(inherited.filter(|_| recorded_turn == turn)),
                 None,
             );
             self.record().save_subagent_stop(&record.id, log);
@@ -306,7 +318,20 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut effects = Effects::default();
-        let records = match self.record().identify_launch(thread, pending, parent, owner) {
+        let mut stops = std::collections::HashMap::new();
+        if parent.is_none() {
+            for sub in self.turns.awaiting_launch(thread, pending) {
+                if let Some(stop) =
+                    self.stop_for_identified_launch(thread, &sub.harness_session_id, owner.unwrap_or(sub.turn))
+                {
+                    stops.insert(sub.subagent_id.clone(), stop);
+                }
+            }
+        }
+        let records = match self
+            .record()
+            .identify_launch(thread, pending, parent, owner, |id| stops.contains_key(id))
+        {
             Ok(records) => records,
             Err(error) => {
                 self.record().could_not_save(thread, &error, log);
@@ -315,7 +340,9 @@ impl Service {
             }
         };
         for (session, turn, mut record) in records {
-            let stop = if parent.is_none() {
+            let stop = if record.state == SubagentState::Working {
+                stops.get(&record.id).copied()
+            } else if parent.is_none() {
                 self.stop_for_identified_launch(thread, &session, turn)
             } else {
                 None
@@ -419,7 +446,6 @@ impl Service {
             .and_then(|id| self.recorded().working_subagent(id))
         {
             Some(sub) => sub.stop_asked,
-            None if state == Some(SubagentState::Working) => None,
             None => self.stop_for_new_subagent(thread_id, harness_subagent_id, turn, launch),
         };
         let effective_state = match state {
@@ -467,7 +493,8 @@ impl Service {
             error: error.as_deref(),
         };
         let mut broadcasts = Vec::new();
-        let saved = self.record().subagent(&patch, now).or_else(|err| {
+        let inherited = existing_id.is_none() && stop_asked.is_some();
+        let saved = self.record().subagent(&patch, now, inherited).or_else(|err| {
             let Some(active) = existing_id
                 .as_deref()
                 .and_then(|id| self.recorded().working_subagent(id))
@@ -559,7 +586,7 @@ impl Service {
                 recorded_turn,
                 harness_subagent_id,
                 &mut record,
-                stop_asked,
+                stop_asked.filter(|_| !inherited || recorded_turn == turn),
                 launch,
             );
             self.record().save_subagent_stop(&record.id, log);

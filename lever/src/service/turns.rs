@@ -1073,6 +1073,20 @@ impl TurnTracker {
             .insert(id.into(), run);
     }
 
+    pub(super) fn awaiting_launch(&self, thread: &str, pending: u64) -> impl Iterator<Item = &WorkingSubagent> {
+        self.pending_helpers
+            .get(thread)
+            .into_iter()
+            .flatten()
+            .filter_map(move |(id, run)| {
+                if *run == pending {
+                    self.working_subagents.get(id)
+                } else {
+                    None
+                }
+            })
+    }
+
     pub(super) fn launch_pending(&self, thread: &str, id: &str) -> bool {
         self.pending_helpers.get(thread).is_some_and(|ids| ids.contains_key(id))
     }
