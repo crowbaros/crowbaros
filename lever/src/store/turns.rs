@@ -88,6 +88,13 @@ pub(crate) struct TurnAttachments<'a> {
     pub(crate) access: Option<&'a super::SavedAccess>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SteerAcceptance {
+    Immediate,
+    AfterTurn,
+    Stopped,
+}
+
 pub(crate) struct NewSteer<'a> {
     pub(crate) thread_id: &'a str,
     pub(crate) turn_number: u64,
@@ -235,6 +242,7 @@ impl Store {
         }
         let turn = self.create_turn(thread_id, message, None, now)?;
         self.person_wrote(thread_id, turn, None)?;
+        self.release_stopped_inputs(thread_id)?;
         all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
         Ok(turn)
     }
@@ -305,13 +313,17 @@ impl Store {
         if let Some(wait) = attachments.retry_wait {
             self.take_retry_wait(thread_id, wait, attachments.retried_turn, now)?;
         }
-        if let Some(id) = attachments.queued_id
-            && !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Going)?
-        {
-            return Err(BeginTurnError::Storage(
-                "The queued message is no longer waiting.".into(),
-            ));
-        }
+        let queued_assignment = if let Some(id) = attachments.queued_id {
+            let assignment = self.parked_assignment(thread_id, Some(id), None)?;
+            if !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Going)? {
+                return Err(BeginTurnError::Storage(
+                    "The queued message is no longer waiting.".into(),
+                ));
+            }
+            assignment
+        } else {
+            None
+        };
         if let Some(ref thread) = new_thread {
             self.create_thread(thread_id, thread, now)?;
         }
@@ -332,9 +344,7 @@ impl Store {
             self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, attachments.origin.cloned(), now)?;
-        if let Some(id) = attachments.queued_id
-            && let Some(assignment) = self.parked_assignment(thread_id, Some(id), None)?
-        {
+        if let Some(assignment) = queued_assignment {
             self.bind_input_turn(thread_id, turn, assignment)?;
         }
         if attachments.private_activity {
@@ -345,6 +355,9 @@ impl Store {
         }
         if attachments.from_person {
             self.person_wrote(thread_id, turn, attachments.retried_turn)?;
+            if attachments.queued_id.is_none() && attachments.retry_wait.is_none() {
+                self.release_stopped_inputs(thread_id)?;
+            }
         }
         self.save_message_sender(
             thread_id,
@@ -821,28 +834,97 @@ impl Store {
     /// Atomically promotes a steering reservation in `queued` into a durable
     /// `steers` row so a failure never drops the reservation before recording
     /// the steer and its attachments.
-    pub(crate) fn accept_queued_steer(&self, queued_id: &str, steer: NewSteer<'_>) -> Result<u64, String> {
+    pub(crate) fn accept_queued_steer(
+        &self,
+        queued_id: &str,
+        steer: NewSteer<'_>,
+        acceptance: SteerAcceptance,
+    ) -> Result<u64, String> {
         self.all_or_none("record accepted steer", || {
             let thread_id = steer.thread_id;
             let turn = steer.turn_number;
             let seq = self.insert_steer(steer)?;
-            let input: Option<i64> = self
+            let (input, personal): (Option<i64>, bool) = self
                 .conn
                 .query_row(
                     "UPDATE steers SET sent_by=(SELECT sent_by FROM queued WHERE id=?1),
                          sent_input=(SELECT sent_input FROM queued WHERE id=?1),
                          sender=(SELECT sender FROM queued WHERE id=?1)
-                     WHERE thread_id=?2 AND seq=?3 RETURNING sent_input",
+                     WHERE thread_id=?2 AND seq=?3 RETURNING sent_input,
+                         EXISTS (SELECT 1 FROM queued WHERE id=?1 AND thread_id=?2 AND from_person)",
                     params![queued_id, thread_id, seq as i64],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(|e| format!("could not save who sent the message: {e}"))?;
             if let Some(input) = input {
                 self.inherit_goal_notes(input, thread_id, turn)?;
             }
+            if personal && acceptance == SteerAcceptance::AfterTurn {
+                self.conn
+                    .execute(
+                        "INSERT OR IGNORE INTO meta(key,value)
+                         SELECT 'deferred_steer:'||id,id FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                        params![thread_id, turn as i64],
+                    )
+                    .and_then(|_| {
+                        self.conn.execute(
+                            "INSERT OR IGNORE INTO meta(key,value)
+                             SELECT 'deferred_wait:'||t.id||':'||w.seq,w.seq
+                             FROM turns t JOIN waits w USING(thread_id)
+                             WHERE t.thread_id=?1 AND t.turn_number=?2
+                               AND (w.held IS NOT NULL OR w.retry_after_stop IS NOT NULL)",
+                            params![thread_id, turn as i64],
+                        )
+                    })
+                    .map_err(|e| format!("could not keep the person's message until the turn ends: {e}"))?;
+            } else if personal && acceptance == SteerAcceptance::Immediate {
+                self.conn
+                    .execute(
+                        "INSERT INTO meta(key,value)
+                         SELECT 'personal_steer:'||id,'1' FROM turns
+                         WHERE thread_id=?1 AND turn_number=?2 AND NOT from_person
+                           AND EXISTS (SELECT 1 FROM tasks WHERE child_thread=?1)
+                         ON CONFLICT(key) DO NOTHING",
+                        params![thread_id, turn as i64],
+                    )
+                    .map_err(|e| format!("could not record the person's message: {e}"))?;
+                self.release_stopped_inputs(thread_id)?;
+            }
             self.delete_queued(queued_id)?;
             Ok(seq)
         })
+    }
+
+    pub(crate) fn has_deferred_steer(&self, thread: &str, turn: Option<u64>) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM deferred_steers WHERE thread_id=?1 AND (?2 IS NULL OR turn_number=?2)")
+            .and_then(|mut query| query.exists(params![thread, turn.map(|n| n as i64)]))
+            .map_err(|e| format!("could not check the pending message: {e}"))
+    }
+
+    pub(crate) fn deferred_hold_groups(&self, thread: &str) -> Result<Vec<String>, String> {
+        self.conn
+            .prepare_cached("SELECT DISTINCT group_id FROM deferred_group_holds WHERE thread_id=?1")
+            .and_then(|mut query| query.query_map([thread], |row| row.get(0))?.collect())
+            .map_err(|e| format!("could not check the held reminders: {e}"))
+    }
+
+    pub(crate) fn releasable_input_groups(&self, thread: &str) -> Result<Vec<String>, String> {
+        self.conn
+            .prepare_cached("SELECT DISTINCT group_id FROM releasable_inputs WHERE thread_id=?1")
+            .and_then(|mut query| query.query_map([thread], |row| row.get(0))?.collect())
+            .map_err(|e| format!("could not check the assignment’s inputs: {e}"))
+    }
+
+    pub(crate) fn settled_steers(&self) -> Result<Vec<String>, String> {
+        let failed = |e| format!("could not check the accepted messages: {e}");
+        self.conn
+            .prepare_cached("SELECT DISTINCT thread_id FROM deferred_steers WHERE state NOT IN ('working','stopped')")
+            .map_err(failed)?
+            .query_map([], |row| row.get(0))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 
     pub(crate) fn turn_references(&self, thread: &str) -> Result<Vec<String>, String> {
@@ -1715,6 +1797,9 @@ impl Store {
             }
             if state == QueuedState::Queued {
                 self.reactivate_on_message(thread_id)?;
+                if from_person {
+                    self.release_stopped_inputs(thread_id)?;
+                }
             }
             if has_quotes {
                 self.conn
@@ -1981,7 +2066,8 @@ impl Store {
         let moved = self
             .conn
             .execute(
-                "UPDATE queued SET state = ?4 WHERE thread_id=?1 AND id=?2 AND state=?3",
+                "UPDATE queued SET state = ?4 WHERE thread_id=?1 AND id=?2 AND state=?3
+                   AND (?4='dropped' OR NOT EXISTS (SELECT 1 FROM meta WHERE key='stopping_queued:'||?2))",
                 params![thread_id, id, from.as_str(), to.as_str()],
             )
             .map_err(|e| format!("could not change the queued message: {e}"))?;
@@ -1991,6 +2077,18 @@ impl Store {
     /// Takes a message that went as its own turn out of the record.
     pub fn forget_queued(&self, id: &str) -> Result<(), String> {
         self.all_or_none("forget the queued message", || self.delete_queued(id).map(|_| ()))
+    }
+
+    pub(crate) fn drop_stopped_group_queue(&self, thread: &str) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.all_or_none("drop the group's queued messages", || {
+            let mut waiting = self.queued_of(thread, false)?;
+            let dropped = super::schema::drop_stopped_messages(&self.conn, Some(thread))?;
+            waiting.retain(|(_, message)| dropped.contains(&message.id));
+            for (_, message) in &mut waiting {
+                message.state = QueuedState::Dropped;
+            }
+            Ok(waiting)
+        })
     }
 
     /// Drops what waits behind a thread's turn (or, with none, all it has

@@ -11459,9 +11459,12 @@ private input in your next turn even while a command from the finished
 assignment keeps running.
 Your questions and reminders also stay separate while the child waits
 for a report from its delegates.
-If a pause held a message you queued or your reply to a desktop question,
-Lever picks it up after a restart when the harness is ready. A message the
-harness might have taken stays uncertain.
+After a restart, Lever picks up your reply to the assignment’s desktop
+question when the harness is ready, even if you never paused the group.
+Messages ahead of the reply keep their place. Lever also picks up
+messages you queued while the group was paused. It checks the original
+assignment before sending a reply or starting a reminder. A message
+the harness might have taken stays uncertain.
 
 If the harness or Model is unavailable after Resume, the child keeps the
 message or reminder and releases the finished task’s project place. Lever
@@ -11525,11 +11528,13 @@ on a child still clears its queue.
 
 When a child works for another group, stopping that group leaves the
 first assignment’s desktop questions, queued replies and reminders with
-the first assignment. Cancelling a single resumed assignment withdraws
-its own open desktop questions. If a reply has ended with a command
+the first assignment. Cancelling an assignment withdraws its open
+desktop questions and holds reminders already due. Your next message
+to the child lets it handle the remaining replies and reminders without
+restarting the stopped assignment. If a reply has ended with a command
 still running or a permission unanswered, stopping the group or the
-parent turn reaches that work and leaves your later turn and its queued
-messages alone.
+parent turn reaches that work and leaves your later turn and its
+queued messages alone.
 
 Repeating Stop is safe. Repeating the original assignment request returns
 the same receipt. A late confirmation or restart cannot launch it again.

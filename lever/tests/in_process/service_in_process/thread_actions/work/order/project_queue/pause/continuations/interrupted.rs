@@ -356,9 +356,11 @@ fn reminder_with_sibling() -> (Plan, String) {
     (plan, child)
 }
 
+const PENDING_ASSIGNED_WAITS: &str = "waits w JOIN meta m ON m.key='wait_source:'||w.id WHERE w.pending IS NOT NULL";
+
 fn reminder_owner(plan: &Plan, child: &str) -> String {
     plan.working.text(
-        "SELECT value FROM meta WHERE key='wait_assignment:'||(SELECT id FROM waits WHERE thread_id=?1)",
+        "SELECT m.value FROM waits w JOIN meta m ON m.key='wait_source:'||w.id WHERE w.thread_id=?1 AND w.pending IS NOT NULL",
         child,
     )
 }
@@ -388,7 +390,7 @@ fn group_pause_preserves_a_parked_reminders_project_during_reassignment() {
             plan.working.turn_state(&child, 3),
             if remove { "failed" } else { "working" }
         );
-        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_assignment:*'"), 0);
+        assert_eq!(plan.working.pair.count(PENDING_ASSIGNED_WAITS), 0);
     }
 }
 
@@ -405,7 +407,7 @@ fn group_pause_releases_a_reminders_place_when_the_harness_offers_no_models() {
         plan.rest();
         assert_eq!(plan.working.pair.count("waits WHERE pending IS NOT NULL"), 1);
         assert_eq!(plan.row(0)["state"], "done");
-        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_assignment:*'"), 1);
+        assert_eq!(plan.working.pair.count(PENDING_ASSIGNED_WAITS), 1);
         plan.open(1);
         assert_eq!(follow_up_prompts(&plan, &child), 0);
         if revoke {
@@ -417,7 +419,7 @@ fn group_pause_releases_a_reminders_place_when_the_harness_offers_no_models() {
         answer_models(pair, MODEL);
         assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
         assert_eq!(follow_up_prompts(&plan, &child), usize::from(!revoke));
-        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_assignment:*'"), 0);
+        assert_eq!(plan.working.pair.count(PENDING_ASSIGNED_WAITS), 0);
     }
 }
 
@@ -473,7 +475,7 @@ fn moved_reminder(offline: bool) {
         change(&mut plan, "resume-group");
         plan.rest();
         assert_eq!(plan.row(0)["state"], "done");
-        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_assignment:*'"), 1);
+        assert_eq!(plan.working.pair.count(PENDING_ASSIGNED_WAITS), 1);
     }
     let path = plan.working.pair.project.clone();
     std::fs::rename(&path, path.with_extension("original")).unwrap();
@@ -490,7 +492,7 @@ fn moved_reminder(offline: bool) {
         plan.working.pair.count("waits WHERE held='moved' AND pending IS NULL"),
         1
     );
-    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_assignment:*'"), 0);
+    assert_eq!(plan.working.pair.count(PENDING_ASSIGNED_WAITS), 0);
 }
 
 #[test]
@@ -521,12 +523,8 @@ fn parked_follow_up(start: fn() -> (Plan, String), pending: &str) {
         assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
         assert_eq!(follow_up_prompts(&plan, &child), usize::from(!revoke));
         assert_eq!(plan.working.pair.count(pending), 0);
-        assert_eq!(
-            plan.working
-                .pair
-                .count("meta WHERE key GLOB 'queued_assignment:*' OR key GLOB 'wait_assignment:*'"),
-            0
-        );
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 0);
+        assert_eq!(plan.working.pair.count(PENDING_ASSIGNED_WAITS), 0);
         assert_eq!(plan.row(0)["state"], "done");
     }
 }

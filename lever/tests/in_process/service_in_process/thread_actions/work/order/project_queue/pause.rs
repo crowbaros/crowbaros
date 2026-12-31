@@ -821,3 +821,96 @@ fn saved_input_after_restart(plan: Plan, child: &str, pending: &str, revoke: boo
         );
     }
 }
+
+fn failed_group_queue_drop(plan: &mut Plan, child: &str, expected: &[&str]) {
+    let stop = json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]});
+    failed_queue_drop(plan, child, expected, &stop, &[]);
+}
+
+fn refuse_queue_drop(plan: &mut Plan) {
+    plan.working
+        .pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER refuse_drop BEFORE UPDATE OF state ON queued WHEN NEW.state='dropped'
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+}
+
+fn failed_queue_drop(plan: &mut Plan, child: &str, expected: &[&str], stop: &Value, repeated: &[&Value]) {
+    let group = match stop["group"].as_str() {
+        Some(group) => group.to_owned(),
+        None => {
+            let parent = stop["thread"].as_str().unwrap();
+            plan.working.row_of(parent, child)["group"].as_str().unwrap().to_owned()
+        }
+    };
+    let group_stop = stop["op"] == "stop-group";
+    refuse_queue_drop(plan);
+    let pair = &mut plan.working.pair;
+    let failed = pair.service.handle_request(PERSON, true, false, stop, &mut pair.log);
+    assert_eq!(failed.reply.unwrap()["code"], "storage-error");
+    let dropped = |event: &crowbar_lever::service::Broadcast| {
+        event.thread_id == child && event.message["event"] == "queued" && event.message["state"] == "dropped"
+    };
+    assert!(!failed.broadcasts.iter().any(dropped));
+    assert_eq!(pair.count("queued WHERE state='queued'"), expected.len() as i64);
+    let send = json!({"op":"send","thread":child,"text":"A new question."});
+    assert_eq!(by_person(pair, &send)["code"], "storage-error");
+    for &request in repeated {
+        let reply = by_person(pair, request);
+        assert_eq!(reply["code"], "storage-error", "{request} {reply}");
+        assert_eq!(pair.count("queued WHERE state='queued'"), expected.len() as i64);
+    }
+    pair.db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
+    let path = pair._dir.0.join("restart.sqlite");
+    pair.db.execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let check = |db: &rusqlite::Connection| {
+        let stopped = db
+            .query_row(
+                "SELECT stopped=?2 AND delivery='suppressed' FROM task_groups WHERE id=?1",
+                rusqlite::params![group, group_stop],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap();
+        assert!(stopped);
+        let states = db
+            .prepare("SELECT state FROM queued WHERE thread_id=?1 ORDER BY seq")
+            .unwrap()
+            .query_map([child], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(states, expected);
+    };
+    let restarted = Store::open(&path, unix_now()).unwrap();
+    check(&rusqlite::Connection::open(&path).unwrap());
+    restarted.close().unwrap();
+    let wake = pair.service.on_wake(&mut pair.log);
+    assert_eq!(
+        wake.broadcasts.iter().filter(|event| dropped(event)).count(),
+        expected.iter().filter(|state| **state == "dropped").count()
+    );
+    check(&pair.db);
+    assert!(!pair.service.on_wake(&mut pair.log).broadcasts.iter().any(dropped));
+}
+
+fn refuse_message_until_inputs_release(plan: &mut Plan, child: &str, key: &str) {
+    let pair = &mut plan.working.pair;
+    let follow = json!({"op":"send","thread":child,"text":"Check the next chapter."});
+    for failure in ["ABORT,'full'", "IGNORE"] {
+        pair.db
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse_release BEFORE DELETE ON meta WHEN OLD.key GLOB '{key}:*'
+                 BEGIN SELECT RAISE({failure}); END;"
+            ))
+            .unwrap();
+        let failed = person(pair, &follow);
+        assert_eq!(failed["code"], "storage-error", "{failed}");
+        assert_eq!(pair.count("turns WHERE turn_number=2"), 0);
+        assert_eq!(pair.count("queued WHERE from_person"), 0);
+        assert_eq!(pair.count(&format!("meta WHERE key GLOB '{key}:*'")), 1);
+        pair.db.execute_batch("DROP TRIGGER refuse_release").unwrap();
+    }
+}

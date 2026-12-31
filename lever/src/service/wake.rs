@@ -228,6 +228,7 @@ impl Service {
         effects.broadcasts.extend(self.retry_stops(log));
         effects.broadcasts.extend(self.record().retry_withdrawals(log));
         self.record().save_endings();
+        effects.broadcasts.extend(self.apply_settled_steers(log));
         let pending_recoveries = self.record().take_recorded_recoveries();
         for thread_id in pending_recoveries {
             effects.broadcasts.extend(self.recover_recorded_thread(&thread_id, log));

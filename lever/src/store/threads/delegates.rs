@@ -295,21 +295,32 @@ impl Store {
         by_person: bool,
     ) -> Result<Option<GroupStop>, String> {
         let failed = |e| format!("could not check the task group: {e}");
+        let groups = super::branches::attached_groups("SELECT ?2");
         let mut query = self
             .conn
-            .prepare(
-                "SELECT CASE WHEN t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread)
-                             THEN t.child_thread END,t.child_turn
+            .prepare(&format!(
+                "{groups}, active AS (
+                 SELECT t.id,t.group_id,t.position,t.child_thread,t.child_turn,t.ended_at
+                 FROM tasks t WHERE t.group_id IN (SELECT id FROM attached)
+                   AND (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop))
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+             )
+             SELECT CASE WHEN t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread)
+                         THEN t.child_thread END,t.child_turn
              FROM task_groups g JOIN threads p ON p.id=g.parent_thread
-             LEFT JOIN tasks t ON t.group_id=g.id AND NOT g.stopped
-               AND (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop))
-               AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+             LEFT JOIN active t ON t.group_id=g.id AND NOT g.stopped
              WHERE g.parent_thread=?1 AND g.id=?2 AND g.delivery<>'delivered'
                AND (g.stopped OR g.delivery IN ('collecting','ready','held') OR t.id IS NOT NULL
-                    OR g.id IN (SELECT id FROM paused_groups))
+                    OR g.id IN (SELECT id FROM paused_groups)
+                    OR g.report_only_stop AND EXISTS (
+                        SELECT 1 FROM active
+                        UNION ALL SELECT 1 FROM group_inputs WHERE group_id IN (SELECT id FROM attached)
+                        UNION ALL SELECT 1 FROM deferred_group_holds WHERE ?3 AND group_id IN (SELECT id FROM attached)
+                        UNION ALL SELECT 1 FROM task_groups WHERE id IN (SELECT id FROM attached)
+                          AND (delivery IN ('collecting','ready','held') OR id IN (SELECT id FROM paused_groups))))
                AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
-             ORDER BY t.position",
-            )
+             ORDER BY t.position"
+            ))
             .map_err(failed)?;
         let members = query
             .query_map(params![parent, group, by_person], |r| {
@@ -412,7 +423,9 @@ impl Store {
         let scope = params![stop.parent, stop.group, threads];
         self.save_task_stop(roots, scope, stop.by_person, || {
             for (task, thread) in &stop.input_owners {
-                self.stage_group_inputs(task, thread, stop.whole_threads().any(|id| id == thread))?;
+                if stop.whole_threads().any(|id| id == thread) {
+                    self.stage_unassigned_messages(task, thread)?;
+                }
             }
             let giver: Option<Option<String>> = self
                 .conn
@@ -433,6 +446,12 @@ impl Store {
             self.stop_group_assignments(&stop.group, stop.by_person, now)?;
             self.stop_work_below(&self.attached_tasks(&stop.group)?, stop.by_person)?;
             if stop.by_person {
+                for thread in stop.whole_threads() {
+                    self.stop_deferred_steer(thread, None)?;
+                }
+                for input in &stop.input_turns {
+                    self.stop_deferred_steer(&input.thread, Some(input.turn))?;
+                }
                 self.stop_attached_work(&self.threads_working_on(&stop.group, &stop.children)?)?;
                 for (task, _) in &stop.input_owners {
                     self.finish_group_input_stop(task)?;

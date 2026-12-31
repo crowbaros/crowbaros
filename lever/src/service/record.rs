@@ -966,6 +966,21 @@ impl<'a> Recorded<'a> {
         self.journal.work_stop_pending(thread)
     }
 
+    pub(super) fn parent_stop_pending(&self, thread: &str, turn: Option<u64>) -> bool {
+        self.journal.work_stop_pending(thread)
+            || self.journal.stop_pending(Some(thread)) && self.store.has_deferred_steer(thread, None).unwrap_or(true)
+            || self
+                .journal
+                .stopping_groups()
+                .any(|id| self.store.thread_stop_includes_group(thread, turn, id).unwrap_or(true))
+    }
+
+    pub(super) fn group_work_stop_pending(&self, group: &str) -> bool {
+        self.journal
+            .stopping_groups()
+            .any(|id| self.store.group_stop_includes_group(group, id).unwrap_or(true))
+    }
+
     pub(super) fn task_pending(&self, thread: &str) -> bool {
         self.journal.task_pending(thread)
     }
@@ -1374,6 +1389,39 @@ impl<'a> Recorded<'a> {
         match self.latest_turn(thread_id) {
             Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
             _ => None,
+        }
+    }
+
+    pub(super) fn settled_steers(&self) -> Result<Vec<String>, String> {
+        let mut ready = Vec::new();
+        for thread in self.store.settled_steers()? {
+            if self.journal.can_release_steer(self.store, &thread)? {
+                ready.push(thread);
+            }
+        }
+        Ok(ready)
+    }
+
+    pub(super) fn steer_acceptance(&self, thread: &str, turn: u64, log: &mut Log) -> crate::store::SteerAcceptance {
+        use crate::store::SteerAcceptance;
+        if let Some(prompt) = self.turns.working_prompt(thread, turn) {
+            return if prompt.stop_asked.is_some() {
+                SteerAcceptance::AfterTurn
+            } else {
+                SteerAcceptance::Immediate
+            };
+        }
+        if self.journal.turn_ending(thread, turn) == Some(&TurnState::Stopped) {
+            return SteerAcceptance::Stopped;
+        }
+        match self.store.turn_state(thread, turn) {
+            Ok(Some(TurnState::Working)) => SteerAcceptance::AfterTurn,
+            Ok(Some(TurnState::Stopped) | None) => SteerAcceptance::Stopped,
+            Ok(Some(_)) => SteerAcceptance::Immediate,
+            Err(error) => {
+                store_failed(log, &error);
+                SteerAcceptance::Stopped
+            }
         }
     }
 
@@ -1812,12 +1860,16 @@ impl<'a> Recorded<'a> {
         self.store.request_paused(thread, turn)
     }
 
+    pub(super) fn wait_paused(&self, id: &str) -> Result<bool, String> {
+        self.store.wait_paused(id)
+    }
+
     pub(super) fn queue_paused(&self, thread: &str) -> Result<bool, String> {
         self.store.queue_paused(thread)
     }
 
-    pub(super) fn queue_held_by_pause(&self, thread: &str) -> Result<bool, String> {
-        self.store.queue_held_by_pause(thread)
+    pub(super) fn queue_needs_recovery(&self, thread: &str) -> Result<bool, String> {
+        self.store.queue_needs_recovery(thread)
     }
 
     pub(super) fn input_assignment(&self, thread: &str, turn: u64) -> Result<Option<u64>, String> {
@@ -3063,6 +3115,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn retry_steers(&mut self, retry: bool) {
+        self.journal.retry_steers(retry);
+    }
+
     /// Tries again to save each end the store did not take.
     pub(super) fn save_endings(&mut self) {
         self.journal.flush(self.store);
@@ -3763,6 +3819,10 @@ impl<'a> Recorder<'a> {
         self.store.set_group_pause(parent, group, pause)
     }
 
+    pub(super) fn drop_stopped_group_queue(&mut self, thread: &str) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.store.drop_stopped_group_queue(thread)
+    }
+
     pub(super) fn take_stopped_group_inputs(&mut self) -> Result<StoppedGroupInputs, String> {
         self.store.take_stopped_group_inputs()
     }
@@ -4180,8 +4240,13 @@ impl<'a> Recorder<'a> {
 
     /// Keeps a message the harness took into a turn with that turn and removes
     /// its steering reservation in one SQLite transaction.
-    pub(super) fn steer_taken(&mut self, queued_id: &str, steer: crate::store::NewSteer<'_>) -> Result<u64, String> {
-        self.store.accept_queued_steer(queued_id, steer)
+    pub(super) fn steer_taken(
+        &mut self,
+        queued_id: &str,
+        steer: crate::store::NewSteer<'_>,
+        acceptance: crate::store::SteerAcceptance,
+    ) -> Result<u64, String> {
+        self.store.accept_queued_steer(queued_id, steer, acceptance)
     }
 
     /// Keeps a wait that outlasts its turn.
@@ -4947,7 +5012,9 @@ impl<'a> Recorder<'a> {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         self.journal.save_incomplete(self.store);
-        if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
+        if self.journal.steer_stop_pending(self.store, thread_id, turn) {
+            self.journal.push_turn_ending(thread_id, turn, state, error);
+        } else if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
             if state == TurnState::Stopped {
                 self.save_turn_stop(thread_id, turn, log);

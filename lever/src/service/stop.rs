@@ -266,7 +266,7 @@ impl Service {
         }
         broadcasts.extend(self.stop_input_turns(&stop.input_turns, log));
         let record = self.recorded();
-        let reply = if record.group_stop_pending(&stop.group)
+        let reply = if record.group_work_stop_pending(&stop.group)
             || stop.threads().any(|thread| record.work_stop_pending(thread))
         {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
@@ -392,7 +392,7 @@ impl Service {
             .iter()
             .chain(input_turns.iter().map(|input| &input.thread))
             .any(|id| self.recorded().stop_pending(Some(id)));
-        broadcasts.extend(self.save_stop(
+        let tasks_saved = self.record_stop(
             PendingStop::Tasks {
                 thread: Some(thread_id.into()),
                 turn: requested_turn,
@@ -400,9 +400,11 @@ impl Service {
                 children,
                 input_turns,
             },
+            &mut broadcasts,
             log,
-        ));
-        let reply = if !children_saved || self.recorded().work_stop_pending(thread_id) {
+        );
+        let reply = if !tasks_saved || !children_saved || self.recorded().parent_stop_pending(thread_id, requested_turn)
+        {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else if unreadable {
             error_reply(
@@ -630,6 +632,11 @@ impl Service {
 
     fn save_stop(&mut self, stop: PendingStop, log: &mut Log) -> Vec<Broadcast> {
         let mut updates = Vec::new();
+        self.record_stop(stop, &mut updates, log);
+        updates
+    }
+
+    fn record_stop(&mut self, stop: PendingStop, updates: &mut Vec<Broadcast>, log: &mut Log) -> bool {
         let result = match &stop {
             PendingStop::Group(group) => {
                 updates.push(thread_updated(&group.parent, ThreadChange::default()));
@@ -643,6 +650,10 @@ impl Service {
                     .collect()
             }),
             PendingStop::Queue(thread) => self.drop_queued(thread),
+            PendingStop::GroupQueue { thread, .. } => self
+                .record()
+                .drop_stopped_group_queue(thread)
+                .map(|dropped| self.announce_dropped(thread, dropped)),
             PendingStop::Turn { thread, turn, .. } => self.record().retry_turn_stop(thread, *turn).map(|()| Vec::new()),
             PendingStop::Subagent { id, .. } => self.record().retry_subagent_stop(id, log).map(|()| Vec::new()),
             PendingStop::SubagentLaunch(launch) => self.retry_stopped_launch(launch, log),
@@ -683,6 +694,7 @@ impl Service {
                     .map(|()| Vec::new())
             }
         };
+        let mut saved = true;
         let result = result.and_then(|mut events| {
             if matches!(
                 stop,
@@ -693,19 +705,27 @@ impl Service {
                 for ask in inputs.asks {
                     self.withdraw_root_asks_for(&ask.thread, Some(ask.turn), "The assignment was stopped.", log);
                 }
-                for (thread, dropped) in inputs.queued {
-                    events.extend(self.announce_dropped(&thread, dropped));
+                for (thread, mut groups) in inputs.queues {
+                    if let PendingStop::Group(stop) = &stop {
+                        groups.push(stop.group.clone());
+                    }
+                    groups.sort_unstable();
+                    groups.dedup();
+                    saved &= self.record_stop(PendingStop::GroupQueue { thread, groups }, &mut events, log);
                 }
             }
             Ok(events)
         });
         match result {
-            Ok(events) => updates.extend(events),
+            Ok(events) => {
+                updates.extend(events);
+                saved
+            }
             Err(err) => {
                 store_failed(log, &err);
                 self.record().retry_stop(stop);
+                false
             }
         }
-        updates
     }
 }
