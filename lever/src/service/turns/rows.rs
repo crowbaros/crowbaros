@@ -13,6 +13,7 @@ struct ToldRow {
     paired_stop: bool,
     independent: bool,
     return_pending: bool,
+    group_work_pending: bool,
     recovery: Option<TaskRecovery>,
     needs: Option<StartNeed>,
 }
@@ -31,6 +32,7 @@ impl ToldRow {
                 == Some(crowbar_protocol::lever::FleetTaskState::Stopping),
             independent: task.independent,
             return_pending: task.return_pending,
+            group_work_pending: task.group_work_pending,
             recovery: task.recovery,
             needs: task.needs.clone(),
         }

@@ -295,32 +295,20 @@ impl Store {
         by_person: bool,
     ) -> Result<Option<GroupStop>, String> {
         let failed = |e| format!("could not check the task group: {e}");
-        let groups = super::branches::attached_groups("SELECT ?2");
         let mut query = self
             .conn
-            .prepare(&format!(
-                "{groups}, active AS (
-                 SELECT t.id,t.group_id,t.position,t.child_thread,t.child_turn,t.ended_at
-                 FROM tasks t WHERE t.group_id IN (SELECT id FROM attached)
-                   AND (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop))
-                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
-             )
-             SELECT CASE WHEN t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread)
+            .prepare(
+                "SELECT CASE WHEN t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread)
                          THEN t.child_thread END,t.child_turn
              FROM task_groups g JOIN threads p ON p.id=g.parent_thread
-             LEFT JOIN active t ON t.group_id=g.id AND NOT g.stopped
+             LEFT JOIN assignments_to_stop t ON t.group_id=g.id AND NOT g.stopped
              WHERE g.parent_thread=?1 AND g.id=?2 AND g.delivery<>'delivered'
                AND (g.stopped OR g.delivery IN ('collecting','ready','held') OR t.id IS NOT NULL
                     OR g.id IN (SELECT id FROM paused_groups)
-                    OR g.report_only_stop AND EXISTS (
-                        SELECT 1 FROM active
-                        UNION ALL SELECT 1 FROM group_inputs WHERE group_id IN (SELECT id FROM attached)
-                        UNION ALL SELECT 1 FROM deferred_group_holds WHERE ?3 AND group_id IN (SELECT id FROM attached)
-                        UNION ALL SELECT 1 FROM task_groups WHERE id IN (SELECT id FROM attached)
-                          AND (delivery IN ('collecting','ready','held') OR id IN (SELECT id FROM paused_groups))))
+                    OR EXISTS (SELECT 1 FROM suppressed_groups_to_stop s WHERE s.id=g.id AND s.by_person=?3))
                AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
-             ORDER BY t.position"
-            ))
+             ORDER BY t.position",
+            )
             .map_err(failed)?;
         let members = query
             .query_map(params![parent, group, by_person], |r| {

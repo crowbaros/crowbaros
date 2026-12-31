@@ -4265,7 +4265,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   answers and future reminders. Hold a reminder already due when its
   assignment or group is cancelled. Suppressing a report leaves the
   group's remaining inputs open to Stop, including those of attached
-  groups. Keep replies and reminders with a cancelled assignment until
+  groups. Use the same attached groups and inputs for Stop and for
+  `group_work_pending` on each task in the drawer. Only a person can
+  stop the pending release of a held reminder. Refresh all members
+  when the last attached turn or reminder ends or becomes independent.
+  Keep replies and reminders with a cancelled assignment until
   it ends and the person has a message that survives Stop. Whichever
   happens last saves the release in the same transaction. Look back
   to the turn the assignment began on, even when a later report

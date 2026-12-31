@@ -31,6 +31,11 @@ fn steered_after_reassignment(suppressed: bool) -> (Plan, String) {
             .unwrap(),
         1
     );
+    if suppressed {
+        let row: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
+        assert!(!row.can_stop_group());
+        plan.told.clear();
+    }
     acknowledge_steer(&mut plan, steer);
     check_stopped_reminder(&plan, &child);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_wait:*'"), 1);
@@ -46,7 +51,17 @@ fn ownership_a_suppressed_group_can_stop_its_only_deferred_reminder() {
             .count("task_groups WHERE delivery='suppressed' AND report_only_stop AND NOT stopped"),
         1
     );
+    let before: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
+    assert!(before.can_stop_group());
+    plan.rest();
+    for index in 0..2 {
+        let row = plan.row(index);
+        assert_eq!(plan.told.iter().rfind(|t| t["id"] == row["id"]), Some(&row));
+    }
     change(&mut plan, "stop-group");
+    let after: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
+    assert!(!after.can_stop_group());
+    assert!(after.supersedes(&before));
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_wait:*'"), 0);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_steer:*'"), 1);
     plan.working.finishes(&child, 2);

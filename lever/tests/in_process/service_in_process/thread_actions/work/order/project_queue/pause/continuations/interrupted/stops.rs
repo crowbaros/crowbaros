@@ -491,7 +491,7 @@ fn group_pause_cannot_pause_stopping_work_after_a_parent_stop() {
     }
 }
 
-fn suppressed_reports(reminder: bool) -> (Plan, String) {
+fn suppressed_reports_with_a_working_sibling(reminder: bool) -> (Plan, String) {
     let (mut plan, middle, child) = nested_after_crash();
     if reminder {
         set_reminder(&mut plan, &child);
@@ -504,8 +504,6 @@ fn suppressed_reports(reminder: bool) -> (Plan, String) {
     let parent = plan.working.parent.clone();
     plan.working.follows_up(&parent, 2);
     stop_second_turn(&mut plan, &parent);
-    plan.ends(1, "Ready.", TurnOutcome::Done);
-    plan.rest();
     assert_eq!(
         plan.working
             .pair
@@ -515,12 +513,49 @@ fn suppressed_reports(reminder: bool) -> (Plan, String) {
     (plan, child)
 }
 
+fn suppressed_reports(reminder: bool) -> (Plan, String) {
+    let (mut plan, child) = suppressed_reports_with_a_working_sibling(reminder);
+    plan.ends(1, "Ready.", TurnOutcome::Done);
+    plan.rest();
+    (plan, child)
+}
+
+fn outer_task(plan: &mut Plan) -> crowbar_protocol::lever::TaskSummary {
+    serde_json::from_value(plan.row(0)).unwrap()
+}
+
+#[test]
+fn ownership_group_stop_clears_from_every_row_when_the_last_attached_turn_finishes() {
+    for nested_last in [false, true] {
+        let (mut plan, child) = suppressed_reports_with_a_working_sibling(false);
+        let sibling = plan.child(1).unwrap();
+        let [first, last] = if nested_last {
+            [sibling, child]
+        } else {
+            [child, sibling]
+        };
+        plan.working.finishes(&first, 1);
+        plan.rest();
+        let before = outer_task(&mut plan);
+        assert!(before.can_stop_group());
+        plan.told.clear();
+        plan.told.extend(plan.working.finishes(&last, 1));
+        plan.rest();
+        let after = outer_task(&mut plan);
+        assert!(!after.can_stop_group());
+        assert!(after.supersedes(&before));
+        assert_group_stop_cleared(&mut plan);
+    }
+}
+
 #[test]
 fn ownership_group_stop_reaches_a_nested_reminder_after_both_reports_were_suppressed() {
     let (mut plan, _) = suppressed_reports(true);
     assert_eq!(plan.working.pair.count("tasks WHERE ended_at IS NULL"), 0);
     assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+    assert!(outer_task(&mut plan).can_stop_group());
     change(&mut plan, "stop-group");
+    assert!(!outer_task(&mut plan).can_stop_group());
     let plan = waiting::again(plan);
     assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
 }
@@ -542,10 +577,85 @@ fn ownership_group_stop_reaches_a_nested_turn_after_both_reports_were_suppressed
         };
         assert_eq!(plan.working.pair.count("waits"), 0);
         plan.working.pair.harness.take_calls();
+        assert!(outer_task(&mut plan).can_stop_group());
         change(&mut plan, "stop-group");
+        assert!(!outer_task(&mut plan).can_stop_group());
         assert!(plan.working.told_to_stop(&child));
         plan.working.stops(&child, turn);
         plan.rest();
         assert_eq!(plan.working.turn_state(&child, turn), "stopped");
+    }
+}
+
+fn assert_group_stop_cleared(plan: &mut Plan) {
+    for index in 0..2 {
+        let row = plan.row(index);
+        let saved: crowbar_protocol::lever::TaskSummary = serde_json::from_value(row.clone()).unwrap();
+        assert!(!saved.can_stop_group());
+        assert_eq!(plan.told.iter().rfind(|t| t["id"] == row["id"]), Some(&row));
+    }
+}
+
+#[test]
+fn ownership_group_stop_tracks_the_last_nested_reminder_until_it_leaves_the_branch() {
+    enum Change {
+        EndWait,
+        FinishTurn,
+        PromoteChild,
+        PromoteParent,
+    }
+    use Change::*;
+
+    for restart in [false, true] {
+        for change in [EndWait, FinishTurn, PromoteChild, PromoteParent] {
+            let (mut plan, child) = suppressed_reports(true);
+            if restart {
+                plan = waiting::again(plan);
+                plan.rest();
+            }
+            let middle = plan.child(0).unwrap();
+            let assignment = plan.working.row_of(&middle, &child);
+            assert!(outer_task(&mut plan).can_stop_group());
+            assert_eq!(assignment["group_work_pending"], true);
+            plan.told.clear();
+            let request = match change {
+                EndWait => {
+                    let id = plan.working.text("SELECT id FROM waits WHERE thread_id=?1", &child);
+                    Some(json!({"op":"end-wait","wait":id}))
+                }
+                PromoteChild => Some(json!({"op":"promote","thread":child,"task":assignment["id"]})),
+                PromoteParent => Some(json!({"op":"promote","thread":middle,"task":plan.ids[0]})),
+                FinishTurn => None,
+            };
+            if let Some(request) = request {
+                let pair = &mut plan.working.pair;
+                let result = pair
+                    .service
+                    .handle_request(PERSON, true, false, &request, &mut pair.log);
+                assert_eq!(result.reply.unwrap()["reply"], "ok");
+                plan.told.extend(branches::task_rows(result.broadcasts));
+            } else {
+                plan.working
+                    .pair
+                    .db
+                    .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
+                    .unwrap();
+                if restart {
+                    open_on(&mut plan.working, &child, &child, FULL, MODEL);
+                }
+                assert!(plan.working.prompt_in(&child, 2).is_some());
+                assert!(outer_task(&mut plan).can_stop_group());
+                plan.told.extend(plan.working.finishes(&child, 2));
+            }
+            plan.rest();
+            assert_group_stop_cleared(&mut plan);
+            let row = plan.working.row_of(&middle, &child);
+            if matches!(change, PromoteParent) {
+                assert_eq!(row["group_work_pending"], true);
+            } else {
+                assert_ne!(row["group_work_pending"], true);
+                assert_eq!(plan.told.iter().rfind(|t| t["id"] == row["id"]), Some(&row));
+            }
+        }
     }
 }

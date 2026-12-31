@@ -3278,15 +3278,20 @@ impl<'a> Recorder<'a> {
                 .map(|(project, thread)| super::wire::goals_changed(project, thread)),
         );
         for broadcast in broadcasts {
-            if let EventFrame::Event(event) = &broadcast.message
-                && let WireEvent::ShareRequest { thread, request, .. } = event.as_ref()
+            let EventFrame::Event(event) = &broadcast.message else {
+                continue;
+            };
+            if let WireEvent::Wait { wait, .. } = event.as_ref()
+                && self.turns.attached_task_parent(&wait.thread).is_some()
+            {
+                self.turns.check_input_rows(&wait.thread);
+            }
+            if let WireEvent::ShareRequest { thread, request, .. } = event.as_ref()
                 && request.state == ShareRequestState::Waiting
             {
                 self.save_text(thread, log);
             }
-            if let EventFrame::Event(event) = &broadcast.message
-                && let WireEvent::Task { thread, task } = event.as_ref()
-            {
+            if let WireEvent::Task { thread, task } = event.as_ref() {
                 self.turns.row_told(thread, task);
                 if (task.ended.is_some() || task.independent)
                     && matches!(
@@ -4246,7 +4251,12 @@ impl<'a> Recorder<'a> {
         steer: crate::store::NewSteer<'_>,
         acceptance: crate::store::SteerAcceptance,
     ) -> Result<u64, String> {
-        self.store.accept_queued_steer(queued_id, steer, acceptance)
+        let thread = steer.thread_id;
+        let seq = self.store.accept_queued_steer(queued_id, steer, acceptance)?;
+        if acceptance == crate::store::SteerAcceptance::AfterTurn && self.turns.attached_task_parent(thread).is_some() {
+            self.turns.check_input_rows(thread);
+        }
+        Ok(seq)
     }
 
     /// Keeps a wait that outlasts its turn.

@@ -60,6 +60,21 @@ pub(super) fn group_tree(roots: &str, include_finished: bool) -> String {
     )
 }
 
+pub(in crate::store) fn suppressed_groups_to_stop() -> String {
+    let groups = attached_groups("SELECT root.id");
+    format!(
+        "SELECT root.id,root.parent_thread,root.parent_turn,caller.by_person FROM task_groups root
+         CROSS JOIN (SELECT 1 AS by_person UNION ALL SELECT 0) caller
+         WHERE root.report_only_stop AND EXISTS (
+             {groups}
+             SELECT 1 FROM attached a CROSS JOIN task_groups g ON g.id=a.id
+             WHERE g.delivery IN ('collecting','ready','held') OR g.id IN (SELECT id FROM paused_groups)
+                OR EXISTS (SELECT 1 FROM assignments_to_stop t WHERE t.group_id=a.id)
+                OR EXISTS (SELECT 1 FROM group_inputs i WHERE i.group_id=a.id)
+                OR caller.by_person AND EXISTS (SELECT 1 FROM deferred_group_holds d WHERE d.group_id=a.id))"
+    )
+}
+
 pub(in crate::store) fn paused_groups() -> String {
     let groups = attached_groups(
         "SELECT g.id FROM meta m CROSS JOIN task_groups g ON g.id=m.value

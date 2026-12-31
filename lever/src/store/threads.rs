@@ -27,7 +27,7 @@ mod usage;
 
 pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
-pub(super) use branches::{assignment_continuations, paused_groups};
+pub(super) use branches::{assignment_continuations, paused_groups, suppressed_groups_to_stop};
 pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
 pub(crate) use fleet::{IncomingAssignment, IncomingResult, OutgoingTask};
@@ -400,6 +400,9 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     coalesce((SELECT summary FROM fleet_outbox WHERE task=t.id),
                              (SELECT summary FROM fleet_inbox WHERE task=t.id)) AS fleet,
                     t.stop_scope IS NOT NULL AS stopping,t.used_goal_notes,g.report_only_stop,t.system_copy,
+                    CASE WHEN g.report_only_stop THEN EXISTS (
+                        SELECT 1 FROM suppressed_groups_to_stop s WHERE s.id=g.id AND s.by_person
+                    ) ELSE 0 END AS group_work_pending,
                     CASE WHEN t.ended_at IS NOT NULL THEN t.state END AS copy_end,
                     (SELECT value FROM meta WHERE key='task_role:'||t.id) AS task_role,
                     (SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_revision:'||g.id) AS pause_revision,
@@ -646,6 +649,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         at: Some(r.get::<_, i64>(20)? as u64),
         seq: Some(r.get::<_, i64>(21)? as u64),
         group_stopped,
+        group_work_pending: r.get("group_work_pending")?,
         stopping,
         pause: pause::summary(
             r,
@@ -1156,7 +1160,11 @@ impl Store {
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  WHERE t.child_thread=?1 AND (NOT ?2 OR t.ended_at IS NULL OR
                    (t.group_id IN (SELECT id FROM paused_groups) AND t.id IN
-                      (SELECT task FROM assignment_inputs WHERE thread_id=?1))) ORDER BY t.child_turn"
+                      (SELECT task FROM assignment_inputs WHERE thread_id=?1)))
+                    OR t.group_id IN (
+                        SELECT m.group_id FROM tasks m JOIN task_groups o ON o.id=m.group_id
+                        WHERE m.child_thread=?1 AND o.report_only_stop)
+                 ORDER BY t.child_turn"
             ))
             .map_err(failed)?
             .query_map(params![thread, input_changed], |row| {
@@ -1203,6 +1211,7 @@ impl Store {
                  FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
                        UNION SELECT ?3 WHERE ?3 IS NOT NULL
                        UNION SELECT id FROM paused_groups
+                       UNION SELECT id FROM suppressed_groups_to_stop WHERE by_person AND parent_thread=?1 AND parent_turn<?2
                        UNION SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery='ready'
                        UNION SELECT id FROM (SELECT id FROM task_groups
                          WHERE parent_thread=?1 AND parent_turn<?2 AND delivery='held'
