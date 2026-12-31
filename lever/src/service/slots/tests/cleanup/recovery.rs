@@ -576,6 +576,87 @@ fn attached_group(service: &mut Service, dir: &Path) -> PathBuf {
     service.prepare_work_group(THREAD).unwrap().unwrap()
 }
 
+fn sibling_after_failed_release() -> (Service, PathBuf, PathBuf, rusqlite::Connection) {
+    let (mut service, dir, mut log) = fixture();
+    let group = attached_group(&mut service, &dir);
+    for path in [group.as_path(), group.parent().unwrap()] {
+        fs::write(path.join("cgroup.events"), "populated 1\n").unwrap();
+    }
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    db.execute_batch(
+        "UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:thread';
+         CREATE TRIGGER refuse_save BEFORE INSERT ON meta
+         WHEN NEW.key='process_group:thread' BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    let mut groups = crate::cgroup::CgroupManager::init(dir.join("groups"), &mut log);
+    let owners = service.store.project_action_owners().unwrap();
+    let mut updates = None;
+    service
+        .store
+        .recover_groups(|saved| {
+            let observed = groups.recover_work(&owners, saved);
+            updates = Some(observed.clone());
+            observed
+        })
+        .unwrap_err();
+    groups.retry_unsaved_vacancies(&service.store.saved_groups().unwrap(), updates.unwrap());
+    service.set_cgroups(groups);
+    assert!(service.cgroups.action_uses_copy("book", "draft"));
+    (service, dir, group, db)
+}
+
+#[test]
+fn copy_review_a_new_session_records_a_verified_siblings_pending_release() {
+    let (mut service, dir, group, db) = sibling_after_failed_release();
+    assert!(service.prepare_work_group(THREAD).is_err());
+    assert!(service.cgroups.action_uses_copy("book", "draft"));
+    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    let session = service.prepare_work_group(THREAD).unwrap().unwrap();
+    assert_eq!(session.parent(), Some(group.as_path()));
+    service.release_drained_copies();
+    let saved = serde_json::to_value(&service.store.saved_groups().unwrap()[THREAD]).unwrap();
+    assert!(saved["copy"].is_null());
+    assert!(!service.cgroups.action_uses_copy("book", "draft"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn copy_review_failed_placement_preserves_the_verified_sibling_after_release() {
+    let (mut service, dir, group, db) = sibling_after_failed_release();
+    assert!(service.prepare_work_group(THREAD).is_err());
+    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    service.release_drained_copies();
+    let saved = serde_json::to_value(&service.store.saved_groups().unwrap()[THREAD]).unwrap();
+    assert_eq!(saved["absent"], false, "{saved}");
+    assert!(saved["copy"].is_null());
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    assert_eq!(service.cgroups.thread_dir(THREAD).as_ref(), Some(&group));
+    let session = service.prepare_work_group(THREAD).unwrap().unwrap();
+    assert_eq!(session.parent(), Some(group.as_path()));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn copy_review_a_new_nested_action_records_a_verified_siblings_pending_release() {
+    let (mut service, dir, group, db) = sibling_after_failed_release();
+    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    let action = service
+        .cgroups
+        .action_dir("book", Some(THREAD), "a-next", Some("next"), None)
+        .unwrap();
+    service.record_group(THREAD).unwrap();
+    service.release_drained_copies();
+    let saved = serde_json::to_value(&service.store.saved_groups().unwrap()[THREAD]).unwrap();
+    assert_eq!(saved["copy"], "next");
+    assert_eq!(service.cgroups.thread_dir(THREAD).as_ref(), Some(&group));
+    assert!(service.cgroups.action_uses_copy("book", "next"));
+    assert!(!service.cgroups.action_uses_copy("book", "draft"));
+    drop(action);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn machine_activity_failed_admission_keeps_a_replacement_out_of_the_thread_scope() {
     let (mut service, dir, mut log) = fixture();

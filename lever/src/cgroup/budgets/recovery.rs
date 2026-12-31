@@ -388,6 +388,40 @@ impl CgroupManager {
         })
     }
 
+    pub(crate) fn record_group(
+        &mut self,
+        owner: &str,
+        save: impl FnOnce(&SavedGroup) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let group = self.saved_group(owner).ok_or("Could not verify the control group.")?;
+        if !self.groups.reserved_copies.is_empty() {
+            let threads = self.threads_dir();
+            for copy in self
+                .groups
+                .reserved_copies
+                .iter_mut()
+                .filter(|copy| copy.owner == owner)
+            {
+                if copy.pending_vacancy
+                    || copy.standalone
+                    || group.standalone
+                    || group.project.as_ref() != Some(&copy.project)
+                    || group.parent != copy.parent
+                    || group.leaf != copy.leaf
+                    || threads.as_ref().and_then(|dir| copy.observe(dir)) != Some(true)
+                {
+                    return Err("Could not verify the control group.".into());
+                }
+            }
+        }
+        save(&group)?;
+        if let Some(leaf) = self.groups.threads.get_mut(owner) {
+            leaf.recovered = false;
+            self.groups.reserved_copies.retain(|copy| copy.owner != owner);
+        }
+        Ok(())
+    }
+
     pub(crate) fn action_ended(&self, project: &str, run: &str) -> bool {
         if let Some(action) = self.groups.actions.get(run) {
             return action.project == project && !action.in_use();

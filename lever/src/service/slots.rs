@@ -2052,11 +2052,9 @@ impl Service {
     }
 
     pub(super) fn record_group(&mut self, owner: &str) -> Result<(), String> {
-        let group = self
-            .cgroups
-            .saved_group(owner)
-            .ok_or("Could not verify the control group.")?;
-        self.record().save_group(owner, Some(&group))
+        let record = super::Recorder::new(&self.store, &mut self.journal, &mut self.turns);
+        self.cgroups
+            .record_group(owner, |group| record.save_group(owner, Some(group)))
     }
 
     pub(super) fn retirement(&self, thread: &str) -> crate::cgroup::EarlierWork<'_> {

@@ -800,9 +800,6 @@ impl CgroupManager {
                 if let Some(id) = project {
                     self.project_dir(id, budget)?;
                 }
-                if let Some(leaf) = self.groups.threads.get_mut(thread) {
-                    leaf.recovered = false;
-                }
                 return Ok(Some(dir));
             }
             if !confirmed_empty(&leaf.dir.path) {
