@@ -266,12 +266,14 @@ def described(name, control):
 
 @dataclass(frozen=True)
 class Place:
-    """Where a window's frame is on the display."""
+    """Where a window's frame is on the display, and the rows from `top` to `bottom` that apps have to themselves."""
     x: int
     y: int
     width: int
     height: int
     title: str = ''
+    top: int = 0
+    bottom: int = 0
 
     def inside(self, root):
         """The left and top of what the frame holds, whose size the root of its controls has."""

@@ -469,10 +469,13 @@ class Session:
                                     self.drawer(view)[0] - DRAWER_EDGE if docked else None)
         if down is None:
             raise LookupError("The frame of the window in front is not in view. Use click with a point from a shot")
-        return replace(place, y=place.y + down)
+        return replace(place, y=place.y + down, top=down, bottom=down + usable)
 
-    def on_display(self, x, y):
-        return 0 <= x < self.input.size[0] and 0 <= y < self.input.size[1]
+    def unseen(self, x, y, frame=None):
+        """Why a press at this point would miss a control, of the app with this frame or of the drawer, or None."""
+        if not (0 <= x < self.input.size[0] and 0 <= y < self.input.size[1]):
+            return 'past the edge of the display'
+        return 'level with the bar or the dock' if frame and not frame.top <= y < frame.bottom else None
 
     def spot(self, name):
         """The middle of a control: of the app in front by its name, or of the drawer by its ID. None if out of view."""
@@ -499,10 +502,10 @@ class Session:
             time.sleep(0.04)
         else:
             raise LookupError(f"No control {name!r} in view. In view: {' '.join(map(repr, self.controls()))}")
-        if not self.on_display(*spot):
-            raise LookupError(f'{name!r} is past the edge of the display. Scroll to it, or start with a larger --size')
         app = self.in_front()
         control = live_tree.named(app).get(name)
+        if why := self.unseen(*spot, self.frame() if control else None):
+            raise LookupError(f'{name!r} is {why}. Scroll to it, or start with a larger --size')
         if control and (cover := live_tree.over(app, control)):
             raise LookupError(f'{name!r} is under {cover!r}. Close what is over it first, as with: key escape')
         view = self.view()
@@ -550,9 +553,10 @@ class Session:
         controls = [control['id'] for control in view['controls']]
         if app:
             left, top = frame.inside(app[0]) if frame else (0, 0)
-            controls = [live_tree.described(name, control) + (
-                '' if not frame or self.on_display(left + control.middle[0], top + control.middle[1]) else
-                ', past the edge of the display') for name, control in live_tree.named(app).items()]
+            controls = []
+            for name, control in live_tree.named(app).items():
+                why = frame and self.unseen(left + control.middle[0], top + control.middle[1], frame)
+                controls.append(live_tree.described(name, control) + (f', {why}' if why else ''))
         before, self.listed = self.listed, controls
         if app:
             return [f'{app[0].name} is in front, a window', *(['controls as before'] if controls == before else controls)]

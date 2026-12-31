@@ -955,7 +955,7 @@ class Driving(unittest.TestCase):
         session.in_front = lambda: controls if session.windows()[0] else []
         session.apps.open_windows.return_value = [('org.example.App', 'Example', controls)]
         session.input.size = 1280, 800
-        session.frame = lambda: live_tree.Place(50, 30, 402, 332)
+        session.frame = lambda: live_tree.Place(50, 30, 402, 332, top=20, bottom=760)
         return session
 
     def test_a_control_is_the_apps_in_front_by_name_or_else_the_drawers(self):
@@ -979,14 +979,21 @@ class Driving(unittest.TestCase):
                 session.do_press('Save')
             session.input.click.assert_not_called()
         session.input.size = 1280, 800
+        for rows in (dict(top=20, bottom=171), dict(top=172, bottom=760)):
+            place = live_tree.Place(50, 30, 402, 332, **rows)
+            with self.subTest(rows), patch.object(session, 'frame', return_value=place), \
+                    self.assertRaisesRegex(LookupError, 'the bar or the dock'):
+                session.do_press('Save')
         with patch.object(live_tree, 'over', return_value='Last picked'), self.assertRaisesRegex(LookupError, 'Last picked'):
             session.do_press('Save')
         with patch.object(session, 'drawer', return_value=(60, 0, 400, 800)), self.assertRaisesRegex(LookupError, 'under the drawer'):
             session.do_press('Save')
         session.input.click.assert_not_called()
 
-    def test_a_control_past_the_edge_of_the_display_is_marked(self):
+    def test_a_control_that_a_press_would_miss_is_marked(self):
         session = self.app('Open', 'Save')
+        session.listed, place = None, live_tree.Place(50, 30, 402, 332, top=20, bottom=160)
+        self.assertEqual(session.shown(place)[1:], ["button 'Open'", "button 'Save', level with the bar or the dock"])
         session.listed, session.input.size = None, (1280, 150)
         self.assertEqual(session.shown(session.frame())[1:], ["button 'Open'", "button 'Save', past the edge of the display"])
 

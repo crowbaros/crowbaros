@@ -114,8 +114,8 @@ Open the picture: the text says what the program holds, and only the picture
 shows how it looks. When the drawer is closed, or is a window beside others, it
 is of the whole display. `press` takes an ID of the drawer's or a name of the
 app's, as in `press "Add harness"`, and `press "Remove#2"` the second of that
-name. It says why when the control is past the edge of the display or under
-something else. A control scrolled out of its window is not listed: `scroll`,
+name. It says why when the control is past the edge of the display, level with
+the bar or the dock, or under something else. A control scrolled out of its window is not listed: `scroll`,
 then `look`. Items of an open menu in the drawer have no ID, so use `click`
 with a point from `shot`, or the keyboard. `reload` builds, restarts what
 changed and shows the same thread again. `--help` lists every step.
