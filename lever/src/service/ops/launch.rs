@@ -365,8 +365,10 @@ impl Service {
             if let Some(folder) = checked {
                 self.confirm_session_folder(thread, folder);
             }
-            if matches!(context, TaskContext::FollowUp(_) | TaskContext::Report(Some(_)))
-                || context == TaskContext::Report(None) && self.recheck_after_pause(thread)
+            if matches!(
+                context,
+                TaskContext::FollowUp(_) | TaskContext::Report(Some(_)) | TaskContext::Handoff(Some(_))
+            ) || context == TaskContext::Report(None) && self.recheck_after_pause(thread)
             {
                 return self.checked_task_prompt(thread, turn, folders, result, log);
             }

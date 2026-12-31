@@ -45,7 +45,7 @@ pub(super) use system_copy::COPY_SAVE_FAILED;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TaskContext {
     FollowUp(Option<u64>),
-    Handoff,
+    Handoff(Option<u64>),
     Report(Option<u64>),
     Delegate,
 }
@@ -271,9 +271,13 @@ impl WorkingTurn {
         matches!(self.task_context, Some(TaskContext::FollowUp(_)))
     }
 
+    pub(super) fn is_handoff(&self) -> bool {
+        matches!(self.task_context, Some(TaskContext::Handoff(_)))
+    }
+
     pub(super) fn parked_assignment(&self) -> Option<u64> {
         match self.task_context {
-            Some(TaskContext::FollowUp(turn) | TaskContext::Report(turn)) => turn,
+            Some(TaskContext::FollowUp(turn) | TaskContext::Report(turn) | TaskContext::Handoff(turn)) => turn,
             _ => None,
         }
     }
@@ -303,15 +307,15 @@ impl WorkingTurn {
             return waiting.as_mut()?.release_follow_up();
         }
         let checking = matches!(self.dispatch, TurnDispatch::CheckingFolder);
-        match self.task_context {
+        match &mut self.task_context {
             Some(TaskContext::FollowUp(_)) => {
                 self.task_context = None;
                 if checking || matches!(self.dispatch, TurnDispatch::ReadyForFolderCheck) {
                     self.dispatch = TurnDispatch::WaitingForReport;
                 }
             }
-            Some(TaskContext::Report(_)) => {
-                self.task_context = Some(TaskContext::Report(None));
+            Some(TaskContext::Report(assignment) | TaskContext::Handoff(assignment @ Some(_))) => {
+                *assignment = None;
                 if checking {
                     self.dispatch = TurnDispatch::ReadyForFolderCheck;
                 }
@@ -3419,7 +3423,7 @@ impl Service {
             .flatten();
         let handoff_spec = if !continued_session && !mc.had_needs_history {
             Some((HandoffKind::Harness, Some(mc.from_harness_name.as_str())))
-        } else if active.task_context == Some(TaskContext::Handoff) {
+        } else if active.is_handoff() {
             Some((HandoffKind::Tasks, None))
         } else {
             None
@@ -3449,13 +3453,11 @@ impl Service {
                 error: None,
             },
         };
-        let goal_handoff = (active.task_context == Some(TaskContext::Handoff) && active.from_person).then_some(
-            if active.harness_command {
-                crate::store::GoalDelivery::Deferred
-            } else {
-                crate::store::GoalDelivery::ThisTurn
-            },
-        );
+        let goal_handoff = (active.is_handoff() && active.from_person).then_some(if active.harness_command {
+            crate::store::GoalDelivery::Deferred
+        } else {
+            crate::store::GoalDelivery::ThisTurn
+        });
         match self
             .record()
             .commit_thread_move(thread_id, &commit_payload, goal_handoff)
@@ -4194,7 +4196,7 @@ impl Service {
             && self
                 .turns
                 .working_turn(thread_id)
-                .is_some_and(|active| active.handoff_pending && active.task_context == Some(TaskContext::Handoff))
+                .is_some_and(|active| active.handoff_pending && active.is_handoff())
             && self.recorded().has_open_goals(thread_id).unwrap_or(true)
         {
             let mut page = match self.recorded().goal_handoff(thread_id, self.goal_confirmations()) {

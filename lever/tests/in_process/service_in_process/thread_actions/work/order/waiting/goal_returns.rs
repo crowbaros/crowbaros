@@ -1294,8 +1294,14 @@ fn resume_goal_wait(revoke: bool, timing: WaitTiming) {
     );
 }
 
-fn nested_goal_reminder() -> (Working, String, String, String) {
-    let (mut work, parent) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+fn nested_reminder(goal: bool) -> (Working, String, String, String) {
+    let work = parent_on(HarnessKind::OpenCode, FULL);
+    let (mut work, parent) = if goal {
+        start_linked(work, "fake")
+    } else {
+        let parent = work.parent.clone();
+        (work, parent)
+    };
     let (middle, _) = work.child_of(&parent, "middle", &assign("opencode"));
     let (child, _) = work.child_of(&middle, "index", &assign("fake"));
     let reply = work.calls_tool(
@@ -1351,7 +1357,7 @@ fn check_reminder_failure(work: &mut Working, child: &str, reason: &str) {
 #[test]
 fn a_nested_goal_reminder_rechecks_the_same_assignment_when_a_report_advances_its_turn() {
     for revoke in [false, true] {
-        let (mut work, parent, middle, child) = nested_goal_reminder();
+        let (mut work, parent, middle, child) = nested_reminder(true);
         let task = work.task_id(&middle);
         wake_nested_reminder(&work, &child);
         let release = hold_reminder_check(&mut work, &child);
@@ -1382,7 +1388,7 @@ fn a_nested_goal_reminder_rechecks_the_same_assignment_when_a_report_advances_it
 
 #[test]
 fn a_nested_goal_reminder_reports_an_unconfirmed_session_without_claiming_a_timeout() {
-    let (mut work, parent, _, child) = nested_goal_reminder();
+    let (mut work, parent, _, child) = nested_reminder(true);
     wake_nested_reminder(&work, &child);
     let release = hold_reminder_check(&mut work, &child);
     work.pair.harness.set_session_mode(&parent, "ask-first");
@@ -1392,7 +1398,7 @@ fn a_nested_goal_reminder_reports_an_unconfirmed_session_without_claiming_a_time
 
 #[test]
 fn a_nested_goal_reminder_reports_a_missing_folder_without_claiming_a_timeout() {
-    let (mut work, _, _, child) = nested_goal_reminder();
+    let (mut work, _, _, child) = nested_reminder(true);
     work.pair.harness.hold_next_prompt_check();
     wake_nested_reminder(&work, &child);
     work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
@@ -1408,7 +1414,7 @@ fn a_nested_goal_reminder_reports_a_missing_folder_without_claiming_a_timeout() 
 
 #[test]
 fn a_nested_goal_reminder_preserves_the_folder_timeout() {
-    let (mut work, _, _, child) = nested_goal_reminder();
+    let (mut work, _, _, child) = nested_reminder(true);
     wake_nested_reminder(&work, &child);
     wait_for_reminder_check(&mut work, &child);
     work.pair.service.expire_project_checks_for_test();
@@ -1419,7 +1425,7 @@ fn a_nested_goal_reminder_preserves_the_folder_timeout() {
 fn a_nested_goal_reminder_distinguishes_unreadable_and_changed_assignments() {
     for during in [false, true] {
         for unreadable in [false, true] {
-            let (mut work, parent, _, child) = nested_goal_reminder();
+            let (mut work, parent, _, child) = nested_reminder(true);
             wake_nested_reminder(&work, &child);
             if during {
                 wait_for_reminder_check(&mut work, &child);
@@ -1448,7 +1454,7 @@ fn check_access_hold(work: &mut Working, child: &str) {
 #[test]
 fn a_nested_goal_reminder_keeps_the_hold_when_either_assignment_loses_access() {
     for allowed in ["fake", "opencode"] {
-        let (mut work, _, _, child) = nested_goal_reminder();
+        let (mut work, _, _, child) = nested_reminder(true);
         let pair = &mut work.pair;
         let rules = json!({"op":"set-project-delegation","expected":[],
             "projects":[{"folder":pair.project,"allowed":[allowed]}]});
@@ -1461,7 +1467,7 @@ fn a_nested_goal_reminder_keeps_the_hold_when_either_assignment_loses_access() {
 #[test]
 fn a_nested_goal_report_records_lost_access_before_or_during_its_folder_check() {
     for during in [false, true] {
-        let (mut work, parent, _, middle) = nested_goal_reminder();
+        let (mut work, parent, _, middle) = nested_reminder(true);
         wake_nested_reminder(&work, &middle);
         assert!(work.prompt_in(&middle, 2).is_some());
         let (leaf, _) = work.child_of(&middle, "leaf", &assign("fake"));
@@ -1501,6 +1507,93 @@ fn a_nested_goal_report_records_lost_access_before_or_during_its_folder_check() 
                 "goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold='goal-access' AND NOT dispatch_attempted"
             ),
             1
+        );
+    }
+}
+
+#[test]
+fn a_nested_reminder_checks_both_assignments_before_a_fresh_session_takes_the_handoff() {
+    for goal in [false, true] {
+        for allowed in [&["opencode", "fake"][..], &["fake"], &["opencode"]] {
+            check_assignment_handoff(goal, false, allowed);
+        }
+    }
+}
+
+#[test]
+fn a_nested_report_checks_both_assignments_before_a_fresh_session_takes_the_handoff() {
+    for goal in [false, true] {
+        for allowed in [&["opencode", "fake"][..], &["fake"], &["opencode"]] {
+            check_assignment_handoff(goal, true, allowed);
+        }
+    }
+}
+
+fn check_assignment_handoff(goal: bool, report: bool, allowed: &[&str]) {
+    let (mut work, _, _, middle) = nested_reminder(goal);
+    wake_nested_reminder(&work, &middle);
+    assert!(work.prompt_in(&middle, 2).is_some());
+    let (leaf, _) = work.child_of(&middle, "check", &assign("fake"));
+    let task = work.task_id(&leaf);
+    if !report {
+        let reply = work.calls_tool(
+            &middle,
+            "set_wait",
+            json!({"on":"time","in_minutes":60,"note":"Check the second chapter."}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    work.pair.harness.set_pending_schedule(Some(middle.clone()));
+    work.finishes(&middle, 2);
+    work.pair.harness.mark_exited(&middle);
+    work.rows_until(|w| {
+        w.text(
+            "SELECT (needs_handoff AND harness_session_id IS NULL)||'' FROM threads WHERE id=?1",
+            &middle,
+        ) == "1"
+    });
+    work.pair.harness.set_pending_schedule(None);
+    let pair = &mut work.pair;
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":pair.project,"allowed":allowed}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    if report {
+        work.finishes(&leaf, 1);
+    } else {
+        wake_nested_reminder(&work, &middle);
+    }
+    work.rows_until(|w| w.pair.count("turns WHERE turn_number=3") == 1);
+    assert_eq!(work.text(
+        "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number=3", &middle
+    ),work.task_id(&middle));
+    open_on(&mut work, &middle, "fresh", FULL, MODEL);
+    let prompt = work.prompt_in(&middle, 3);
+    assert_eq!(
+        prompt.is_some(),
+        allowed.len() == 2,
+        "{goal} {report} {allowed:?} {}",
+        work.text(
+            "SELECT coalesce(error,'') FROM turns WHERE thread_id=?1 AND turn_number=3",
+            &middle
+        )
+    );
+    if let Some(prompt) = prompt {
+        assert!(prompt.contains(&task), "{prompt}");
+        assert!(
+            prompt.contains(if report {
+                "Answer 1 of"
+            } else {
+                "Check the second chapter."
+            }),
+            "{prompt}"
+        );
+    } else {
+        assert_eq!(work.turn_state(&middle, 3), "failed");
+        assert_eq!(
+            work.pair.count(
+                "goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold='goal-access' AND NOT dispatch_attempted"
+            ),
+            i64::from(goal)
         );
     }
 }
