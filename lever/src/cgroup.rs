@@ -488,7 +488,7 @@ impl CgroupManager {
 
     pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
         let commands = self.moved_commands(thread_id);
-        let pass = (!commands.is_empty()).then(sys::cleanup_pass);
+        let pass = self.has_move_history(thread_id).then(sys::cleanup_pass);
         let mut pending = self.retry_children(keep_pids, RetryScope::Thread(thread_id));
         self.retired_groups.remove(thread_id);
         if let Some(leaf) = self.thread_leaf(thread_id) {

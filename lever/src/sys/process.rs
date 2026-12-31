@@ -1258,6 +1258,19 @@ impl ReapedOrphan {
 }
 
 impl LiveProcess {
+    pub(crate) fn adopted_children(protected: &[u32]) -> Vec<Self> {
+        let me = std::process::id();
+        let own_group = process_group(me);
+        let workers = worker_children();
+        task_children(me)
+            .unwrap_or_else(|| ProcessTree::read().cached_children(me))
+            .into_iter()
+            .filter(|pid| !protected.contains(pid) && !workers.contains(pid))
+            .filter_map(Self::read)
+            .filter(|process| process.parent == me && Some(process.group) != own_group)
+            .collect()
+    }
+
     pub(crate) fn member(self) -> GroupMember {
         GroupMember {
             pid: self.pid,

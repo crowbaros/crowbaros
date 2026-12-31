@@ -224,18 +224,15 @@ impl History {
     }
 
     fn forget_exits(&self) {
-        let mut identities: std::collections::HashSet<_> = self.observed().keys().copied().collect();
-        identities.extend(self.commands().keys().copied());
+        let identities: Vec<_> = self.observed().keys().copied().collect();
         let gone: Vec<_> = identities
             .into_iter()
             .filter(|&(pid, started)| sys::identity_ended(pid, started))
             .collect();
         if !gone.is_empty() {
             let mut observed = self.observed();
-            let mut commands = self.commands();
             for id in gone {
                 observed.remove(&id);
-                commands.remove(&id);
             }
         }
     }
@@ -941,6 +938,41 @@ impl CgroupManager {
         }
     }
 
+    pub(crate) fn check_reaped_commands(&self, protected: &[u32], reaped: impl Iterator<Item = Identity>) {
+        let mut missing = Vec::new();
+        let seen: HashSet<_> = reaped.collect();
+        for (thread, placement) in &self.groups.assigned {
+            let Some(history) = placement.history.as_deref() else {
+                continue;
+            };
+            let commands: Vec<_> = history.commands().iter().map(|(&id, &source)| (id, source)).collect();
+            for (id, source) in commands {
+                if seen.contains(&id) {
+                    history.commands().remove(&id);
+                } else if sys::identity_ended(id.0, id.1) {
+                    missing.push((thread, history, id, source));
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let adopted: Vec<_> = sys::LiveProcess::adopted_children(protected)
+            .into_iter()
+            .map(|process| (process, process.verified_session_leader()))
+            .collect();
+        for (thread, history, id, source) in missing {
+            let source = history.command_source(source);
+            let session = source.session;
+            let survivors = adopted.iter().filter_map(|&(process, leader)| {
+                (process.started >= id.1 && leader.is_none_or(|leader| leader.pid == session && leader.started <= id.1))
+                    .then_some(process)
+            });
+            self.keep_survivors(thread, history, id, &[source], None, (survivors, None));
+            history.commands().remove(&id);
+        }
+    }
+
     pub(super) fn observe_exiting_command(&self, owner: Option<&str>, member: sys::GroupMember, protected: &[u32]) {
         let root = (member.pid, member.started);
         let recorded = self.command_owner(root);
@@ -981,8 +1013,27 @@ impl CgroupManager {
         let Some((survivors, incomplete)) = member.survivors_before_reap(protected, prior_session) else {
             return;
         };
+        self.keep_survivors(
+            thread,
+            history,
+            (member.pid, member.started),
+            sources,
+            private.map(|id| (member.session, id)),
+            (survivors, incomplete.then_some(member)),
+        );
+    }
+
+    fn keep_survivors(
+        &self,
+        thread: &str,
+        history: &History,
+        root: Identity,
+        sources: &[CommandSource],
+        private: Option<(u32, Identity)>,
+        (survivors, incomplete): (impl IntoIterator<Item = sys::LiveProcess>, Option<sys::GroupMember>),
+    ) {
         let mut unresolved = HashMap::new();
-        if incomplete {
+        if let Some(member) = incomplete {
             unresolved.insert(member.group, vec![member]);
         }
         for process in survivors {
@@ -996,7 +1047,7 @@ impl CgroupManager {
             {
                 continue;
             }
-            if let Some(source) = private.filter(|_| process.session == member.session) {
+            if let Some((_, source)) = private.filter(|(session, _)| process.session == *session) {
                 history.commands().entry(id).or_insert(source);
             } else if !self
                 .record_command_branch(thread, history, process, None)
@@ -1006,8 +1057,8 @@ impl CgroupManager {
             }
         }
         for (pid, observed) in unresolved {
-            let id = if member.pid == pid {
-                (member.pid, member.started)
+            let id = if root.0 == pid {
+                root
             } else if let Some((id, _)) = self.registered_groups().find(|&(id, _)| {
                 id.0 == pid
                     && observed

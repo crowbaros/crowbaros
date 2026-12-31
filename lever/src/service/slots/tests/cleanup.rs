@@ -2369,6 +2369,93 @@ fn start_moved_fork(
     (harness, worker, input, read_pid)
 }
 
+#[test]
+fn one_cleanup_pass_keeps_an_adopted_group_when_the_harness_reaps_the_moved_command() {
+    if sys::in_reaper_test() {
+        harness_reaps_command("group", true);
+        harness_reaps_command("group", false);
+    }
+}
+
+#[test]
+fn one_cleanup_pass_keeps_an_adopted_session_when_the_harness_reaps_the_moved_command() {
+    if sys::in_reaper_test() {
+        harness_reaps_command("session", true);
+        harness_reaps_command("session", false);
+    }
+}
+
+fn harness_reaps_command(mode: &str, inspect_first: bool) {
+    let (mut service, dir) = test_service("harness-reap");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    let program = r#"import os, signal, sys
+ready, release = os.pipe()
+worker = os.fork()
+signal.alarm(30)
+if worker:
+    if not os.fork():
+        signal.alarm(30)
+        os.setpgid(0, 0)
+        os.write(release, str(os.getpid()).encode())
+        signal.pause()
+    os.waitpid(worker, 0)
+    signal.pause()
+os.setpgid(0, 0)
+peer = int(os.read(ready, 32))
+print(os.getpid(), flush=True)
+print(peer, flush=True)
+input()
+if os.fork():
+    os._exit(0)
+signal.alarm(30)
+if sys.argv[1] == "session":
+    os.setsid()
+else:
+    os.setpgid(0, 0)
+print(os.getpid(), flush=True)
+signal.pause()
+"#;
+    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, mode, program);
+    let peer = sys::PidFd::open(read_pid()).unwrap();
+    let mut command = std::process::Command::new("cat");
+    command.stdin(std::process::Stdio::piped());
+    let mut helper = sys::WorkerChild::spawn(command).unwrap();
+    std::io::Write::write_all(&mut input, b"\n").unwrap();
+    let child = sys::PidFd::open(read_pid()).unwrap();
+    until(|| sys::pid_is_dead(worker));
+    let (parent, group, session) = sys::parent_group_session(child.pid()).unwrap();
+    assert_eq!((parent, group), (std::process::id(), child.pid()));
+    assert_eq!(session == child.pid(), mode == "session");
+    if inspect_first {
+        thread_activity(&service, Some("trip"));
+        service.frames_on_wake(&mut log);
+    }
+    service.cgroups.retire("thread", Some(harness.id()));
+    harness.kill().unwrap();
+    harness.wait().unwrap();
+    service.frames_on_wake(&mut log);
+    let used = service.processes_using_copy("thread");
+    let (row, _) = thread_activity(&service, Some("trip"));
+    let cpu = service.cgroups.resources("book", None).cpu_ms;
+    assert_eq!(service.cgroups.thread_id_for_pid(child.pid()), None);
+    assert!(!service.stop_process_group("thread"));
+    service.kill_thread_group("thread", &[]);
+    assert!(!reap_stopped_command(&mut service, child));
+    assert!(!service.processes_using_copy("thread"));
+    assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
+    assert!(helper.child().try_wait().unwrap().is_none());
+    assert!(!peer.has_exited());
+    peer.terminate(true).unwrap();
+    assert!(reap_stopped_command(&mut service, peer));
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (used, row.retired, row.working, cpu),
+        (true, true, true, None),
+        "{mode} {inspect_first}"
+    );
+}
+
 fn moved_fork_worker(
     service: &mut Service,
     log: &mut Log,
@@ -2996,6 +3083,7 @@ fn one_cleanup_pass_keeps_the_earlier_projects_usage_unknown_until_a_held_split_
         service.harvest_reaped_orphans();
         sys::pid_is_dead(worker)
     });
+    thread_activity(&service, Some("trip"));
     sys::REFUSE_SIGNALS_TO.set(Some(child.pid()));
     service.kill_thread_group("thread", &[]);
     harness.wait().unwrap();

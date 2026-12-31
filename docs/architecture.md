@@ -3560,8 +3560,10 @@ Apply these rules at each step of a
   Check the session and record its survivors before reaping the leader.
   A shared harness session or process group alone cannot identify the
   command’s children. A late fork can start a separate session before
-  Lever sees its parent exit. Check the children Lever adopted, leaving
-  out its workers, active harnesses and work with another known owner.
+  Lever sees its parent exit. A harness may reap its own command.
+  Before forgetting such commands, check the children Lever adopted
+  once for the batch. Leave out Lever’s workers, active harnesses
+  and work with another known owner.
   Keep a possible survivor with each project it could belong to until
   its identity is resolved or it exits. Keep the work visible, its copy
   reserved and its count unknown. That evidence cannot authorize Stop.

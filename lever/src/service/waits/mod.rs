@@ -650,6 +650,10 @@ impl Service {
             let pid_only = fallback.is_some_and(|member| self.stopping_member(&tid, member));
             Some((tid, fallback.is_some(), pid_only))
         });
+        self.cgroups.check_reaped_commands(
+            &keep,
+            reaped.iter().filter_map(|(exit, _)| Some((exit.pid, exit.start_time?))),
+        );
         for (orphan, owner) in reaped {
             let Some((tid, fallback, pid_only)) = owner else {
                 continue;
