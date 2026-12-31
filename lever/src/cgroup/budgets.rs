@@ -852,28 +852,39 @@ impl CgroupManager {
         let Some(source) = history.commands().get(&root).copied() else {
             return;
         };
-        let Some((survivors, mut unresolved)) = member.survivors_before_reap() else {
+        let Some((survivors, incomplete)) = member.survivors_before_reap() else {
             return;
         };
+        let mut unresolved = HashSet::new();
+        if incomplete {
+            unresolved.insert(member.group);
+        }
         for process in survivors {
             let id = (process.pid, process.started);
+            let other_group = member.session != member.pid && process.group != member.group;
             if self.command_owner(id).is_some()
                 || matches!(self.pid_cgroup_owner(id.0), Ok(Some(_)))
-                || matches!(self.registered_owner(process.member(), Some(thread)), Ok(Some(owner)) if owner != thread)
+                || matches!(
+                    self.registered_owner(process.member(), (!other_group).then_some(thread)),
+                    Ok(Some(owner)) if other_group || owner != thread
+                )
             {
                 continue;
             }
             if member.session == member.pid {
                 history.commands().entry(id).or_insert(source);
-            } else if !history.earlier.contains_key(&id) {
-                unresolved = true;
+            } else if !self
+                .record_command_branch(thread, history, process, None)
+                .is_ok_and(|recorded| recorded || history.earlier.contains_key(&id))
+            {
+                unresolved.insert(process.group);
             }
         }
-        if unresolved {
-            let group = if member.pid == member.group {
+        for pid in unresolved {
+            let group = if member.pid == pid {
                 root
             } else {
-                (member.group, sys::start_time(member.group).unwrap_or_default())
+                (pid, sys::start_time(pid).unwrap_or_default())
             };
             let handle = sys::GroupHandle::capture(group.0, group.1);
             history

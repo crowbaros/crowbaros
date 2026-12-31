@@ -186,6 +186,7 @@ struct ProcessTree {
     incomplete: Cell<bool>,
     reused_children: Cell<bool>,
     exited: HashSet<(u32, u64)>,
+    live_sessions: HashSet<u32>,
     children: HashMap<u32, Vec<u32>>,
     groups: HashMap<u32, Vec<(u32, u64)>>,
 }
@@ -199,19 +200,23 @@ impl ProcessTree {
     }
 
     fn for_harness(harness: u32, keep: &[u32], workers: &[u32]) -> Self {
+        Self::for_group(harness, harness, keep, workers)
+    }
+
+    fn for_group(group: u32, session: u32, keep: &[u32], workers: &[u32]) -> Self {
         CLEANUP.with_borrow(|pass| {
             let Some(pass) = pass else {
                 return Self::read();
             };
             let snapshot = pass.snapshot.get_or_init(Self::read);
-            let mut seen = excluded_pids(snapshot, Some(harness), keep, workers);
-            let mut roots = vec![harness];
-            roots.extend(snapshot.groups.get(&harness).into_iter().flatten().map(|&(pid, _)| pid));
+            let mut seen = excluded_pids(snapshot, Some(group), keep, workers);
+            let mut roots = vec![group];
+            roots.extend(snapshot.groups.get(&group).into_iter().flatten().map(|&(pid, _)| pid));
             let mut tree = Self::default();
             tree.refresh_branches(snapshot, &mut seen, roots);
             let adopted = own_children()
                 .into_iter()
-                .filter(|pid| !seen.contains(pid) && tree.may_belong_to_harness(*pid, harness))
+                .filter(|pid| !seen.contains(pid) && tree.may_belong_to_group(*pid, group, session))
                 .collect();
             tree.refresh_branches(snapshot, &mut seen, adopted);
             if tree.incomplete.get() {
@@ -237,19 +242,19 @@ impl ProcessTree {
         self.children.get(&pid).cloned().unwrap_or_default()
     }
 
-    fn may_belong_to_harness(&self, pid: u32, harness: u32) -> bool {
+    fn may_belong_to_group(&self, pid: u32, group_id: u32, session_id: u32) -> bool {
         let Some(pid) = single_process(pid).and_then(Pid::from_raw) else {
             return false;
         };
         if rustix::process::getpgid(Some(pid))
             .ok()
-            .is_none_or(|group| group.as_raw_pid() as u32 == harness)
+            .is_none_or(|group| group.as_raw_pid() as u32 == group_id)
         {
             return true;
         }
         rustix::process::getsid(Some(pid)).ok().is_none_or(|session| {
             let session = session.as_raw_pid() as u32;
-            session == harness || self.groups.contains_key(&session)
+            session == session_id || self.groups.contains_key(&session)
         })
     }
 
@@ -292,10 +297,19 @@ impl ProcessTree {
         {
             if live {
                 self.groups.entry(group).or_default().push((pid, started));
+                if let Some(session) = fields.next().and_then(|p| p.parse().ok()) {
+                    self.live_sessions.insert(session);
+                } else {
+                    self.incomplete.set(true);
+                }
             } else {
                 self.exited.insert((pid, started));
             }
         }
+    }
+
+    fn exited_without_survivors(&self, member: GroupMember) -> bool {
+        self.exited.contains(&(member.pid, member.started)) && !self.live_sessions.contains(&member.session)
     }
 
     fn descendants(&self, pid: u32) -> Vec<u32> {
@@ -1174,11 +1188,9 @@ impl GroupMember {
     pub(crate) fn survivors_before_reap(self) -> Option<(Vec<LiveProcess>, bool)> {
         self.exited()?;
         let pass = cleanup_pass();
-        let mut tree = ProcessTree::for_harness(self.group, &[], &[]);
+        let mut tree = ProcessTree::for_group(self.group, self.session, &[], &[]);
         if !pass.process_scan_complete()
-            && ProcessTree::current(|snapshot| {
-                snapshot.incomplete.get() || !snapshot.exited.contains(&(self.pid, self.started))
-            })
+            && ProcessTree::current(|snapshot| snapshot.incomplete.get() || !snapshot.exited_without_survivors(self))
         {
             tree = ProcessTree::read();
         }
@@ -1195,7 +1207,7 @@ impl GroupMember {
             if live
                 && process.started == birth
                 && process.session == self.session
-                && (self.session == self.pid || process.group == self.group)
+                && (self.session == self.pid || process.group == self.group || process.parent == std::process::id())
             {
                 found.push(process);
             }

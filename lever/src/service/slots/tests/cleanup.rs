@@ -2333,6 +2333,61 @@ enum ReplacementTiming {
     AfterExit,
 }
 
+fn moved_fork_worker(
+    service: &mut Service,
+    log: &mut Log,
+    mode: &str,
+    program: &str,
+) -> (u32, std::process::ChildStdin, impl FnMut() -> u32 + use<>) {
+    let mut harness = sys::spawn_harness(
+        "python3",
+        &["-I".into(), "-c".into(), program.into(), mode.into()],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let leader = harness.id();
+    service
+        .cgroups
+        .record_fallback_process("thread", leader, sys::start_time(leader).unwrap());
+    let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+    let mut read_pid = move || lines.next().unwrap().unwrap().parse::<u32>().unwrap();
+    let input = harness.stdin.take().unwrap();
+    let worker = read_pid();
+    let id = (worker, sys::start_time(worker).unwrap());
+    assert!(
+        !service
+            .cgroups
+            .needs_new_group("thread", Some("trip"), || crate::cgroup::ProcessOwners {
+                commands: std::collections::HashMap::from([(id, (1, None))]),
+                ..Default::default()
+            })
+    );
+    service.cgroups.retire("thread", Some(leader));
+    harness.kill().unwrap();
+    harness.wait().unwrap();
+    service.frames_on_wake(log);
+    (worker, input, read_pid)
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_grandchild_forked_after_the_scan_saw_its_session_leader_exit() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    unseen_fork("cached-middle", ReplacementTiming::None);
+}
+
+#[test]
+fn one_cleanup_pass_protects_a_late_fork_in_a_new_group_without_claiming_its_session_peers() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for mode in ["split-group", "split-session"] {
+        unseen_fork(mode, ReplacementTiming::None);
+    }
+}
+
 fn unseen_fork(mode: &str, timing: ReplacementTiming) {
     let (mut service, dir) = test_service("unseen-fork");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
@@ -2344,10 +2399,17 @@ r, w = os.pipe()
 worker = os.fork()
 if worker == 0:
     signal.alarm(30)
-    os.setpgid(0, 0) if mode in ("group", "child-group") else os.setsid()
+    os.setpgid(0, 0) if mode in ("group", "child-group", "split-group") else os.setsid()
     os.write(w, b"1")
     input()
-    if mode in ("child-group", "child-session"):
+    if mode == "cached-middle":
+        if os.fork():
+            os._exit(0)
+        signal.alarm(30)
+        os.setpgid(0, 0)
+        print(os.getpid(), flush=True)
+        input()
+    if mode in ("child-group", "child-session", "split-group", "split-session"):
         released, hold = os.pipe()
         middle = os.fork()
         if middle:
@@ -2362,7 +2424,7 @@ if worker == 0:
     if child == 0:
         if adopt and os.fork():
             os._exit(0)
-        if mode not in ("group", "child-group", "child-session"):
+        if mode not in ("group", "child-group", "child-session", "cached-middle"):
             os.setpgid(0, 0)
         signal.alarm(30)
         print(os.getpid(), flush=True)
@@ -2374,38 +2436,22 @@ if worker == 0:
         input()
     os._exit(0)
 os.read(r, 1)
+if mode == "split-group":
+    peer = os.fork()
+    if peer == 0:
+        signal.alarm(30)
+        os.setpgid(0, 0)
+        os.write(w, b"2")
+        signal.pause()
+    os.read(r, 1)
 print(worker, flush=True)
+if mode == "split-group":
+    print(peer, flush=True)
 os.close(w)
 os.read(r, 1)
 "#;
-    let mut harness = sys::spawn_harness(
-        "python3",
-        &["-I".into(), "-c".into(), program.into(), mode.into()],
-        &[],
-        &[],
-    )
-    .unwrap();
-    let leader = harness.id();
-    service
-        .cgroups
-        .record_fallback_process("thread", leader, sys::start_time(leader).unwrap());
-    let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
-    let mut read_pid = || lines.next().unwrap().unwrap().parse::<u32>().unwrap();
-    let mut input = harness.stdin.take().unwrap();
-    let worker = read_pid();
-    let id = (worker, sys::start_time(worker).unwrap());
-    assert!(
-        !service
-            .cgroups
-            .needs_new_group("thread", Some("trip"), || crate::cgroup::ProcessOwners {
-                commands: std::collections::HashMap::from([(id, (1, None))]),
-                ..Default::default()
-            })
-    );
-    service.cgroups.retire("thread", Some(leader));
-    harness.kill().unwrap();
-    harness.wait().unwrap();
-    service.frames_on_wake(&mut log);
+    let (worker, mut input, mut read_pid) = moved_fork_worker(&mut service, &mut log, mode, program);
+    let peer = (mode == "split-group").then(|| sys::PidFd::open(read_pid()).unwrap());
     let replace = |service: &mut Service| {
         service.cgroups.prepare_work("thread", Some("trip"), None).unwrap();
         assert!(service.cgroups.retired("thread"));
@@ -2413,14 +2459,20 @@ os.read(r, 1)
         idle_replacement(service)
     };
     let mut replacement = matches!(timing, ReplacementTiming::BeforeExit).then(|| replace(&mut service));
-    let stale = (mode == "cached").then(|| {
+    let intermediary = (mode == "cached-middle").then(|| {
+        std::io::Write::write_all(&mut input, b"\n").unwrap();
+        let middle = read_pid();
+        until(|| sys::process_state(worker) == Some('Z'));
+        middle
+    });
+    let stale = matches!(mode, "cached" | "cached-middle").then(|| {
         sys::disable_child_lists_for_test();
         let pass = sys::cleanup_pass();
         sys::descendants(std::process::id());
         pass
     });
     std::io::Write::write_all(&mut input, b"\n").unwrap();
-    let worker = if matches!(mode, "child-group" | "child-session") {
+    let worker = if matches!(mode, "child-group" | "child-session" | "split-group" | "split-session") {
         let middle = read_pid();
         assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread"));
         std::io::Write::write_all(&mut input, b"\n").unwrap();
@@ -2434,6 +2486,9 @@ os.read(r, 1)
         worker
     };
     let child = read_pid();
+    if let Some(middle) = intermediary {
+        until(|| sys::process_state(middle) == Some('Z'));
+    }
     if mode == "adopted-exit" {
         until(|| {
             service.harvest_reaped_orphans();
@@ -2516,7 +2571,7 @@ os.read(r, 1)
         sys::pid_is_dead(worker)
     });
     let expected = match mode {
-        "group" | "child-group" | "child-session" => None,
+        "group" | "child-group" | "child-session" | "split-group" | "split-session" => None,
         "foreign" => Some("trip"),
         _ => Some("thread"),
     };
@@ -2545,5 +2600,87 @@ os.read(r, 1)
     assert_eq!(stopped, proven, "{mode}");
     assert!(!service.processes_using_copy("thread"), "{mode}");
     assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
+    if let Some(peer) = peer {
+        assert_eq!(service.cgroups.thread_id_for_pid(peer.pid()), None);
+        assert!(!peer.has_exited());
+        peer.terminate(true).unwrap();
+        assert!(reap_stopped_command(&mut service, peer));
+    }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_counts_the_live_sibling_of_an_exiting_adopted_command() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("adopted-sibling");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    let program = r#"import os, signal
+r, w = os.pipe()
+worker = os.fork()
+if worker == 0:
+    signal.alarm(30)
+    os.setsid()
+    os.write(w, b"1")
+    input()
+    ready, hold = os.pipe()
+    middle = os.fork()
+    if middle == 0:
+        if os.fork():
+            os._exit(0)
+        signal.alarm(30)
+        os.close(hold)
+        print(os.getpid(), flush=True)
+        os.read(ready, 1)
+        os._exit(17)
+    os.waitpid(middle, 0)
+    input()
+    sibling = os.fork()
+    if sibling == 0:
+        signal.alarm(30)
+        os.close(hold)
+        print(os.getpid(), flush=True)
+        signal.pause()
+    os.close(hold)
+    input()
+    os.kill(sibling, signal.SIGKILL)
+    os.waitpid(sibling, 0)
+    input()
+    os._exit(0)
+os.read(r, 1)
+print(worker, flush=True)
+os.close(w)
+os.read(r, 1)
+"#;
+    let (worker, mut input, mut read_pid) = moved_fork_worker(&mut service, &mut log, "sibling", program);
+    let mut advance = || std::io::Write::write_all(&mut input, b"\n").unwrap();
+    advance();
+    let adopted = read_pid();
+    until(|| sys::parent_group_session(adopted).is_some_and(|(parent, _, _)| parent == std::process::id()));
+    advance();
+    let sibling = read_pid();
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(adopted)
+    });
+    let counts = |service: &Service| {
+        let count = service.retirement("thread").map(|(_, count)| count);
+        let (row, _) = thread_activity(service, Some("trip"));
+        (count, row.working, row.processes.len())
+    };
+    let both = counts(&service);
+    advance();
+    until(|| sys::pid_is_dead(sibling));
+    let alone = counts(&service);
+    advance();
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(worker)
+    });
+    check_exit(&mut service, "thread", adopted);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(both, (Some(Some(2)), false, 2));
+    assert_eq!(alone, (Some(Some(1)), false, 1));
 }
