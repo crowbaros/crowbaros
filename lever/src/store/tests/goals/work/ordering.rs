@@ -147,6 +147,54 @@ fn goal_ordering_store_restart_while_both_work_keeps_the_persons_turn_for_recove
 }
 
 #[test]
+fn a_turn_stop_and_the_interrupted_work_it_leaves_have_the_same_order_on_every_exit() {
+    for path in ["shutdown", "restart", "harness"] {
+        for (prompt, report) in [(true, false), (false, true), (true, true), (false, false)] {
+            let mut tree = overlap("goal-order-stop");
+            let stopped = [prompt, report];
+            for (turn, requested) in [(2, prompt), (3, report)] {
+                if requested {
+                    tree.store.mark_turn_stopping("book", turn).unwrap();
+                }
+            }
+            match path {
+                "harness" => {
+                    tree.store.interrupt_thread_working("book", 10).unwrap();
+                }
+                "shutdown" => {
+                    tree.store.interrupt_all_working(10).unwrap();
+                }
+                _ => tree.reopen(),
+            }
+            for _ in 0..2 {
+                let expected = |asked| {
+                    if asked {
+                        TurnState::Stopped
+                    } else {
+                        TurnState::Interrupted
+                    }
+                };
+                let latest = if prompt && !report { 3 } else { 2 };
+                assert_eq!(
+                    tree.store.latest_turn("book").unwrap().unwrap().0,
+                    latest,
+                    "{path} {stopped:?}"
+                );
+                for (turn, requested) in [(2, prompt), (3, report)] {
+                    assert_eq!(
+                        tree.store.turn_state("book", turn).unwrap(),
+                        Some(expected(requested)),
+                        "{path} {stopped:?}"
+                    );
+                }
+                tree.reopen();
+            }
+            tree.close();
+        }
+    }
+}
+
+#[test]
 fn goal_ordering_store_withdrawing_the_prompt_first_leaves_the_report_current() {
     let mut tree = overlap("goal-order-withdrawn");
     finish(&tree, 2, &TurnState::Stopped);
