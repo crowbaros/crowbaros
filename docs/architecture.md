@@ -3563,9 +3563,12 @@ Apply these rules at each step of a
   leader’s PID cannot cancel retries for that child. For live processes
   and reaped exits, [Lever’s process checks](../lever/src/sys/process.rs)
   require the recorded leader’s exact start time and a member born no
-  earlier. A departed leader can leave members behind. An unreadable
-  leader cannot confirm membership. A verified control group determines
-  the owner of an exit and takes precedence over a pending fallback Stop.
+  earlier. Apply the same check when excluding another harness’s
+  processes. A departed leader can leave members behind. Remove its
+  registration when the last member exits, even if the slot already
+  runs another harness. An unreadable leader cannot confirm membership.
+  A verified control group determines the owner of an exit and takes
+  precedence over a pending fallback Stop.
 - **Check what the operating system can confirm.** Activity,
   accounting, project budgets, Stop and copy cleanup must use the
   same observation. Verify each process and its start time or the

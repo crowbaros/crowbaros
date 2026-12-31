@@ -542,6 +542,79 @@ fn project_budgets_recognize_only_the_registered_owner_and_never_elevate_an_unkn
 }
 
 #[test]
+fn machine_activity_a_reused_group_number_cannot_hide_a_command_or_an_adopted_worker() {
+    use std::io::{BufRead, BufReader};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let program = r#"import os, subprocess, sys
+command = subprocess.Popen(["sleep", "30"], start_new_session=True)
+print(command.pid, flush=True)
+launcher = os.fork()
+if launcher == 0:
+    os.setpgid(0, 0)
+    worker = subprocess.Popen(["sleep", "30"])
+    print(worker.pid, flush=True)
+    os._exit(0)
+os.waitpid(launcher, 0)
+print(launcher, flush=True)
+sys.stdin.read()
+"#;
+    let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+    let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+    let [command, worker, launcher] = std::array::from_fn(|_| lines.next().unwrap().unwrap().parse::<u32>().unwrap());
+    let children = [command, worker];
+    let exits = children.map(|pid| sys::PidFd::open(pid).unwrap());
+    let mut groups = CgroupManager::disabled();
+    groups.prepare_work("other", Some("book"), None).unwrap();
+    groups.prepare_work("current", Some("trip"), None).unwrap();
+    groups.record_fallback_process("other", command, sys::start_time(command).unwrap() - 1);
+    groups.record_fallback_process("other", launcher, sys::start_time(worker).unwrap() + 1);
+    groups.record_fallback_process("current", harness.id(), sys::start_time(harness.id()).unwrap());
+    let mut rows = [row("other", "book"), row("current", "trip")];
+    Inspection {
+        groups: groups.clone(),
+        owners: HashMap::new(),
+    }
+    .measure(&mut rows);
+    let visible = groups.thread_child_pids("current", Some(harness.id()), &[]);
+    let mut pending = {
+        let _pass = sys::cleanup_pass();
+        groups.kill_thread_group("current", &[])
+    };
+    while let Some(tree) = pending.pop() {
+        std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
+        let _pass = sys::cleanup_pass();
+        pending.extend(groups.kill_fallback_tree(tree, &[]));
+    }
+    harness.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while exits.iter().any(|fd| !fd.has_exited()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stopped = exits.map(|fd| {
+        let ended = fd.has_exited();
+        if !ended {
+            let _ = fd.terminate(true);
+        }
+        ended
+    });
+    reap_workers(&children, &[]);
+    assert_eq!(stopped, [true, true]);
+    assert!(rows[0].processes.is_empty());
+    for child in children {
+        assert!(visible.contains(&child));
+        assert!(
+            rows[1]
+                .processes
+                .iter()
+                .any(|p| p.pid == child && p.project.as_deref() == Some("trip"))
+        );
+    }
+}
+
+#[test]
 fn machine_activity_drops_a_delayed_inspection_after_pruning_a_reused_group() {
     use crate::cgroup::tests::group_child;
 

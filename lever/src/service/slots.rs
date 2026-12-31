@@ -215,6 +215,15 @@ pub(super) struct HarnessSlots {
     orphan_archive_attempts: Vec<OrphanArchiveAttempt>,
 }
 
+pub(super) fn protected_harness_pid(harness: &dyn Harness) -> Option<u32> {
+    let pid = harness.pid()?;
+    let ended = match harness.start_time() {
+        None | Some(0) => crate::sys::pid_is_dead(pid),
+        Some(birth) => crate::sys::identity_ended(pid, birth),
+    };
+    (!ended).then_some(pid)
+}
+
 impl HarnessSlots {
     fn keep_for_kill(&self, mut active: Vec<u32>, leader: u32) -> Vec<u32> {
         if self.departures.iter().any(|d| d.process.pid() == leader) {
@@ -692,7 +701,7 @@ impl HarnessSlots {
         self.slots
             .iter()
             .filter(move |(k, _)| exclude != Some(*k))
-            .filter_map(|(_, s)| s.harness.pid())
+            .filter_map(|(_, s)| protected_harness_pid(s.harness.as_ref()))
             .chain(
                 self.held_kills
                     .iter()
@@ -2139,7 +2148,7 @@ impl Service {
     fn keep_for_retired_group(&self, thread: &str) -> Vec<u32> {
         let key = HarnessKey::Thread(thread.to_owned());
         let mut keep = self.active_harness_pids(Some(&key));
-        keep.extend(self.thread_harness(thread).and_then(Harness::pid));
+        keep.extend(self.thread_harness(thread).and_then(protected_harness_pid));
         keep
     }
 
@@ -2958,9 +2967,11 @@ impl Service {
     fn note_departed(&mut self, departed: Vec<Departed>, log: &mut Log) {
         let _cleanup = crate::sys::cleanup_pass();
         for d in departed {
-            let keep = self.active_harness_pids(Some(&d.key));
             if !self.harnesses.holds(&d.key) {
+                let keep = self.active_harness_pids(Some(&d.key));
                 self.forget_thread_group_if_gone(&d.key, &keep);
+            } else if let Some(thread) = d.key.thread_id() {
+                self.cgroups.prune_empty_fallback_groups(thread, &[]);
             }
             let who = self.harness_label(&d.key, Some(&d.instance_id), Some(d.pid));
             let _ = log.write(Event::Harness, &format!("{who} {}", d.ending.describe()));

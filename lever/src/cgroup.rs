@@ -444,6 +444,13 @@ impl CgroupManager {
     /// Drops any recorded fallback process groups for `thread_id` that have no
     /// live processes remaining, avoiding stale PID references after idle stops.
     pub fn prune_fallback_groups(&mut self, thread_id: &str, keep_pids: &[u32]) {
+        self.prune_empty_fallback_groups(thread_id, keep_pids);
+        self.release_transferred_groups(thread_id);
+        self.clear_empty_retirement(thread_id);
+        self.retire_remaining_work(thread_id);
+    }
+
+    pub(crate) fn prune_empty_fallback_groups(&mut self, thread_id: &str, keep_pids: &[u32]) {
         let expired: Vec<_> = self
             .fallback_groups
             .get(thread_id)
@@ -455,9 +462,6 @@ impl CgroupManager {
         for group in expired {
             self.remove_fallback_group(thread_id, group);
         }
-        self.release_transferred_groups(thread_id);
-        self.clear_empty_retirement(thread_id);
-        self.retire_remaining_work(thread_id);
     }
 
     fn retire_remaining_work(&mut self, thread_id: &str) {
@@ -708,7 +712,7 @@ impl CgroupManager {
             candidate.group == group.0
                 || !self
                     .registered_groups()
-                    .any(|((leader, _), _)| candidate.group == leader)
+                    .any(|(id, _)| candidate.member().belongs_to(id).unwrap_or(true))
         })
     }
 

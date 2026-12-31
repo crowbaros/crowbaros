@@ -642,7 +642,7 @@ impl Service {
         self.gather_departing();
         let keep = self.active_harness_pids(None);
         let _cleanup = sys::cleanup_pass();
-        let mut retired = HashSet::new();
+        let mut exited = HashSet::new();
         for orphan in sys::reap_orphans_with_info(&keep) {
             let Some((tid, fallback)) = self.cgroups.orphan_owner(&orphan) else {
                 continue;
@@ -658,12 +658,16 @@ impl Service {
                     pid_only,
                 );
             }
-            if self.cgroups.retired(&tid) {
-                retired.insert(tid);
+            if fallback.is_some() || self.cgroups.retired(&tid) {
+                exited.insert(tid);
             }
         }
-        for tid in retired {
-            self.retired_child_exited(&tid);
+        for tid in exited {
+            if self.cgroups.retired(&tid) {
+                self.retired_child_exited(&tid);
+            } else {
+                self.cgroups.prune_empty_fallback_groups(&tid, &[]);
+            }
         }
         self.finish_stop_harvest();
         self.cgroups.forget_reaped_groups();
