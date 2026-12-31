@@ -658,16 +658,17 @@ pub(crate) fn read_harness_output(
 fn recover_control_groups(store: &Store, root: PathBuf, log: &mut Log) -> Result<CgroupManager, String> {
     let mut cgroups = CgroupManager::init(root, log);
     let owners = store.project_action_owners()?;
-    let mut inspected = false;
+    let mut inspection = None;
     let recovery = store.recover_groups(|saved| {
-        inspected = true;
-        cgroups.recover_work(&owners, saved)
+        let updates = cgroups.recover_work(&owners, saved);
+        inspection = Some(updates.clone());
+        updates
     });
     if let Err(err) = recovery {
-        if !inspected {
+        let Some(updates) = inspection else {
             return Err(format!("Could not begin control group recovery: {err}"));
-        }
-        cgroups.retry_unsaved_vacancies(&store.saved_groups()?);
+        };
+        cgroups.retry_unsaved_vacancies(&store.saved_groups()?, updates);
         let _ = log.write(Event::Error, &format!("control groups left by an earlier Lever: {err}"));
     }
     Ok(cgroups)
@@ -1366,8 +1367,8 @@ mod tests {
             }
             db.execute_batch(
                 "UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:writer';
-             CREATE TRIGGER refuse_save BEFORE INSERT ON meta
-             WHEN NEW.key='process_group:writer' BEGIN SELECT RAISE(ABORT,'full'); END;",
+                 CREATE TRIGGER refuse_save BEFORE INSERT ON meta
+                 WHEN NEW.key='process_group:writer' BEGIN SELECT RAISE(ABORT,'full'); END;",
             )
             .unwrap();
             let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();

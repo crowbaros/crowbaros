@@ -430,34 +430,22 @@ impl CgroupManager {
         }
     }
 
-    pub(crate) fn retry_unsaved_vacancies(&mut self, saved: &HashMap<String, SavedGroup>) {
-        for (id, prior) in saved {
-            let vacancy_retry = prior.identity != SavedIdentity::Vacant
-                && self
-                    .groups
-                    .unverified
-                    .get(id)
-                    .is_some_and(|group| group.identity == SavedIdentity::Vacant);
-            let reserved = prior.copy.as_ref().is_some_and(|copy| {
-                self.groups
-                    .reserved_copies
-                    .iter()
-                    .any(|reservation| reservation.owner == *id && reservation.copy == *copy)
-            });
-            let copy_retry = prior.copy.is_some() && {
-                if reserved {
-                    false
-                } else if prior.standalone {
-                    !self.groups.actions.contains_key(id)
-                } else {
-                    self.groups
-                        .threads
-                        .get(id)
-                        .is_some_and(|leaf| leaf.action_copy.is_none())
+    pub(crate) fn retry_unsaved_vacancies(
+        &mut self,
+        saved: &HashMap<String, SavedGroup>,
+        updates: Vec<(String, Option<SavedGroup>)>,
+    ) {
+        for (id, update) in updates {
+            let Some(prior) = saved.get(&id) else { continue };
+            let pending = match update {
+                None => prior.standalone && prior.copy.is_some(),
+                Some(next) => {
+                    prior.copy.is_some() && next.copy.is_none()
+                        || prior.identity != SavedIdentity::Vacant && next.identity == SavedIdentity::Vacant
                 }
             };
-            if (vacancy_retry || copy_retry) && !reserved {
-                self.remember_unverified_group(id, prior);
+            if pending {
+                self.remember_unverified_group(&id, prior);
             }
         }
     }
@@ -600,16 +588,9 @@ impl CgroupManager {
                         },
                         ..group.clone()
                     };
-                    if displaced
-                        && group.copy.is_some()
-                        && group
-                            .reservation(id)
-                            .and_then(|mut reservation| reservation.observe(threads))
-                            .is_some_and(|vacant| vacant)
+                    if observed.identity == SavedIdentity::Vacant
+                        || group.reservation(id).and_then(|mut copy| copy.observe(threads)) == Some(true)
                     {
-                        observed.copy = None;
-                    }
-                    if observed.identity == SavedIdentity::Vacant {
                         observed.copy = None;
                     }
                     if displaced || !group.standalone {
@@ -623,26 +604,15 @@ impl CgroupManager {
                     continue;
                 }
             };
-            let mut group = group.clone();
-            let had_copy = group.copy.is_some();
-            if !group.standalone && group.copy.is_some() && dir.nested_action_vacant() {
-                group.copy = None;
-                updates.push((id.clone(), Some(group.clone())));
-            }
-            let empty = confirmed_empty(&dir.path);
-            if !group.standalone && empty && (had_copy || group.identity == SavedIdentity::Unverified) {
-                updates.push((
-                    id.clone(),
-                    Some(SavedGroup {
-                        identity: SavedIdentity::Vacant,
-                        copy: None,
-                        ..group.clone()
-                    }),
-                ));
-            }
+            let empty = GroupState::verified(&dir) == GroupState::Empty;
             if group.standalone && empty {
                 updates.push((id.clone(), None));
                 continue;
+            }
+            let mut group = group.clone();
+            if !group.standalone && group.copy.is_some() && dir.nested_action_vacant() {
+                group.copy = None;
+                updates.push((id.clone(), Some(group.clone())));
             }
             if let (Some(project), Some(parent)) = (&group.project, parent) {
                 if group.standalone {
@@ -688,7 +658,7 @@ impl CgroupManager {
             self.groups.threads.insert(
                 id.clone(),
                 Leaf {
-                    recovered: !empty,
+                    recovered: true,
                     project: group.project.clone(),
                     dir,
                     action_copy,
