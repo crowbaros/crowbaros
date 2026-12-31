@@ -5226,7 +5226,7 @@ impl<'a> Recorder<'a> {
         thread: &str,
         session: &str,
         source: Source,
-        update: &super::subagents::SubagentUpdate<'_>,
+        update: &super::turns::SubagentUpdate<'_>,
     ) -> bool {
         self.turns.keep_report_helper(thread, session, source, update)
     }

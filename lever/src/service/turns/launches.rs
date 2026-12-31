@@ -1,4 +1,5 @@
-use crate::harness::{LaunchEvent, LaunchSender, OwnTurnSource, SubagentLaunch};
+use super::ReportHelper;
+use crate::harness::{LaunchEvent, LaunchSender, OwnTurnSource};
 use crowbar_protocol::lever::{ActState, SubagentState};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -13,14 +14,6 @@ pub(super) struct SessionLaunches {
     pub(super) helpers: HashMap<String, ReportHelper>,
     commands: HashMap<String, (Source, bool)>,
     pub(super) parent_stop: Option<ParentStop>,
-}
-
-#[derive(Clone)]
-pub(super) struct ReportHelper {
-    pub(super) source: Source,
-    pub(super) state: SubagentState,
-    pub(super) title: Option<String>,
-    pub(super) launch: Option<SubagentLaunch>,
 }
 
 #[derive(Clone, Copy)]

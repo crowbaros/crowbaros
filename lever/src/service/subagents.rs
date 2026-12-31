@@ -1,25 +1,19 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
 use super::journal::{HelperStop, PendingStop, StoppedLaunch};
-use super::turns::{Source, WorkingSubagent};
+pub(super) use super::turns::SubagentUpdate;
+use super::turns::{SessionTurn, Source, WorkingSubagent};
 use super::wire::{
     Broadcast, Effects, RequestOutcome, STOP_UNSAVED, UNFOLLOWED_MESSAGE, error_outcome, error_reply, ok_reply,
     store_failed, subagent_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::harness::SubagentLaunch;
+use crate::harness::{OwnTurnSource, SubagentLaunch};
 use crate::log::Log;
 use crate::store::{SubagentOrigin, SubagentPatch, SubagentRecord};
 use crowbar_protocol::lever::{ErrorCode, SubagentControls, SubagentState};
 use std::collections::HashMap;
 use std::time::Instant;
-
-pub(super) struct SubagentUpdate<'a> {
-    pub(super) title: Option<&'a str>,
-    pub(super) state: Option<SubagentState>,
-    pub(super) error: Option<&'a str>,
-    pub(super) launch: Option<SubagentLaunch>,
-}
 
 impl WorkingSubagent {
     fn live_record(&self) -> SubagentRecord {
@@ -263,6 +257,54 @@ impl Service {
                 .stop_over_new_subagent(thread_id, recorded_turn)
                 .map(HelperStop::Thread),
         }
+    }
+
+    /// The turn that what a thread's own session says goes to. A thread that
+    /// has no turn working is woken by it, when `opens` and its subagents ran
+    /// in this harness or the harness says when its own turns end: the harness began a turn of its own, as OpenCode
+    /// does when a subagent reports back. That turn is the thread's newest
+    /// when the harness began the newest and Lever ended it as quiet;
+    /// otherwise, and for a harness that ends its own, it is a new one. Each heard from keeps its turn working.
+    pub(super) fn turn_for_session_update(
+        &mut self,
+        thread_id: &str,
+        opens: bool,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) -> Option<u64> {
+        self.turn_for_session_message(thread_id, opens, "", OwnTurnSource::Callback, broadcasts, log)
+    }
+
+    pub(super) fn turn_for_session_message(
+        &mut self,
+        thread: &str,
+        opens: bool,
+        message: &str,
+        source: OwnTurnSource,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) -> Option<u64> {
+        let SessionTurn { turn, matched, helpers } =
+            self.record_session_turn(thread, opens, message, source, broadcasts, log)?;
+        for run in matched {
+            broadcasts.extend(
+                self.identify_launch(thread, run, None, Some(turn), Default::default(), log)
+                    .broadcasts,
+            );
+        }
+        for (session, helper) in helpers {
+            let update = SubagentUpdate {
+                title: helper.title.as_deref(),
+                state: Some(helper.state),
+                error: None,
+                launch: helper.launch.map(|launch| SubagentLaunch {
+                    turn: Some(turn),
+                    ..launch
+                }),
+            };
+            broadcasts.extend(self.handle_subagent_updated(thread, &session, update, log).broadcasts);
+        }
+        Some(turn)
     }
 
     fn hold_report_helper(&mut self, thread: &str, session: &str, update: &SubagentUpdate<'_>) -> bool {

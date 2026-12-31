@@ -22,7 +22,7 @@ use super::wire::{
     subagent_event, thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::harness::{Failure, Harness, LaunchEvent, OwnTurnSource, task_failure};
+use crate::harness::{Failure, Harness, LaunchEvent, OwnTurnSource, SubagentLaunch, task_failure};
 use crate::log::Log;
 use crate::store::{
     AttachedDelegate, CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession,
@@ -35,7 +35,7 @@ use crowbar_protocol::lever::{
 };
 pub(super) use instructions::{Given, SessionStart};
 pub(super) use launches::Source;
-use launches::{ParentStop, ReportActivity, ReportHelper, SessionLaunches, UnrecordedReport};
+use launches::{ParentStop, ReportActivity, SessionLaunches, UnrecordedReport};
 use retries::AfterFailure;
 pub(super) use retries::{Missing, NextRead};
 pub(super) use search::{SearchAccess, SearchHits, SearchPage, SearchRecipient};
@@ -435,6 +435,37 @@ pub(super) struct Waiting {
     /// The request as the record has it, so how it ends can be said though
     /// the database takes nothing.
     pub(super) record: RequestRecord,
+}
+
+pub(super) struct SubagentUpdate<'a> {
+    pub(super) title: Option<&'a str>,
+    pub(super) state: Option<SubagentState>,
+    pub(super) error: Option<&'a str>,
+    pub(super) launch: Option<SubagentLaunch>,
+}
+
+#[derive(Clone)]
+pub(super) struct ReportHelper {
+    pub(super) source: Source,
+    pub(super) state: SubagentState,
+    pub(super) title: Option<String>,
+    pub(super) launch: Option<SubagentLaunch>,
+}
+
+pub(super) struct SessionTurn {
+    pub(super) turn: u64,
+    pub(super) matched: Vec<u64>,
+    pub(super) helpers: BTreeMap<String, ReportHelper>,
+}
+
+impl SessionTurn {
+    fn new(turn: u64) -> Self {
+        Self {
+            turn,
+            matched: Vec::new(),
+            helpers: BTreeMap::new(),
+        }
+    }
 }
 
 /// A subagent currently working on a thread, tracked so the thread stays
@@ -2091,6 +2122,28 @@ impl TurnTracker {
         self.launches.get(thread)?.unrecorded().map(Source::Unrecorded)
     }
 
+    fn recovered_session_turn(&self, thread: &str, turn: u64) -> SessionTurn {
+        let Some(launches) = self.launches.get(thread) else {
+            return SessionTurn::new(turn);
+        };
+        let mut matched: Vec<_> = self
+            .pending_helpers
+            .get(thread)
+            .into_iter()
+            .flat_map(|pending| pending.values().copied())
+            .filter(|&run| launches.owner(run) == Some(Source::Known(turn)))
+            .collect();
+        matched.sort_unstable();
+        matched.dedup();
+        let helpers: BTreeMap<_, _> = launches
+            .helpers
+            .iter()
+            .filter(|(_, helper)| helper.source.turn() == Some(turn))
+            .map(|(session, helper)| (session.clone(), helper.clone()))
+            .collect();
+        SessionTurn { turn, matched, helpers }
+    }
+
     pub(super) fn report_helper(&self, thread: &str, session: &str) -> Option<Source> {
         Some(self.launches.get(thread)?.helpers.get(session)?.source)
     }
@@ -2100,7 +2153,7 @@ impl TurnTracker {
         thread: &str,
         session: &str,
         source: Source,
-        update: &super::subagents::SubagentUpdate<'_>,
+        update: &SubagentUpdate<'_>,
     ) -> bool {
         let helpers = &mut self.session_launches(thread).helpers;
         let prior = helpers.get(session).filter(|old| old.source == source);
@@ -5030,22 +5083,6 @@ impl Service {
             .note(thread_id, turn, raw_json, plain_text, after_turn, log)
     }
 
-    /// The turn that what a thread's own session says goes to. A thread that
-    /// has no turn working is woken by it, when `opens` and its subagents ran
-    /// in this harness or the harness says when its own turns end: the harness began a turn of its own, as OpenCode
-    /// does when a subagent reports back. That turn is the thread's newest
-    /// when the harness began the newest and Lever ended it as quiet;
-    /// otherwise, and for a harness that ends its own, it is a new one. Each heard from keeps its turn working.
-    pub(super) fn turn_for_session_update(
-        &mut self,
-        thread_id: &str,
-        opens: bool,
-        broadcasts: &mut Vec<Broadcast>,
-        log: &mut Log,
-    ) -> Option<u64> {
-        self.turn_for_session_message(thread_id, opens, "", OwnTurnSource::Callback, broadcasts, log)
-    }
-
     fn report_precedes_prompt(&self, thread: &str, source: &OwnTurnSource) -> bool {
         let Some(active) = self.turns.working_turn(thread) else {
             return false;
@@ -5127,47 +5164,7 @@ impl Service {
         }
     }
 
-    fn bind_report_helpers(&mut self, thread: &str, turn: u64, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
-        let Some(launches) = self.turns.launches.get(thread) else {
-            return;
-        };
-        let mut matched: Vec<_> = self
-            .turns
-            .pending_helpers
-            .get(thread)
-            .into_iter()
-            .flat_map(|pending| pending.values().copied())
-            .filter(|&run| launches.owner(run) == Some(Source::Known(turn)))
-            .collect();
-        matched.sort_unstable();
-        matched.dedup();
-        let helpers: BTreeMap<_, _> = launches
-            .helpers
-            .iter()
-            .filter(|(_, helper)| helper.source.turn() == Some(turn))
-            .map(|(session, helper)| (session.clone(), helper.clone()))
-            .collect();
-        for run in matched {
-            broadcasts.extend(
-                self.identify_launch(thread, run, None, Some(turn), Default::default(), log)
-                    .broadcasts,
-            );
-        }
-        for (session, helper) in helpers {
-            let update = super::subagents::SubagentUpdate {
-                title: helper.title.as_deref(),
-                state: Some(helper.state),
-                error: None,
-                launch: helper.launch.map(|launch| crate::harness::SubagentLaunch {
-                    turn: Some(turn),
-                    ..launch
-                }),
-            };
-            broadcasts.extend(self.handle_subagent_updated(thread, &session, update, log).broadcasts);
-        }
-    }
-
-    pub(super) fn turn_for_session_message(
+    pub(super) fn record_session_turn(
         &mut self,
         thread_id: &str,
         opens: bool,
@@ -5175,7 +5172,7 @@ impl Service {
         source: OwnTurnSource,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
-    ) -> Option<u64> {
+    ) -> Option<SessionTurn> {
         let source = if opens {
             self.turns.report_source(thread_id, source)
         } else {
@@ -5223,7 +5220,7 @@ impl Service {
             {
                 *last_heard = Instant::now();
             }
-            return Some(active.turn);
+            return Some(SessionTurn::new(active.turn));
         }
         let session_id = self
             .thread_harness(thread_id)
@@ -5252,7 +5249,7 @@ impl Service {
                 self.request_kill_for_thread(thread_id, "could not start a separate turn for a report");
                 return None;
             }
-            return self.turn_for_update(thread_id);
+            return self.turn_for_update(thread_id).map(SessionTurn::new);
         };
         let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => meta,
@@ -5268,7 +5265,7 @@ impl Service {
                     );
                     return None;
                 }
-                return self.turn_for_update(thread_id);
+                return self.turn_for_update(thread_id).map(SessionTurn::new);
             }
         };
         let separate = separate_prompt || ends_its_own_turns || !matches!(source, OwnTurnSource::Callback);
@@ -5319,7 +5316,7 @@ impl Service {
                 );
                 return None;
             }
-            return self.turn_for_update(thread_id);
+            return self.turn_for_update(thread_id).map(SessionTurn::new);
         };
         broadcasts.extend(self.end_scheduled_retries(thread_id, log));
         self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
@@ -5406,10 +5403,11 @@ impl Service {
             }
             .into(),
         });
-        if recovered {
-            self.bind_report_helpers(thread_id, turn, broadcasts, log);
-        }
-        Some(turn)
+        Some(if recovered {
+            self.turns.recovered_session_turn(thread_id, turn)
+        } else {
+            SessionTurn::new(turn)
+        })
     }
 
     /// Withdraws the requests that wait and match, answering each
