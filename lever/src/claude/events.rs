@@ -2359,6 +2359,12 @@ impl ClaudeHarness {
         let Some(session) = self.steer_session() else {
             return false;
         };
+        if value["type"] == "command_lifecycle"
+            && value.get("session_id").is_none()
+            && matches!(value["state"].as_str(), Some("cancelled" | "discarded" | "refused"))
+        {
+            return caller::main_steer(value);
+        }
         let joined_result = match self.pending_prompt.late_steers.as_ref().map(|late| &late.stream) {
             Some(SteerStream::AwaitingInit(_)) => return false,
             Some(SteerStream::JoinedCallback) => caller::callback_result(value),
@@ -2367,11 +2373,7 @@ impl ClaudeHarness {
         (caller::main_steer(value) || joined_result)
             && match value.get("session_id") {
                 Some(id) => id == session,
-                None => {
-                    value["type"] == "result"
-                        || (value["type"] == "command_lifecycle"
-                            && matches!(value["state"].as_str(), Some("cancelled" | "discarded" | "refused")))
-                }
+                None => value["type"] == "result",
             }
     }
 

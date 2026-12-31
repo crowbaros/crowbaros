@@ -996,6 +996,45 @@ fn late_clear() -> (ClaudeHarness, String, String, Value) {
 }
 
 #[test]
+fn a_reset_keeps_a_refusal_of_another_queued_message() {
+    for state in ["cancelled", "discarded", "refused"] {
+        let (mut h, command, other) = steering();
+        h.steer("t", 2, "s", None, Default::default(), "/clear");
+        let clear = h.pending_steers[1].uuid.clone();
+        assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+        let reset = json!({"type":"conversation_reset", "session_id":"s", "user_message_uuid":clear,
+            "new_conversation_id":"reset-marker"});
+        let events = heard(&mut h, reset);
+        assert!(matches!(
+            events.as_slice(),
+            [HarnessEvent::SteerAnswered {
+                steer: 2,
+                taken: Ok(())
+            }]
+        ));
+        let mut rejected = lifecycle(&other, state);
+        rejected.as_object_mut().unwrap().remove("session_id");
+        let events = heard(&mut h, rejected);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [HarnessEvent::SteerAnswered {
+                    steer: 1,
+                    taken: Err(_)
+                }]
+            ),
+            "{events:?}"
+        );
+        assert!(cancel_steer_reply(&mut h, &other, "success", false).is_empty());
+        let mut begin = cleared(init());
+        begin["user_message_uuids"] = json!([clear]);
+        assert!(heard(&mut h, begin).is_empty());
+        end_steer(&mut h, cleared(finish(&clear, json!([]))[1].clone()), TurnOutcome::Done);
+        next_prompt(&mut h);
+    }
+}
+
+#[test]
 fn a_late_clear_can_change_sessions_when_claude_reports_the_reset() {
     let (mut h, command, uuid, reset) = late_clear();
     start_steer(&mut h, &uuid);
