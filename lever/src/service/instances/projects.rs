@@ -1664,15 +1664,13 @@ impl Service {
     }
 
     #[cfg(feature = "test-support")]
-    pub fn hold_desktop_check_for_test(&mut self, log: &mut crate::log::Log) -> impl FnOnce(&mut Self) + use<> {
-        self.process_root_asks(log);
+    pub(in super::super) fn take_desktop_check_for_test(&mut self) -> Option<impl FnOnce(&mut Self) + use<>> {
         let projects = &mut self.instances.projects;
         let index = projects
             .iter()
-            .position(|job| matches!(job.request, Some((_, ProjectCheck::DesktopQuestion(_)))))
-            .unwrap();
+            .position(|job| matches!(job.request, Some((_, ProjectCheck::DesktopQuestion(_)))))?;
         let job = projects.remove(index);
-        move |service: &mut Self| service.instances.projects.push(job)
+        Some(move |service: &mut Self| service.instances.projects.push(job))
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -586,7 +586,7 @@ fn recovery_rechecks_a_desktop_question_after_its_folder_check() {
         let pair = &mut plan.working.pair;
         let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
         pair.service.set_root_helper_socket(helper.path.clone());
-        let release = pair.service.hold_desktop_check_for_test(&mut pair.log);
+        let release = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
         assert_eq!(pair.count("root_asks"), 1);
         if stop {
             change(&mut plan, "stop-group");

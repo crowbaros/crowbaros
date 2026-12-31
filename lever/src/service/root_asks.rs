@@ -573,6 +573,12 @@ impl Service {
     }
 
     #[cfg(feature = "test-support")]
+    pub fn hold_desktop_check_for_test(&mut self, log: &mut Log) -> Option<impl FnOnce(&mut Self) + use<>> {
+        self.process_root_asks(log);
+        self.take_desktop_check_for_test()
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn retry_parked_questions_for_test(&mut self) {
         self.root_asks.resume_retry_at = Some(Instant::now());
     }
