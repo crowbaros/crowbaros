@@ -3834,9 +3834,9 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn stop_group(&mut self, stop: &GroupStop) -> Result<Vec<Broadcast>, String> {
         self.journal.forget_group_return(&stop.group);
-        Ok(self
-            .store
-            .stop_group(stop, unix_now())?
+        let tasks = self.store.stop_group(stop, unix_now())?;
+        self.turns.check_input_rows(&stop.parent);
+        Ok(tasks
             .into_iter()
             .map(|task| task_event(stop.parent.clone(), task))
             .collect())
