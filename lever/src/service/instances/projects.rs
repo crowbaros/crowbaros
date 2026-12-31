@@ -1337,7 +1337,8 @@ impl Service {
         request: &DelegateGroup,
         retries: &BTreeMap<usize, String>,
     ) -> bool {
-        retries.values().any(|task| self.pending_choice(request, task))
+        self.pending_choices_for(request)
+            .any(|task| retries.values().any(|prior| prior == task))
     }
 
     fn checking_assignments(&self) -> impl Iterator<Item = &DelegateGroup> {
@@ -1358,14 +1359,16 @@ impl Service {
         })
     }
 
-    pub(in super::super) fn pending_choice(&self, request: &DelegateGroup, task: &str) -> bool {
+    pub(in super::super) fn pending_choices_for<'a>(
+        &'a self,
+        request: &'a DelegateGroup,
+    ) -> impl Iterator<Item = &'a String> {
         self.checking_assignments()
             .chain(self.preparing_groups())
-            .any(|pending| {
-                pending.thread == request.thread
-                    && (pending.turn != request.turn || pending.key != request.key)
-                    && pending.retries.values().chain(&pending.replaces).any(|id| id == task)
+            .filter(move |pending| {
+                pending.thread == request.thread && (pending.turn != request.turn || pending.key != request.key)
             })
+            .flat_map(|pending| pending.retries.values().chain(&pending.replaces))
     }
 
     pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
@@ -1662,10 +1665,10 @@ impl Service {
     }
 
     #[cfg(feature = "test-support")]
-    pub fn hold_prepared_assignment_for_test(&mut self, peer: u64) -> Option<impl FnOnce(&mut Self) + use<>> {
+    pub fn hold_assignment_for_test(&mut self, peer: u64, prepared: bool) -> Option<impl FnOnce(&mut Self) + use<>> {
         let projects = &mut self.instances.projects;
         let index = projects.iter().position(|job| {
-            matches!(&job.request, Some((Some(id), ProjectCheck::Assign(check))) if *id == peer && check.prepared)
+            matches!(&job.request, Some((Some(id), ProjectCheck::Assign(check))) if *id == peer && check.prepared == prepared)
         })?;
         let job = projects.remove(index);
         Some(move |service: &mut Self| service.instances.projects.push(job))

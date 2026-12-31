@@ -5,6 +5,7 @@ pub(super) struct ReviewedChoices {
     pub(super) current: Option<(u64, Box<TurnDelegate>)>,
     pub(super) pending: super::journal::PendingChoices,
     pub(super) ordinary: Vec<(String, crate::store::RefusedLimit)>,
+    pub(super) retries: std::collections::BTreeMap<String, String>,
 }
 
 pub(super) struct OfferedPlacement {

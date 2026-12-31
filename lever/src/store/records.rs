@@ -225,7 +225,7 @@ pub(crate) struct AssignmentLimits {
 pub(crate) struct StandingChoice {
     pub task: String,
     pub replaced: bool,
-    pub(super) retry: Option<String>,
+    pub retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,
     pub target: TurnDelegate,
@@ -233,6 +233,27 @@ pub(crate) struct StandingChoice {
 }
 
 impl StandingChoice {
+    pub(super) fn set_access(target: &mut TurnDelegate, access: DelegateAccess) {
+        target.access = access;
+        if let Some(saved) = &mut target.saved {
+            for member in &mut saved.members {
+                member.access = access;
+                if access.limited() {
+                    member.mode = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn matches_limit(&self, limit: &TurnDelegate) -> bool {
+        if !limit.access.limited() {
+            return false;
+        }
+        let mut target = self.target.clone();
+        Self::set_access(&mut target, limit.access);
+        target == *limit
+    }
+
     pub(crate) fn retry_available(&self) -> bool {
         !self.replaced && self.retry.is_none()
     }
@@ -348,7 +369,7 @@ pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub retries: BTreeMap<usize, String>,
     #[serde(skip)]
-    pub unapproved: BTreeMap<usize, Option<RefusedLimit>>,
+    pub unapproved: BTreeMap<usize, Option<(String, RefusedLimit)>>,
     #[serde(skip)]
     pub message_choice: Option<(u64, Box<TurnDelegate>)>,
 }

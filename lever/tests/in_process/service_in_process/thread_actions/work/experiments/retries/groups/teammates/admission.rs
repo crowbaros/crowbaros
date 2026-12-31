@@ -465,7 +465,7 @@ fn finish_together(pair: &mut Pair, peers: [u64; 2]) {
         assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
         for (check, peer) in checks.iter_mut().zip(peers) {
             if check.is_none() {
-                *check = pair.service.hold_prepared_assignment_for_test(peer);
+                *check = pair.service.hold_assignment_for_test(peer, true);
             }
         }
     }

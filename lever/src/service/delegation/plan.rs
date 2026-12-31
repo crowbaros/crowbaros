@@ -132,30 +132,41 @@ impl Service {
         Ok(())
     }
 
-    pub(in crate::service) fn propose(
+    pub(super) fn propose_for_person(
+        &self,
+        parent: &ThreadMeta,
+        request: &DelegateGroup,
+    ) -> Result<Vec<Proposed>, RequestOutcome> {
+        self.propose_with_targets(
+            &DelegateRequester::Person,
+            parent,
+            request,
+            None,
+            ChosenTargets::default(),
+        )
+    }
+
+    fn check_proposal(
         &self,
         requester: &DelegateRequester,
         parent: &ThreadMeta,
-        request: &DelegateGroup,
-        check: Option<&AssignmentCheck>,
+        check: &mut AssignmentCheck,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
+        let request = &mut *check.request;
         let selection = match requester {
             DelegateRequester::Person => None,
             DelegateRequester::Agent { .. } => Some(self.assignment_selection(request)?),
         };
         let targets = selection.as_ref().map_or_default(AssignmentChoices::targets);
-        let shown = check.map(|check| check.proposed.as_slice());
-        let proposed = self.propose_with_targets(requester, parent, request, shown, targets)?;
-        if let Some(check) = check {
-            if proposed != check.proposed {
-                return Err(refused(CHANGED));
-            }
-            if selection
-                .as_ref()
-                .is_some_and(|choices| !self.selection_current(choices, request, &proposed, check.reviewed.as_deref()))
-            {
-                return Err(refused(CHOICE_CHANGED));
-            }
+        let proposed = self.propose_with_targets(requester, parent, request, Some(&check.proposed), targets)?;
+        if proposed != check.proposed {
+            return Err(refused(CHANGED));
+        }
+        if selection
+            .as_ref()
+            .is_some_and(|choices| !self.selection_current(choices, request, &proposed, check.reviewed.as_deref()))
+        {
+            return Err(refused(CHOICE_CHANGED));
         }
         Ok(proposed)
     }
@@ -166,7 +177,7 @@ impl Service {
         parent: &ThreadMeta,
         request: &DelegateGroup,
         shown: Option<&[Proposed]>,
-        mut chosen: ChosenTargets<'_>,
+        mut targets: ChosenTargets<'_>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
         if request.team.is_some() && request.team_offer.is_none() {
             return Err(refused("Check the team before giving it work."));
@@ -192,7 +203,7 @@ impl Service {
         for (index, choice) in request.assignments.iter().enumerate() {
             let shown = shown.and_then(|shown| shown.get(index));
             let place = shown.and_then(Proposed::place);
-            let chosen = chosen.take_access(self, request, index, shown);
+            let (chosen, retry) = targets.access(request, index, shown);
             let mut member = match self.propose_one(&giving, parent, request, (index, place), chosen) {
                 Ok(Proposed::Start {
                     given: Given::Limited(access, Some(why)),
@@ -207,6 +218,9 @@ impl Service {
                 Err(refusal) => refusal.recorded(choice.access.or(chosen))?,
             };
             member.refuse_after(&choice.after, &proposed);
+            if member.place().is_some() {
+                targets.start(retry);
+            }
             if place.is_none()
                 && let (Proposed::Refused { access, .. }, Some(limit)) = (&mut member, chosen)
                 && access.exceeds(limit)
@@ -472,7 +486,8 @@ impl Service {
         if request.fleet.is_some() && !self.allows_paired_work(&request.thread) {
             return Err(refused("The destination thread stopped. Start no new work there."));
         }
-        let mut proposed = self.propose(requester, parent, request, Some(check))?;
+        let mut proposed = self.check_proposal(requester, parent, check)?;
+        let request = &*check.request;
         let freely = self.parent_acts_freely(&request.thread, parent);
         if self.needs_unreviewed_consent(&request.thread, parent, &proposed)?
             && !(check.allowed && request.allow_unreviewed.as_ref() == Some(&parent.mode))

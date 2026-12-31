@@ -3638,14 +3638,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   handing work to a paired machine. Record the prior
   and new task IDs in `task_retry:` only for members proposed to start.
   While one request checks or prepares a retry, another cannot offer
-  that retry or use its access. Withdrawing the competing retry leaves
+  that retry or use its access. Use an identical member’s own retry
+  when it is available. A member blocked by a refusal cannot consume the retry
+  of a member that can start. Withdrawing the competing retry leaves
   an approved replacement in place. While a failed system copy
   has a retry available, starting another copy for the same role
   and target preserves the limit on an unassigned ordinary choice.
   Editing the role requires fresh approval and keeps that limit.
   The person can approve a new system copy as the replacement itself.
   Match each chain of saved retry IDs to at most one member.
-  Preserve or retire the whole chain together. A second member can
+  Preserve or retire the whole chain together. Ask again if a retry
+  extends a chain the person is replacing. A second member can
   have the same role, target and access without sharing that history.
   Match approved starts before refusals. Take exact retries first in
   each group. On the same target, match the role and placement before
@@ -3665,11 +3668,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   A replacement at the same access carries that limit in its own
   assignment. Ask again before widening access on that turn or
   retrying a failed assignment with wider access.
-  Two approvals can overlap on one turn. Retire a limit saved while
-  the card was open only if it names the same choice. Reject a change
-  to a limit the card already covered. A choice already replaced on
-  that turn can still identify the limit. It cannot authorize another
-  retry.
+  Two approvals can overlap on one turn. At confirmation and admission,
+  retire a newly saved limit only if it names the same choice. A sibling
+  can narrow the access in effect without changing that identity.
+  Reject a change to a limit the card already covered. A choice already
+  replaced on that turn can still identify a limit. It cannot authorize
+  another retry or restore its retired limit.
   Approval for a teammate or a one-time grant that names no
   replacement leaves the limit in place.
   A member shown as refused keeps its retry and its access limit even

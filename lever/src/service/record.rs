@@ -63,6 +63,7 @@ pub(super) struct AssignmentChoices {
     pub(super) current: Option<(u64, Box<TurnDelegate>)>,
     pub(super) limits: AssignmentLimits,
     pub(super) saved: Vec<StandingChoice>,
+    pub(super) in_use: BTreeSet<String>,
     pub(super) pending: PendingChoices,
 }
 
@@ -2527,6 +2528,7 @@ impl<'a> Recorded<'a> {
             current,
             saved,
             limits,
+            in_use: BTreeSet::new(),
             pending: self.journal.pending_choices(),
         })
     }

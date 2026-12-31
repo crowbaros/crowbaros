@@ -646,15 +646,7 @@ impl Store {
             limits.push(access);
         }
         for (choice, access) in chosen.iter_mut().zip(limits) {
-            choice.target.access = access;
-            if let Some(saved) = &mut choice.target.saved {
-                for member in &mut saved.members {
-                    member.access = access;
-                    if access.limited() {
-                        member.mode = None;
-                    }
-                }
-            }
+            StandingChoice::set_access(&mut choice.target, access);
         }
         Ok(chosen)
     }

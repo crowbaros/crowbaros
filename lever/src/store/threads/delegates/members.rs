@@ -245,7 +245,10 @@ impl Store {
             return Ok(request
                 .unapproved
                 .iter()
-                .filter_map(|(&index, limit)| Some((index, MessageMember::limit(limit.as_ref()?))))
+                .filter_map(|(&index, held)| {
+                    let (_, limit) = held.as_ref()?;
+                    Some((index, MessageMember::limit(limit)))
+                })
                 .collect());
         };
         let mut result = BTreeMap::new();

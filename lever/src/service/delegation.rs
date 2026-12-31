@@ -644,7 +644,7 @@ impl Service {
     pub(super) fn give_persons_work(&mut self, peer: u64, mut request: DelegateGroup) -> RequestOutcome {
         let checked = self.admit_group(&request, false).and_then(|parent| {
             self.add_earlier_turns(&mut request)?;
-            let members = self.propose(&DelegateRequester::Person, &parent, &request, None)?;
+            let members = self.propose_for_person(&parent, &request)?;
             Ok((parent, members))
         });
         match checked {
