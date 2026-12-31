@@ -47,7 +47,7 @@ pub(super) struct UnrecordedReport {
 pub(super) enum ReportActivity {
     AwaitingEnd,
     Continued,
-    Quiet,
+    Silent,
 }
 
 #[derive(Clone, Copy)]
@@ -99,6 +99,28 @@ impl SessionLaunches {
 
     pub(super) fn unrecorded(&self) -> Option<Instant> {
         Some(self.parent_stop.as_ref()?.unrecorded.as_ref()?.asked)
+    }
+
+    pub(super) fn report_owns_session(&self, mut pending: impl Iterator<Item = u64>) -> bool {
+        let Some(stop) = &self.parent_stop else {
+            return false;
+        };
+        let Some(report) = &stop.unrecorded else {
+            return false;
+        };
+        let owner = Source::Unrecorded(report.asked);
+        stop.whole_thread
+            || report.activity != ReportActivity::Silent
+            || self
+                .helpers
+                .values()
+                .any(|helper| helper.source == owner && helper.state == SubagentState::Working)
+            || self.commands.values().any(|&(source, _)| source == owner)
+            || self
+                .calls
+                .values()
+                .any(|&sender| self.sender_source(sender) == Some(owner))
+            || pending.any(|run| self.owner(run) == Some(owner))
     }
 
     pub(super) fn unrecorded_work(&self) -> impl Iterator<Item = Instant> {

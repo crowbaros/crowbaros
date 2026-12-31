@@ -1,3 +1,5 @@
+mod quiet;
+
 use super::*;
 use crowbar_lever::harness::ContextUsage;
 use serde_json::Value;
@@ -1790,6 +1792,10 @@ fn a_retained_report_helper_can_be_launched_again_on_an_independent_turn() {
 
 #[test]
 fn a_matched_launch_keeps_its_held_report_owner_until_recovery() {
+    matched_report_helper(false);
+}
+
+fn matched_report_helper(finished_call: bool) {
     use crowbar_lever::harness::{LaunchEvent, SubagentLaunch};
     let mut rig = independent_message_with_helper(Duration::ZERO);
     let thread = rig.thread.clone();
@@ -1824,6 +1830,17 @@ fn a_matched_launch_keeps_its_held_report_owner_until_recovery() {
     ]);
     rig.heard();
     assert_eq!(task_cancellations(&rig.harness), ["matched"], "{}", rig.record());
+    if finished_call {
+        rig.harness.push_event(HarnessEvent::Launch {
+            thread_id: thread.clone(),
+            event: LaunchEvent::Finished {
+                call: 101,
+                unresolved: Vec::new(),
+            },
+        });
+        rig.heard();
+        rig.svc.on_wake(&mut rig.log);
+    }
     restore_held_report_db(&db, HeldReportFailure::Insert);
     rig.harness.push_event(HarnessEvent::TextChunk {
         thread_id: thread.clone(),

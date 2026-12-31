@@ -2195,6 +2195,18 @@ impl TurnTracker {
         self.unrecorded_report(thread).is_some()
     }
 
+    pub(super) fn report_owns_session(&self, thread: &str) -> bool {
+        let pending = self
+            .pending_helpers
+            .get(thread)
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, &run)| self.working_subagents.contains_key(id).then_some(run));
+        self.launches
+            .get(thread)
+            .is_some_and(|launches| launches.report_owns_session(pending))
+    }
+
     pub(super) fn unrecorded_report_stops(&self) -> impl Iterator<Item = (&String, Instant)> {
         self.launches.iter().filter_map(|(thread, launches)| {
             let asked = launches
@@ -2215,19 +2227,20 @@ impl TurnTracker {
                 && report.asked.elapsed() >= timeout
                 && !reports_end(thread)
             {
-                report.activity = ReportActivity::Quiet;
+                report.activity = ReportActivity::Silent;
             }
         }
     }
 
     fn report_source(&mut self, thread: &str, source: OwnTurnSource) -> OwnTurnSource {
+        let continues = self.report_owns_session(thread);
         let Some(launches) = self.launches.get_mut(thread) else {
             return source;
         };
         let Some(report) = launches.parent_stop.as_mut().and_then(|stop| stop.unrecorded.as_mut()) else {
             return source;
         };
-        if report.activity == ReportActivity::Quiet {
+        if !continues {
             launches.parent_stop = None;
             return source;
         }

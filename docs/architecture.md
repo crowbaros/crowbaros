@@ -3606,9 +3606,11 @@ Apply these rules at each step of a
   that first deadline and bind them to the turn when the store opens
   it. Work attributed to earlier turns keeps its owner.
   Some harnesses do not announce the end of a report. If a check
-  at or after the deadline finds no output since cancellation, the
-  next report gets its own cancellation. Continued output keeps
-  the original deadline.
+  at or after the deadline finds no output since cancellation, check
+  for open commands, helpers and launches belonging to that report.
+  While any remain, keep its source and first cancellation. Otherwise
+  a new message can use the session and the next report gets its own
+  cancellation. Silence alone does not confirm the end.
   Retry a failed write without cancelling the same work twice. A Stop
   for the whole session can follow one for a prompt, helper or command
   without extending an existing deadline. Before ending a harness,

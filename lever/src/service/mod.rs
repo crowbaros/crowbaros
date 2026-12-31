@@ -1200,7 +1200,7 @@ impl Service {
 
     fn session_changes(&self, thread_id: &str) -> bool {
         self.turns.deleting(thread_id)
-            || self.turns.has_unrecorded_report(thread_id)
+            || self.turns.report_owns_session(thread_id)
             || self.changing_model_or_mode(thread_id)
             || self.discovery.is_loading_history(thread_id)
             || (!self.turns.has_working_turn(thread_id)
