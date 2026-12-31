@@ -264,10 +264,10 @@ impl WriteBehindJournal {
                 input_turns,
                 ..
             } => {
-                if thread
-                    .as_ref()
-                    .is_none_or(|id| id == &owner.parent.thread && turn.is_none_or(|n| n == owner.parent.turn))
-                    || children.contains(&owner.parent.thread)
+                if thread.as_ref().is_none_or(|id| {
+                    id == &owner.parent.thread
+                        && turn.is_none_or(|n| owner.stops_with_parent_turn && n == owner.parent.turn)
+                }) || children.contains(&owner.parent.thread)
                 {
                     return true;
                 }
@@ -725,6 +725,7 @@ mod tests {
             interrupted_on_hold: false,
             stopped: false,
             stops_with_task: true,
+            stops_with_parent_turn: true,
         };
         let stop = |thread: &str, turn| PendingStop::Tasks {
             thread: Some(thread.into()),

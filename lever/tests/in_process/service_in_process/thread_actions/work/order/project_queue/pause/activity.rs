@@ -769,6 +769,68 @@ fn recovery_keeps_the_childs_desktop_question_when_the_turn_reading_its_report_s
     }
 }
 
+fn manually_read_question() -> (Plan, String, String, std::sync::mpsc::Sender<Answer>) {
+    let (mut plan, middle, child, answer) = nested_desktop_question(false);
+    plan.working.finishes(&child, 1);
+    plan.working.reads(&middle, &child);
+    assert_eq!(plan.working.pair.count("task_groups WHERE delivery='manual'"), 1);
+    (plan, middle, child, answer)
+}
+
+#[test]
+fn recovery_keeps_a_childs_desktop_question_after_its_parent_reads_the_result_and_stops() {
+    for cancel in [false, true] {
+        let (mut plan, middle, child, _answer) = manually_read_question();
+        if cancel {
+            let parent = plan.working.parent.clone();
+            plan.working.cancels(&parent, &middle);
+        } else {
+            let stop = json!({"op":"stop","thread":middle,"turn":1});
+            assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        }
+        plan.working.stops(&middle, 1);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("root_asks"), 1);
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        pair.service.retry_parked_questions_for_test();
+        drive_harness_start(&mut pair.service, &mut pair.log, &child);
+        assert_eq!(helper.requests().len(), 1, "cancel={cancel}");
+        assert_eq!(plan.working.turn_state(&child, 2), "working");
+        assert_eq!(plan.working.pair.count("root_asks"), 0);
+    }
+}
+
+#[test]
+fn recovery_keeps_a_question_while_a_stop_of_the_turn_that_read_the_result_is_pending() {
+    let (plan, middle, child, _answer) = manually_read_question();
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    let release = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    pair.db
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE OF stop_scope ON tasks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let stop = json!({"op":"stop","thread":middle,"turn":1});
+    let reply = by_person(pair, &stop);
+    assert_eq!(reply["code"], "storage-error", "{reply}");
+    release(&mut pair.service);
+    plan.rest();
+    assert!(helper.requests().is_empty());
+    let pair = &mut plan.working.pair;
+    assert_eq!(pair.count("root_asks"), 1);
+    pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    pair.service.retry_parked_questions_for_test();
+    drive_harness_start(&mut pair.service, &mut pair.log, &child);
+    assert_eq!(helper.requests().len(), 1);
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+}
+
 #[test]
 fn recovery_retries_withdrawal_of_the_childs_question_after_a_whole_thread_stop() {
     for failure in ["ABORT,'full'", "IGNORE"] {

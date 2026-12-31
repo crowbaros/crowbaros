@@ -1313,6 +1313,16 @@ impl Service {
         self.start_project_check(Some(peer), check)
     }
 
+    #[cfg(feature = "test-support")]
+    pub(in super::super) fn take_desktop_check_for_test(&mut self) -> Option<impl FnOnce(&mut Self) + use<>> {
+        let projects = &mut self.instances.projects;
+        let index = projects
+            .iter()
+            .position(|job| matches!(job.request, Some((_, ProjectCheck::DesktopQuestion(_)))))?;
+        let job = projects.remove(index);
+        Some(move |service: &mut Self| service.instances.projects.push(job))
+    }
+
     pub(in super::super) fn checking_desktop_question(&self, id: &str) -> bool {
         self.instances
             .projects
@@ -1671,16 +1681,6 @@ impl Service {
         assert_eq!(reads.len(), 1);
         work(self);
         self.instances.projects.splice(..0, reads);
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(in super::super) fn take_desktop_check_for_test(&mut self) -> Option<impl FnOnce(&mut Self) + use<>> {
-        let projects = &mut self.instances.projects;
-        let index = projects
-            .iter()
-            .position(|job| matches!(job.request, Some((_, ProjectCheck::DesktopQuestion(_)))))?;
-        let job = projects.remove(index);
-        Some(move |service: &mut Self| service.instances.projects.push(job))
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -68,6 +68,7 @@ pub(crate) struct InputOwner {
     pub open: bool,
     pub interrupted_on_hold: bool,
     pub stops_with_task: bool,
+    pub stops_with_parent_turn: bool,
 }
 
 #[derive(Default)]

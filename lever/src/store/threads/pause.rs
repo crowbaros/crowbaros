@@ -208,19 +208,23 @@ impl Store {
         };
         self.conn
             .prepare_cached(
-                "WITH RECURSIVE owners(id,stops_with_task) AS (
+                "WITH RECURSIVE reports AS (
+                     SELECT *,NOT ?3 OR delivery NOT IN ('manual','delivered') AS stops_with_parent_turn
+                     FROM task_groups
+                 ), owners(id,stops_with_task) AS (
                      SELECT id,1 FROM tasks WHERE child_thread=?1 AND child_turn=?2
                      UNION
-                     SELECT g.within_task,o.stops_with_task AND g.delivery<>'delivered'
-                     FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id
+                     SELECT g.within_task,o.stops_with_task AND g.stops_with_parent_turn
+                     FROM owners o JOIN tasks t ON t.id=o.id JOIN reports g ON g.id=t.group_id
                      WHERE g.within_task IS NOT NULL AND (?3 OR g.delivery<>'delivered')
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)
                  )
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
                         g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop
                             OR o.stops_with_task AND t.stop_scope IS NOT NULL,
-                        t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held',o.stops_with_task
-                 FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id",
+                        t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held',o.stops_with_task,
+                        g.stops_with_parent_turn
+                 FROM owners o JOIN tasks t ON t.id=o.id JOIN reports g ON g.id=t.group_id",
             )
             .and_then(|mut query| {
                 query
@@ -239,6 +243,7 @@ impl Store {
                             open: row.get(6)?,
                             interrupted_on_hold: row.get(7)?,
                             stops_with_task: row.get(8)?,
+                            stops_with_parent_turn: row.get(9)?,
                         })
                     })?
                     .collect()
