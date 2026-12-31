@@ -1,5 +1,5 @@
-use crate::harness::{LaunchEvent, LaunchSender, OwnTurnSource};
-use crowbar_protocol::lever::ActState;
+use crate::harness::{LaunchEvent, LaunchSender, OwnTurnSource, SubagentLaunch};
+use crowbar_protocol::lever::{ActState, SubagentState};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -10,9 +10,17 @@ pub(super) struct SessionLaunches {
     runs: HashMap<u64, Source>,
     candidates: HashMap<u64, Vec<Candidate>>,
     stopped: HashMap<u64, LaunchStop>,
-    pub(super) helpers: HashMap<String, Source>,
+    pub(super) helpers: HashMap<String, ReportHelper>,
     commands: HashMap<String, (Source, bool)>,
     pub(super) parent_stop: Option<ParentStop>,
+}
+
+#[derive(Clone)]
+pub(super) struct ReportHelper {
+    pub(super) source: Source,
+    pub(super) state: SubagentState,
+    pub(super) title: Option<String>,
+    pub(super) launch: Option<SubagentLaunch>,
 }
 
 #[derive(Clone, Copy)]
@@ -103,6 +111,8 @@ impl SessionLaunches {
     pub(super) fn unrecorded_work(&self) -> impl Iterator<Item = Instant> {
         self.helpers
             .values()
+            .filter(|helper| helper.state == SubagentState::Working)
+            .map(|helper| &helper.source)
             .chain(
                 self.commands
                     .values()
@@ -147,6 +157,7 @@ impl SessionLaunches {
         for source in self
             .helpers
             .values_mut()
+            .map(|helper| &mut helper.source)
             .chain(self.commands.values_mut().map(|(source, _)| source))
         {
             if *source == Source::Unrecorded(asked) {

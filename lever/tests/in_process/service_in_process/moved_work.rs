@@ -1665,3 +1665,172 @@ fn continued_output_or_an_expected_end_keeps_the_same_report_cancellation() {
         assert_eq!(rig.record()["turns"][1]["subagents"][0]["state"], "working");
     }
 }
+
+fn retained_report_helper(failure: HeldReportFailure, ended: bool, recovered: bool) -> Rig {
+    let mut rig = independent_message_with_helper_from(held_after_stop_with_own_turns(Duration::ZERO, false));
+    let db = begin_held_report(&mut rig, failure);
+    let thread = rig.thread.clone();
+    rig.harness.take_calls();
+    rig.harness.push_event(reader(&thread, "report-helper", "working"));
+    rig.heard();
+    assert_eq!(task_cancellations(&rig.harness), ["report-helper"]);
+    if ended {
+        rig.harness.push_event(reader(&thread, "report-helper", "cancelled"));
+        rig.heard();
+    }
+    restore_held_report_db(&db, failure);
+    if recovered {
+        rig.harness.push_event(HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "More.".into(),
+        });
+        rig.heard();
+        assert_eq!(rig.record()["turns"][2]["origin"], "harness");
+    }
+    rig.harness.push_event(HarnessEvent::OwnTurnFinished {
+        thread_id: thread,
+        outcome: TurnOutcome::Stopped,
+    });
+    rig.heard();
+    send_independent_message(&mut rig);
+    rig
+}
+
+fn check_nested_report_helper(ended: bool, recovered: bool) {
+    for failure in [HeldReportFailure::None, HeldReportFailure::Insert] {
+        let mut rig = retained_report_helper(failure, ended, recovered);
+        rig.harness.register_subagent("nested", Some("report-helper"));
+        rig.harness.push_event(reader(&rig.thread, "nested", "working"));
+        rig.heard();
+        let record = rig.record();
+        assert_eq!(task_cancellations(&rig.harness), ["nested"], "{record}");
+        assert_eq!(
+            record["turns"].as_array().unwrap().last().unwrap()["subagents"],
+            json!([]),
+            "{record}"
+        );
+        if recovered || matches!(failure, HeldReportFailure::None) {
+            assert!(
+                record["turns"][2]["subagents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|sub| sub["state"] == "working"),
+                "{record}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_finished_retained_report_helper_keeps_its_children_on_the_same_stop() {
+    for recovered in [false, true] {
+        check_nested_report_helper(true, recovered);
+    }
+}
+
+#[test]
+fn a_live_retained_report_helper_owns_its_children_after_recovery() {
+    for recovered in [true, false] {
+        check_nested_report_helper(false, recovered);
+    }
+}
+
+#[test]
+fn a_finished_retained_report_helper_keeps_its_delayed_commands_on_the_same_stop() {
+    for failure in [HeldReportFailure::None, HeldReportFailure::Insert] {
+        for recovered in [false, true] {
+            let mut rig = retained_report_helper(failure, true, recovered);
+            rig.harness.push_event(HarnessEvent::SubagentAct {
+                thread_id: rig.thread.clone(),
+                harness_subagent_id: "report-helper".into(),
+                subagent_title: None,
+                harness_call_id: "child-call".into(),
+                kind: Some("command".into()),
+                title: Some("check".into()),
+                state: Some("background".into()),
+                detail: None,
+            });
+            rig.heard();
+            let record = rig.record();
+            assert_eq!(rig.harness.take_stopped_commands(), ["child-call"], "{record}");
+            assert_eq!(
+                record["turns"].as_array().unwrap().last().unwrap()["subagents"],
+                json!([]),
+                "{record}"
+            );
+            assert!(task_cancellations(&rig.harness).is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_retained_report_helper_can_be_launched_again_on_an_independent_turn() {
+    for recovered in [false, true] {
+        let mut rig = retained_report_helper(HeldReportFailure::Insert, true, recovered);
+        let turn = if recovered { 4 } else { 3 };
+        rig.harness
+            .push_event(reader_with_turn(&rig.thread, "report-helper", "working", Some(turn)));
+        rig.heard();
+        rig.harness.register_subagent("nested", Some("report-helper"));
+        rig.harness.push_event(reader(&rig.thread, "nested", "working"));
+        rig.heard();
+        let record = rig.record();
+        assert!(task_cancellations(&rig.harness).is_empty(), "{record}");
+        assert_eq!(
+            record["turns"].as_array().unwrap().last().unwrap()["subagents"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+            "{record}"
+        );
+    }
+}
+
+#[test]
+fn a_matched_launch_keeps_its_held_report_owner_until_recovery() {
+    use crowbar_lever::harness::{LaunchEvent, SubagentLaunch};
+    let mut rig = independent_message_with_helper(Duration::ZERO);
+    let thread = rig.thread.clone();
+    rig.harness.push_event(sent_call(&thread, 100));
+    rig.heard();
+    let db = begin_held_report(&mut rig, HeldReportFailure::Insert);
+    rig.harness.take_calls();
+    rig.harness.push_events([
+        sent_call(&thread, 101),
+        HarnessEvent::Launch {
+            thread_id: thread.clone(),
+            event: LaunchEvent::Started {
+                run: 102,
+                calls: vec![100, 101],
+            },
+        },
+        HarnessEvent::SubagentUpdated {
+            thread_id: thread.clone(),
+            harness_subagent_id: "matched".into(),
+            title: Some("matched".into()),
+            state: Some("working".into()),
+            error: None,
+            launch: Some(SubagentLaunch {
+                run: Some(102),
+                ..Default::default()
+            }),
+        },
+        HarnessEvent::Launch {
+            thread_id: thread.clone(),
+            event: LaunchEvent::Matched { run: 102, call: 101 },
+        },
+    ]);
+    rig.heard();
+    assert_eq!(task_cancellations(&rig.harness), ["matched"], "{}", rig.record());
+    restore_held_report_db(&db, HeldReportFailure::Insert);
+    rig.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "More.".into(),
+    });
+    rig.heard();
+    let record = rig.record();
+    assert_eq!(record["turns"][1]["subagents"].as_array().unwrap().len(), 1, "{record}");
+    assert_eq!(record["turns"][2]["subagents"][0]["title"], "matched", "{record}");
+}

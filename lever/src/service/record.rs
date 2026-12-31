@@ -1456,6 +1456,11 @@ impl<'a> Recorded<'a> {
         if self.goal_closed(thread_id, turn) {
             return Some(HelperStop::Thread(self.helper_stop_time(thread_id, turn)));
         }
+        if let Some(Source::Stopped { turn: owner, asked }) = self.report_helper(thread_id, session)
+            && turn == owner
+        {
+            return Some(HelperStop::Thread(asked));
+        }
         if let Some((owner, scope)) = self.unsaved_launch_stop(thread_id, session) {
             return (owner == turn).then_some(scope);
         }
@@ -5200,6 +5205,10 @@ impl<'a> Recorder<'a> {
         owner: Option<u64>,
         stopping: impl Fn(&str) -> bool,
     ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
+        let parent = parent.or_else(|| {
+            (owner.is_none() && matches!(self.turns.run_owner(thread, pending), Some(Source::Unrecorded(_))))
+                .then_some(pending)
+        });
         let mut records = self.store.identify_launch(thread, pending, parent, owner, &stopping)?;
         for (session, turn, record) in &mut records {
             self.journal.overlay_subagent(record);
@@ -5212,12 +5221,18 @@ impl<'a> Recorder<'a> {
         Ok(records)
     }
 
-    pub(super) fn keep_report_helper(&mut self, thread: &str, session: &str, source: Source) -> bool {
-        self.turns.keep_report_helper(thread, session, source)
+    pub(super) fn keep_report_helper(
+        &mut self,
+        thread: &str,
+        session: &str,
+        source: Source,
+        update: &super::subagents::SubagentUpdate<'_>,
+    ) -> bool {
+        self.turns.keep_report_helper(thread, session, source, update)
     }
 
-    pub(super) fn release_report_helper(&mut self, thread: &str, session: &str) -> bool {
-        self.turns.release_report_helper(thread, session)
+    pub(super) fn release_report_helper(&mut self, thread: &str, session: &str, turn: u64) -> bool {
+        self.turns.release_report_helper(thread, session, turn)
     }
 
     /// Tracks a subagent that works, so its thread stays working after the

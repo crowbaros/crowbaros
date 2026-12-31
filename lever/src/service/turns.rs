@@ -35,7 +35,7 @@ use crowbar_protocol::lever::{
 };
 pub(super) use instructions::{Given, SessionStart};
 pub(super) use launches::Source;
-use launches::{ParentStop, ReportActivity, SessionLaunches, UnrecordedReport};
+use launches::{ParentStop, ReportActivity, ReportHelper, SessionLaunches, UnrecordedReport};
 use retries::AfterFailure;
 pub(super) use retries::{Missing, NextRead};
 pub(super) use search::{SearchAccess, SearchHits, SearchPage, SearchRecipient};
@@ -2092,20 +2092,46 @@ impl TurnTracker {
     }
 
     pub(super) fn report_helper(&self, thread: &str, session: &str) -> Option<Source> {
-        self.launches.get(thread)?.helpers.get(session).copied()
+        Some(self.launches.get(thread)?.helpers.get(session)?.source)
     }
 
-    pub(super) fn keep_report_helper(&mut self, thread: &str, session: &str, source: Source) -> bool {
-        self.session_launches(thread)
-            .helpers
-            .insert(session.into(), source)
-            .is_none()
+    pub(super) fn keep_report_helper(
+        &mut self,
+        thread: &str,
+        session: &str,
+        source: Source,
+        update: &super::subagents::SubagentUpdate<'_>,
+    ) -> bool {
+        let helpers = &mut self.session_launches(thread).helpers;
+        let prior = helpers.get(session).filter(|old| old.source == source);
+        let state = update
+            .state
+            .clone()
+            .or_else(|| prior.map(|old| old.state.clone()))
+            .unwrap_or(SubagentState::Working);
+        let cancel = state == SubagentState::Working && prior.is_none_or(|old| old.state != SubagentState::Working);
+        let title = update
+            .title
+            .map(str::to_owned)
+            .or_else(|| prior.and_then(|old| old.title.clone()));
+        let launch = update.launch.or_else(|| prior.and_then(|old| old.launch));
+        helpers.insert(
+            session.into(),
+            ReportHelper {
+                source,
+                state,
+                title,
+                launch,
+            },
+        );
+        cancel
     }
 
-    pub(super) fn release_report_helper(&mut self, thread: &str, session: &str) -> bool {
+    pub(super) fn release_report_helper(&mut self, thread: &str, session: &str, turn: u64) -> bool {
         self.launches
             .get_mut(thread)
-            .is_some_and(|launches| launches.helpers.remove(session).is_some())
+            .and_then(|launches| launches.helpers.remove(session))
+            .is_some_and(|helper| helper.source.turn() == Some(turn) && helper.state == SubagentState::Working)
     }
 
     pub(super) fn report_command(&self, thread: &str, call: &str) -> Option<Source> {
@@ -5101,6 +5127,46 @@ impl Service {
         }
     }
 
+    fn bind_report_helpers(&mut self, thread: &str, turn: u64, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+        let Some(launches) = self.turns.launches.get(thread) else {
+            return;
+        };
+        let mut matched: Vec<_> = self
+            .turns
+            .pending_helpers
+            .get(thread)
+            .into_iter()
+            .flat_map(|pending| pending.values().copied())
+            .filter(|&run| launches.owner(run) == Some(Source::Known(turn)))
+            .collect();
+        matched.sort_unstable();
+        matched.dedup();
+        let helpers: BTreeMap<_, _> = launches
+            .helpers
+            .iter()
+            .filter(|(_, helper)| helper.source.turn() == Some(turn))
+            .map(|(session, helper)| (session.clone(), helper.clone()))
+            .collect();
+        for run in matched {
+            broadcasts.extend(
+                self.identify_launch(thread, run, None, Some(turn), Default::default(), log)
+                    .broadcasts,
+            );
+        }
+        for (session, helper) in helpers {
+            let update = super::subagents::SubagentUpdate {
+                title: helper.title.as_deref(),
+                state: Some(helper.state),
+                error: None,
+                launch: helper.launch.map(|launch| crate::harness::SubagentLaunch {
+                    turn: Some(turn),
+                    ..launch
+                }),
+            };
+            broadcasts.extend(self.handle_subagent_updated(thread, &session, update, log).broadcasts);
+        }
+    }
+
     pub(super) fn turn_for_session_message(
         &mut self,
         thread_id: &str,
@@ -5263,6 +5329,7 @@ impl Service {
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.own_turn_recorded(turn);
         }
+        let recovered = held && self.turns.has_unrecorded_report(thread_id);
         if held {
             self.turns.record_held_report(thread_id, &session_id, turn);
             self.cancel_parent(thread_id, &session_id, whole_thread, None);
@@ -5339,6 +5406,9 @@ impl Service {
             }
             .into(),
         });
+        if recovered {
+            self.bind_report_helpers(thread_id, turn, broadcasts, log);
+        }
         Some(turn)
     }
 
