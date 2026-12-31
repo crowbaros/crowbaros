@@ -854,7 +854,7 @@ impl CgroupManager {
             let id = (process.pid, process.started);
             if self.command_owner(id).is_some()
                 || matches!(self.pid_cgroup_owner(id.0), Ok(Some(_)))
-                || matches!(self.registered_owner(process.member()), Ok(Some(owner)) if owner != thread)
+                || matches!(self.registered_owner(process.member(), Some(thread)), Ok(Some(owner)) if owner != thread)
             {
                 continue;
             }
