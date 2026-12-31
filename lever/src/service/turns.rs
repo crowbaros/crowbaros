@@ -5392,6 +5392,71 @@ mod tests {
     }
 
     #[test]
+    fn native_controls_a_late_helper_cannot_commit_a_stopped_owner_without_the_stop() {
+        for pending in [true, false] {
+            let dir = TempDir::new();
+            let (mut service, db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            let run = crate::harness::SubagentLaunch::next_id();
+            let start = |s: &mut Service, log: &mut Log| {
+                s.handle_subagent_updated(
+                    "thread",
+                    "reader",
+                    crate::service::subagents::SubagentUpdate {
+                        title: Some("Reader"),
+                        state: Some(SubagentState::Working),
+                        error: None,
+                        launch: Some(crate::harness::SubagentLaunch {
+                            turn: Some(if pending { 2 } else { 1 }),
+                            pending: pending.then_some(run),
+                            ..Default::default()
+                        }),
+                    },
+                    log,
+                );
+            };
+            let assign = |s: &mut Service, log: &mut Log| {
+                if pending {
+                    s.identify_launch("thread", run, None, Some(1), log);
+                } else {
+                    start(s, log);
+                }
+            };
+            if pending {
+                start(&mut service, &mut log);
+            }
+            db.execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'
+                 BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+            assign(&mut service, &mut log);
+            let owner = || {
+                db.query_row(
+                    "SELECT max(owner_turn) FROM subagents WHERE harness_session_id='reader'",
+                    [],
+                    |row| row.get::<_, Option<u64>>(0),
+                )
+                .unwrap()
+            };
+            assert_eq!(owner(), None, "pending={pending}");
+            assert_eq!(
+                service.recorded().subagent_turn("thread", "reader").unwrap(),
+                pending.then_some(2)
+            );
+            db.execute_batch("DROP TRIGGER full").unwrap();
+            assign(&mut service, &mut log);
+            assert_eq!(owner(), Some(1));
+            drop(service);
+            let store = Store::open(&dir.0.join("lever.sqlite"), unix_now()).unwrap();
+            assert_eq!(
+                store.subagent_summary("thread", "reader").unwrap().unwrap().state,
+                SubagentState::Stopped
+            );
+        }
+    }
+
+    #[test]
     fn goal_shutdown_a_pending_run_and_its_server_follow_only_the_confirmed_owner_or_whole_thread() {
         for (owner, whole_thread, finished) in
             [(1, false, false), (1, false, true), (2, false, false), (2, true, false)]
