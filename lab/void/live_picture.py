@@ -12,8 +12,9 @@ SHEET_FRAMES = 8
 SHEET_COLUMNS = 4
 SHEET_WIDTH = 2100
 SHEET_GAP = 8
-FRAME_WIDTH = 2
-TITLEBAR = 32
+THICKEST_FRAME = 3
+ROUNDEST = 16
+TITLEBAR = 30
 SMALLEST_WINDOW = 200
 STRIP = 100
 
@@ -139,27 +140,46 @@ def sheet(frames):
     return rows, [at for at, _ in frames]
 
 
+def long_run(line, at):
+    """The first and last place of the pixels around `at` that have its color, in a row or a column."""
+    color = line[at]
+    first = last = at
+    while first and line[first - 1] == color:
+        first -= 1
+    while last + 1 < len(line) and line[last + 1] == color:
+        last += 1
+    return first, last
+
+
 def window_place(rows):
     """The left, top, width and height of what a framed window holds, or None if no frame is in the picture.
 
-    Fulcrum draws a frame of one color around a window, with the titlebar inside its top.
+    Fulcrum draws a thin frame of one color around a window, with round corners in some themes and the titlebar inside
+    its top. An area of one color is no frame, since it goes on below its edge.
     """
-    height = len(rows)
+    width, height = len(rows[0]) // 3, len(rows)
+
+    def pixel(x, y):
+        return rows[y][x * 3:x * 3 + 3]
+
     for top in range(height - SMALLEST_WINDOW):
-        row = rows[top]
         x = 0
-        for color, run in groupby(row[at:at + 3] for at in range(0, len(row), 3)):
-            left, length = x, sum(1 for _ in run)
-            x += length
-            if length < SMALLEST_WINDOW:
+        for color, run in groupby(pixel(x, top) for x in range(width)):
+            left, x = x, x + sum(1 for _ in run)
+            middle = (left + x) // 2
+            thick = next((deep for deep in range(1, THICKEST_FRAME + 1) if pixel(middle, top + deep) != color), None)
+            if x - left < SMALLEST_WINDOW or not thick or top and pixel(middle, top - 1) == color:
                 continue
-            right = left + length - 1
-            inside = (left + FRAME_WIDTH + 1) * 3
-            if rows[top + FRAME_WIDTH + 1][inside:inside + 3] == color:
+            across = [pixel(at, top + SMALLEST_WINDOW // 2) for at in range(width)]
+            sides = [next((at for at in places if 0 <= at < width and across[at] == color), None)
+                     for places in (range(left - ROUNDEST, left + 1), range(x - 1 + ROUNDEST, x - 2, -1))]
+            if None in sides:
                 continue
-            bottom = top
-            while bottom + 1 < height and all(rows[bottom + 1][at * 3:at * 3 + 3] == color for at in (left, right)):
-                bottom += 1
-            if bottom - top >= SMALLEST_WINDOW:
-                return left + FRAME_WIDTH, top + TITLEBAR, length - 2 * FRAME_WIDTH, bottom - top + 1 - TITLEBAR - FRAME_WIDTH
+            falls = [long_run([pixel(side, y) for y in range(height)], top + SMALLEST_WINDOW // 2) for side in sides]
+            if any(first > top + ROUNDEST or last - first < SMALLEST_WINDOW // 2 for first, last in falls):
+                continue
+            bottom = next((y for y in range(max(last for _, last in falls), height)
+                           if y + 1 == height or pixel(middle, y) == color and pixel(middle, y + 1) != color), height - 1)
+            return (sides[0] + thick, top + thick + TITLEBAR, sides[1] - sides[0] + 1 - 2 * thick,
+                    bottom - top + 1 - 2 * thick - TITLEBAR)
     return None

@@ -40,7 +40,7 @@ For a change to what a person sees or does, check the result against the
 Start with the
 [desktop feature map](lab/void/README.md#check-a-desktop-change).
 Choose the shortest route that reaches the changed behavior. For the
-Agent drawer and Lever, start with a
+Agent drawer, Lever and Lever Settings, start with a
 [live session](lab/void/README.md#drive-a-live-session): it runs the real
 programs without a guest, takes one step at a time, and shows an edit in
 seconds. [Play its saved steps](lab/void/README.md#compare-before-and-after)

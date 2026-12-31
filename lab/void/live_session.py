@@ -46,21 +46,31 @@ ROOT = Path(__file__).resolve().parents[2]
 SESSIONS = ROOT / '.lab/live'
 PROGRAMS = ROOT / 'target/debug'
 FULCRUM = ROOT / 'compositor/target/debug'
-ASSETS = (ROOT / 'apps/shell/assets', ROOT / 'libs/crowbar-theme')
-SIZE = (1280, 800)
+ASSETS = (ROOT / 'apps/shell/assets', ROOT / 'libs/crowbar-theme', ROOT / 'base/desktop/themes')
+SIZE = '1280x800'
 HOME = Path('/home/person')
-RUNTIME = Path('/run/live')
+PERSON = 1003
+RUNTIME = Path(f'/run/user/{PERSON}')
+APPS_SOCKET = RUNTIME / 'wayland-0'
+APPS = Path('/usr/share/applications')
+LEVER_SETTINGS = ROOT / 'apps/lever-settings/packaging/com.crowbaros.LeverSettings.desktop'
+LAUNCHER_SOCKET = Path('/run/crowbar-launch/socket')
+UNUSED = ('dbus-daemon', 'dbus-broker', 'dbus-broker-launch', 'dbus-launch', 'gnome-keyring-daemon')
 DISPLAY = Path('/run/display')
 WATCHER = Path('/run/watcher')
 INSIDE = Path('/session')
 SCRIPT = Path(__file__).with_name('live_script.json')
 CLOCK = Path(__file__).with_name('live_clock.c')
+LAUNCHER = Path(__file__).with_name('live_launcher.c')
 STUB = 'stub'
 AGENT_WINDOW = 'com.crowbaros.Agent'
 SHOWN = 'agent surface shown '
-WATCHED = {'fulcrum': FULCRUM / 'crowbar-compositor', 'lever': PROGRAMS / 'crowbar-lever',
+THEMED = 'SHELL theme='
+WATCHED = {'fulcrum': FULCRUM / 'crowbar-compositor', 'launcher': PROGRAMS / 'crowbar-launcher',
+           'lever': PROGRAMS / 'crowbar-lever',
            'shell': PROGRAMS / 'crowbaros-shell'}
-TOOLS = ('bwrap', 'sway', 'grim', 'xkbcli')
+SETTINGS = PROGRAMS / 'crowbaros-lever-settings'
+TOOLS = ('bwrap', 'sway', 'grim', 'xkbcli', 'cc')
 IDLE_LIMIT = 2 * 3600
 STEP_LIMIT = 20
 START_LIMIT = 60
@@ -90,22 +100,25 @@ STEPS = (
     ('hover', 'control', 'put the pointer on a control'),
     ('click', 'x y', 'click a point of the display'),
     ('move', 'x y', 'move the pointer to a point of the display'),
+    ('drag', 'x y to_x to_y', 'drag from one point of the display to another'),
     ('scroll', 'x y notches', 'turn the wheel at a point; positive is down'),
     ('key', '+chords', 'press keys, such as super+l, ctrl+shift+l or escape'),
     ('type', 'text', 'type on the keyboard; \\n is a line break, typed as Shift+Enter'),
     ('new', '', 'open the drawer at an empty new thread'),
     ('send', 'text', 'type a message, press Enter and wait until Lever has it'),
-    ('wait', 'what *value', 'wait for the last turn: idle, request or text <words>; or for control <id>, gone <id> or state <field> <value>'),
+    ('wait', 'what *value', 'wait for the last turn: idle, request or text <words>; or for control <id>, gone <id>, window <app id> or state <field> <value>'),
     ('motion', 'seconds *then', 'take a step, and say how content moved from its start until these seconds after it'),
     ('clock', 'ahead', "move a scripted session's clock ahead, as in 90s, 30m, 1h or 2d"),
+    ('theme', 'name', "use a theme, such as nullkeel-light, in the shell and the apps"),
+    ('text-size', 'px', 'set the size of body text everywhere, from 11 to 20'),
     ('hold', 'point', 'make the scripted harness wait at models or turn'),
     ('release', 'point', 'let it go on'),
     ('logs', '?lines', 'print what Lever, the shell, Fulcrum and the harness logged since the last time'),
-    ('restart', '+programs', 'restart lever, shell or both, keeping the threads'),
+    ('restart', '+programs', 'restart lever, shell or launcher, keeping the threads'),
     ('run', 'command', "run a shell command where the harness runs, and print what it says"),
     ('app', 'command', "start an app on the session's desktop, in place of the last one"),
 )
-WAITS = {'idle': 0, 'request': 0, 'text': 1, 'control': 1, 'gone': 1, 'state': 2}
+WAITS = {'idle': 0, 'request': 0, 'window': 1, 'text': 1, 'control': 1, 'gone': 1, 'state': 2}
 
 
 class Cancelled(Exception):
@@ -232,7 +245,7 @@ class Session:
         self.shots = 0
         self.listed = None
         self.read = {}
-        self.started = {}
+        self.started = dict(settings=digest(SETTINGS))
         self.input = None
         self.env = {name: os.environ[name] for name in ('PATH', 'HOME', 'TMPDIR', 'XDG_RUNTIME_DIR', 'LC_ALL',
                                                         'DBUS_SESSION_BUS_ADDRESS', 'DBUS_SYSTEM_BUS_ADDRESS')}
@@ -245,9 +258,10 @@ class Session:
             self.env.update(LD_PRELOAD=str(INSIDE / 'clock.so'), LIVE_CLOCK=str(self.clock))
         self.write_settings(harnesses, model, effort, mode)
         self.display = dict({name: value for name, value in self.env.items() if name != 'LD_PRELOAD'}, WAYLAND_DISPLAY=str(display_socket(DISPLAY)))
-        self.input = Input(self.display['WAYLAND_DISPLAY'], SIZE)
+        self.input = Input(self.display['WAYLAND_DISPLAY'])
         self.measure()
         self.start_fulcrum()
+        self.start_launcher()
         self.start_lever()
         self.start_shell()
         self.connected()
@@ -305,9 +319,15 @@ class Session:
         user = str(os.getuid())
         args = [FULCRUM / 'crowbar-compositor', '--backend', 'nested', '--shell-uid', user, '--apps-uid', user,
                 '--layout', INSIDE / 'layout.json']
-        for name in ('shell', 'apps', 'shell-control', 'agent-wayland', 'person-actions'):
+        for name in ('shell', 'shell-control', 'agent-wayland', 'person-actions'):
             args += [f'--{name}-socket', self.trusted / name]
+        args += ['--apps-socket', APPS_SOCKET]
         self.spawn('fulcrum', args, dict(self.display, FULCRUM_LOG='info'), (self.trusted / 'person-actions').exists)
+
+    def start_launcher(self):
+        LAUNCHER_SOCKET.unlink(missing_ok=True)
+        preload = ' '.join(filter(None, (str(INSIDE / 'launcher.so'), self.env.get('LD_PRELOAD'))))
+        self.spawn('launcher', [PROGRAMS / 'crowbar-launcher'], dict(self.env, LD_PRELOAD=preload), LAUNCHER_SOCKET.exists)
 
     def start_lever(self):
         self.surface.unlink(missing_ok=True)
@@ -329,6 +349,7 @@ class Session:
             wayland, control = (link.fileno() for link in links)
             env = dict(self.env, WAYLAND_DISPLAY='unused', WAYLAND_SOCKET=str(wayland),
                        CROWBAR_SHELL_CONTROL_FD=str(control), CROWBAR_LEVER_SOCKET=str(self.surface),
+                       CROWBAR_LAUNCH_SOCKET=str(LAUNCHER_SOCKET),
                        RUST_LOG='info', RUST_BACKTRACE='1')
             self.spawn('shell', [PROGRAMS / 'crowbaros-shell'], env, self.control.exists, pass_fds=(wayland, control))
         finally:
@@ -379,7 +400,7 @@ class Session:
                 raise LookupError(f"The drawer is a window beside {', '.join(others)}, and its place cannot be told apart. "
                                   'Close the others, or use click with a point from a shot')
             until = time.monotonic() + APPEAR_LIMIT
-            while not (place := live_picture.window_place(live_picture.ppm_rows(self.grab('-t', 'ppm', '-')))):
+            while not (place := self.window_that_holds(view['controls'])):
                 if time.monotonic() > until:
                     raise LookupError('The drawer is a window, and its frame is not in view. '
                                       'Use click with a point from a shot')
@@ -388,6 +409,12 @@ class Session:
         edge = next((entry for entry in view['controls'] if entry['id'] == 'resize'), None)
         left = round(edge['x'] + edge['w']) if edge else width * 2 // 3
         return left, 0, width - left, height
+
+    def window_that_holds(self, controls):
+        """Where the picture shows a window, if it is large enough for these controls."""
+        place = live_picture.window_place(live_picture.ppm_rows(self.grab('-t', 'ppm', '-')))
+        fits = place and all(at['x'] + at['w'] <= place[2] and at['y'] + at['h'] <= place[3] for at in controls)
+        return place if fits else None
 
     def settled(self):
         """Waits until the display has been still for a moment. Work in progress keeps moving, so not for long."""
@@ -457,8 +484,12 @@ class Session:
         return [f'{name}: {json.dumps(merged[name], ensure_ascii=False)}' if name in merged else
                 f"{name}: no such field. Fields: {' '.join(sorted(merged))}" for name in names]
 
+    @staticmethod
+    def times_logged(program, words):
+        return (INSIDE / f'{program}.log').read_text(errors='replace').count(words)
+
     def times_shown(self):
-        return (INSIDE / 'fulcrum.log').read_text(errors='replace').count(SHOWN)
+        return self.times_logged('fulcrum', SHOWN)
 
     def drawn_since(self, before):
         """Waits until Fulcrum shows the drawer. A key that comes sooner can stop the shell for good."""
@@ -487,6 +518,9 @@ class Session:
 
     def do_move(self, x, y):
         self.input.move(float(x), float(y))
+
+    def do_drag(self, *points):
+        self.input.drag(*map(float, points))
 
     def do_scroll(self, x, y, notches):
         self.input.scroll(float(x), float(y), int(notches))
@@ -579,8 +613,10 @@ class Session:
         if len(value) != WAITS[what]:
             raise ValueError(f'wait {what} takes {WAITS[what]} values')
         began = time.monotonic()
-        while not reached(self.view(), what, *value):
+        while not (value[0] in self.windows()[1] if what == 'window' else reached(self.view(), what, *value)):
             time.sleep(0.02)
+        if what == 'window':
+            self.settled()
         took = f'after {time.monotonic() - began:.2f} s'
         return [f"{outcome(self.view()['state']['turns'][-1])}, {took}" if what == 'idle' else took]
 
@@ -622,6 +658,26 @@ class Session:
         full = [f'Stopped watching after {MOST_FRAMES} changes'] if len(frames) == MOST_FRAMES else []
         return [*said, *live_picture.report(read), *full, f'{samples} samples. Every frame is in {folder}',
                 f"{path} shows {', '.join(map(str, shown))} ms"]
+
+    def ask_launcher(self, request):
+        """Saves a choice of the person's as the shell does, and waits until the shell draws with it."""
+        before = self.times_logged('shell', THEMED)
+        with socket.socket(socket.AF_UNIX) as link, link.makefile('r') as lines:
+            link.connect(str(LAUNCHER_SOCKET))
+            link.sendall(json.dumps(request).encode() + b'\n')
+            answer = json.loads(lines.readline())
+        if not answer.pop('ok', False):
+            raise RuntimeError(f"The launcher refused it: {answer.get('error')}")
+        while self.times_logged('shell', THEMED) == before:
+            time.sleep(0.02)
+        self.settled()
+        return [json.dumps(answer)]
+
+    def do_theme(self, name):
+        return self.ask_launcher(dict(op='apply_theme', id=name))
+
+    def do_text_size(self, px):
+        return self.ask_launcher(dict(op='set_text_size', px=int(px)))
 
     def redraw(self):
         """Has the pointer cross the bar and a control and come back, since each writes the time anew only as it draws."""
@@ -678,7 +734,7 @@ class Session:
             return said()
 
     def do_app(self, command):
-        env = dict(self.env, WAYLAND_DISPLAY=str(self.trusted / 'apps'))
+        env = dict(self.env, WAYLAND_DISPLAY=str(APPS_SOCKET))
         if 'app' in self.children:
             self.stop('app')
         began = time.monotonic()
@@ -708,8 +764,8 @@ class Session:
 
     def do_restart(self, *names):
         for name in names:
-            if name not in ('lever', 'shell'):
-                raise ValueError('Restart lever, shell or both')
+            if name not in ('launcher', 'lever', 'shell'):
+                raise ValueError('Restart launcher, lever or shell')
         if self.children['fulcrum'].poll() is not None:
             raise RuntimeError('Fulcrum stopped, so the session has to start again: down, then up')
         opened = True
@@ -718,7 +774,7 @@ class Session:
         for name in names:
             if name in self.children:
                 self.stop(name)
-            self.start_lever() if name == 'lever' else self.start_shell()
+            getattr(self, f'start_{name}')()
         self.connected()
         if opened:
             self.open_drawer()
@@ -748,7 +804,7 @@ class Session:
         if name != 'restart':
             self.still_running()
         self.measure()
-        return getattr(self, f'do_{name}')(*args)
+        return getattr(self, f"do_{name.replace('-', '_')}")(*args)
 
     def run(self, step, limit):
         before = self.grab('-t', 'ppm', '-')
@@ -921,7 +977,7 @@ def etc(zone):
     return options
 
 
-def sandbox(home=None, binds=(), files=(), network=True, zone=None):
+def sandbox(home=None, binds=(), files=(), network=True, zone=None, user=None):
     """A bubblewrap command that sees the system's programs, `home` and `binds`, and nothing else of the person's.
 
     Returns the command and the descriptors it reads `files` from. Start it with `OUTER` as its environment, which
@@ -929,19 +985,24 @@ def sandbox(home=None, binds=(), files=(), network=True, zone=None):
     """
     command = ['bwrap', '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--hostname', 'crowbaros',
                *([] if network else ['--unshare-net']),
+               *(['--uid', str(user), '--gid', str(user)] if user else []),
                '--die-with-parent', '--clearenv', '--ro-bind', '/usr', '/usr', *etc(zone),
                '--ro-bind-try', '/opt', '/opt', '--ro-bind-try', '/var/cache/fontconfig', '/var/cache/fontconfig',
                '--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve', '--proc', '/proc', '--dev', '/dev',
-               '--tmpfs', '/tmp', '--perms', '0700', '--tmpfs', str(RUNTIME)]
+               '--tmpfs', '/tmp', '--perms', '0700', '--tmpfs', str(RUNTIME), '--dir', str(LAUNCHER_SOCKET.parent)]
+    for program in UNUSED:
+        if (path := Path('/usr/bin') / program).exists() and not path.is_symlink():
+            command += ['--ro-bind', '/dev/null', str(path)]
     command += ['--bind', str(home), str(HOME)] if home else ['--perms', '0700', '--tmpfs', str(HOME)]
     for name in ('bin', 'sbin', 'lib', 'lib64'):
         link = Path('/') / name
         command += ['--symlink', os.readlink(link), str(link)] if link.is_symlink() else [
             '--ro-bind-try', str(link), str(link)]
-    for kind, source, target in binds:
-        command += [f'--{kind}', str(source), str(target)]
+    for kind, *paths in binds:
+        command += [f'--{kind}', *map(str, paths)]
     descriptors = []
-    person = f'person:x:{os.getuid()}:{os.getgid()}::{HOME}:/bin/sh\n'.encode()
+    person = ''.join(f'{name}:x:{user or os.getuid()}:{user or os.getgid()}::{HOME}:/bin/sh\n'
+                     for name in ('person', 'crowbar-shell')).encode()
     for target, data in (('/etc/passwd', person), *files):
         reader, writer = os.pipe()
         with os.fdopen(writer, 'wb') as pipe:
@@ -971,7 +1032,8 @@ def build():
     gpui = ROOT / 'third_party/gpui/packaging/prepare-gpui.py'
     subprocess.run([sys.executable, str(gpui)], check=True)
     for folder, words in (
-            (ROOT, ('-p', 'crowbar-lever', '-p', 'crowbaros-shell', '--bins', '--example', 'crowbar-stub-harness')),
+            (ROOT, ('-p', 'crowbar-lever', '-p', 'crowbaros-shell', '-p', 'crowbar-launcher',
+                    '-p', 'crowbaros-lever-settings', '--bins', '--example', 'crowbar-stub-harness')),
             (ROOT / 'compositor', ('--features', 'nested', '--bin', 'crowbar-compositor'))):
         result = subprocess.run(capacity.command('build', 'cargo', 'build', '--locked', '--quiet', *words), cwd=folder)
         if result.returncode:
@@ -1020,11 +1082,12 @@ def fresh(folder):
     seed_home(folder / 'home')
 
 
-def show_display(folder, window):
+def show_display(folder, window, size):
     """Starts the session's display in a sandbox of its own, the only one a watching person's display enters."""
     (folder / 'display.conf').write_text(
-        'swaybg_command -\nxwayland disable\noutput * mode {}x{}\ndefault_border none\n'
-        'for_window [app_id="org.crowbaros.Fulcrum"] fullscreen enable\n'.format(*SIZE))
+        'swaybg_command -\nxwayland disable\n'
+        f'output * mode {size}\ndefault_border none\n'
+        'for_window [app_id="org.crowbaros.Fulcrum"] fullscreen enable\n')
     binds = [('bind', folder / 'display', DISPLAY), ('ro-bind', folder / 'display.conf', '/display.conf')]
     settings = dict(XDG_RUNTIME_DIR=DISPLAY, SWAYSOCK='/tmp/sway.sock', WLR_RENDERER='pixman', WLR_LIBINPUT_NO_DEVICES=1)
     if window:
@@ -1068,13 +1131,15 @@ def keep(request):
     try:
         for name, login in logins.items():
             live_accounts.keep_only_login(name, login, history / 'before' / name)
-        children.append(show_display(folder, request['window']))
+        children.append(show_display(folder, request['window'], request['size']))
         binds = [('bind', folder, INSIDE), ('ro-bind', folder / 'display', DISPLAY)]
+        binds += [('ro-bind', PROGRAMS, '/usr/local/bin'), ('tmpfs', APPS),
+                  ('ro-bind', LEVER_SETTINGS, APPS / LEVER_SETTINGS.name)]
         binds += [('ro-bind', path, path) for path in (PROGRAMS, FULCRUM, Path(__file__).resolve().parent, *ASSETS)]
         binds += [('bind', login, HOME / live_accounts.HARNESSES[name].folder) for name, login in logins.items()]
         files = [(HOME / path, text.encode()) for path, text in request['files'].items()]
         command, descriptors = sandbox(folder / 'home', binds, files, network=request['network'],
-                                       zone=None if request['network'] else 'UTC')
+                                       zone=None if request['network'] else 'UTC', user=PERSON)
         alive_until, held = os.pipe()
         driver = [*command, '/usr/bin/python3', '-B', str(Path(__file__).resolve()), 'serve', '--held', str(held),
                   json.dumps(request['session'])]
@@ -1095,8 +1160,8 @@ def keep(request):
                 print(f'{name}: could not clear what the session left beside its login: {error}', flush=True)
 
 
-def build_clock(folder):
-    subprocess.run(['cc', '-shared', '-fPIC', '-O1', '-o', str(folder / 'clock.so'), str(CLOCK)], check=True)
+def build_library(source, library):
+    subprocess.run(['cc', '-shared', '-fPIC', '-O1', '-o', str(library), str(source)], check=True)
 
 
 def lock_session(folder):
@@ -1107,7 +1172,7 @@ def lock_session(folder):
 def up(folder, options):
     names = list(dict.fromkeys(options.harness or [STUB]))
     scripted = names == [STUB]
-    missing = [name for name in (*TOOLS, *(['cc'] if scripted else [])) if not shutil.which(name)]
+    missing = [name for name in TOOLS if not shutil.which(name)]
     if missing:
         raise SystemExit(f"Missing on PATH: {', '.join(missing)}")
     harnesses, logins, files, locks = {}, {}, {}, []
@@ -1135,9 +1200,10 @@ def up(folder, options):
         (folder / 'released' / name).touch()
     for path in files:
         (folder / 'home' / path).parent.mkdir(mode=0o700, exist_ok=True)
+    build_library(LAUNCHER, folder / 'launcher.so')
     if scripted:
-        build_clock(folder)
-    request = dict(folder=str(folder), window=window, logins=logins, files=files, network=not scripted,
+        build_library(CLOCK, folder / 'clock.so')
+    request = dict(folder=str(folder), window=window, size=options.size, logins=logins, files=files, network=not scripted,
                    session=dict(harnesses=harnesses, model=options.model, effort=options.effort, mode=options.mode))
     with (folder / 'session.log').open('wb') as log:
         keeper = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), 'keep'], stdin=subprocess.PIPE,
@@ -1179,8 +1245,11 @@ def reload(folder, limit):
     changed = [name for name, path in WATCHED.items() if digest(path) != started.get(name)]
     if 'fulcrum' in changed:
         raise SystemExit('Fulcrum changed, so the session has to start again: down, then up')
+    settings = digest(SETTINGS) != started.get('settings')
+    if settings:
+        print('Lever Settings changed. Close it and open it again to see how')
     if not changed:
-        print('The session already runs these programs')
+        print(f"The session already runs {'the rest' if settings else 'these programs'}")
         return
     drive(folder, ['restart', *changed], limit)
     print(f"Restarted {' and '.join(changed)}")
@@ -1268,6 +1337,7 @@ def command_line():
     start.add_argument('--script', type=Path, help='what the scripted harness does (default: live_script.json)')
     start.add_argument('--held', action='append', choices=HOLDS,
                        help='make the scripted harness wait there until `release`')
+    start.add_argument('--size', default=SIZE, type=display_size, help='the size of the display (default: %(default)s)')
     start.add_argument('--window', action='store_true',
                        help='show the session in a window on the display WAYLAND_DISPLAY names')
     start.add_argument('--no-build', action='store_true')
@@ -1302,6 +1372,12 @@ def step_words(options):
                              for word in (value if isinstance(value, list) else [value]))]
     typed = words[2:] if options.step == 'motion' else words
     return [word.replace('\\n', '\n') for word in words] if typed[:1] in (['type'], ['send']) else words
+
+
+def display_size(text):
+    if not re.fullmatch(r'[1-9][0-9]{2,3}x[1-9][0-9]{2,3}', text):
+        raise argparse.ArgumentTypeError('give a width and a height, as in 900x700')
+    return text
 
 
 def session_folder(name):
