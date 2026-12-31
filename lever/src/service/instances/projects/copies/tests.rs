@@ -3774,3 +3774,26 @@ fn copy_review_releases_the_destination_when_the_owner_exits_before_delivery() {
     let review = desk.ask(&json!({"op":"review-copies","type":"copy","project":desk.project,"id":id}));
     assert_eq!(review["reply"], "copy-review", "{review}");
 }
+
+#[test]
+fn copy_review_a_vacant_group_cannot_keep_a_thread_busy_without_control_group_access() {
+    let mut desk = desk_in_copy();
+    let root = desk.dir.join("groups");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    desk.service.set_cgroup_root_for_test(root.clone(), &mut desk.log);
+    let group = desk.service.prepare_work_group(PARENT).unwrap().unwrap();
+    fs::remove_dir(group).unwrap();
+    recover_actions(&mut desk, Some(root));
+    recover_actions(&mut desk, None);
+    assert!(desk.service.prepare_work_group(PARENT).is_err());
+    assert!(desk.service.helper_group(PARENT).is_err());
+    assert!(!desk.service.cgroups.project_action_running(PARENT));
+    let finish = desk.ask(&json!({"op":"finish-thread","thread":PARENT,"turns":0,"finished":true}));
+    assert_eq!(finish["reply"], "thread-finished", "{finish}");
+    let archive = desk.ask(&json!({"op":"preview-project-archive","project":desk.project}));
+    assert_eq!(archive["reply"], "project-archive-preview", "{archive}");
+    let id = desk.rows().into_keys().next().unwrap();
+    let review = desk.ask(&json!({"op":"review-copies","type":"copy","project":desk.project,"id":id}));
+    assert_eq!(review["reply"], "copy-review", "{review}");
+}

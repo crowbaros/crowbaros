@@ -1558,7 +1558,14 @@ impl Service {
         broadcasts.extend(above);
     }
 
+    fn confirm_group_vacancies(&mut self) {
+        let record = Recorder::new(&self.store, &mut self.journal, &mut self.turns);
+        self.cgroups
+            .confirm_vacancies(|id, group| record.save_vacant_group(id, group));
+    }
+
     fn release_drained_copies(&mut self) {
+        self.confirm_group_vacancies();
         let record = Recorder::new(&self.store, &mut self.journal, &mut self.turns);
         self.cgroups
             .release_drained_copies(|owner, copy, kind| record.release_group_copy(owner, copy, kind));

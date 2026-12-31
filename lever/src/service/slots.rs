@@ -2014,6 +2014,7 @@ impl Service {
     }
 
     pub(super) fn check_idle_groups(&mut self) {
+        self.confirm_group_vacancies();
         for thread in self.cgroups.placed_threads() {
             self.check_idle_group(&thread);
         }
@@ -2027,6 +2028,7 @@ impl Service {
     }
 
     pub(super) fn prepare_work_group(&mut self, thread: &str) -> Result<Option<std::path::PathBuf>, String> {
+        self.confirm_group_vacancies();
         self.check_idle_group(thread);
         let project = self.recorded().resource_project(thread)?;
         let budget = project

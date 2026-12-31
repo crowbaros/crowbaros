@@ -132,7 +132,6 @@ impl InterruptedAction {
 
 enum Unresolved {
     Vacant,
-    MissingInReplacementProject,
     Displaced,
     Unreadable,
 }
@@ -160,6 +159,7 @@ pub(super) struct ReservedCopy {
     owner: String,
     standalone: bool,
     observed: Option<Arc<OpenDirectory>>,
+    pending_vacancy: bool,
 }
 
 impl ReservedCopy {
@@ -176,6 +176,9 @@ impl ReservedCopy {
     }
 
     fn vacant(&self, threads: &Directory) -> bool {
+        if self.pending_vacancy {
+            return false;
+        }
         if let Some(group) = &self.observed {
             return group.vacant();
         }
@@ -209,7 +212,19 @@ impl SavedGroup {
             owner: owner.into(),
             standalone: self.standalone,
             observed: None,
+            pending_vacancy: false,
         })
+    }
+
+    fn vacant(&self, threads: &Directory, id: &str) -> bool {
+        let vacant = match self.locate(&threads.path, id) {
+            Ok((project, dir)) => {
+                GroupState::verified(&dir).vacant() && project.as_ref().is_none_or(Directory::current)
+            }
+            Err(Unresolved::Vacant) => true,
+            Err(_) => false,
+        };
+        vacant && threads.current()
     }
 
     fn locate(&self, threads: &Path, id: &str) -> Result<(Option<Directory>, Directory), Unresolved> {
@@ -235,7 +250,12 @@ impl SavedGroup {
                 }
             }
             Err(error) if same_project => Err(error.into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Unresolved::MissingInReplacementProject),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && (self.standalone || self.identity == SavedIdentity::Vacant) =>
+            {
+                Err(Unresolved::Vacant)
+            }
             Err(_) => Err(Unresolved::Displaced),
         }
     }
@@ -344,16 +364,60 @@ impl CgroupManager {
         }
     }
 
+    fn retire_missing_leaves(&mut self) {
+        let gone = self
+            .groups
+            .threads
+            .extract_if(|_, leaf| missing(&leaf.dir.path) && !leaf.action_in_use())
+            .collect::<Vec<_>>();
+        for (id, leaf) in gone {
+            let parent = leaf
+                .project
+                .as_ref()
+                .and_then(|name| self.groups.projects.get(name))
+                .map(|project| project.dir.identity());
+            let group = SavedGroup {
+                project: leaf.project,
+                standalone: false,
+                copy: leaf.action_copy.map(|copy| copy.id.clone()),
+                leaf: leaf.dir.identity(),
+                parent,
+                identity: SavedIdentity::Unverified,
+            };
+            self.remember_unverified_group(&id, &group);
+            self.groups.placements.invalidate();
+        }
+    }
+
+    pub(crate) fn confirm_vacancies(&mut self, mut save: impl FnMut(&str, &SavedGroup) -> bool) {
+        if self.groups.unverified.is_empty() && self.groups.threads.is_empty() {
+            return;
+        }
+        let Some(threads) = self.threads_dir() else { return };
+        self.retire_missing_leaves();
+        for (id, group) in &mut self.groups.unverified {
+            if group.identity == SavedIdentity::Vacant || !group.vacant(&threads, id) {
+                continue;
+            }
+            let vacant = SavedGroup {
+                identity: SavedIdentity::Vacant,
+                ..group.clone()
+            };
+            let saved = save(id, &vacant);
+            for copy in self.groups.reserved_copies.iter_mut().filter(|copy| copy.owner == *id) {
+                copy.pending_vacancy = !saved;
+            }
+            if saved {
+                *group = vacant;
+                self.groups.placements.invalidate();
+            }
+        }
+    }
+
     pub(super) fn unverified_thread(&self, id: &str) -> bool {
         self.groups.unverified.get(id).is_some_and(|group| {
-            self.threads_dir().is_none_or(|threads| {
-                let vacant = match group.locate(&threads.path, id) {
-                    Ok((_, dir)) => GroupState::verified(&dir).vacant(),
-                    Err(Unresolved::Vacant) => true,
-                    Err(_) => false,
-                };
-                !vacant || !threads.current()
-            })
+            group.identity != SavedIdentity::Vacant
+                || self.threads_dir().is_none_or(|threads| !group.vacant(&threads, id))
         })
     }
 
@@ -362,7 +426,13 @@ impl CgroupManager {
             .unverified
             .get(id)
             .is_some_and(|group| group.identity != SavedIdentity::Vacant)
-            && self.unverified_thread(id)
+    }
+
+    pub(in crate::cgroup) fn saved_action_may_remain(&self, id: &str) -> bool {
+        self.groups
+            .unverified
+            .get(id)
+            .is_some_and(|group| group.identity != SavedIdentity::Vacant || group.copy.is_some())
     }
 
     fn threads_dir(&self) -> Option<Directory> {
@@ -402,7 +472,13 @@ impl CgroupManager {
                 } else {
                     CopyRelease::Thread
                 };
-                !copy.vacant(&threads) || !release(&copy.owner, &copy.copy, kind)
+                if !copy.vacant(&threads) || !release(&copy.owner, &copy.copy, kind) {
+                    return true;
+                }
+                if let Some(group) = self.groups.unverified.get_mut(&copy.owner) {
+                    group.copy = None;
+                }
+                false
             });
         }
     }
@@ -469,7 +545,7 @@ impl CgroupManager {
                         },
                         ..group.clone()
                     };
-                    if displaced {
+                    if displaced || !group.standalone {
                         self.remember_unverified_group(id, &observed);
                     }
                     if group.standalone && (!displaced || group.copy.is_none()) {

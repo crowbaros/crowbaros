@@ -1232,10 +1232,12 @@ that takes no other program's word for who is asking.
   its original `threads/<id>/project-action` path.
   Lever keeps the last verified placement for the life of the thread,
   even if the group empties or disappears. If recovery finds the group
-  missing or replaced, it retires the recorded identity. An empty
-  replacement cannot establish that earlier work ended. Once Lever
-  confirms the original group is gone, losing access or finding a new
-  occupant does not bring the earlier work back. A group that later
+  missing or replaced, it retires the recorded identity. Neither an
+  empty replacement nor a missing leaf under a replacement project
+  establishes that earlier work ended. When an unresolved placement
+  becomes verifiably vacant, save that result before reporting the work
+  finished or releasing its copy. Losing access or finding a new
+  occupant cannot bring the earlier work back. A group that later
   appears at the same path cannot inherit the old placement, even if
   its device and inode match. Before inspecting the groups,
   recovery marks their records in the store. It clears those marks
@@ -1244,8 +1246,10 @@ that takes no other program's word for who is asking.
   unusable. Once the kernel confirms the group is empty, new work can
   claim it and record a fresh placement. If Lever can read the thread
   groups but cannot create a new one, it still recovers the earlier
-  workers. If the groups cannot be inspected, the threads with saved
-  placements must wait. Other threads can use process groups.
+  workers. If the groups cannot be inspected, new starts in threads
+  with saved placements must wait. A saved vacancy with no outstanding
+  action still lets the person finish the thread, archive the project
+  or review its copy for removal. Other threads can use process groups.
   [The manager](../lever/src/cgroup/budgets.rs) keeps these paths
   separate from permission checks and Stop.
 - **Token and cost reports follow the harness session.** The adapter

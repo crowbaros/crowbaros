@@ -55,10 +55,10 @@ fn check_unknown(service: &mut Service, log: &mut Log) {
 }
 
 fn check_finished(service: &mut Service, log: &mut Log) {
+    assert_eq!(preview(service, log)["reason"], FINISHED);
     let (row, _) = thread_activity(service, None);
     assert!(!row.retired && !row.working);
     assert!(!service.processes_using_copy(THREAD));
-    assert_eq!(preview(service, log)["reason"], FINISHED);
 }
 
 #[test]
@@ -127,7 +127,16 @@ fn machine_activity_rechecks_a_displaced_group_before_the_next_restart() {
     recover(&mut service, dir.join("groups"), &mut log);
     check_unknown(&mut service, &mut log);
     fs::rename(&group, dir.join("other")).unwrap();
+    let scan = service.inspect_processes();
     check_finished(&mut service, &mut log);
+    assert!(!scan.placements().current());
+    fs::create_dir(&group).unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    check_finished(&mut service, &mut log);
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    assert!(service.prepare_work_group(THREAD).is_err());
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
     assert_eq!(service.prepare_work_group(THREAD).unwrap(), Some(group));
     fs::remove_dir_all(dir).unwrap();
 }
@@ -352,5 +361,228 @@ fn machine_activity_does_not_exclude_a_replacement_session_as_current_work() {
     assert!(service.helper_group(THREAD).is_err());
     assert!(service.processes_block_end_wait(THREAD));
     assert!(fs::read(session.join("cgroup.kill")).unwrap().is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn project_leaf(service: &mut Service) -> PathBuf {
+    let group = service
+        .cgroups
+        .prepare_work(THREAD, Some("book"), None)
+        .unwrap()
+        .unwrap();
+    service.record_group(THREAD).unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    fs::write(group.join("cgroup.kill"), "").unwrap();
+    group
+}
+
+#[test]
+fn machine_activity_a_replacement_project_cannot_prove_the_original_leaf_is_gone() {
+    let (mut service, dir, mut log) = fixture();
+    let group = project_leaf(&mut service);
+    let project = group.parent().unwrap();
+    fs::rename(project, dir.join("prior")).unwrap();
+    fs::create_dir(project).unwrap();
+    for _ in 0..2 {
+        recover(&mut service, dir.join("groups"), &mut log);
+        check_unknown(&mut service, &mut log);
+        assert!(service.prepare_work_group(THREAD).is_err());
+    }
+    assert!(fs::read(dir.join("prior/thread/cgroup.kill")).unwrap().is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_live_vacancy_retires_an_unreadable_identity_before_copy_release() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    for failure in [None, Some("INSERT"), Some("UPDATE")] {
+        let (mut service, dir, mut log) = fixture();
+        let group = project_leaf(&mut service);
+        let project = group.parent().unwrap();
+        fs::set_permissions(project, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&group).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        recover(&mut service, dir.join("groups"), &mut log);
+        fs::set_permissions(project, fs::Permissions::from_mode(0o700)).unwrap();
+        check_unknown(&mut service, &mut log);
+        fs::rename(&group, dir.join("prior")).unwrap();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        if let Some(operation) = failure {
+            db.execute_batch(&format!(
+                "CREATE TRIGGER refuse_vacancy BEFORE {operation} ON meta
+                WHEN NEW.key='process_group:thread' BEGIN SELECT RAISE(IGNORE); END;"
+            ))
+            .unwrap();
+        }
+        service.release_drained_copies();
+        assert_eq!(service.processes_using_copy(THREAD), failure.is_some());
+        db.execute_batch("DROP TRIGGER IF EXISTS refuse_vacancy").unwrap();
+        fs::rename(dir.join("prior"), &group).unwrap();
+        recover(&mut service, dir.join("groups"), &mut log);
+        if failure.is_some() {
+            check_unknown(&mut service, &mut log);
+        } else {
+            check_finished(&mut service, &mut log);
+        }
+        assert!(service.cgroups.thread_dir(THREAD).is_none());
+        assert!(service.prepare_work_group(THREAD).is_err());
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn machine_activity_a_failed_vacancy_write_keeps_the_copy_and_previous_scope() {
+    for failure in ["IGNORE", "ABORT,'full'"] {
+        let (mut service, dir, mut log) = fixture();
+        let group = service.prepare_work_group(THREAD).unwrap().unwrap();
+        replace(&dir, &group, true);
+        recover(&mut service, dir.join("groups"), &mut log);
+        fs::rename(&group, dir.join("other")).unwrap();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER refuse_vacancy BEFORE INSERT ON meta
+            WHEN NEW.key='process_group:thread' BEGIN SELECT RAISE({failure}); END;"
+        ))
+        .unwrap();
+        service.release_drained_copies();
+        check_unknown(&mut service, &mut log);
+        assert!(service.prepare_work_group(THREAD).is_err());
+        db.execute_batch("DROP TRIGGER refuse_vacancy").unwrap();
+        check_finished(&mut service, &mut log);
+        recover(&mut service, dir.join("missing"), &mut log);
+        check_finished(&mut service, &mut log);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn machine_activity_a_missing_leaf_can_be_reclaimed_after_the_new_placement_write_fails() {
+    for vacancy in [false, true] {
+        let (mut service, dir, mut log) = fixture();
+        let group = service.prepare_work_group(THREAD).unwrap().unwrap();
+        fs::rename(&group, dir.join("prior")).unwrap();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER refuse_placement BEFORE INSERT ON meta
+            WHEN NEW.key='process_group:thread' AND json_extract(NEW.value,'$.vacant')={}
+            BEGIN SELECT RAISE(ABORT,'full'); END;",
+            u8::from(vacancy)
+        ))
+        .unwrap();
+        assert!(service.prepare_work_group(THREAD).is_err());
+        assert_eq!(group.exists(), !vacancy);
+        db.execute_batch("DROP TRIGGER refuse_placement").unwrap();
+        if !vacancy {
+            fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        }
+        recover(&mut service, dir.join("groups"), &mut log);
+        check_finished(&mut service, &mut log);
+        assert_eq!(service.prepare_work_group(THREAD).unwrap(), Some(group));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+fn attached_group(service: &mut Service, dir: &Path) -> PathBuf {
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    db.execute_batch(
+        "INSERT INTO projects(id,name) VALUES('book','Book');
+         UPDATE threads SET project_id='book', project_state='chosen' WHERE id='thread';",
+    )
+    .unwrap();
+    service.prepare_work_group(THREAD).unwrap().unwrap()
+}
+
+#[test]
+fn machine_activity_failed_admission_keeps_a_replacement_out_of_the_thread_scope() {
+    let (mut service, dir, mut log) = fixture();
+    let group = attached_group(&mut service, &dir);
+    replace(&dir, &group, true);
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_unknown(&mut service, &mut log);
+    let foreign = group.with_file_name("other");
+    fs::create_dir(&foreign).unwrap();
+    fs::write(foreign.join("cgroup.events"), "populated 1\n").unwrap();
+    fs::remove_dir_all(&group).unwrap();
+    assert!(service.prepare_work_group(THREAD).is_err());
+    fs::create_dir(&group).unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    assert!(service.cgroups.thread_dir(THREAD).is_none());
+    assert!(service.prepare_work_group(THREAD).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_vacant_thread_can_restart_once_the_replacement_leaf_disappears() {
+    let (mut service, dir, mut log) = fixture();
+    let group = attached_group(&mut service, &dir);
+    let project = group.parent().unwrap();
+    fs::remove_dir(&group).unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    fs::rename(project, dir.join("prior-project")).unwrap();
+    fs::create_dir_all(&group).unwrap();
+    fs::write(project.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    assert!(service.prepare_work_group(THREAD).is_err());
+    fs::remove_dir_all(&group).unwrap();
+    assert_eq!(service.prepare_work_group(THREAD).unwrap(), Some(group));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn copy_review_a_nested_reservation_waits_for_the_owners_vacancy_write() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (mut service, dir, mut log) = fixture();
+    let group = project_leaf(&mut service);
+    let project = group.parent().unwrap();
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    db.execute_batch("UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:thread'")
+        .unwrap();
+    fs::set_permissions(project, fs::Permissions::from_mode(0o600)).unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    fs::set_permissions(project, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&group, dir.join("prior")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_vacancy BEFORE INSERT ON meta
+        WHEN NEW.key='process_group:thread' BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        service.release_drained_copies();
+        assert!(service.cgroups.action_uses_copy("book", "draft"));
+        let saved = service.store.saved_groups().unwrap();
+        assert_eq!(serde_json::to_value(&saved[THREAD]).unwrap()["copy"], "draft");
+    }
+    db.execute_batch("DROP TRIGGER refuse_vacancy").unwrap();
+    service.release_drained_copies();
+    assert!(!service.cgroups.action_uses_copy("book", "draft"));
+    let saved = service.store.saved_groups().unwrap();
+    assert!(serde_json::to_value(&saved[THREAD]).unwrap()["copy"].is_null());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_failed_first_placement_can_retry_after_idle_removal() {
+    let (mut service, dir, _log) = fixture();
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_placement BEFORE INSERT ON meta
+        WHEN NEW.key='process_group:thread' BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    assert!(service.prepare_work_group(THREAD).is_err());
+    let group = service.cgroups.thread_dir(THREAD).unwrap();
+    fs::remove_dir(&group).unwrap();
+    db.execute_batch("DROP TRIGGER refuse_placement").unwrap();
+    assert_eq!(service.prepare_work_group(THREAD).unwrap(), Some(group));
     fs::remove_dir_all(dir).unwrap();
 }

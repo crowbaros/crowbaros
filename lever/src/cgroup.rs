@@ -200,10 +200,11 @@ impl CgroupManager {
     }
 
     pub(crate) fn project_action_running(&self, owner: &str) -> bool {
-        (self.root_dir.is_some() || self.expected_dir(owner).is_some())
-            && self
-                .thread_dir(owner)
-                .is_none_or(|group| !self.action_group_stopped(&group))
+        if self.root_dir.is_none() {
+            return self.saved_action_may_remain(owner);
+        }
+        self.thread_dir(owner)
+            .is_none_or(|group| !self.action_group_stopped(&group))
     }
 
     fn end_legacy_project_action(&self, id: &str) {

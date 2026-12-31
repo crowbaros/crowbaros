@@ -780,7 +780,6 @@ impl CgroupManager {
                 "Could not verify the previous control group. Check it before starting work.",
             ));
         }
-        self.groups.unverified.remove(thread);
         if self.changed_project(thread, project) && self.has_fallback_work(thread) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -827,6 +826,7 @@ impl CgroupManager {
                 .ok_or_else(|| io::Error::other("No thread control group."))?
         };
         let dir = Directory::claim(path.clone())?;
+        self.groups.unverified.remove(thread);
         self.groups.assign(thread, Placement::new(project));
         self.groups.threads.insert(
             thread.to_owned(),

@@ -16,6 +16,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
+const MARK_GROUPS: &str = "UPDATE meta SET value=json_set(value,'$.recovering',1)
+    WHERE key GLOB 'process_group:*' AND (?1 IS NULL OR key=?1)";
+const REPLACE_GROUP_MARKS: &str = "INSERT OR REPLACE INTO meta(key,value)
+    SELECT key,json_set(value,'$.recovering',1) FROM meta
+    WHERE key GLOB 'process_group:*' AND (?1 IS NULL OR key=?1)";
 const USES_COPY: &str = "copy_id=?1 OR cwd=?2 OR (cwd>=?2||'/' AND cwd<?2||'0')
     OR id IN (SELECT w.thread FROM shared_copy_folders w JOIN threads t ON t.id=w.thread AND t.cwd=w.cwd
               WHERE w.copy_id=?1)";
@@ -71,7 +76,7 @@ impl Store {
         let failed = |e| format!("could not save control group recovery: {e}");
         let guard = self.conn.unchecked_transaction().map_err(failed)?;
         let saved = self.saved_groups()?;
-        let marked = guard.execute(statement, []).map_err(failed)?;
+        let marked = guard.execute(statement, [None::<&str>]).map_err(failed)?;
         if marked != saved.len() {
             return Err("Could not mark all control groups for recovery.".into());
         }
@@ -83,15 +88,10 @@ impl Store {
         &self,
         inspect: impl FnOnce(&HashMap<String, SavedGroup>) -> Vec<(String, Option<SavedGroup>)>,
     ) -> Result<(), String> {
-        let (saved, status) = match self
-            .mark_groups("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key GLOB 'process_group:*'")
-        {
+        let (saved, status) = match self.mark_groups(MARK_GROUPS) {
             Ok(groups) => (groups, Ok(())),
             Err(error) => {
-                let groups = self.mark_groups(
-                    "INSERT OR REPLACE INTO meta(key,value)
-                     SELECT key,json_set(value,'$.recovering',1) FROM meta WHERE key GLOB 'process_group:*'",
-                )?;
+                let groups = self.mark_groups(REPLACE_GROUP_MARKS)?;
                 (groups, Err(error))
             }
         };
@@ -103,6 +103,25 @@ impl Store {
         }
         finish.commit().map_err(failed)?;
         status
+    }
+
+    pub(crate) fn save_vacant_group(&self, owner: &str, group: &SavedGroup) -> bool {
+        let key = format!("process_group:{owner}");
+        match self.conn.execute(MARK_GROUPS, [&key]) {
+            Ok(1) => {}
+            Ok(0)
+                if self
+                    .conn
+                    .query_row("SELECT NOT EXISTS(SELECT 1 FROM meta WHERE key=?1)", [&key], |row| {
+                        row.get::<_, bool>(0)
+                    })
+                    .unwrap_or(false) => {}
+            _ => {
+                let _ = self.conn.execute(REPLACE_GROUP_MARKS, [&key]);
+                return false;
+            }
+        }
+        self.save_group(owner, Some(group)).is_ok()
     }
 
     pub(crate) fn save_group(&self, owner: &str, group: Option<&SavedGroup>) -> Result<(), String> {
