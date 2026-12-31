@@ -988,7 +988,7 @@ fn a_turn_stop_of_a_report_keeps_its_receipt_without_offering_an_interrupted_ret
         for now in [20, 30] {
             store.close().unwrap();
             store = Store::open(&path, now).unwrap();
-            let receipt: (String, u64, bool) = store
+            let receipt: (String, i64, bool) = store
                 .conn
                 .query_row(
                     "SELECT arrival,turn,turn_interrupted FROM task_arrivals WHERE task=?1",
