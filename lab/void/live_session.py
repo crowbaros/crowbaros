@@ -498,7 +498,12 @@ class Session:
         return left + found['x'] + found['w'] / 2, top + found['y'] + found['h'] / 2
 
     def find(self, name):
-        """The middle of a control on the display, once it is in view and has stopped moving, with nothing over it."""
+        """The middle of a control on the display, once it is in view and has stopped moving, with nothing over it.
+
+        An app draws what the last press opened a moment later, so its display has to be still first.
+        """
+        if self.in_front():
+            self.settled()
         until = time.monotonic() + APPEAR_LIMIT
         last = None
         while time.monotonic() < until:

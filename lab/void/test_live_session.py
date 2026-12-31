@@ -957,6 +957,7 @@ class Driving(unittest.TestCase):
         session.apps.open_windows.return_value = [('org.example.App', 'Example', controls)]
         session.input.size = 1280, 800
         session.frame = lambda: live_tree.Place(50, 30, 402, 332, top=20, bottom=760)
+        session.settled = Mock()
         return session
 
     def test_a_control_is_the_apps_in_front_by_name_or_else_the_drawers(self):
@@ -989,6 +990,14 @@ class Driving(unittest.TestCase):
             session.do_press('Save')
         with patch.object(session, 'drawer', return_value=(60, 0, 400, 800)), self.assertRaisesRegex(LookupError, 'under the drawer'):
             session.do_press('Save')
+        session.input.click.assert_not_called()
+
+    def test_a_press_waits_for_what_the_last_one_opened(self):
+        session = self.app('Open')
+        controls = session.in_front()
+        session.settled.side_effect = lambda: controls.append(replace(controls[1], number=9, role='menu_item', name='Copy'))
+        with self.assertRaisesRegex(LookupError, "'Open' is under 'Copy'"):
+            session.do_press('Open')
         session.input.click.assert_not_called()
 
     def test_a_heading_takes_no_press(self):
