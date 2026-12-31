@@ -12,6 +12,29 @@ pub(super) const SCHEMA_VERSION: u32 = 78;
 pub(super) const STATE_WHEN_LOST: &str = "CASE WHEN EXISTS (SELECT 1 FROM meta \
      WHERE key = 'stopping_subagent:' || subagents.id) THEN 'stopped' ELSE 'interrupted' END";
 
+pub(super) const TURN_WHEN_LOST: &str = "CASE WHEN EXISTS (SELECT 1 FROM stopping_turns \
+     WHERE id=turns.id) THEN 'stopped' ELSE 'interrupted' END";
+
+pub(super) fn end_lost_turns(conn: &Connection, thread: Option<&str>, now: i64) -> Result<(), String> {
+    conn.execute(
+        &format!(
+            "UPDATE turns SET state={TURN_WHEN_LOST}, ended_at=?1,
+                resume_after=CASE WHEN resume_after IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM stopping_turns WHERE id=turns.id)
+                    AND EXISTS (
+                        SELECT 1 FROM turns report
+                        WHERE report.thread_id=turns.thread_id AND report.turn_number=turns.resume_after
+                          AND (report.state='interrupted' OR (report.state='working' AND NOT EXISTS (
+                              SELECT 1 FROM stopping_turns WHERE id=report.id))))
+                    THEN NULL ELSE resume_after END
+             WHERE state='working' AND (thread_id=?2 OR (?2 IS NULL AND id NOT IN (SELECT turn_id FROM held_access)))"
+        ),
+        params![now, thread],
+    )
+    .map(drop)
+    .map_err(|e| format!("could not end working turns: {e}"))
+}
+
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
     format!("lever-v{version}-{}.sqlite", &digest[..8])
@@ -107,6 +130,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT INTO meta(key,value) VALUES('private_outcomes:'||NEW.thread_id, json_array(NEW.id))
              ON CONFLICT(key) DO UPDATE SET value=json_insert(value,'$[#]',NEW.id);
          END;
+         CREATE TEMP VIEW stopping_turns AS
+         SELECT t.id,t.thread_id,t.turn_number FROM main.turns t JOIN main.meta m ON m.key='stopping_turn:'||t.id
+         WHERE t.state='working';
+         CREATE TEMP TRIGGER stopping_turn_ended AFTER UPDATE OF state ON main.turns
+         WHEN OLD.state='working' AND NEW.state<>'working' BEGIN
+             DELETE FROM meta WHERE key='stopping_turn:'||NEW.id;
+         END;
          CREATE TEMP TRIGGER forget_private_outcomes AFTER DELETE ON main.threads
          BEGIN
              DELETE FROM meta WHERE key='private_outcomes:'||OLD.id;
@@ -134,7 +164,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 
     conn.execute_batch(
         "CREATE TEMP TRIGGER turn_quotes_removed AFTER DELETE ON main.turns BEGIN
-             DELETE FROM meta WHERE key='turn_quotes:'||OLD.id;
+             DELETE FROM meta WHERE key IN ('turn_quotes:'||OLD.id,'stopping_turn:'||OLD.id);
          END;
          CREATE TEMP TRIGGER queued_quotes_removed AFTER DELETE ON main.queued BEGIN
              DELETE FROM meta WHERE key='queued_quotes:'||OLD.id;
@@ -158,7 +188,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          SELECT t.id AS turn_id, r.id AS request_id, t.thread_id, t.turn_number, m.value AS binding
          FROM requests r JOIN turns t USING(thread_id,turn_number)
          JOIN meta m ON m.key='held_access:'||r.id
-         WHERE r.kind='choose-access' AND r.state='waiting' AND t.state='working' AND NOT t.prompted",
+         WHERE r.kind='choose-access' AND r.state='waiting' AND t.state='working' AND NOT t.prompted
+           AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id)",
     )
     .map_err(failed)?;
     conn.execute(
@@ -170,12 +201,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(failed)?;
 
     // Recover stale working/waiting rows left behind by an abrupt exit.
-    conn.execute(
-        "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'
-                 AND id NOT IN (SELECT turn_id FROM held_access)",
-        params![now],
-    )
-    .map_err(|e| format!("could not mark interrupted turns: {e}"))?;
+    end_lost_turns(conn, None, now)?;
     conn.execute(
         "UPDATE subagents SET pending_launch = NULL WHERE pending_launch IS NOT NULL",
         [],
@@ -649,7 +675,9 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE tasks SET state='stopped',ended_at=?1 WHERE ended_at IS NULL AND stop_scope IS NOT NULL
+        "UPDATE tasks SET state='stopped',ended_at=?1 WHERE ended_at IS NULL
+         AND (stop_scope IS NOT NULL OR EXISTS (
+             SELECT 1 FROM stopping_turns WHERE thread_id=tasks.child_thread AND turn_number=tasks.child_turn))
          AND id NOT IN (SELECT task FROM fleet_outbox)",
         [now],
     )

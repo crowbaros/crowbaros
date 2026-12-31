@@ -479,3 +479,32 @@ fn a_report_from_a_later_scheduled_turn_keeps_its_reference_before_and_after_a_c
         }
     }
 }
+
+#[test]
+fn a_turn_stop_before_restart_matches_the_prompt_under_a_report() {
+    for whole_thread in [true, false] {
+        let (mut book, thread, [_, second]) = working();
+        compare(&mut book, &thread, &second);
+        begin(&mut book, &thread, Start::Report(2));
+        let request = if whole_thread {
+            json!({"op":"stop","thread":thread})
+        } else {
+            json!({"op":"stop","thread":thread,"turn":3})
+        };
+        assert_eq!(book.call(request)["reply"], "ok");
+        drop(book.svc);
+        let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
+        book.svc = svc;
+        book.harness = harness;
+        book.log = log;
+        let history = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(history["turns"][2]["state"], "stopped", "{history}");
+        assert_eq!(
+            history["turns"][3]["state"],
+            if whole_thread { "stopped" } else { "interrupted" },
+            "{history}"
+        );
+        assert_eq!(history["turns"].as_array().unwrap().len(), 4);
+        book.assert_no_work();
+    }
+}

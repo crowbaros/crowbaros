@@ -963,3 +963,42 @@ fn check_readers(store: &Store, every: &[Standing]) {
     }
     store.conn.execute_batch("ROLLBACK").unwrap();
 }
+
+#[test]
+fn a_turn_stop_of_a_report_keeps_its_receipt_without_offering_an_interrupted_return() {
+    for stop in [true, false] {
+        let mut store = store_in_temp("stop-report");
+        let path = store.path().to_owned();
+        begin_thread(&store, "parent", "Check");
+        store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
+        let task = give(&store, "child");
+        store.finish_turn("child", 1, &TurnState::Done, None, 13).unwrap();
+        let mut ready = store
+            .finish_task("child", 1, 13)
+            .unwrap()
+            .finished()
+            .unwrap()
+            .ready
+            .unwrap();
+        ready.tasks.push(task.clone());
+        store.begin_result_turn(&ready, "Results", 14, &[]).unwrap();
+        if stop {
+            store.mark_turn_stopping("parent", 2).unwrap();
+        }
+        for now in [20, 30] {
+            store.close().unwrap();
+            store = Store::open(&path, now).unwrap();
+            let receipt: (String, i64, bool) = store
+                .conn
+                .query_row(
+                    "SELECT arrival,turn,turn_interrupted FROM task_arrivals WHERE task=?1",
+                    [&task],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(receipt, ("arrived".into(), 2, !stop));
+            assert!(store.untold_tasks("parent", 2).unwrap().is_empty());
+        }
+        discard(store);
+    }
+}

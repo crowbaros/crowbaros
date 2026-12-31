@@ -1235,6 +1235,58 @@ fn stop_in_side_withdraws_every_message_it_still_has_queued() {
     }
 }
 
+const REFUSE_PARENT_STOP_AND_END: &str =
+    "CREATE TRIGGER refuse_end BEFORE UPDATE OF state ON turns WHEN NEW.state='stopped' AND NEW.turn_number=3
+     BEGIN SELECT RAISE(ABORT,'full'); END;
+     CREATE TRIGGER refuse_stop BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+     AND NEW.key='stopping_turn:'||(SELECT id FROM turns WHERE turn_number=3)
+     BEGIN SELECT RAISE(ABORT,'full'); END;";
+
+#[test]
+fn saving_the_withdrawn_turns_end_releases_side_and_parent_on_the_same_wake() {
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    beside.record_unprompted_parent_turn(false);
+    beside.pair.db.execute_batch(REFUSE_PARENT_STOP_AND_END).unwrap();
+    let stop = json!({"op":"stop","thread":side});
+    assert_eq!(beside.person(stop.clone())["code"], "storage-error");
+    let next = json!({"op":"send","thread":side,"text":"Next"});
+    assert_eq!(beside.person(next.clone())["code"], "storage-error");
+
+    beside.pair.db.execute_batch("DROP TRIGGER refuse_end").unwrap();
+    beside.pair.service.on_wake(&mut beside.pair.log);
+    assert_eq!(beside.state(&parent), "stopped");
+    assert_eq!(beside.person(stop)["reply"], "ok");
+    assert_eq!(beside.person(next)["reply"], "sent");
+    let sent = beside.person(json!({"op":"send","thread":parent,"text":"Next"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+#[test]
+fn a_side_stop_waits_for_the_withdrawn_parent_turn_to_be_saved() {
+    for running in [false, true] {
+        let mut beside = Beside::new("full-access");
+        let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+        beside.record_unprompted_parent_turn(running);
+        beside.pair.db.execute_batch(REFUSE_PARENT_STOP_AND_END).unwrap();
+        let stop = json!({"op":"stop","thread":side});
+        for _ in 0..2 {
+            let refused = beside.person(stop.clone());
+            assert_eq!(refused["code"], "storage-error", "{refused}");
+            beside.wake();
+        }
+        beside.pair.db.execute_batch("DROP TRIGGER refuse_stop").unwrap();
+        beside.wake();
+        let saved = beside.person(stop);
+        assert_eq!(saved["reply"], "ok", "{saved}");
+        beside.pair.db.execute_batch("DROP TRIGGER refuse_end").unwrap();
+        let path = std::path::Path::new(beside.pair.db.path().unwrap());
+        let reopened = Store::open(path, unix_now()).unwrap();
+        assert_eq!(reopened.turn_state(&parent, 3).unwrap(), Some(TurnState::Stopped));
+        reopened.close().unwrap();
+    }
+}
+
 #[test]
 fn stop_in_side_withdraws_a_message_whose_parent_turn_has_not_been_prompted() {
     for running in [false, true] {

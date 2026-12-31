@@ -159,6 +159,34 @@ fn goal_harness_origin_a_whole_thread_stop_still_catches_a_scheduled_turn() {
     refused(&mut book, &thread);
 }
 
+#[test]
+fn a_turn_stop_already_in_force_survives_restart_before_the_late_turn_confirms() {
+    for whole_thread in [false, true] {
+        let (mut book, thread, [first, _]) = working();
+        if whole_thread {
+            assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+            assert_eq!(task_cancellations(&book.harness), ["book"]);
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+            begin(&mut book, &thread, Start::Schedule);
+        } else {
+            job(&book, &thread);
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+            stop(&mut book, &thread, &first);
+            begin(&mut book, &thread, Start::Report(2));
+        }
+        assert_eq!(task_cancellations(&book.harness), ["book"]);
+        drop(book.svc);
+        let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
+        book.svc = svc;
+        book.harness = harness;
+        book.log = log;
+        let history = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(history["turns"][1]["state"], "done");
+        assert_eq!(history["turns"][2]["state"], "stopped", "whole thread: {whole_thread}");
+        book.assert_no_work();
+    }
+}
+
 fn separate_turns(start: Start, for_goal: bool) {
     let (mut book, thread, [first, second]) = working();
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);

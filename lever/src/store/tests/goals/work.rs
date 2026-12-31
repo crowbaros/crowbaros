@@ -678,3 +678,33 @@ fn pending_asks_and_parked_answers_follow_the_asking_turn_even_after_another_goa
     assert!(tree.store.root_asks().unwrap().is_empty());
     tree.close();
 }
+
+#[test]
+fn a_turn_stop_is_part_of_the_goal_commit_before_the_harness_is_told() {
+    let (mut tree, query, [goal, _]) = setup("goal-stop-crash");
+    let turn = start(&tree, &message(&goal, 1, "check")).unwrap();
+    let tasks = tree.give("book", &["reader"]);
+    let request = stop(&query, &goal, 1);
+    tree.store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+             BEGIN SELECT RAISE(ABORT,'full'); END",
+        )
+        .unwrap();
+    let failed = tree.store.change_goal(&request, false, GoalActor::Drawer, 18);
+    assert!(matches!(failed, Err(crate::project::ProjectError::Storage(_))));
+    assert_eq!(tree.state(&tasks[0]), "working");
+    tree.store.conn.execute_batch("DROP TRIGGER full").unwrap();
+    let (saved, _) = tree.store.change_goal(&request, false, GoalActor::Drawer, 19).unwrap();
+    assert!(!saved.replayed);
+    assert_eq!(saved.goal.state, GoalState::Stopped);
+    for _ in 0..2 {
+        tree.reopen();
+        assert_eq!(tree.store.turn_state("book", turn).unwrap(), Some(TurnState::Stopped));
+        assert_eq!(tree.store.turn_state("reader", 1).unwrap(), Some(TurnState::Stopped));
+        assert_eq!(tree.state(&tasks[0]), "stopped");
+        assert_eq!(tree.arrival(&tasks[0]), "never");
+    }
+    tree.close();
+}

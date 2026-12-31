@@ -14,7 +14,7 @@ pub(super) enum ReadScope {
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
-use super::turns::{HelperStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
+use super::turns::{HarnessStart, HelperStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
     queued_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event,
@@ -2556,7 +2556,7 @@ impl<'a> Recorder<'a> {
                 return Vec::new();
             }
         };
-        let mut task_turns = ended.turns.clone();
+        let mut task_turns: Vec<_> = ended.turns.iter().map(|(turn, _)| *turn).collect();
         for (turn, _) in &ended.subagents {
             if !task_turns.contains(turn) {
                 task_turns.push(*turn);
@@ -2585,8 +2585,12 @@ impl<'a> Recorder<'a> {
             message: compaction_event(thread_id, turn, &record),
         }));
         let record = Recorded::new(self.store, self.journal, self.turns);
-        let unanswered = ended.turns.into_iter();
-        broadcasts.extend(unanswered.map(|turn| record.turn_unanswered(thread_id, turn, None)));
+        broadcasts.extend(
+            ended
+                .turns
+                .into_iter()
+                .map(|(turn, state)| record.turn_lost(thread_id, turn, state)),
+        );
         broadcasts
     }
 
@@ -2854,6 +2858,39 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn stop_desktop_asks(&self, thread: &str, ids: &[String]) -> Result<(), String> {
         self.store.retire_root_asks(thread, ids)
+    }
+
+    pub(super) fn save_turn_stop(&mut self, thread: &str, turn: u64, log: &mut Log) {
+        if let Err(err) = self.store.mark_turn_stopping(thread, turn) {
+            store_failed(log, &err);
+            self.journal.retry_stop(PendingStop::Turn {
+                thread: thread.into(),
+                turn,
+                sender: None,
+            });
+        } else {
+            self.journal.turn_stop_saved(thread, turn);
+        }
+    }
+
+    pub(super) fn withdrawn_turn(&mut self, parent: &str, turn: u64, side: &str) {
+        self.journal.withdrawn_turn(parent, turn, side);
+    }
+
+    pub(super) fn retry_turn_stop(&self, thread: &str, turn: u64) -> Result<(), String> {
+        if self
+            .turns
+            .working_turn(thread)
+            .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
+            || self
+                .turns
+                .working_prompt(thread, turn)
+                .is_some_and(|prompt| prompt.stop_asked.is_some())
+            || self.journal.turn_ending(thread, turn) == Some(&TurnState::Stopped)
+        {
+            self.store.mark_turn_stopping(thread, turn)?;
+        }
+        Ok(())
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
@@ -3656,21 +3693,17 @@ impl<'a> Recorder<'a> {
         self.store.begin_private_input_turn(thread, source, message, now)
     }
 
-    /// Opens the turn that work a harness began on its own is recorded in:
-    /// the thread's newest, when the harness began it and it ended done,
-    /// unless `afresh`, and a new one otherwise. Err when the store begins
-    /// none, which the log says.
     pub(super) fn harness_turn_opened(
         &mut self,
         thread_id: &str,
-        afresh: bool,
+        start: HarnessStart,
         message: &str,
         source: Option<u64>,
         now: i64,
         log: &mut Log,
     ) -> Result<u64, ()> {
         let reopened = match self.store.latest_turn(thread_id) {
-            Ok(Some((turn, TurnState::Done, Some(TurnOrigin::Harness)))) if !afresh => {
+            Ok(Some((turn, TurnState::Done, Some(TurnOrigin::Harness)))) if start == HarnessStart::Continue => {
                 match self.store.reopen_harness_turn(thread_id, turn, now) {
                     Ok(true) => Some(turn),
                     Ok(false) => None,
@@ -3690,7 +3723,14 @@ impl<'a> Recorder<'a> {
             Some(turn) => Ok(turn),
             None => self
                 .store
-                .begin_harness_turn_from(thread_id, message, source, waiting, now)
+                .begin_harness_turn_from(
+                    thread_id,
+                    message,
+                    source,
+                    waiting,
+                    start == HarnessStart::Stopping,
+                    now,
+                )
                 .map_err(|err| {
                     store_failed(log, &err);
                 }),
@@ -4573,7 +4613,12 @@ impl<'a> Recorder<'a> {
         self.journal.save_incomplete(self.store);
         if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
+            if state == TurnState::Stopped {
+                self.save_turn_stop(thread_id, turn, log);
+            }
             self.journal.push_turn_ending(thread_id, turn, state, error);
+        } else {
+            self.journal.turn_stop_saved(thread_id, turn);
         }
         match self.store.is_assigned_turn(thread_id, turn) {
             Ok(false) if self.turns.has_open_task(thread_id) => self.turns.check_row_of(thread_id),

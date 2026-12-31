@@ -46,6 +46,13 @@ pub(super) enum TaskContext {
     Delegate,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum HarnessStart {
+    Continue,
+    Separate,
+    Stopping,
+}
+
 pub(super) struct SubagentSteer {
     pub(super) peer: u64,
     pub(super) thread: String,
@@ -2662,14 +2669,7 @@ impl Service {
                 }
             }
             broadcasts.extend(self.end_turn(tid, active.turn, state.clone(), None, log));
-            broadcasts.push(if state == TurnState::Stopped {
-                Broadcast {
-                    thread_id: tid.to_string(),
-                    message: turn_ended(TurnEnd::Stopped, tid, active.turn),
-                }
-            } else {
-                self.recorded().turn_unanswered(tid, active.turn, None)
-            });
+            broadcasts.push(self.recorded().turn_lost(tid, active.turn, state));
         }
         broadcasts.extend(
             self.record()
@@ -2831,6 +2831,7 @@ impl Service {
         let mut broadcasts = Vec::new();
         for (parent, turn) in unprompted {
             broadcasts.extend(self.stop_working_turn(&parent, Some(turn), false, log));
+            self.record().withdrawn_turn(&parent, turn, sender);
             self.turns.want_drain(parent);
         }
         broadcasts
@@ -3086,6 +3087,7 @@ impl Service {
             let session = session_id.clone();
             let turn = prompt.turn;
             prompt.stop_asked.get_or_insert_with(Instant::now);
+            self.record().save_turn_stop(thread_id, turn, log);
             if !whole_thread && let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.cancel_prompt(&session, Some(turn));
             }
@@ -3107,9 +3109,9 @@ impl Service {
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {
                 let sid = session_id.clone();
                 let prompt = matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }).then_some(active.turn);
-                if active.stop_asked.is_none() {
-                    active.stop_asked = Some(Instant::now());
-                }
+                let turn = active.turn;
+                active.stop_asked.get_or_insert_with(Instant::now);
+                self.record().save_turn_stop(thread_id, turn, log);
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     cancel_running_prompt(harness.as_mut(), &sid, whole_thread, prompt);
                 }
@@ -4615,9 +4617,16 @@ impl Service {
         let thread_stopped = self.turns.stop_held(thread_id);
         let held = thread_stopped || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
         self.cancel_chosen_integrations(thread_id);
+        let start = if held {
+            HarnessStart::Stopping
+        } else if separate {
+            HarnessStart::Separate
+        } else {
+            HarnessStart::Continue
+        };
         let Ok(turn) = self
             .record()
-            .harness_turn_opened(thread_id, held || separate, message, origin, unix_now(), log)
+            .harness_turn_opened(thread_id, start, message, origin, unix_now(), log)
         else {
             // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
             if held || separate_prompt {

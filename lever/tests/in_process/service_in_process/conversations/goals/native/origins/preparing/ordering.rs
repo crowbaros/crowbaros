@@ -221,6 +221,15 @@ fn goal_ordering_harness_exit_during_a_reports_stop_keeps_follow_ups_behind_the_
 
 #[test]
 fn goal_shutdown_harness_exit_during_a_prompt_stop_keeps_the_reports_follow_up_queued() {
+    prompt_stopped_under_report(true);
+}
+
+#[test]
+fn a_turn_stop_at_restart_keeps_the_interrupted_reports_follow_up_queued() {
+    prompt_stopped_under_report(false);
+}
+
+fn prompt_stopped_under_report(exit: bool) {
     let mut book = Book::open();
     let thread = book.idle();
     let [first, second] = book.two_goals(&thread);
@@ -231,8 +240,16 @@ fn goal_shutdown_harness_exit_during_a_prompt_stop_keeps_the_reports_follow_up_q
     begin(&mut book, &thread, Start::Report(2));
     queued(&mut book, &thread, &first);
     stop(&mut book, &thread, &second);
-    book.harness.push_event(HarnessEvent::Exited);
-    book.svc.on_harness_readable(&mut book.log);
+    if exit {
+        book.harness.push_event(HarnessEvent::Exited);
+        book.svc.on_harness_readable(&mut book.log);
+    } else {
+        drop(book.svc);
+        let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
+        book.svc = svc;
+        book.harness = harness;
+        book.log = log;
+    }
     book.svc.on_wake(&mut book.log);
     let history = book.call(json!({"op":"resume","thread":thread}));
     assert_eq!(history["turns"][3]["state"], "interrupted", "{history}");
