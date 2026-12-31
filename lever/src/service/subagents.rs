@@ -310,6 +310,9 @@ impl Service {
             return Some(HelperStop::Thread(when));
         }
         let launcher = self.launcher_session(thread, session)?;
+        if let Some((owner, scope)) = record.unsaved_launch_stop(thread, launcher) {
+            return (owner == turn).then_some(scope);
+        }
         if let Some(parent) = record.working_subagent_of_session(thread, launcher) {
             return parent.requested_stop().filter(|_| parent.turn == turn);
         }
@@ -402,6 +405,7 @@ impl Service {
                     pending,
                     owner,
                     helpers: stops.into_keys().collect(),
+                    scope: HelperStop::Individual,
                 });
                 updates
             }
@@ -423,17 +427,15 @@ impl Service {
         pending: u64,
         owner: Option<u64>,
         helpers: &BTreeSet<String>,
+        scope: HelperStop,
         log: &mut Log,
     ) -> Result<Vec<Broadcast>, String> {
+        let stops = self.stops_for_launch(thread, pending, owner);
+        let stop_for = |id: &str| HelperStop::combine(stops.get(id).copied(), helpers.contains(id).then_some(scope));
         let records = self
             .record()
-            .identify_launch(thread, pending, None, owner, |id| helpers.contains(id))?;
-        Ok(self.publish_launch(
-            thread,
-            records,
-            |id| helpers.contains(id).then_some(HelperStop::Individual),
-            log,
-        ))
+            .identify_launch(thread, pending, None, owner, |id| stop_for(id).is_some())?;
+        Ok(self.publish_launch(thread, records, stop_for, log))
     }
 
     fn publish_launch(

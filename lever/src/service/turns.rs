@@ -358,7 +358,7 @@ pub(super) struct WorkingSubagent {
     pub(super) stop_saved: Option<bool>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HelperStop {
     Thread(Instant),
     Individual,
@@ -2035,6 +2035,10 @@ impl TurnTracker {
         false
     }
 
+    pub(super) fn latest_helper_id(&self, thread: &str, session: &str) -> Option<&str> {
+        Some(&self.harness_children.get(thread)?.get(session)?.last()?.subagent_id)
+    }
+
     fn subagent_stop(&self, thread_id: &str, session: &str) -> Option<SubagentStop> {
         Some(self.harness_children.get(thread_id)?.get(session)?.last()?.stop)
     }
@@ -2903,6 +2907,13 @@ impl Service {
 
         let now = Instant::now();
         let child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
+        for id in self.record().stop_launches(thread_id, requested_turn, now) {
+            if let Some(sub) = self.turns.working_subagents.get_mut(&id)
+                && sub.thread_stop().is_none()
+            {
+                sub.stop_asked = Some(HelperStop::Thread(now));
+            }
+        }
         let stopping: Vec<_> = self
             .turns
             .working_subagents()

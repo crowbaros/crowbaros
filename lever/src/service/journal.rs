@@ -3,6 +3,7 @@
 //! overlaid onto `list`/`resume` reads so peers never observe stale `working`
 //! or `waiting` state.
 
+use super::turns::HelperStop;
 use super::wire::unix_now;
 use crate::store::{
     GroupStop, Store, SubagentRecord, TaskReturn, TaskStop, ThreadRecord, ThreadSummary, answer_questions,
@@ -58,6 +59,7 @@ pub(super) enum PendingStop {
         pending: u64,
         owner: Option<u64>,
         helpers: BTreeSet<String>,
+        scope: HelperStop,
     },
     FindDesktopAsks(Option<String>),
     DesktopAsks {
@@ -91,7 +93,7 @@ impl PendingStop {
             Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
             Self::Subagent { thread, .. } => thread.as_deref() == Some(id),
-            Self::SubagentLaunch { .. } => false,
+            Self::SubagentLaunch { thread, scope, .. } => thread == id && matches!(scope, HelperStop::Thread(_)),
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
@@ -263,6 +265,40 @@ impl WriteBehindJournal {
         }
     }
 
+    pub(super) fn stopped_launch(&self, thread: &str, id: &str) -> Option<(u64, HelperStop)> {
+        self.stops.iter().find_map(|stop| match stop {
+            PendingStop::SubagentLaunch {
+                thread: on,
+                owner: Some(turn),
+                helpers,
+                scope,
+                ..
+            } if thread == on && helpers.contains(id) => Some((*turn, *scope)),
+            _ => None,
+        })
+    }
+
+    pub(super) fn stop_launches(&mut self, thread: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
+        let mut stopping = Vec::new();
+        for stop in &mut self.stops {
+            if let PendingStop::SubagentLaunch {
+                thread: on,
+                owner,
+                helpers,
+                scope,
+                ..
+            } = stop
+                && on == thread
+                && (turn.is_none() || turn == *owner)
+                && matches!(scope, HelperStop::Individual)
+            {
+                *scope = HelperStop::Thread(now);
+                stopping.extend(helpers.iter().cloned());
+            }
+        }
+        stopping
+    }
+
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
         if !self.stops.contains(&stop) {
             self.stops.push(stop);
@@ -334,7 +370,11 @@ impl WriteBehindJournal {
             || self.stops.iter().any(|stop| {
                 !matches!(
                     stop,
-                    PendingStop::Subagent { thread: None, .. } | PendingStop::SubagentLaunch { .. }
+                    PendingStop::Subagent { thread: None, .. }
+                        | PendingStop::SubagentLaunch {
+                            scope: HelperStop::Individual,
+                            ..
+                        }
                 )
             })
     }

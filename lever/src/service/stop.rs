@@ -527,7 +527,8 @@ impl Service {
                 pending,
                 owner,
                 helpers,
-            } => self.retry_stopped_launch(thread, *pending, *owner, helpers, log),
+                scope,
+            } => self.retry_stopped_launch(thread, *pending, *owner, helpers, *scope, log),
             PendingStop::FindDesktopAsks(scope) => {
                 let threads = match scope {
                     Some(thread) => vec![thread.clone()],

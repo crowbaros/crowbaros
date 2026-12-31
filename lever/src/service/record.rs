@@ -1364,6 +1364,11 @@ impl<'a> Recorded<'a> {
         !self.turns.may_resume_subagent(thread_id, child) && self.turn_stopped(thread_id, turn)
     }
 
+    pub(super) fn unsaved_launch_stop(&self, thread: &str, session: &str) -> Option<(u64, HelperStop)> {
+        self.journal
+            .stopped_launch(thread, self.turns.latest_helper_id(thread, session)?)
+    }
+
     pub(super) fn stop_over_launcher(
         &self,
         thread_id: &str,
@@ -1373,6 +1378,9 @@ impl<'a> Recorded<'a> {
     ) -> Option<HelperStop> {
         if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
             return Some(HelperStop::Thread(Instant::now()));
+        }
+        if let Some((owner, scope)) = self.unsaved_launch_stop(thread_id, session) {
+            return (owner == turn).then_some(scope);
         }
         if let Some(launcher) = self.working_subagent_of_session(thread_id, session) {
             if launcher.turn != turn {
@@ -2895,6 +2903,10 @@ impl<'a> Recorder<'a> {
             self.store.mark_turn_stopping(thread, turn)?;
         }
         Ok(())
+    }
+
+    pub(super) fn stop_launches(&mut self, thread: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
+        self.journal.stop_launches(thread, turn, now)
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
@@ -4822,8 +4834,9 @@ impl<'a> Recorder<'a> {
         owner: Option<u64>,
         stopping: impl Fn(&str) -> bool,
     ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
-        let records = self.store.identify_launch(thread, pending, parent, owner, &stopping)?;
-        for (session, turn, record) in &records {
+        let mut records = self.store.identify_launch(thread, pending, parent, owner, &stopping)?;
+        for (session, turn, record) in &mut records {
+            self.journal.overlay_subagent(record);
             self.turns.identify_helper(thread, session, &record.id, *turn, parent);
             if record.state == SubagentState::Working && stopping(&record.id) {
                 self.turns.subagent_stop_saved(&record.id, true);
