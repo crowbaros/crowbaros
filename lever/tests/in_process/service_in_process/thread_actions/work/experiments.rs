@@ -873,3 +873,52 @@ fn promoting_the_parent_releases_a_busy_copy_retry_with_its_inherited_pause() {
         check_copy_calls(&work, &child, 2, 1);
     }
 }
+
+#[test]
+fn promoting_a_continued_parent_releases_a_busy_copy_under_its_earlier_assignment() {
+    let mut work = parent_in_folder(HarnessKind::ClaudeCode, FULL, false);
+    work.limits(3, 5);
+    let root = work.parent.clone();
+    let assign = |work: &mut Working, key: &str, assignments: &[Value]| {
+        let request = json!({
+            "op":"delegate","thread":root,"turn":1,"key":key,"report":"group","assignments":assignments
+        });
+        let given = by_person(&mut work.pair, &request);
+        assert_eq!(given["reply"], "delegated", "{given}");
+        given
+    };
+    let choice = asking::assign("claude");
+    let model = choice["model"].as_str().unwrap();
+    let first = assign(&mut work, "first", &[choice.clone(), choice.clone()]);
+    let parent = first["tasks"][0]["child"].as_str().unwrap();
+    work.opens(parent, 1, model);
+    work.opens(first["tasks"][1]["child"].as_str().unwrap(), 1, model);
+    let child = assign_experiments(&mut work, parent, 1).pop().unwrap();
+    start_busy_copy(&mut work, &child);
+    work.breaks_off(parent, 1);
+    let later = assign(&mut work, "later", &[with("claude", &json!({"continue_child":parent}))]);
+    work.opens(parent, 2, model);
+    let pause = json!({"op":"pause-group","thread":root,"group":first["group"]});
+    assert_eq!(by_person(&mut work.pair, &pause)["reply"], "ok");
+    let held = work.row_of(parent, &child);
+    assert_eq!(held["pause"]["inherited"], true, "{held}");
+    deliver_busy(&mut work, &child);
+    let promote = json!({"op":"promote","thread":parent,"task":later["tasks"][0]["task"]});
+    let pair = &mut work.pair;
+    let outcome = pair
+        .service
+        .handle_request(PERSON, true, false, &promote, &mut pair.log);
+    assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+    let released = work.row_of(parent, &child);
+    let updates = branches::task_rows(outcome.broadcasts);
+    let nested: Vec<_> = updates.iter().filter(|task| task["id"] == held["id"]).collect();
+    assert!(work.prompt_in(&child, 1).is_some(), "{}", work.row_of(parent, &child));
+    assert_eq!(released["pause"]["state"], "released", "{released}");
+    assert_eq!(
+        released["pause"]["revision"],
+        held["pause"]["revision"].as_u64().unwrap() + 1
+    );
+    assert_eq!(nested, [&released]);
+    work.pair.service.on_wake(&mut work.pair.log);
+    check_copy_calls(&work, &child, 2, 1);
+}

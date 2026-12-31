@@ -3566,11 +3566,14 @@ Apply these rules at each step of a
   Before releasing held work, check the original assignment, pause
   revision, access and destination again. Stop wins over a pending
   release. Save promotion and the release of inherited pauses in
-  one transaction. For Pause, Resume and promotion, use the task
-  summaries from that transaction to update pending copy creation,
-  wake notices and publish the result. A nested group with a pause of
-  its own stays paused. Restore the retry deadline for a busy creation
-  only for the matching child and turn when its pause ends.
+  one transaction. Check the current assignment to authorize promotion.
+  Release inherited pauses under every assignment of that thread,
+  including work it gave out before a continuation. For Pause, Resume
+  and promotion, use the task summaries from that transaction to update
+  pending copy creation, wake notices and publish the result. A nested
+  group with a pause of its own stays paused. Restore the retry deadline
+  for a busy creation only for the matching child and turn when its
+  pause ends.
 - **Apply only the reviewed changes.** Bind the protected ask to the
   assignment, owner, system copy, paths and digest of the comparison.
   Check them and current permission again before applying anything.
