@@ -1258,7 +1258,7 @@ pub fn has_live_in_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]
         || CLEANUP.with_borrow(Option::is_some) && live(&ProcessTree::for_harness(pgid, keep_harnesses, &workers))
 }
 
-pub(crate) fn group_gone(pgid: u32) -> bool {
+fn group_gone(pgid: u32) -> bool {
     single_process(pgid)
         .and_then(Pid::from_raw)
         .is_none_or(|pid| rustix::process::test_kill_process_group(pid) == Err(rustix::io::Errno::SRCH))

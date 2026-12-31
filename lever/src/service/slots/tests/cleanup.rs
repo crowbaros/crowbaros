@@ -271,14 +271,19 @@ fn one_cleanup_pass_a_held_tree_cannot_hide_or_follow_a_reused_group() {
     let group = leader.id();
     let birth = sys::start_time(group).unwrap();
     let mut held = group_child(group);
+    let session = sys::live_session(group).unwrap().0;
     assert!(leader.wait().unwrap().success());
-    service.cgroups.record_fallback_process("earlier", group, birth - 1);
+    service
+        .cgroups
+        .record_fallback_group("earlier", (group, birth - 1), session);
     {
         let _pass = sys::cleanup_pass();
         service.kill_thread_group("earlier", &[]);
     }
     assert_eq!(service.harnesses.held_kills.len(), 1);
-    service.cgroups.record_fallback_process("current", group, birth);
+    service
+        .cgroups
+        .record_fallback_group("current", (group, birth), session);
     let mut worker = group_child(group);
     let current = HarnessKey::Thread("current".into());
     let keep = service.active_harness_pids(Some(&current));
@@ -2041,4 +2046,34 @@ fn check_exit(service: &mut Service, thread: &str, other: u32) {
     let event: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(event["process"]["pid"], other);
     assert_eq!(event["process"]["exit_code"], 17);
+}
+
+#[test]
+fn one_cleanup_pass_disowns_a_group_reused_outside_lever_before_its_new_leader_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for retired in [false, true] {
+        let (mut service, dir) = test_service("reused-outside");
+        let mut leader = group_child(0);
+        let group = leader.id();
+        let old = (group, sys::start_time(group).unwrap() - 1);
+        let mut worker = group_child(group);
+        service.cgroups.record_fallback_process("earlier", old.0, old.1);
+        if retired {
+            service.cgroups.retire("earlier", None);
+        }
+        service.harvest_reaped_orphans();
+        let kept = service.cgroups.tracks_fallback("earlier", old);
+        assert!(leader.wait().unwrap().success());
+        let claimed = service.cgroups.claim_fallback(worker.id(), old);
+        let visible = service.cgroups.thread_child_pids("earlier", None, &[]);
+        assert!(worker.wait().unwrap().success());
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            !kept && !claimed && visible.is_empty(),
+            "retired={retired} kept={kept} claimed={claimed} visible={visible:?}"
+        );
+        assert!(!service.cgroups.retired("earlier"));
+    }
 }

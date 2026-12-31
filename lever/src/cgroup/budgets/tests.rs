@@ -2659,3 +2659,118 @@ fn project_budgets_action_reserves_only_its_destination_until_the_nested_group_d
     assert!(groups.action_uses_copy("book", "notes"));
     assert!(!groups.action_uses_copy("book", "draft"));
 }
+
+#[test]
+fn machine_activity_a_foreign_group_cannot_claim_an_adopted_worker_after_its_session_leader_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for reaped in [false, true] {
+        departed_session(reaped);
+    }
+}
+
+fn departed_session(reaped: bool) {
+    use std::io::{BufRead, BufReader};
+
+    let program = r#"import os, subprocess, sys
+launcher = os.fork()
+if launcher == 0:
+    os.setpgid(0, 0)
+    worker = subprocess.Popen(["sleep", "30"])
+    print(worker.pid, flush=True)
+    os._exit(0)
+os.waitpid(launcher, 0)
+print(launcher, flush=True)
+sys.stdin.read()
+"#;
+    let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+    let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+    let [worker, launcher] = std::array::from_fn(|_| lines.next().unwrap().unwrap().parse::<u32>().unwrap());
+    let fd = sys::PidFd::open(worker).unwrap();
+    let stale = sys::start_time(worker).unwrap() - 1;
+    let mut groups = CgroupManager::disabled();
+    groups.prepare_work("other", Some("book"), None).unwrap();
+    groups.prepare_work("current", Some("trip"), None).unwrap();
+    groups.record_fallback_process("other", launcher, stale);
+    groups.record_fallback_process("current", harness.id(), sys::start_time(harness.id()).unwrap());
+    drop(harness.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sys::live_session(harness.id()).is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(sys::live_session(harness.id()).is_none());
+    if reaped {
+        harness.wait().unwrap();
+    }
+    let owner = groups.thread_id_for_pid(worker);
+    let stale_stop = groups.claim_fallback(worker, (launcher, stale));
+    let stale_wait = groups.pid_belongs_to_thread("other", worker, None, &[]);
+    let mut pending = {
+        let _pass = sys::cleanup_pass();
+        groups.kill_thread_group("other", &[])
+    };
+    while let Some(tree) = pending.pop() {
+        std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
+        let _pass = sys::cleanup_pass();
+        pending.extend(groups.kill_fallback_tree(tree, &[]));
+    }
+
+    let killed = fd.has_exited();
+    if !killed {
+        let _ = fd.terminate(true);
+    }
+    let _ = harness.wait();
+    reap_workers(&[worker], &[]);
+    assert!(!killed && !stale_stop && !stale_wait);
+    assert_ne!(owner.as_deref(), Some("other"));
+}
+
+#[test]
+fn machine_activity_follows_an_adopted_group_leader_and_its_child_to_the_same_session() {
+    use std::io::{BufRead, BufReader};
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let program = r#"import os, sys
+middle = os.fork()
+if middle == 0:
+    leader = os.fork()
+    if leader == 0:
+        os.setpgid(0, 0)
+        child = os.fork()
+        if child == 0:
+            os.execvp("sleep", ["sleep", "30"])
+        print(os.getpid(), child, flush=True)
+        os.execvp("sleep", ["sleep", "30"])
+    os._exit(0)
+os.waitpid(middle, 0)
+sys.stdin.read()
+"#;
+    let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+    let line = BufReader::new(harness.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    let pids: Vec<u32> = line.split(' ').map(|p| p.parse().unwrap()).collect();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while sys::parent_group_session(pids[0]).unwrap().0 != std::process::id() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(sys::parent_group_session(pids[0]).unwrap().0, std::process::id());
+    let mut groups = CgroupManager::disabled();
+    groups.prepare_work("current", Some("trip"), None).unwrap();
+    groups.record_fallback_process("current", harness.id(), sys::start_time(harness.id()).unwrap());
+    let owners: Vec<_> = pids.iter().map(|&p| groups.thread_id_for_pid(p)).collect();
+    let listed = groups.thread_child_pids("current", Some(harness.id()), &[]);
+    let seen: Vec<_> = pids.iter().map(|p| listed.contains(p)).collect();
+    for &pid in &pids {
+        let _ = sys::PidFd::open(pid).unwrap().terminate(true);
+    }
+    drop(harness.stdin.take());
+    let _ = harness.wait();
+    reap_workers(&pids, &[]);
+    assert_eq!(owners, [Some("current".to_owned()), Some("current".to_owned())]);
+    assert_eq!(seen, [true, true]);
+}

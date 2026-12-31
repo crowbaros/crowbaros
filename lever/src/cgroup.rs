@@ -83,6 +83,7 @@ pub struct CgroupManager {
     /// group placement was unavailable, so archive, delete, and unexpected
     /// exit still end every process of that thread.
     fallback_groups: HashMap<String, Vec<(u32, u64)>>,
+    shared_sessions: HashMap<(u32, u64), u32>,
     reused_leaders: HashMap<u32, u64>,
     ending_groups: HashMap<(u32, u64), budgets::EndingGroup>,
     ending_harnesses: HashSet<(u32, u64)>,
@@ -125,6 +126,7 @@ impl CgroupManager {
             root_dir: None,
             placement_disabled: true,
             fallback_groups: HashMap::new(),
+            shared_sessions: HashMap::new(),
             reused_leaders: HashMap::new(),
             ending_groups: HashMap::new(),
             ending_harnesses: HashSet::new(),
@@ -252,7 +254,14 @@ impl CgroupManager {
     /// Records a harness's POSIX process group (`pgid == pid`) for fallback
     /// teardown when control groups are unavailable.
     pub fn record_fallback_process(&mut self, thread_id: &str, pid: u32, started: u64) {
-        let group = (pid, started);
+        let session = sys::live_session(pid)
+            .filter(|&(_, birth)| birth == started)
+            .map_or(pid, |(session, _)| session);
+        self.record_fallback_group(thread_id, (pid, started), session);
+    }
+
+    pub(crate) fn record_fallback_group(&mut self, thread_id: &str, group: (u32, u64), session: u32) {
+        let (pid, started) = group;
         if self.tracks_fallback(thread_id, group) || self.superseded(group) {
             return;
         }
@@ -278,6 +287,9 @@ impl CgroupManager {
             self.remove_ending_group(id);
             self.remove_fallback_group(&thread, id);
             self.clear_empty_retirement(&thread);
+        }
+        if session != pid {
+            self.shared_sessions.insert(group, session);
         }
         self.fallback_groups
             .entry(thread_id.to_owned())
@@ -546,7 +558,7 @@ impl CgroupManager {
 
     pub(crate) fn empty_fallback_owners(&self) -> impl Iterator<Item = String> + '_ {
         self.fallback_registrations()
-            .filter(|&((pgid, _), _)| sys::group_gone(pgid))
+            .filter(|&((pgid, started), _)| !sys::original_group_remains(pgid, started, &[]))
             .map(|(_, thread)| thread.clone())
     }
 
@@ -569,6 +581,10 @@ impl CgroupManager {
                 self.remove_fallback_group(&owner.thread, identity);
                 self.clear_empty_retirement(&owner.thread);
             }
+        }
+        if !self.shared_sessions.is_empty() {
+            let tracked: HashSet<_> = self.registered_groups().map(|(group, _)| group).collect();
+            self.shared_sessions.retain(|group, _| tracked.contains(group));
         }
         let gone: Vec<_> = self
             .ending_children
@@ -709,8 +725,17 @@ impl CgroupManager {
         self.fallback_target(pid) && self.fallback_member(pid, group)
     }
 
+    fn group_session_matches(&self, member: sys::GroupMember, group: (u32, u64)) -> bool {
+        member.group != group.0 || member.session == self.shared_sessions.get(&group).copied().unwrap_or(group.0)
+    }
+
     fn registered_session(&self, member: sys::GroupMember) -> Option<((u32, u64), &String)> {
-        if member.session == member.group || member.pid == member.group {
+        if member.session == member.group
+            || member.pid == member.group
+                && self
+                    .registered_groups()
+                    .any(|(group, _)| group == (member.pid, member.started))
+        {
             return None;
         }
         self.registered_groups().find(|&((pid, birth), _)| {
@@ -721,14 +746,16 @@ impl CgroupManager {
     pub(crate) fn member_of(&self, member: sys::GroupMember, group: (u32, u64)) -> io::Result<bool> {
         match self.registered_session(member) {
             Some((owner, _)) => Ok(owner == group),
-            None => member.belongs_to(group),
+            None => Ok(self.group_session_matches(member, group) && member.belongs_to(group)?),
         }
     }
 
     pub(crate) fn member_including_zombie(&self, pid: u32, group: (u32, u64)) -> bool {
         sys::LiveProcess::including_zombie(pid).is_some_and(|process| {
-            self.registered_session(process.member())
-                .map_or_else(|| process.in_group_or_child(group), |(owner, _)| owner == group)
+            self.registered_session(process.member()).map_or_else(
+                || self.group_session_matches(process.member(), group) && process.in_group_or_child(group),
+                |(owner, _)| owner == group,
+            )
         })
     }
 
@@ -743,10 +770,12 @@ impl CgroupManager {
             if let Some((session, _)) = self.registered_session(candidate.member()) {
                 return session == group;
             }
-            candidate.group == group.0
-                || !self
-                    .registered_groups()
-                    .any(|(id, _)| candidate.member().belongs_to(id).unwrap_or(true))
+            if candidate.group == group.0 {
+                return self.group_session_matches(candidate.member(), group);
+            }
+            !self
+                .registered_groups()
+                .any(|(id, _)| self.member_of(candidate.member(), id).unwrap_or(true))
         })
     }
 
@@ -872,7 +901,7 @@ impl CgroupManager {
             return Ok(Some(thread.clone()));
         }
         for (group, thread) in self.registered_groups() {
-            if member.belongs_to(group)? {
+            if self.group_session_matches(member, group) && member.belongs_to(group)? {
                 return Ok(Some(thread.clone()));
             }
         }
@@ -1577,14 +1606,15 @@ mod tests {
             let group = leader.id();
             let birth = sys::start_time(group).unwrap();
             let mut held = group_child(i32::try_from(group).unwrap());
+            let session = sys::live_session(group).unwrap().0;
             assert!(leader.wait().unwrap().success());
-            groups.record_fallback_process("earlier", group, birth - 1);
+            groups.record_fallback_group("earlier", (group, birth - 1), session);
             let mut pending = {
                 let _pass = sys::cleanup_pass();
                 groups.kill_thread_group("earlier", &[])
             };
             assert_eq!(pending.len(), 1);
-            groups.record_fallback_process("current", group, birth);
+            groups.record_fallback_group("current", (group, birth), session);
             let mut worker = group_child(i32::try_from(group).unwrap());
             sys::REFUSE_SIGNALS_TO.set(Some(held.id()));
             while let Some(tree) = pending.pop() {
