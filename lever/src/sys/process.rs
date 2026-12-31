@@ -185,7 +185,7 @@ fn needs_fresh_scan() -> bool {
 struct ProcessTree {
     incomplete: Cell<bool>,
     reused_children: Cell<bool>,
-    exited_leaders: HashSet<(u32, u64)>,
+    exited: HashSet<(u32, u64)>,
     children: HashMap<u32, Vec<u32>>,
     groups: HashMap<u32, Vec<(u32, u64)>>,
 }
@@ -292,8 +292,8 @@ impl ProcessTree {
         {
             if live {
                 self.groups.entry(group).or_default().push((pid, started));
-            } else if group == pid {
-                self.exited_leaders.insert((pid, started));
+            } else {
+                self.exited.insert((pid, started));
             }
         }
     }
@@ -1163,22 +1163,21 @@ impl GroupMember {
         })
     }
 
-    pub(crate) fn survivors_before_reap(self) -> Option<(Vec<LiveProcess>, bool)> {
-        let (leader, false) = LiveProcess::identity(self.pid)? else {
+    pub(crate) fn exited(self) -> Option<LiveProcess> {
+        let (exited, false) = LiveProcess::identity(self.pid)? else {
             return None;
         };
-        if self.pid != self.group
-            || leader.started != self.started
-            || leader.group != self.group
-            || leader.session != self.session
-        {
-            return None;
-        }
+        (exited.started == self.started && exited.group == self.group && exited.session == self.session)
+            .then_some(exited)
+    }
+
+    pub(crate) fn survivors_before_reap(self) -> Option<(Vec<LiveProcess>, bool)> {
+        self.exited()?;
         let pass = cleanup_pass();
-        let mut tree = ProcessTree::for_harness(self.pid, &[], &[]);
+        let mut tree = ProcessTree::for_harness(self.group, &[], &[]);
         if !pass.process_scan_complete()
             && ProcessTree::current(|snapshot| {
-                snapshot.incomplete.get() || !snapshot.exited_leaders.contains(&(self.pid, self.started))
+                snapshot.incomplete.get() || !snapshot.exited.contains(&(self.pid, self.started))
             })
         {
             tree = ProcessTree::read();
@@ -1304,20 +1303,23 @@ impl LiveProcess {
     }
 
     pub(crate) fn verified_session_leader(self) -> Option<Self> {
-        let (session, birth) = live_session(self.pid)?;
-        if birth != self.started || session == self.pid {
+        self.session_leader(Self::read)
+    }
+
+    fn session_leader(self, read_child: impl FnOnce(u32) -> Option<Self>) -> Option<Self> {
+        if self.session == self.pid {
             return None;
         }
-        let leader = Self::read(session)?;
-        (leader.started <= birth
-            && live_session(session) == Some((session, leader.started))
-            && Self::read(self.pid) == Some(self))
+        let leader = Self::read(self.session)?;
+        (leader.started <= self.started
+            && live_session(self.session) == Some((self.session, leader.started))
+            && read_child(self.pid) == Some(self))
         .then_some(leader)
     }
 
     pub(crate) fn command_parent(self, recorded: impl FnOnce((u32, u64)) -> bool) -> Option<Self> {
         if self.parent == std::process::id() {
-            self.verified_session_leader()
+            self.session_leader(Self::including_zombie)
                 .filter(|leader| recorded((leader.pid, leader.started)))
         } else {
             self.parent_of_current(Self::including_zombie)

@@ -874,7 +874,7 @@ impl CgroupManager {
         if member.pid == member.group && self.ending_groups.contains_key(&(member.group, member.started)) {
             return None;
         }
-        let owner = self.fallback_owner(member).ok()??;
+        let owner = self.fallback_owner(member, || member.exited()).ok()??;
         self.observe_exiting_command(&owner, member);
         Some((owner, Some(member)))
     }
@@ -891,19 +891,11 @@ impl CgroupManager {
             return Ok(Some(tid));
         }
 
-        let moved = self.has_moved_commands();
-        if self.fallback_groups.is_empty() && !self.ending_processes() && !moved {
+        if self.fallback_groups.is_empty() && !self.ending_processes() && !self.has_moved_commands() {
             return Ok(None);
         }
         let process = sys::LiveProcess::read(pid).ok_or_else(|| io::Error::other("Could not identify the process."))?;
-        let owner = self.fallback_owner(process.member());
-        if moved
-            && !matches!(owner, Ok(Some(_)))
-            && let Some(thread) = self.command_ancestor(process)?
-        {
-            return Ok(Some(thread));
-        }
-        owner
+        self.fallback_owner(process.member(), || Some(process))
     }
 
     fn command_ancestor(&self, mut process: sys::LiveProcess) -> io::Result<Option<String>> {
@@ -956,9 +948,21 @@ impl CgroupManager {
             || self.ending_children.values().any(|child| child.belongs_to(thread))
     }
 
-    fn fallback_owner(&self, member: sys::GroupMember) -> io::Result<Option<String>> {
+    fn fallback_owner(
+        &self,
+        member: sys::GroupMember,
+        process: impl FnOnce() -> Option<sys::LiveProcess>,
+    ) -> io::Result<Option<String>> {
         let command = self.command_owner((member.pid, member.started));
-        Ok(self.registered_owner(member, command)?.or(command).map(str::to_owned))
+        let owner = self.registered_owner(member, command).map(|owner| owner.or(command));
+        if !matches!(owner, Ok(Some(_)))
+            && self.has_moved_commands()
+            && let Some(process) = process()
+            && let Some(thread) = self.command_ancestor(process)?
+        {
+            return Ok(Some(thread));
+        }
+        Ok(owner?.map(str::to_owned))
     }
 
     /// Lists live PIDs belonging to `thread_id` (excluding Lever itself,
