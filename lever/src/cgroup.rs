@@ -1028,7 +1028,6 @@ impl CgroupManager {
             }
         }
         let mut unresolved = false;
-        let mut uncounted = false;
         let pids = &mut found.pids;
         if let Some(groups) = self.fallback_groups.get(thread_id) {
             for &(pgid, started) in groups {
@@ -1057,7 +1056,7 @@ impl CgroupManager {
             }
         }
         if matches!(scope, Members::All) || matches!(scope, Members::Earlier) && retirement.is_some() {
-            uncounted |= self.unresolved_commands(thread_id);
+            unresolved |= self.unresolved_commands(thread_id);
             let commands = self.moved_commands(thread_id);
             if !commands.is_empty() {
                 for &pid in pids.as_slice() {
@@ -1065,7 +1064,7 @@ impl CgroupManager {
                         && !commands.contains(&(pid, process.started))
                         && self.command_ancestor(process).is_err()
                     {
-                        uncounted = true;
+                        unresolved = true;
                     }
                 }
             }
@@ -1077,7 +1076,7 @@ impl CgroupManager {
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(_) => {
-                        uncounted = true;
+                        unresolved = true;
                         continue;
                     }
                 }
@@ -1088,7 +1087,7 @@ impl CgroupManager {
                             pids.push(pid);
                         }
                         Ok(false) => {}
-                        Err(_) => uncounted = true,
+                        Err(_) => unresolved = true,
                     }
                 }
             }
@@ -1107,9 +1106,7 @@ impl CgroupManager {
         pids.retain(|&pid| pid != self_pid && Some(pid) != harness_pid && !keep_harnesses.contains(&pid));
         pids.sort_unstable();
         pids.dedup();
-        if uncounted {
-            found.mark_uncounted();
-        } else if unresolved {
+        if unresolved {
             found.mark_unverified();
         }
         found

@@ -2325,17 +2325,22 @@ os.read(r, 1)
     }
     if mode == "partial" {
         assert!(service.processes_using_copy("thread"));
-        assert_eq!(service.retirement("thread").map(|(_, count)| count), Some(None));
+        assert!(service.retirement("thread").is_none());
+        let (row, _) = thread_activity(&service, Some("trip"));
+        assert!(row.retired && row.working);
         assert_eq!(service.cgroups.thread_id_for_pid(child), None);
+        let stoppable = service.stop_process_group("thread");
         service.kill_thread_group("thread", &[]);
         fs::rename(&unavailable, &threads).unwrap();
         assert!(!fd.has_exited());
+        assert!(!stoppable, "unreadable command owner");
     }
     let used = service.processes_using_copy("thread");
     let count = service.retirement("thread").map(|(_, count)| count);
     let (row, _) = thread_activity(&service, Some("trip"));
     let owner = service.cgroups.thread_id_for_pid(child);
     let cpu = service.cgroups.resources("book", None).cpu_ms;
+    let stoppable = service.stop_process_group("thread");
     service.kill_thread_group("thread", &[]);
     sys::take_process_scans_for_test();
     finish(&mut service, &mut log);
@@ -2350,15 +2355,16 @@ os.read(r, 1)
         _ => Some("thread"),
     };
     let proven = expected == Some("thread");
+    assert_eq!(stoppable, proven, "{mode}");
     assert_eq!(owner.as_deref(), expected, "{mode}");
     assert_eq!(used, mode != "foreign", "{mode}");
     assert_eq!(row.retired, used, "{mode}");
+    assert_eq!(row.working, mode == "group", "{mode}");
     assert_eq!(cpu, (!used).then_some(5), "{mode}");
     assert_eq!(
         count,
         match mode {
-            "foreign" => None,
-            "group" => Some(None),
+            "foreign" | "group" => None,
             "adopted" => Some(Some(2)),
             _ => Some(Some(1)),
         },

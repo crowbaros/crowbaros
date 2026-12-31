@@ -245,10 +245,6 @@ impl Membership {
         self.enumeration == Enumeration::Complete
     }
 
-    pub(super) fn mark_uncounted(&mut self) {
-        self.enumeration = Enumeration::Uncounted;
-    }
-
     pub(super) fn mark_unverified(&mut self) {
         if self.complete() {
             self.enumeration = Enumeration::Unverified;

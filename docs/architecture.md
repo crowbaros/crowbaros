@@ -3559,9 +3559,10 @@ Apply these rules at each step of a
   session also identifies the children Lever adopts from that session.
   Check the session and record its survivors before reaping the leader.
   A shared harness session or process group alone cannot identify the
-  command’s children. Keep an unresolved group’s copy reserved and
-  its count unknown until the group is gone. If the evidence for a
-  project is lost, show the project as unknown.
+  command’s children. When the owner cannot be verified, keep the
+  work visible, its copy reserved and its count unknown. That work
+  cannot authorize Stop. If the evidence for a project is lost,
+  show the project as unknown.
 - **Keep one generation of each fallback group.** In memory, the control
   group manager records the harness PID and its start time. A newer
   launch with the same PID permanently ends discovery and retries

@@ -102,7 +102,7 @@ impl Inspection {
                 Default::default()
             };
             let survivors = &background.workers;
-            thread.retired = background.present();
+            thread.retired = background.protects_copy();
             thread.working |= thread.retired && background.count().is_none();
             thread.session_processes = members.iter().any(|(&pid, sample)| {
                 !survivors.contains(&(pid, sample.started))

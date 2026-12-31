@@ -2967,7 +2967,7 @@ os.read(read, 1)
             assert!(groups.copy_in_use("review", None, &[]));
             assert!(groups.retired("review"));
             let work = groups.background("review", None, &[]);
-            assert!(work.present());
+            assert!(!work.present());
             assert_eq!(work.count(), None);
             assert!(groups.thread_child_pids("review", None, &[]).is_empty());
             assert!(groups.needs_new_group("review", Some("notes"), ProcessOwners::default));
