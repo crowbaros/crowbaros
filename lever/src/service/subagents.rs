@@ -320,7 +320,7 @@ impl Service {
         let mut effects = Effects::default();
         let mut stops = std::collections::HashMap::new();
         if parent.is_none() {
-            for sub in self.turns.awaiting_launch(thread, pending) {
+            for sub in self.recorded().awaiting_launch(thread, pending) {
                 if let Some(stop) =
                     self.stop_for_identified_launch(thread, &sub.harness_session_id, owner.unwrap_or(sub.turn))
                 {

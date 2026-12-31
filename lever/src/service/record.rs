@@ -1181,6 +1181,10 @@ impl<'a> Recorded<'a> {
         self.turns.session_turn(thread)
     }
 
+    pub(super) fn awaiting_launch(&self, thread: &str, pending: u64) -> impl Iterator<Item = &WorkingSubagent> {
+        self.turns.awaiting_launch(thread, pending)
+    }
+
     pub(super) fn launch_pending(&self, thread: &str, id: &str) -> bool {
         self.turns.launch_pending(thread, id)
     }
