@@ -3639,12 +3639,14 @@ from what [Lever supports today](../lever/README.md#delegate).
   and new task IDs in `task_retry:` only for members proposed to start.
   While one request checks or prepares a retry, another cannot offer
   that retry or use its access. Withdrawing the competing retry leaves
-  an approved replacement in place. Retrying a system copy beside
-  new work preserves the limit on an unassigned ordinary choice.
+  an approved replacement in place. While a failed system copy
+  has a retry available, starting another copy for the same role
+  and target preserves the limit on an unassigned ordinary choice.
+  Editing the role requires fresh approval and keeps that limit.
   The person can approve a new system copy as the replacement itself.
-  Follow the saved retry IDs back from each replaced assignment.
-  A second member can have the same role, target and access without
-  sharing that history.
+  Match each chain of saved retry IDs to at most one member.
+  Preserve or retire the whole chain together. A second member can
+  have the same role, target and access without sharing that history.
   A member shown as refused keeps its retry and its access limit even
   when a teammate starts. Refuse the request if the choices cannot be
   read. While a Stop or ending awaits a write, keep the choices and ask

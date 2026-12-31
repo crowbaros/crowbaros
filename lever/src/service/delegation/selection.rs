@@ -196,45 +196,18 @@ fn starts_and_refusals(members: &[Proposed]) -> (Vec<usize>, Vec<usize>) {
     (0..members.len()).partition(|&index| members[index].place().is_some())
 }
 
-fn replaced_choices<'a>(choices: &'a [StandingChoice], started: &[(usize, &'a StandingChoice)]) -> BTreeSet<&'a str> {
-    let mut replaced = BTreeSet::new();
-    for &(_, mut choice) in started {
-        while replaced.insert(choice.task.as_str()) {
-            let Some(prior) = choices.iter().find(|prior| prior.retried_by(choice)) else {
-                break;
-            };
-            choice = prior;
-        }
+fn take_chain<'a>(remaining: &mut Vec<&'a StandingChoice>, choice: &'a StandingChoice, taken: &mut BTreeSet<&'a str>) {
+    let mut chain = vec![choice];
+    while let Some(link) = chain.pop() {
+        taken.insert(link.task.as_str());
+        remaining.retain(|&other| {
+            let linked = link.retried_by(other) || other.retried_by(link);
+            if linked {
+                chain.push(other);
+            }
+            !linked
+        });
     }
-    replaced
-}
-
-fn claimed_chain<'a>(chosen: &'a [StandingChoice], task: &'a str) -> BTreeSet<&'a str> {
-    let mut chain = BTreeSet::from([task]);
-    let mut current = Some(task);
-    while let Some(id) = current {
-        current = chosen
-            .iter()
-            .find(|retry| retry.task == id)
-            .and_then(|retry| chosen.iter().find(|prior| prior.retried_by(retry)))
-            .map(|prior| prior.task.as_str())
-            .filter(|prior| chain.insert(prior));
-    }
-    let mut current = Some(task);
-    while let Some(id) = current {
-        current = chosen
-            .iter()
-            .find(|prior| prior.task == id)
-            .and_then(|prior| chosen.iter().find(|retry| prior.retried_by(retry)))
-            .map(|retry| retry.task.as_str())
-            .filter(|retry| chain.insert(retry));
-    }
-    chain
-}
-
-fn remove_claimed_chain(remaining: &mut Vec<&StandingChoice>, chosen: &[StandingChoice], task: &str) {
-    let chain = claimed_chain(chosen, task);
-    remaining.retain(|item| !chain.contains(item.task.as_str()));
 }
 
 fn keep_unassigned_choices(
@@ -248,24 +221,30 @@ fn keep_unassigned_choices(
         .iter()
         .filter(|item| item.remote.is_none() && request.replaces.contains(&item.task))
         .collect();
-    let names = |item: &StandingChoice, assignment: &Assignment| {
-        assignment.role.is_some()
-            && item.role() == assignment.role.as_deref()
-            && item.target.chosen_access(assignment).is_some()
+    let matches = |item: &StandingChoice, assignment: &Assignment| {
+        item.role() == assignment.role.as_deref() && item.target.chosen_access(assignment).is_some()
     };
+    let names = |item: &StandingChoice, assignment: &Assignment| assignment.role.is_some() && matches(item, assignment);
+    let reserved: BTreeSet<_> = remaining
+        .iter()
+        .filter(|item| request.assignments.iter().any(|other| names(item, other)))
+        .map(|item| item.task.as_str())
+        .collect();
     let repeats_copy = starts.iter().any(|&index| {
         members[index].place() == Some(&Place::SystemCopy)
-            && remaining.iter().any(|item| item.system_copy && item.retry_available())
+            && remaining
+                .iter()
+                .any(|item| item.system_copy && item.retry_available() && matches(item, &request.assignments[index]))
     });
     let ordinary_limit = |item: &StandingChoice| repeats_copy && !item.system_copy && item.target.access.limited();
     let mut claim = |indices: &[usize]| {
         let mut claimed = Vec::new();
+        let mut taken = BTreeSet::new();
         let mut changed = Vec::new();
         for &index in indices {
             if let Some(item) = take_retry(&mut remaining, request, index, Some(&members[index])) {
-                let task = item.task.as_str();
+                take_chain(&mut remaining, item, &mut taken);
                 claimed.push((index, item));
-                remove_claimed_chain(&mut remaining, chosen, &task);
             } else {
                 changed.push(index);
             }
@@ -282,48 +261,37 @@ fn keep_unassigned_choices(
                 .iter()
                 .enumerate()
                 .filter(|(_, item)| {
-                    if ordinary_limit(item) && members[index].place() == Some(&Place::SystemCopy) {
-                        return false;
-                    }
                     if !was_refused && ordinary_limit(item) {
-                        return members[index].place() != Some(&Place::SystemCopy)
-                            && item.role() == assignment.role.as_deref()
-                            && item.target.chosen_access(assignment).is_some();
+                        return !expected_system_copy && matches(item, assignment);
                     }
                     item.target.chosen_access(assignment).is_some() && (!keep_role || names(item, assignment))
                 })
                 .min_by_key(|(_, item)| {
-                    let reserved = request.assignments.iter().any(|other| names(item, other));
                     (
                         item.system_copy != expected_system_copy,
                         item.role() != assignment.role.as_deref(),
-                        reserved,
+                        reserved.contains(item.task.as_str()),
                         !item.retry_available(),
                         item.target.access.limited() != was_refused,
                     )
                 });
             if let Some((at, _)) = matching {
                 let item = remaining.swap_remove(at);
-                let task = item.task.as_str();
+                take_chain(&mut remaining, item, &mut taken);
                 claimed.push((index, item));
-                remove_claimed_chain(&mut remaining, chosen, &task);
             }
         }
-        claimed
+        (claimed, taken)
     };
-    let started = claim(starts);
-    let kept = claim(refused);
-    let replaced = replaced_choices(chosen, &started);
-    let kept_chains = kept.iter().fold(BTreeSet::new(), |mut chains, (_, item)| {
-        chains.extend(claimed_chain(chosen, item.task.as_str()));
-        chains
-    });
-    let ordinary_limits = remaining
-        .iter()
-        .filter(|item| ordinary_limit(item) && !replaced.contains(item.task.as_str()));
-    request
-        .replaces
-        .retain(|task| !kept_chains.contains(task.as_str()) && ordinary_limits.clone().all(|item| task != &item.task));
+    let (started, _) = claim(starts);
+    let (kept, mut protected) = claim(refused);
+    protected.extend(
+        remaining
+            .iter()
+            .filter(|item| ordinary_limit(item))
+            .map(|item| item.task.as_str()),
+    );
+    request.replaces.retain(|task| !protected.contains(task.as_str()));
     for &index in refused {
         let choice = &request.assignments[index];
         let mut shared = started

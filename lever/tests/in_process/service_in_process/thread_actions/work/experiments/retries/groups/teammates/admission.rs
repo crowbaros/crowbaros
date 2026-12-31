@@ -771,7 +771,7 @@ fn a_role_with_no_saved_choice_cannot_turn_into_an_unnamed_retry() {
 }
 
 #[test]
-fn r6_refused_ordinary_reviewer_beside_new_copy() {
+fn a_refused_reviewer_keeps_its_limit_beside_a_new_copy_after_a_successful_retry() {
     let mut work = failed_reviewers(false);
     let reader = named(asking::asks("opencode", "files-only"), "reviewer");
     let mut request = asking::request("retry", std::slice::from_ref(&reader));
