@@ -14,7 +14,7 @@ pub(super) enum ReadScope {
 use super::HarnessKey;
 use super::journal::{HelperStop, PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
-use super::turns::{HarnessStart, PendingHelper, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
+use super::turns::{HarnessStart, PendingHelper, SubagentStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
     queued_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event,
@@ -1417,7 +1417,7 @@ impl<'a> Recorded<'a> {
             if launcher.turn != turn {
                 return self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread);
             }
-            return launcher.requested_stop();
+            return self.turns.helper_stop(thread_id, &launcher.subagent_id);
         }
         let original = self.subagent_turn(thread_id, session).ok().flatten();
         if original.is_some_and(|parent| parent > turn)
@@ -1425,19 +1425,23 @@ impl<'a> Recorded<'a> {
         {
             return self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread);
         }
-        let inherited = || {
-            self.stop_for_launch(thread_id, turn)
-                .map_or(HelperStop::Individual, HelperStop::Thread)
-        };
-        if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {
-            return stopped.then(inherited);
+        let inherited = |scope| self.stop_for_launch(thread_id, turn).map_or(scope, HelperStop::Thread);
+        match self.turns.subagent_stop(thread_id, session) {
+            SubagentStop::NotAsked => return None,
+            SubagentStop::Asked(scope) | SubagentStop::Released(scope) => {
+                return Some(match scope {
+                    HelperStop::Thread(_) => scope,
+                    HelperStop::Individual(_) => inherited(scope),
+                });
+            }
+            SubagentStop::CheckRecord => {}
         }
         if let Ok(Some(SubagentSummary {
             state: SubagentState::Stopped,
             ..
         })) = self.subagent_summary(thread_id, session)
         {
-            return Some(inherited());
+            return Some(inherited(HelperStop::individual()));
         }
         if let Some(original) = original {
             return (self.stop_caught(thread_id, original) || self.turn_stopped(thread_id, original))
@@ -5213,7 +5217,7 @@ impl<'a> Recorder<'a> {
         patch: &SubagentPatch<'_>,
         turn: u64,
         record: &SubagentRecord,
-        stop_asked: bool,
+        stop_asked: Option<HelperStop>,
         launcher: Option<&str>,
     ) -> bool {
         let was_working = self.turns.take_working_subagent(&record.id).is_some();
@@ -5222,7 +5226,9 @@ impl<'a> Recorder<'a> {
             patch.harness_session_id,
             &record.id,
             turn,
-            record.state == SubagentState::Stopped || (stop_asked && patch.turn_number == turn),
+            stop_asked
+                .filter(|_| patch.turn_number == turn)
+                .or_else(|| (record.state == SubagentState::Stopped).then(HelperStop::individual)),
             launcher,
         );
         if was_working {

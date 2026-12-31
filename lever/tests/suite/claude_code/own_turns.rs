@@ -167,6 +167,26 @@ fn claude_background_work_that_reports_after_a_stop_does_not_go_on() {
 }
 
 #[test]
+fn claude_can_acknowledge_stop_when_its_report_arrives_after_the_original_timeout() {
+    let dir = TempDir::new();
+    let report = json!([{"step":"text","text":"Going on."},{"step":"sleep_ms","ms":30000}]);
+    let steps = json!([
+        {"step":"background","task_id":"build","after_ms":3000,"steps":report},
+        {"step":"text","text":"Busy."},
+        {"step":"sleep_ms","ms":30000}
+    ]);
+    let (_lever, mut person, thread, first) = started(&dir.0, &steps, &["--stop-timeout-ms", "1500"]);
+    read_until(&mut person, |f| f["event"] == "text");
+    stop(&mut person, &thread);
+    turn_events(&mut person, &thread, first);
+    assert!(harness_runs(&mut person));
+    let own = own_turn(&mut person);
+    let events = turn_events(&mut person, &thread, own);
+    assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
+    assert!(harness_runs(&mut person));
+}
+
+#[test]
 fn claude_stop_before_it_takes_a_message_ends_the_turn_and_keeps_the_harness() {
     let dir = TempDir::new();
     let steps = background(

@@ -3581,13 +3581,15 @@ Apply these rules at each step of a
   confirm a turn, act only on work Lever can identify. A Stop cannot
   bind a future turn. A reopened turn can receive its own Stop. Calls
   sent before it reopened and their descendants keep the earlier
-  deadline.
+  deadline. Keep each subagent’s Stop with its run for commands that
+  arrive after the subagent ends.
 
   Track the cancellation sent to the parent session separately from
-  the hold on replies. Output received under the hold inherits its
-  deadline. Retry a failed write without cancelling the same work
-  twice. A Stop for the whole session can follow one for a prompt, a
-  helper or a command without extending an existing deadline. Before
+  the hold on replies. Give a new turn under the hold time to respond
+  from its own first Stop. Its output cannot extend the deadline of
+  work already asked to stop. Retry a failed write without cancelling
+  the same work twice. A Stop for the whole session can follow one for
+  a prompt, helper or command without extending a deadline. Before
   ending a harness, let each remaining turn, waiting prompt, helper
   and command reach its own first Stop deadline. Ask a late helper
   to stop even if its turn’s deadline has passed. Once the turn ends,

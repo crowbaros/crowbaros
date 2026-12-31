@@ -77,6 +77,23 @@ impl SessionLaunches {
         true
     }
 
+    pub(super) fn knows_turn(&self, turn: u64) -> bool {
+        self.root == Some(turn)
+            || self.stopped.contains_key(&turn)
+            || self
+                .calls
+                .values()
+                .flatten()
+                .chain(self.runs.values())
+                .chain(
+                    self.candidates
+                        .values()
+                        .flatten()
+                        .filter_map(|candidate| candidate.sender.as_ref()),
+                )
+                .any(|source| source.pending().is_none() && source.turn() == turn)
+    }
+
     pub(super) fn stop(&mut self, turn: Option<u64>, now: Instant) {
         if let Some(turn) = turn {
             self.stopped.entry(turn).or_insert(now);

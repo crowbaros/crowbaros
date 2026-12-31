@@ -2285,7 +2285,7 @@ impl Service {
         latest: &HashMap<String, Instant>,
     ) -> Option<Duration> {
         let asked = asked?;
-        let last = latest.get(thread).copied().unwrap_or(asked);
+        let last = latest.get(thread).copied().map_or(asked, |last| last.max(asked));
         let remaining = self.stop_timeout.saturating_sub(last.elapsed());
         if !remaining.is_zero() || self.turns.stop_deadline_ends_harness(thread, turn, helper) {
             return Some(remaining);
@@ -2318,7 +2318,9 @@ impl Service {
         let mut overdue: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time(), &latest) == Some(Duration::ZERO))
+            .filter(|(thread, t)| {
+                self.stop_wait(thread, t.turn, None, t.stop_received(), &latest) == Some(Duration::ZERO)
+            })
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
@@ -2387,7 +2389,7 @@ impl Service {
         let stop = self
             .turns
             .working_turns()
-            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time(), &latest))
+            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_received(), &latest))
             .chain(
                 self.turns
                     .working_subagents()
