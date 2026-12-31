@@ -3094,7 +3094,12 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
 
-    pub(super) fn stop_launches(&mut self, thread: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
+    pub(super) fn stop_launches(
+        &mut self,
+        thread: &str,
+        turn: Option<u64>,
+        now: Instant,
+    ) -> Vec<(String, Option<u64>)> {
         self.journal.stop_launches(thread, turn, now)
     }
 

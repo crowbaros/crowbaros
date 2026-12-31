@@ -350,6 +350,14 @@ impl Service {
         }
         let scoped = requested_turn.is_some() && requested_turn != current;
         let returns_from = requested_turn.filter(|_| scoped);
+        if let Some(turn) = returns_from
+            && matches!(self.recorded().turn_state(thread_id, turn), Ok(None))
+        {
+            return RequestOutcome {
+                reply: Some(ok_reply()),
+                ..Default::default()
+            };
+        }
         self.cancel_checks(Some(thread_id), returns_from);
         self.cancel_launches(Some(thread_id), returns_from);
         self.stop_project_actions(Some(thread_id), returns_from);

@@ -248,6 +248,68 @@ fn a_stop_of_one_turn_leaves_a_command_of_another_running() {
 }
 
 #[test]
+fn a_reopened_harness_turn_receives_its_own_stop_when_the_older_helper_has_finished() {
+    let dir = TempDir::new();
+    let (svc, harness, log, db) = build_with_timeouts(
+        &dir,
+        full_capabilities(),
+        None,
+        fake_config(),
+        DEFAULT_STOP_TIMEOUT,
+        Duration::ZERO,
+    );
+    let mut rig = Rig {
+        svc,
+        harness,
+        log,
+        db,
+        thread: String::new(),
+        dir,
+    };
+    rig.send();
+    rig.start();
+    let thread = rig.thread.clone();
+    let helper = |session: &str, state: &str, owner| HarnessEvent::SubagentUpdated {
+        thread_id: thread.clone(),
+        harness_subagent_id: session.into(),
+        title: Some(session.into()),
+        state: Some(state.into()),
+        error: None,
+        launch: (state == "working").then(|| crowbar_lever::harness::SubagentLaunch {
+            turn: Some(owner),
+            ..Default::default()
+        }),
+    };
+    let report = || HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "Report.".into(),
+    };
+    rig.harness.push_event(helper("old", "working", 1));
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
+    rig.harness.push_events([helper("old", "done", 1), report()]);
+    rig.heard();
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(rig.record()["turns"][1]["state"], "done");
+    rig.harness
+        .push_events([helper("old", "working", 1), helper("new", "working", 2)]);
+    rig.heard();
+    rig.harness.take_calls();
+    assert_eq!(rig.ask(&json!({"op":"stop","thread":thread,"turn":2}))["reply"], "ok");
+    assert_eq!(task_cancellations(&rig.harness), ["new", "s-1"]);
+    rig.harness
+        .push_events([helper("new", "cancelled", 2), helper("old", "done", 1), report()]);
+    rig.heard();
+    let record = rig.record();
+    assert_eq!(record["turns"].as_array().unwrap().len(), 2, "{record}");
+    assert_eq!(record["turns"][1]["state"], "working", "{record}");
+    let stop = json!({"op":"stop","thread":thread});
+    assert_eq!(rig.ask(&stop)["reply"], "ok");
+    assert_eq!(task_cancellations(&rig.harness), ["s-1"]);
+    assert_eq!(rig.ask(&stop)["reply"], "ok");
+    assert!(task_cancellations(&rig.harness).is_empty());
+}
+
+#[test]
 fn a_restart_settles_a_command_that_was_running_in_the_background() {
     let rig = Rig::moved_after_its_turn(DEFAULT_STOP_TIMEOUT);
     let store = Store::open(&rig.db, unix_now()).unwrap();

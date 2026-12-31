@@ -3576,17 +3576,22 @@ Apply these rules at each step of a
   affected working turns and subagents before replying. Each
   [working turn](../lever/src/service/turns.rs) keeps the first Stop
   deadline. The [session record](../lever/src/service/turns/launches.rs)
-  keeps that deadline for late helpers and commands. It tracks which
-  cancellation the parent session received separately from the hold
-  on replies.
-  Retry a failed write without sending the same cancellation again.
-  A Stop for the whole session can follow one for a prompt, a helper
-  or a command without extending an existing deadline. A subagent can
-  outlive its turn. Keep each completed outcome. On harness loss,
-  shutdown or restart, a saved Stop means `stopped` and an unexpected
-  loss means `interrupted`. Reconcile surviving processes separately.
-  Finding one cannot reopen a turn. Losing sight of one cannot
-  establish that cleanup finished.
+  keeps that deadline for late helpers and commands. Use the confirmed
+  owner even while the launch awaits a write. A turn that does not
+  exist gets no deadline. Track the cancellation sent to the parent
+  session separately from the hold on replies. A reopened turn can
+  receive its own Stop. Retry a failed write without cancelling the
+  same work twice. A Stop for the whole session can follow one for a
+  prompt, a helper or a command without extending an existing deadline.
+  If a command has timed out, give the parent its own time to stop
+  before ending the harness. Ask a late helper to stop even if its
+  turn’s deadline has passed. Once the turn ends, that late arrival
+  alone cannot end other work the person left running in the harness.
+  A subagent can outlive its turn. Keep each completed outcome. On
+  harness loss, shutdown or restart, a saved Stop means `stopped` and
+  an unexpected loss means `interrupted`. Reconcile surviving processes
+  separately. Finding one cannot reopen a turn. Losing sight of one
+  cannot establish that cleanup finished.
 - **Deliver once.** The saved claim identifies the recipient and the
   attempt. Use `task_arrivals` for a delegate’s result. It can return
   even when the parent has less access. For a queued message, a reply

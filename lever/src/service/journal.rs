@@ -319,7 +319,12 @@ impl WriteBehindJournal {
         })
     }
 
-    pub(super) fn stop_launches(&mut self, thread: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
+    pub(super) fn stop_launches(
+        &mut self,
+        thread: &str,
+        turn: Option<u64>,
+        now: Instant,
+    ) -> Vec<(String, Option<u64>)> {
         let mut stopping = Vec::new();
         for stop in &mut self.stops {
             if let PendingStop::SubagentLaunch(launch) = stop
@@ -329,7 +334,7 @@ impl WriteBehindJournal {
                 if matches!(launch.scope, HelperStop::Individual) {
                     launch.scope = HelperStop::Thread(now);
                 }
-                stopping.extend(launch.helpers.iter().cloned());
+                stopping.extend(launch.helpers.iter().map(|id| (id.clone(), launch.owner)));
             }
         }
         stopping
