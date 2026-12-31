@@ -619,6 +619,14 @@ fn a_late_child_of_a_stopped_helper_inherits_the_stop_during_launch_retry() {
         assert!(stopping, "the late child escaped Stop, {steps}, retry={retry}");
         if retry {
             db.execute_batch("DROP TRIGGER full").unwrap();
+            wait_until("the launch to be saved", || {
+                db.query_row(
+                    "SELECT owner_turn IS 2 FROM subagents WHERE title='Reader'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+            });
         }
         lever.kill_and_wait();
         let restarted = start(&dir.0);
@@ -626,6 +634,9 @@ fn a_late_child_of_a_stopped_helper_inherits_the_stop_during_launch_retry() {
         let rows = saved["turns"][1]["subagents"].as_array().unwrap();
         let late = rows.iter().find(|r| r["title"] == "Late").unwrap();
         assert_eq!(late["state"], "stopped", "{saved}");
+        if steps == "nested named" {
+            assert_eq!(late["parent"], rows[1]["subagent"], "{rows:?}");
+        }
     }
 }
 
