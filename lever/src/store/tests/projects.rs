@@ -129,6 +129,7 @@ fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
                             documents: None,
                             now: 13,
                         },
+                        false,
                     )
                     .unwrap();
             } else {

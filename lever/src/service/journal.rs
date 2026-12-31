@@ -724,6 +724,17 @@ mod tests {
     }
 
     #[test]
+    fn recorded_recovery_keeps_the_service_waking_until_retry() {
+        let mut journal = WriteBehindJournal::default();
+        journal.keep_recorded_recovery("thread");
+        assert_eq!(journal.retry_wait(), Some(UNSAVED_RETRY));
+        assert_eq!(
+            journal.take_recorded_recoveries().into_iter().collect::<Vec<_>>(),
+            ["thread"]
+        );
+    }
+
+    #[test]
     fn pending_group_cleanup_keeps_only_the_assigning_parent_turn_from_confirming_stop() {
         let mut journal = WriteBehindJournal::default();
         let parent = TaskChild {
@@ -741,17 +752,6 @@ mod tests {
         assert!(journal.parent_stop_pending("parent", Some(2)));
         assert!(!journal.parent_stop_pending("parent", Some(3)));
         assert!(!journal.parent_stop_pending("other", Some(2)));
-    }
-
-    #[test]
-    fn recorded_recovery_keeps_the_service_waking_until_retry() {
-        let mut journal = WriteBehindJournal::default();
-        journal.keep_recorded_recovery("thread");
-        assert_eq!(journal.retry_wait(), Some(UNSAVED_RETRY));
-        assert_eq!(
-            journal.take_recorded_recoveries().into_iter().collect::<Vec<_>>(),
-            ["thread"]
-        );
     }
 
     #[test]

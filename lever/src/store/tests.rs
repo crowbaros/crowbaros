@@ -3586,6 +3586,49 @@ fn group_stop_holds_a_reminder_before_its_cancelled_assignment_settles() {
 }
 
 #[test]
+fn a_personal_turn_stopping_at_restart_does_not_release_a_cancelled_assignments_reminder() {
+    for stopping in [true, false] {
+        let store = three_assignments_with_queued_questions();
+        let path = store.path().to_owned();
+        store
+            .conn
+            .execute_batch(
+                "DELETE FROM queued WHERE thread_id='one';
+             INSERT INTO waits (id,thread_id,kind,spec,what,created_at)
+             VALUES ('later','one','time','{}','Check the draft',11);
+             INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
+            )
+            .unwrap();
+        store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+        let turn = store.begin_turn("one", None, "Read again", None, 13).unwrap();
+        store
+            .cancel_task(&crowbar_protocol::lever::TaskChild {
+                thread: "one".into(),
+                turn: 1,
+            })
+            .unwrap();
+        if stopping {
+            store.mark_turn_stopping("one", turn).unwrap();
+        }
+        store.close().unwrap();
+        for now in [14, 15] {
+            let store = Store::open(&path, now).unwrap();
+            let retained: bool = store
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM meta WHERE key='wait_source:later' AND value='first')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(retained, stopping);
+            store.close().unwrap();
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
 fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();

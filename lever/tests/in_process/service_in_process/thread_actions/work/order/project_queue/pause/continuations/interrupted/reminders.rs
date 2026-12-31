@@ -571,3 +571,147 @@ fn ownership_a_personal_turn_surviving_cancellation_releases_the_assignments_rem
         assert_eq!(given["ok"], true, "{given}");
     }
 }
+
+#[test]
+fn ownership_a_personal_steer_in_a_finished_report_releases_the_cancelled_reminder() {
+    let (mut plan, middle, child) = nested_group();
+    set_reminder(&mut plan, &middle);
+    plan.working.finishes(&middle, 1);
+    plan.working.finishes(&child, 1);
+    assert!(plan.working.prompt_in(&middle, 2).is_some());
+    let follow = json!({"op":"send","thread":middle,"text":"Check the next chapter."});
+    let sent = person(&mut plan.working.pair, &follow);
+    assert_eq!(sent["reply"], "queued", "{sent}");
+    let calls = plan.working.pair.harness.calls();
+    let steer = calls
+        .iter()
+        .find_map(|call| match call {
+            RecordedCall::Steer { thread_id, steer, .. } if thread_id == &middle => Some(*steer),
+            _ => None,
+        })
+        .unwrap();
+    plan.working
+        .pair
+        .harness
+        .push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
+    plan.until("the harness accepts the message", |p| {
+        p.working.pair.count("steers") == 1
+    });
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'personal_steer:*'"), 1);
+    plan.working.finishes(&middle, 2);
+    plan.rest();
+    let parent = plan.working.parent.clone();
+    plan.working.cancels_the("group", &parent, &middle);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
+    let mut plan = waiting::again(waiting::again(plan));
+    plan.rest();
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
+    plan.working
+        .pair
+        .db
+        .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
+        .unwrap();
+    let pair = &mut plan.working.pair;
+    drive_harness_start(&mut pair.service, &mut pair.log, &middle);
+    open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
+    assert!(plan.working.prompt_in(&middle, 3).is_some());
+    assert_eq!(
+        plan.working
+            .pair
+            .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=3"),
+        0
+    );
+}
+
+#[test]
+fn ownership_a_personal_turn_before_a_nested_report_releases_the_cancelled_reminder() {
+    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
+    let middle = plan.child(0).unwrap();
+    plan.working.opens(&middle, 1, MODEL);
+    plan.open(1);
+    let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
+    set_reminder(&mut plan, &middle);
+    plan.working.finishes(&middle, 1);
+    plan.working.follows_up(&middle, 2);
+    carry_report(&mut plan, &middle, &child);
+    plan.working.finishes(&middle, 3);
+    plan.rest();
+    assert_eq!(plan.row(0)["state"], "done");
+    assert_eq!(plan.working.turn_state(&middle, 2), "done");
+    let parent = plan.working.parent.clone();
+    plan.working.cancels_the("group", &parent, &middle);
+    let sibling = plan.child(1).unwrap();
+    plan.working.stops(&sibling, 1);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
+    plan.working
+        .pair
+        .db
+        .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
+        .unwrap();
+    assert!(plan.working.prompt_in(&middle, 4).is_some());
+    assert_eq!(
+        plan.working
+            .pair
+            .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=4"),
+        0
+    );
+    let given = plan.working.passes_on(&middle, "more", &assign("fake"));
+    assert_eq!(given["ok"], true, "{given}");
+}
+
+#[test]
+fn ownership_a_personal_turn_lost_before_cancellation_releases_the_reminder() {
+    for state in ["interrupted", "failed"] {
+        let (mut plan, middle, child) = nested_group();
+        set_reminder(&mut plan, &middle);
+        plan.working.finishes(&middle, 1);
+        plan.working.follows_up(&middle, 2);
+        if state == "interrupted" {
+            plan.working.pair.harness.mark_exited(&middle);
+        } else {
+            plan.working.pair.harness.push_event(HarnessEvent::PromptFinished {
+                thread_id: middle.clone(),
+                turn: 2,
+                outcome: TurnOutcome::Failed("Offline".into()),
+            });
+        }
+        plan.until("the personal turn ends", |p| p.working.turn_state(&middle, 2) == state);
+        let parent = plan.working.parent.clone();
+        plan.working.cancels(&parent, &middle);
+        plan.working.stops(&child, 1);
+        plan.rest();
+        assert_eq!(plan.row(0)["state"], "stopped");
+        assert_eq!(plan.working.turn_state(&middle, 2), state);
+        assert_eq!(
+            plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"),
+            0,
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn ownership_a_personal_turn_still_stopping_at_restart_cannot_release_the_reminder() {
+    let (mut plan, middle, _) = nested_group();
+    set_reminder(&mut plan, &middle);
+    plan.working.finishes(&middle, 1);
+    plan.working.follows_up(&middle, 2);
+    let parent = plan.working.parent.clone();
+    plan.working.cancels(&parent, &middle);
+    let stop = json!({"op":"stop","thread":middle,"turn":2});
+    assert_eq!(person(&mut plan.working.pair, &stop)["reply"], "ok");
+    assert_eq!(
+        plan.working
+            .pair
+            .count("turns t JOIN meta m ON m.key='stopping_turn:'||t.id WHERE t.turn_number=2"),
+        1
+    );
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 1);
+    let mut plan = waiting::again(plan);
+    plan.rest();
+    assert_eq!(plan.working.turn_state(&middle, 2), "stopped");
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 1);
+}

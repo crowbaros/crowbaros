@@ -1095,6 +1095,7 @@ impl Service {
                 documents: documents_json.as_deref(),
                 now,
             },
+            pending.stopped,
         ) {
             Ok(seq) => Some(seq),
             Err(err) => {

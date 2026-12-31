@@ -827,24 +827,43 @@ impl Store {
     /// Atomically promotes a steering reservation in `queued` into a durable
     /// `steers` row so a failure never drops the reservation before recording
     /// the steer and its attachments.
-    pub(crate) fn accept_queued_steer(&self, queued_id: &str, steer: NewSteer<'_>) -> Result<u64, String> {
+    pub(crate) fn accept_queued_steer(
+        &self,
+        queued_id: &str,
+        steer: NewSteer<'_>,
+        stopped: bool,
+    ) -> Result<u64, String> {
         self.all_or_none("record accepted steer", || {
             let thread_id = steer.thread_id;
             let turn = steer.turn_number;
             let seq = self.insert_steer(steer)?;
-            let input: Option<i64> = self
+            let (input, personal): (Option<i64>, bool) = self
                 .conn
                 .query_row(
                     "UPDATE steers SET sent_by=(SELECT sent_by FROM queued WHERE id=?1),
                          sent_input=(SELECT sent_input FROM queued WHERE id=?1),
                          sender=(SELECT sender FROM queued WHERE id=?1)
-                     WHERE thread_id=?2 AND seq=?3 RETURNING sent_input",
+                     WHERE thread_id=?2 AND seq=?3 RETURNING sent_input,
+                         EXISTS (SELECT 1 FROM queued WHERE id=?1 AND thread_id=?2 AND from_person)",
                     params![queued_id, thread_id, seq as i64],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(|e| format!("could not save who sent the message: {e}"))?;
             if let Some(input) = input {
                 self.inherit_goal_notes(input, thread_id, turn)?;
+            }
+            if personal && !stopped {
+                self.conn
+                    .execute(
+                        "INSERT INTO meta(key,value)
+                         SELECT 'personal_steer:'||id,'1' FROM turns
+                         WHERE thread_id=?1 AND turn_number=?2 AND NOT from_person
+                           AND EXISTS (SELECT 1 FROM tasks WHERE child_thread=?1)
+                         ON CONFLICT(key) DO NOTHING",
+                        params![thread_id, turn as i64],
+                    )
+                    .map_err(|e| format!("could not record the person's message: {e}"))?;
+                self.release_stopped_inputs(thread_id)?;
             }
             self.delete_queued(queued_id)?;
             Ok(seq)

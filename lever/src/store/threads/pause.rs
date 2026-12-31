@@ -205,7 +205,7 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)
                  )
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
-                        EXISTS (SELECT 1 FROM stopped_assignments s WHERE s.id=t.id),
+                        t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop,
                         t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held'
                  FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id",
             )
