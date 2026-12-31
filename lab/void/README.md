@@ -126,7 +126,8 @@ what changed and shows the same thread again. `--help` lists every step.
 joined one or waits behind one. `wait idle` then waits for the last turn to end
 and says how it did. For a command, `type` it, `look` at the list and use
 `key`. `do` reads all its steps before it takes the first.
-Each step has a time limit, which `--limit` changes. One that runs out prints
+Each step has a time limit, which `--limit` changes, also inside a step of
+`do`, as in `'wait idle --limit 90'`. One that runs out prints
 and captures what the drawer shows. Interrupting the command cancels its step.
 
 Several sessions can run at once: name each with `--session`. One ends after

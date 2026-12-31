@@ -28,6 +28,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -62,6 +63,8 @@ START_LIMIT = 60
 APPEAR_LIMIT = 3
 STILL = 0.25
 DRAFT_LIMIT = 3
+SUMMON_LIMIT = 0.5
+APP_STARTS = 0.5
 LIST_OPENS = 0.1
 ERROR_CLEARS = 1
 MOST_FRAMES = 400
@@ -435,18 +438,24 @@ class Session:
     def times_shown(self):
         return (INSIDE / 'fulcrum.log').read_text(errors='replace').count(SHOWN)
 
+    def drawn_since(self, before):
+        """Waits until Fulcrum shows the drawer. A key that comes sooner can stop the shell for good."""
+        until = time.monotonic() + APPEAR_LIMIT
+        while self.times_shown() == before:
+            if time.monotonic() > until:
+                raise RuntimeError('The drawer opened and was never drawn: the shell stopped. Go on with: restart shell')
+            time.sleep(0.02)
+
     def do_press(self, control):
         place = self.find(control)
         before = self.times_shown()
         self.input.click(*place)
         if control in ('dock', 'pop-out'):
-            until = time.monotonic() + APPEAR_LIMIT
-            while self.times_shown() == before:
-                if time.monotonic() > until:
-                    raise RuntimeError('The drawer changed places and was never drawn: the shell stopped. Go on with: '
-                                       'restart shell')
-                time.sleep(0.02)
+            self.drawn_since(before)
             self.settled()
+        if control == 'close':
+            while self.view()['drawer_up']:
+                time.sleep(0.02)
 
     def do_hover(self, control):
         self.input.move(*self.find(control))
@@ -462,8 +471,12 @@ class Session:
 
     def do_key(self, *chords):
         for chord in chords:
+            opened = self.view()['drawer_up'] if chord.lower() == 'super+l' else None
             self.input.chord(chord)
             time.sleep(0.03)
+            until = time.monotonic() + SUMMON_LIMIT
+            while opened is not None and self.view()['drawer_up'] == opened and time.monotonic() < until:
+                time.sleep(0.02)
 
     def do_type(self, text):
         self.input.text(text)
@@ -473,11 +486,11 @@ class Session:
             time.sleep(0.06)
 
     def open_drawer(self):
-        while not self.view()['drawer_up']:
-            self.input.chord('super+l')
-            until = time.monotonic() + 1
-            while time.monotonic() < until and not self.view()['drawer_up']:
-                time.sleep(0.02)
+        if self.view()['drawer_up']:
+            return
+        before = self.times_shown()
+        self.input.chord('super+l')
+        self.drawn_since(before)
 
     def focus_drawer(self):
         """Gives the drawer the keyboard if an app has it."""
@@ -599,20 +612,36 @@ class Session:
         (INSIDE / 'released' / name).touch()
 
     def do_run(self, command):
-        with subprocess.Popen(['sh', '-c', command], env=self.env, cwd=HOME, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as child:
+        with tempfile.TemporaryFile() as output:
+            def said():
+                output.seek(0)
+                return output.read().decode(errors='replace').splitlines()
+
+            child = subprocess.Popen(['sh', '-c', command], env=self.env, cwd=HOME, stdin=subprocess.DEVNULL,
+                                     stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
             try:
-                said = child.communicate()[0].decode(errors='replace')
+                child.wait()
+            except TimeoutError as error:
+                raise TimeoutError('\n'.join([f'{error}. It had said:', *said()])) from None
             finally:
                 with suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGKILL)
-        return [*said.splitlines(), *([f'exit {child.returncode}'] if child.returncode else [])]
+                child.wait()
+            return [*said(), *([f'exit {child.returncode}'] if child.returncode else [])]
 
     def do_app(self, command):
         env = dict(self.env, WAYLAND_DISPLAY=str(self.trusted / 'apps'))
         if 'app' in self.children:
             self.stop('app')
+        began = time.monotonic()
+        log = INSIDE / 'app.log'
+        log.unlink(missing_ok=True)
         self.spawn('app', shlex.split(command), env, lambda: True)
+        while time.monotonic() - began < APP_STARTS:
+            if self.children['app'].poll() is not None:
+                said = log.read_text(errors='replace')[-1000:]
+                raise RuntimeError(f"It ended with {self.children['app'].returncode} as it started. {said}".strip())
+            time.sleep(0.02)
 
     def do_restart(self, *names):
         for name in names:
@@ -1145,8 +1174,14 @@ def step_words(options):
                             for word in (value if isinstance(value, list) else [value]))]
 
 
+def limit_above_zero(limit):
+    if limit is not None and limit <= 0:
+        raise SystemExit('A limit is above 0 seconds')
+    return limit
+
+
 def read_steps(lines):
-    """The steps of `do`, all read before the first is taken."""
+    """The steps of `do`, each with its own limit or None, all read before the first is taken."""
     steps = []
     for line in lines:
         try:
@@ -1155,7 +1190,10 @@ def read_steps(lines):
             raise SystemExit(f'{line!r} cannot be read: {error}. Nothing was done') from None
         if not words or words[0] not in {name for name, *_ in STEPS}:
             raise SystemExit(f'{line!r} is no step. Nothing was done')
-        steps.append(step_words(command_line().parse_args(words)))
+        step = command_line().parse_args(words)
+        if 'session' in step:
+            raise SystemExit(f'{line!r} names a session, which goes before or after all the steps. Nothing was done')
+        steps.append((step_words(step), limit_above_zero(getattr(step, 'limit', None))))
     return steps
 
 
@@ -1168,8 +1206,7 @@ def main(argv=None):
     options = command_line().parse_args(argv, argparse.Namespace(session='main', limit=STEP_LIMIT))
     if not SESSION_NAME.fullmatch(options.session):
         raise SystemExit('A session name is letters, digits, dots, dashes and underscores')
-    if options.limit <= 0:
-        raise SystemExit('A limit is above 0 seconds')
+    limit_above_zero(options.limit)
     folder = SESSIONS / options.session
     if options.step == 'serve':
         serve(json.loads(options.request))
@@ -1190,8 +1227,8 @@ def main(argv=None):
     elif options.step == 'reload':
         reload(folder, options.limit)
     elif options.step == 'do':
-        for step in read_steps(options.steps):
-            show(drive(folder, step, options.limit))
+        for step, limit in read_steps(options.steps):
+            show(drive(folder, step, limit or options.limit))
     else:
         show(drive(folder, step_words(options), options.limit))
 

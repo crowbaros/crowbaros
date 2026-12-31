@@ -252,15 +252,16 @@ class Accounts(unittest.TestCase):
         for name in ('claude', 'antigravity'):
             saved = Path(live_accounts.HARNESSES[name].saved)
             folder, into = self.home / name, self.home / f'{name}-moved'
-            for path in (saved, saved.with_name('settings.json'), Path('hooks/run.sh')):
+            for path in (saved, saved.with_name('settings.json'), Path('hooks/run.sh'), Path('hooks/deep/er/run.sh')):
                 (folder / path).parent.mkdir(parents=True, exist_ok=True)
                 (folder / path).touch()
-            for path in sorted({folder, (folder / saved).parent, folder / 'hooks'}, reverse=True):
+            for path in sorted({folder, (folder / saved).parent, *(path.parent for path in folder.rglob('run.sh'))}, reverse=True):
                 path.chmod(0o500)
             with self.subTest(name):
                 live_accounts.keep_only_login(name, folder, into)
                 self.assertEqual([path.relative_to(folder) for path in folder.rglob('*') if not path.is_dir()], [saved])
-                self.assertTrue((into / 'hooks/run.sh').exists())
+                self.assertTrue((into / 'hooks/deep/er/run.sh').exists())
+                self.assertEqual({path.stat().st_mode & 0o777 for path in into.rglob('*') if path.is_dir()}, {0o700})
 
     def test_a_folder_swapped_for_a_link_is_left_alone(self):
         folder, outside = self.home / 'lab', self.home / 'outside'
@@ -402,6 +403,11 @@ class Sandbox(unittest.TestCase):
             self.assertEqual(len(passed['pass_fds']), 2)
             for descriptor in passed['pass_fds']:
                 os.close(descriptor)
+
+    def test_a_keyring_that_cannot_be_left_stops_the_session(self):
+        libc = Mock(**{'syscall.return_value': -1})
+        with patch.object(live_session.ctypes, 'CDLL', return_value=libc), self.assertRaisesRegex(OSError, 'keyring'):
+            live_session.leave_keyring()
 
     def test_a_watching_display_reaches_only_the_sandbox_that_draws(self):
         _, (display, session) = self.kept(window='/run/user/1/wayland-0')
@@ -722,11 +728,45 @@ class Driving(unittest.TestCase):
             with self.subTest(words):
                 self.assertIn(words, self.session(drawer([last])).do_wait('idle')[0])
 
+    def test_closing_the_drawer_waits_until_it_is_closed(self):
+        shown = drawer(controls=['close'])
+        session = self.session(shown, shown, shown, shown, shown | dict(drawer_up=False))
+        session.do_press('close')
+        self.assertFalse(session.view()['drawer_up'])
+
+    def test_motion_begins_from_a_still_picture_unless_a_turn_works(self):
+        for mark, still in (('idle', True), ('done', True), ('working', False)):
+            session = self.session(drawer() | dict(state=dict(connected=True, mark=mark)))
+            with self.subTest(mark=mark), patch.object(session, 'settled') as settled, \
+                    patch.object(session, 'drawer', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                session.do_motion('1')
+            self.assertEqual(settled.called, still)
+
+    def test_a_command_gives_what_it_said_though_something_it_started_goes_on(self):
+        session = self.session(drawer())
+        session.env = dict(PATH=os.environ['PATH'])
+        with patch.object(live_session, 'HOME', Path('/')):
+            began = time.monotonic()
+            self.assertEqual(session.do_run('sleep 30 & echo one; echo two >&2; exit 3'), ['one', 'two', 'exit 3'])
+            self.assertLess(time.monotonic() - began, 5)
+            with self.assertRaisesRegex(TimeoutError, 'longer than 0.3 s. It had said:\nearly'), \
+                    live_session.time_limit(0.3, 'run'):
+                session.do_run('echo early; sleep 30')
+
+    def test_an_app_that_ends_as_it_starts_is_not_a_success(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(live_session, 'INSIDE', Path(folder)):
+            session = self.session(drawer())
+            session.children, session.env, session.trusted = {}, dict(PATH=os.environ['PATH']), Path('/run')
+            with self.assertRaisesRegex(RuntimeError, '(?s)ended with 4 .*no display'):
+                session.do_app("sh -c 'echo no display; exit 4'")
+            session.do_app('sleep 30')
+            session.stop('app')
+
     def test_a_second_app_takes_the_place_of_the_first(self):
         session = self.session(drawer())
         first = Mock()
         session.children, session.env, session.trusted = dict(app=first), {}, Path('/run')
-        with patch.object(session, 'spawn') as spawn:
+        with patch.object(session, 'spawn') as spawn, patch.object(live_session, 'APP_STARTS', 0):
             session.do_app('viewer "a picture.png"')
         first.terminate.assert_called_once()
         self.assertEqual(spawn.call_args.args[:2], ('app', ['viewer', 'a picture.png']))
@@ -736,12 +776,17 @@ class Driving(unittest.TestCase):
             self.session(drawer(settings_error='no mode bogus')).connected()
 
     def test_nothing_is_done_when_one_of_several_steps_cannot_be_read(self):
-        for line in ("send don't", 'sned hello', '', 'press'):
+        for line in ("send don't", 'sned hello', '', 'press', 'look --session other', 'wait idle --limit 0'):
             with self.subTest(line), patch.object(live_session, 'alive', return_value=True), \
                     patch.object(live_session, 'drive') as drive, contextlib.redirect_stderr(io.StringIO()), \
                     self.assertRaises(SystemExit):
                 live_session.main(['do', 'new', line])
             drive.assert_not_called()
+
+
+    def test_a_step_of_several_can_have_its_own_limit(self):
+        self.assertEqual(live_session.read_steps(['wait idle --limit 90', 'motion 1 scroll 9 9 -3', 'look']),
+                         [(['wait', 'idle'], 90), (['motion', '1', 'scroll', '9', '9', '-3'], None), (['look'], None)])
 
 
 class Drawer(unittest.TestCase):

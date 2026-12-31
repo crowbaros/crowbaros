@@ -152,6 +152,10 @@ def keep_only_login(name, folder, into):
             if entry.name != level.name:
                 if entry.is_dir() and not entry.is_symlink():
                     entry.chmod(0o700)
+                    for inside, folders, _ in os.walk(entry):
+                        for child in (Path(inside) / child for child in folders):
+                            if not child.is_symlink():
+                                child.chmod(0o700)
                 target = into / level.parent
                 target.mkdir(parents=True, exist_ok=True, mode=0o700)
                 shutil.move(entry, target / entry.name)
