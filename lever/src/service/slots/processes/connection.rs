@@ -1,5 +1,6 @@
 use super::route::{self, Route};
-use super::scan::{ProcessId, socket_inode};
+use super::scan::socket_inode;
+use crate::service::command_process::ProcessId;
 use crate::sys;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};

@@ -9,7 +9,7 @@ use crowbar_lever::harness::{
     HarnessEvent, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError, Switches,
 };
 use crowbar_lever::mcp::McpServerSpec;
-use crowbar_protocol::lever::WaitWire;
+use crowbar_protocol::lever::{SubagentControls, WaitWire};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex};
@@ -117,6 +117,7 @@ struct Inner {
     pending_schedule: Option<String>,
     hurried: usize,
     stopped_commands: Vec<String>,
+    cancelled_prompts: Vec<(String, Option<u64>)>,
     confirm_bridge: bool,
     hold_prompt_check: bool,
     planning: HashMap<String, bool>,
@@ -131,6 +132,7 @@ struct Inner {
     thread_to_session: HashMap<String, String>,
     session_to_thread: HashMap<String, String>,
     subagent_sessions: HashSet<String>,
+    subagent_controls: HashMap<String, SubagentControls>,
     launchers: HashMap<String, String>,
     retired_turns: HashMap<String, u64>,
     session_models: HashMap<String, String>,
@@ -368,6 +370,14 @@ impl FakeHarnessHandle {
         }
     }
 
+    pub(crate) fn set_subagent_controls(&self, session: &str, controls: SubagentControls) {
+        self.inner
+            .lock()
+            .unwrap()
+            .subagent_controls
+            .insert(session.into(), controls);
+    }
+
     pub(crate) fn push_event(&self, event: HarnessEvent) {
         self.inner.lock().unwrap().events.push_back(event);
     }
@@ -425,6 +435,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn calls(&self) -> Vec<RecordedCall> {
         self.inner.lock().unwrap().calls.clone()
+    }
+
+    pub(crate) fn take_cancelled_prompts(&self) -> Vec<(String, Option<u64>)> {
+        std::mem::take(&mut self.inner.lock().unwrap().cancelled_prompts)
     }
 
     pub(crate) fn mcp_servers_for(&self, thread_id: &str) -> Vec<McpServerSpec> {
@@ -1098,6 +1112,26 @@ impl Harness for FakeHarness {
             documents: attachments.documents.to_vec(),
             text: text.to_string(),
         });
+    }
+
+    fn cancel_prompt(&mut self, session_id: &str, turn: Option<u64>) {
+        self.handle
+            .inner
+            .lock()
+            .unwrap()
+            .cancelled_prompts
+            .push((session_id.into(), turn));
+        self.cancel_session(session_id);
+    }
+
+    fn subagent_controls(&self, session: &str) -> Option<SubagentControls> {
+        self.handle
+            .inner
+            .lock()
+            .unwrap()
+            .subagent_controls
+            .get(session)
+            .cloned()
     }
 
     fn cancel_session(&mut self, session_id: &str) {

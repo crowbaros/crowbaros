@@ -4456,29 +4456,47 @@ proptest! {
 #[test]
 fn a_background_shell_reports_its_process_after_the_act_and_ignores_output_that_looks_like_one() {
     let mut open = Launches::new();
-    let mut run = |tool: &str, output: Value| {
+    let mut run = |tool: &str, output: Value, helper: bool| {
         let mut events = Vec::new();
         for update in [
             json!({"sessionUpdate":"tool_call","toolCallId":"c","name":tool,"title":"shell","kind":"execute","status":"pending"}),
             json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed",
                 "content":[{"type":"content","content":{"type":"text","text":"PID: 7"}}],"rawOutput":output}),
         ] {
-            handle_message(
-                &mut open.harness,
-                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
-                &mut events,
-            );
+            if helper {
+                open.harness.handle_child_update_notification(
+                    Some(
+                        &json!({"rootSessionId":"root","childSessionId":"kid","parentSessionId":"root","depth":1,
+                                 "type":"update","update":update}),
+                    ),
+                    &mut events,
+                );
+            } else {
+                handle_message(
+                    &mut open.harness,
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                    &mut events,
+                );
+            }
         }
         events
     };
     let shell = json!({"metadata":{"status":"running","shellID":"sh_1","pid":42}});
-    let events = run("shell", shell.clone());
+    let events = run("shell", shell.clone(), false);
     assert!(
         matches!(&events[..], [
         HarnessEvent::Act{..},
         HarnessEvent::Act{state:Some(state),detail:None,..},
-        HarnessEvent::CommandProcess{thread_id,harness_call_id,pid:42}
+        HarnessEvent::CommandProcess{thread_id,harness_subagent_id:None,harness_call_id,pid:42}
     ] if state=="background" && thread_id=="t1" && harness_call_id=="c"),
+        "{events:?}"
+    );
+    let events = run("shell", shell.clone(), true);
+    assert!(
+        matches!(&events[..], [
+        .., HarnessEvent::SubagentAct { harness_subagent_id, state: Some(state), .. },
+        HarnessEvent::CommandProcess { harness_subagent_id: Some(session), harness_call_id, pid: 42, .. }
+    ] if state=="background" && session=="kid" && session==harness_subagent_id && harness_call_id=="c"),
         "{events:?}"
     );
     for (tool, output) in [
@@ -4491,7 +4509,7 @@ fn a_background_shell_reports_its_process_after_the_act_and_ignores_output_that_
         ),
         ("shell", Value::Null),
     ] {
-        assert!(matches!(&run(tool,output)[..], [
+        assert!(matches!(&run(tool,output,false)[..], [
             HarnessEvent::Act{..}, HarnessEvent::Act{state:Some(state), ..}
         ] if state=="done"));
     }

@@ -131,19 +131,19 @@ impl Service {
         Effects { broadcasts, replies }
     }
 
-    /// A thread's harness did not end a turn it was asked to stop. The turn
-    /// ends as stopped, and that thread's harness ends with every process in
-    /// its group, leaving other threads running.
-    pub(super) fn force_stop(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
+    pub(super) fn finish_overdue_turn(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
+        let quiet = self.harness_turn_stopped_and_quiet(thread_id, turn);
         let mut effects = Effects {
             broadcasts: self.end_turn_as_stopped(thread_id, turn, log),
             replies: Vec::new(),
         };
-        effects.extend(self.kill_harness_slot(
-            &HarnessKey::Thread(thread_id.to_string()),
-            "it did not stop a turn when asked",
-            log,
-        ));
+        if !quiet {
+            effects.extend(self.kill_harness_slot(
+                &HarnessKey::Thread(thread_id.to_string()),
+                "it did not stop a turn when asked",
+                log,
+            ));
+        }
         effects
     }
 }

@@ -1069,6 +1069,7 @@ pub enum HarnessEvent {
     },
     CommandProcess {
         thread_id: String,
+        harness_subagent_id: Option<String>,
         harness_call_id: String,
         pid: u32,
     },

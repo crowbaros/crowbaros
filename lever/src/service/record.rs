@@ -14,7 +14,9 @@ pub(super) enum ReadScope {
 use super::HarnessKey;
 use super::journal::{HelperStop, PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
-use super::turns::{HarnessStart, PendingHelper, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
+use super::turns::{
+    HarnessStart, PendingHelper, Source, SubagentStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent,
+};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
     queued_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event,
@@ -157,10 +159,16 @@ impl<'a> Recorded<'a> {
 
     /// The act a harness's call stands for, unless its thread is being
     /// deleted.
-    pub(super) fn act_of_call(&self, thread: &str, subagent: Option<&str>, call: &str) -> Option<ActPlace> {
-        (!self.being_deleted(thread))
-            .then(|| self.store.act_of_call(thread, subagent, call).ok().flatten())
-            .flatten()
+    pub(super) fn act_of_call(
+        &self,
+        thread: &str,
+        subagent: Option<&str>,
+        call: &str,
+    ) -> Result<Option<ActPlace>, String> {
+        if self.being_deleted(thread) {
+            return Ok(None);
+        }
+        self.store.act_of_call(thread, subagent, call)
     }
 
     /// Whether an act is still in the record of a thread that is not being
@@ -1342,6 +1350,48 @@ impl<'a> Recorded<'a> {
         self.turns.command_owner(thread, call)
     }
 
+    pub(super) fn report_helper(&self, thread: &str, session: &str) -> Option<Source> {
+        Some(self.turns.report_helper(thread, session)?.source)
+    }
+
+    pub(super) fn report_helper_source(
+        &self,
+        thread: &str,
+        session: &str,
+        update: &super::turns::SubagentUpdate<'_>,
+        parent: Option<&str>,
+        retired: bool,
+    ) -> Result<Option<Source>, String> {
+        if self.working_subagent_of_session(thread, session).is_some() {
+            return Ok(None);
+        }
+        let launch = update.launch;
+        if let Some(run) = launch.and_then(|launch| launch.run) {
+            return Ok(self.turns.run_owner(thread, run));
+        }
+        if launch.is_some_and(|launch| launch.turn.is_some() || launch.pending.is_some()) {
+            return Ok(None);
+        }
+        if let Some(helper) = self.turns.report_helper(thread, session) {
+            let restarted = update.state == Some(SubagentState::Working)
+                && helper.state != SubagentState::Working
+                && !self.turns.has_unrecorded_report(thread);
+            if !restarted {
+                return Ok(Some(helper.source));
+            }
+        }
+        if let Some(parent) = parent {
+            return Ok(self.report_helper(thread, parent));
+        }
+        if !retired
+            && let Some(report) = self.turns.unrecorded_report(thread)
+            && (launch.is_some() || self.subagent_turn(thread, session)?.is_none())
+        {
+            return Ok(Some(report));
+        }
+        Ok(None)
+    }
+
     /// A subagent that works, by Lever's ID for it.
     pub(super) fn working_subagent(&self, subagent_id: &str) -> Option<&'a WorkingSubagent> {
         self.turns.working_subagent(subagent_id)
@@ -1380,15 +1430,28 @@ impl<'a> Recorded<'a> {
         self.turns.has_waiting_subagent_request(thread_id)
     }
 
+    pub(super) fn helper_stop_time(&self, thread: &str, turn: u64) -> Instant {
+        self.turns.inherited_stop(thread, turn).unwrap_or_else(Instant::now)
+    }
+
+    pub(super) fn held_launch_stop(&self, thread: &str, turn: u64) -> Option<Instant> {
+        self.turns
+            .inherited_stop(thread, turn)
+            .filter(|_| self.turns.stop_held(thread))
+    }
+
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
-        if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
-            return Some(Instant::now());
+        if let Some(asked) = self.held_launch_stop(thread_id, turn) {
+            return Some(asked);
+        }
+        if self.goal_closed(thread_id, turn) {
+            return Some(self.helper_stop_time(thread_id, turn));
         }
         if let Some(active) = self.turns.working_turn(thread_id) {
-            return active.stop_asked.filter(|_| active.turn == turn);
+            return active.stop_time().filter(|_| active.turn == turn);
         }
         match self.latest_turn(thread_id) {
-            Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
+            Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(self.helper_stop_time(thread_id, turn)),
             _ => None,
         }
     }
@@ -1430,9 +1493,14 @@ impl<'a> Recorded<'a> {
         matches!(self.turn_state(thread, turn), Ok(Some(TurnState::Stopped)))
     }
 
+    pub(super) fn stopped_run(&self, thread: &str, run: u64) -> Option<Instant> {
+        self.turns.run_owner(thread, run)?.stopped()
+    }
+
     pub(super) fn stop_for_launch(&self, thread: &str, turn: u64) -> Option<Instant> {
-        (self.turns.launch_stopped(thread, turn) || self.stop_caught(thread, turn) || self.turn_stopped(thread, turn))
-            .then(Instant::now)
+        self.turns
+            .inherited_stop(thread, turn)
+            .or_else(|| (self.turn_stopping(thread, turn) || self.turn_stopped(thread, turn)).then(Instant::now))
     }
 
     pub(super) fn stopped_launch(&self, thread_id: &str, child: &str, turn: u64) -> bool {
@@ -1457,8 +1525,16 @@ impl<'a> Recorded<'a> {
         child: &str,
         turn: u64,
     ) -> Option<HelperStop> {
-        if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
-            return Some(HelperStop::Thread(Instant::now()));
+        if let Some(asked) = self.held_launch_stop(thread_id, turn) {
+            return Some(HelperStop::Thread(asked));
+        }
+        if self.goal_closed(thread_id, turn) {
+            return Some(HelperStop::Thread(self.helper_stop_time(thread_id, turn)));
+        }
+        if let Some(Source::Stopped { turn: owner, asked }) = self.report_helper(thread_id, session)
+            && turn == owner
+        {
+            return Some(HelperStop::Thread(asked));
         }
         if let Some((owner, scope)) = self.unsaved_launch_stop(thread_id, session) {
             return (owner == turn).then_some(scope);
@@ -1467,7 +1543,7 @@ impl<'a> Recorded<'a> {
             if launcher.turn != turn {
                 return self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread);
             }
-            return launcher.requested_stop();
+            return self.turns.helper_stop(thread_id, &launcher.subagent_id);
         }
         let original = self.subagent_turn(thread_id, session).ok().flatten();
         if original.is_some_and(|parent| parent > turn)
@@ -1475,23 +1551,29 @@ impl<'a> Recorded<'a> {
         {
             return self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread);
         }
-        let inherited = || {
-            self.stop_for_launch(thread_id, turn)
-                .map_or(HelperStop::Individual, HelperStop::Thread)
-        };
-        if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {
-            return stopped.then(inherited);
+        let inherited = |scope| self.stop_for_launch(thread_id, turn).map_or(scope, HelperStop::Thread);
+        match self.turns.subagent_stop(thread_id, session) {
+            SubagentStop::NotAsked => return None,
+            SubagentStop::Asked(scope) | SubagentStop::Released(scope) => {
+                return Some(match scope {
+                    HelperStop::Thread(_) => scope,
+                    HelperStop::Individual(_) => inherited(scope),
+                });
+            }
+            SubagentStop::CheckRecord => {}
         }
         if let Ok(Some(SubagentSummary {
             state: SubagentState::Stopped,
             ..
         })) = self.subagent_summary(thread_id, session)
         {
-            return Some(inherited());
+            return Some(inherited(HelperStop::individual()));
         }
         if let Some(original) = original {
-            return (self.stop_caught(thread_id, original) || self.turn_stopped(thread_id, original))
-                .then(|| HelperStop::Thread(Instant::now()));
+            return (self.held_launch_stop(thread_id, original).is_some()
+                || self.turn_stopping(thread_id, original)
+                || self.turn_stopped(thread_id, original))
+            .then(|| HelperStop::Thread(self.helper_stop_time(thread_id, original)));
         }
         self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread)
     }
@@ -1944,12 +2026,13 @@ impl<'a> Recorded<'a> {
         Ok(owners)
     }
 
-    pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> bool {
-        self.goal_closed(thread, turn)
-            || match self.store.input_owners(thread, turn) {
-                Ok(owners) => owners.iter().any(|owner| self.input_owner_stopped(owner)),
-                Err(_) => true,
-            }
+    pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        Ok(self.goal_closed(thread, turn)
+            || self
+                .store
+                .input_owners(thread, turn)?
+                .iter()
+                .any(|owner| self.input_owner_stopped(owner)))
     }
 
     pub(super) fn parked_assignment(
@@ -2369,6 +2452,17 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, Option<TurnOrigin>)>, String> {
         self.store.latest_turn(thread_id)
+    }
+
+    pub(super) fn knows_turn(&self, thread: &str, turn: u64) -> bool {
+        self.turns.knows_turn(thread, turn)
+            || self.turns.working_subagents().any(|helper| {
+                helper.thread_id == thread
+                    && self
+                        .journal
+                        .stopped_launch(thread, &helper.subagent_id)
+                        .is_some_and(|(owner, _)| owner == turn)
+            })
     }
 
     pub(super) fn turn_state(&self, thread_id: &str, turn: u64) -> Result<Option<TurnState>, String> {
@@ -3221,7 +3315,12 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
 
-    pub(super) fn stop_launches(&mut self, thread: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
+    pub(super) fn stop_launches(
+        &mut self,
+        thread: &str,
+        turn: Option<u64>,
+        now: Instant,
+    ) -> Vec<(String, Option<u64>)> {
         self.journal.stop_launches(thread, turn, now)
     }
 
@@ -5265,6 +5364,10 @@ impl<'a> Recorder<'a> {
         owner: Option<u64>,
         stopping: impl Fn(&str) -> bool,
     ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
+        let parent = parent.or_else(|| {
+            (owner.is_none() && matches!(self.turns.run_owner(thread, pending), Some(Source::Unrecorded(_))))
+                .then_some(pending)
+        });
         let mut records = self.store.identify_launch(thread, pending, parent, owner, &stopping)?;
         for (session, turn, record) in &mut records {
             self.journal.overlay_subagent(record);
@@ -5275,6 +5378,29 @@ impl<'a> Recorder<'a> {
             }
         }
         Ok(records)
+    }
+
+    pub(super) fn keep_report_helper(
+        &mut self,
+        thread: &str,
+        session: &str,
+        source: Source,
+        update: &super::turns::SubagentUpdate<'_>,
+    ) -> bool {
+        self.turns.keep_report_helper(thread, session, source, update)
+    }
+
+    pub(super) fn release_finished_report_helper(&mut self, thread: &str, session: &str) {
+        if let Some(helper) = self.turns.report_helper(thread, session)
+            && helper.state != SubagentState::Working
+            && let Some(turn) = helper.source.turn()
+        {
+            self.turns.release_report_helper(thread, session, turn);
+        }
+    }
+
+    pub(super) fn release_report_helper(&mut self, thread: &str, session: &str, turn: u64) -> bool {
+        self.turns.release_report_helper(thread, session, turn)
     }
 
     /// Tracks a subagent that works, so its thread stays working after the
@@ -5330,7 +5456,7 @@ impl<'a> Recorder<'a> {
         patch: &SubagentPatch<'_>,
         turn: u64,
         record: &SubagentRecord,
-        stop_asked: bool,
+        stop_asked: Option<HelperStop>,
         launcher: Option<&str>,
     ) -> bool {
         let was_working = self.turns.take_working_subagent(&record.id).is_some();
@@ -5339,7 +5465,9 @@ impl<'a> Recorder<'a> {
             patch.harness_session_id,
             &record.id,
             turn,
-            record.state == SubagentState::Stopped || (stop_asked && patch.turn_number == turn),
+            stop_asked
+                .filter(|_| patch.turn_number == turn)
+                .or_else(|| (record.state == SubagentState::Stopped).then(HelperStop::individual)),
             launcher,
         );
         if was_working {

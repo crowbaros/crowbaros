@@ -1,30 +1,9 @@
-use crate::sys::{self, PidFd};
+use crate::service::command_process::{Process, ProcessId};
+use crate::sys;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
-
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(super) struct ProcessId {
-    pub(super) started: u64,
-    pub(super) pid: u32,
-}
-
-pub(super) struct Process {
-    pub(super) id: ProcessId,
-    pub(super) fd: PidFd,
-}
-
-impl Process {
-    pub(super) fn open(pid: u32) -> Option<Self> {
-        let fd = PidFd::open(pid).ok()?;
-        let id = ProcessId {
-            started: sys::start_time(pid)?,
-            pid,
-        };
-        (!fd.has_exited()).then_some(Self { id, fd })
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Listener {

@@ -1556,6 +1556,7 @@ impl AcpHarness {
                 let process = self.dialect.command_process(facts.tool_name.as_deref(), raw_update);
                 let command = process.map(|pid| HarnessEvent::CommandProcess {
                     thread_id: thread_id.to_string(),
+                    harness_subagent_id: Some(child_sid.to_string()),
                     harness_call_id: call_id.clone(),
                     pid,
                 });
@@ -1840,6 +1841,7 @@ impl AcpHarness {
                 let process = self.dialect.command_process(facts.tool_name.as_deref(), raw_update);
                 let command = process.map(|pid| HarnessEvent::CommandProcess {
                     thread_id: thread_id.clone(),
+                    harness_subagent_id: None,
                     harness_call_id: call_id.clone(),
                     pid,
                 });

@@ -7,6 +7,7 @@ mod capabilities;
 mod captures;
 mod catalog;
 mod closing;
+mod command_process;
 mod compaction;
 mod coords;
 mod decisions;
@@ -650,7 +651,7 @@ use crate::store::{ActPlace, Store};
 use crowbar_protocol::lever::{
     ActState, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::task::Poll;
@@ -1200,6 +1201,7 @@ impl Service {
 
     fn session_changes(&self, thread_id: &str) -> bool {
         self.turns.deleting(thread_id)
+            || self.turns.report_owns_session(thread_id)
             || self.changing_model_or_mode(thread_id)
             || self.discovery.is_loading_history(thread_id)
             || (!self.turns.has_working_turn(thread_id)
@@ -1818,7 +1820,7 @@ impl Service {
         call: String,
         images: Vec<crate::harness::ViewedImage>,
     ) {
-        if let Some(act) = self.recorded().act_of_call(&thread, subagent.as_deref(), &call) {
+        if let Ok(Some(act)) = self.recorded().act_of_call(&thread, subagent.as_deref(), &call) {
             let call = ViewedCall { thread, subagent, call };
             if images.is_empty() {
                 self.pending_actions.viewed().withdraw(&call);
@@ -1832,7 +1834,9 @@ impl Service {
         for call in self.pending_actions.viewed().held_calls(thread) {
             let act = self
                 .recorded()
-                .act_of_call(&call.thread, call.subagent.as_deref(), &call.call);
+                .act_of_call(&call.thread, call.subagent.as_deref(), &call.call)
+                .ok()
+                .flatten();
             if act
                 .as_ref()
                 .is_some_and(|act| matches!(act.state, ActState::Pending | ActState::Working))
@@ -2097,6 +2101,8 @@ impl Service {
             let Some(act) = self
                 .recorded()
                 .act_of_call(&call.thread, call.subagent.as_deref(), &call.call)
+                .ok()
+                .flatten()
                 .filter(|act| act.id == looked.act.id)
             else {
                 continue;
@@ -2241,6 +2247,11 @@ impl Service {
         self.turns.harness_turn_quiet_in(tid, active, self.wake_quiet)
     }
 
+    fn note_quiet_reports(&mut self) {
+        self.turns
+            .note_quiet_reports(self.stop_timeout, |thread| self.harnesses.ends_its_own_turns(thread));
+    }
+
     /// The turns a harness began that were asked to stop, have said nothing
     /// since, and have nothing of theirs still on its way. A
     /// harness that says when its own turns end has yet to say so for these.
@@ -2249,53 +2260,65 @@ impl Service {
         let mut stopped_quiet: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(tid, t)| {
-                let TurnDispatch::HarnessStarted {
-                    last_heard, open_acts, ..
-                } = &t.dispatch
-                else {
-                    return false;
-                };
-                // Scope hold checks to `t.turn` so work on older turns (with their own stop timers) does not block.
-                t.stop_asked
-                    .is_some_and(|asked| asked.elapsed() >= self.stop_timeout && *last_heard <= asked)
-                    && open_acts.is_empty()
-                    && !self.harnesses.ends_its_own_turns(tid)
-                    && !self
-                        .turns
-                        .waiting_requests()
-                        .any(|w| &w.thread_id == *tid && w.turn == t.turn)
-                    && !self
-                        .turns
-                        .shares()
-                        .waiting_shares()
-                        .any(|w| &w.thread_id == *tid && w.turn == t.turn)
-                    && !self.terminal_reads.has_work_for_turn(tid, t.turn)
-                    && !self.captures.has_work_for_turn(tid, t.turn)
-                    && !self.waits.has_work_for_turn(tid, t.turn)
-                    && !self.has_pending_act(tid, t.turn)
-                    && !self.titles.has_image_work_for_turn(tid, t.turn)
-                    && !self
-                        .mcp
-                        .checking_images()
-                        .any(|(_, id, turn)| id == *tid && turn == t.turn)
-                    && !self
-                        .turns
-                        .working_subagents()
-                        .any(|s| &s.thread_id == *tid && self.recorded().helper_turn(s) == t.turn)
-            })
+            .filter(|(tid, t)| t.stop_asked.is_some() && self.harness_turn_stopped_and_quiet(tid, t.turn))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         stopped_quiet.sort();
         stopped_quiet
     }
 
-    fn stop_wait(&self, thread: &str, turn: u64, asked: Option<Instant>) -> Option<Duration> {
-        let remaining = self.stop_timeout.saturating_sub(asked?.elapsed());
-        if !remaining.is_zero() || self.turns.stop_deadline_ends_harness(thread, turn) {
+    fn harness_turn_stopped_and_quiet(&self, tid: &str, turn: u64) -> bool {
+        let Some(t) = self.turns.working_turn(tid).filter(|active| active.turn == turn) else {
+            return false;
+        };
+        let TurnDispatch::HarnessStarted {
+            last_heard, open_acts, ..
+        } = &t.dispatch
+        else {
+            return false;
+        };
+        t.stopped_and_quiet(*last_heard, self.stop_timeout)
+            && open_acts.is_empty()
+            && !self.harnesses.ends_its_own_turns(tid)
+            && !self
+                .turns
+                .waiting_requests()
+                .any(|w| w.thread_id == tid && w.turn == t.turn)
+            && !self
+                .turns
+                .shares()
+                .waiting_shares()
+                .any(|w| w.thread_id == tid && w.turn == t.turn)
+            && !self.terminal_reads.has_work_for_turn(tid, t.turn)
+            && !self.captures.has_work_for_turn(tid, t.turn)
+            && !self.waits.has_work_for_turn(tid, t.turn)
+            && !self.has_pending_act(tid, t.turn)
+            && !self.titles.has_image_work_for_turn(tid, t.turn)
+            && !self
+                .mcp
+                .checking_images()
+                .any(|(_, id, turn)| id == tid && turn == t.turn)
+            && !self
+                .turns
+                .working_subagents()
+                .any(|s| s.thread_id == tid && self.recorded().helper_turn(s) == t.turn)
+    }
+
+    fn stop_wait(
+        &self,
+        thread: &str,
+        turn: Option<u64>,
+        helper: Option<&str>,
+        asked: Option<Instant>,
+        latest: &HashMap<String, Instant>,
+    ) -> Option<Duration> {
+        let asked = asked?;
+        let last = latest.get(thread).copied().map_or(asked, |last| last.max(asked));
+        let remaining = self.stop_timeout.saturating_sub(last.elapsed());
+        if !remaining.is_zero() || self.turns.stop_deadline_ends_harness(thread, turn, helper) {
             return Some(remaining);
         }
-        if self.turns.has_unstopped_work(thread)
+        if self.turns.has_unstopped_work(thread, turn.filter(|_| helper.is_none()))
             || self
                 .harnesses
                 .harness(&HarnessKey::Thread(thread.to_owned()))
@@ -2306,13 +2329,33 @@ impl Service {
         self.own_turn_wait(thread)
     }
 
+    fn unrecorded_report_waits(&self, latest: &HashMap<String, Instant>) -> impl Iterator<Item = (&String, Duration)> {
+        self.turns.unrecorded_report_stops().filter_map(|(thread, asked)| {
+            let wait = self.stop_wait(thread, None, None, Some(asked), latest)?;
+            Some((thread, wait))
+        })
+    }
+
+    fn helper_stop_wait(&self, helper: &turns::WorkingSubagent, latest: &HashMap<String, Instant>) -> Option<Duration> {
+        self.stop_wait(
+            &helper.thread_id,
+            Some(self.recorded().helper_turn(helper)),
+            Some(&helper.subagent_id),
+            helper.thread_stop(),
+            latest,
+        )
+    }
+
     /// The turns that were asked to stop and have not within the time a
     /// harness has to.
     fn turns_overdue_to_stop(&self) -> Vec<(String, u64)> {
+        let latest = self.turns.latest_stops();
         let mut overdue: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked) == Some(Duration::ZERO))
+            .filter(|(thread, t)| {
+                self.stop_wait(thread, Some(t.turn), None, t.stop_time(), &latest) == Some(Duration::ZERO)
+            })
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
@@ -2338,22 +2381,27 @@ impl Service {
     /// The harnesses that have not ended a turn of their own that Lever
     /// abandoned, within the time a harness has to stop.
     fn harnesses_overdue_to_stop_their_own_turn(&self) -> Vec<HarnessKey> {
+        let latest = self.turns.latest_stops();
         self.harnesses
             .abandoned_turn_waits(self.stop_timeout)
             .filter(|(_, left)| left.is_zero())
             .map(|(key, _)| key.clone())
+            .chain(
+                self.unrecorded_report_waits(&latest)
+                    .filter(|(_, left)| left.is_zero())
+                    .map(|(thread, _)| HarnessKey::Thread(thread.clone())),
+            )
             .collect()
     }
 
     /// The threads with a subagent that was asked to stop and has not within
     /// the time a harness has to.
     fn threads_overdue_to_stop_a_subagent(&self) -> Vec<String> {
+        let latest = self.turns.latest_stops();
         let mut overdue_subagent_threads: Vec<String> = self
             .turns
             .working_subagents()
-            .filter(|s| {
-                self.stop_wait(&s.thread_id, self.recorded().helper_turn(s), s.thread_stop()) == Some(Duration::ZERO)
-            })
+            .filter(|s| self.helper_stop_wait(s, &latest) == Some(Duration::ZERO))
             .map(|s| s.thread_id.clone())
             .collect();
         overdue_subagent_threads.sort();
@@ -2377,21 +2425,28 @@ impl Service {
     /// Share card, a terminal read, an in-turn wait, an act as root, the next
     /// try at Fulcrum, and a title's run.
     fn own_next_wait(&self) -> Option<Duration> {
-        let retry = self.recorded().retry_wait();
+        let retry = self.recorded().retry_wait().or_else(|| {
+            self.turns
+                .threads_with_deferred_background()
+                .next()
+                .map(|_| journal::UNSAVED_RETRY)
+        });
+        let latest = self.turns.latest_stops();
         let stop = self
             .turns
             .working_turns()
-            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked))
+            .filter_map(|(thread, t)| self.stop_wait(thread, Some(t.turn), None, t.stop_time(), &latest))
             .chain(
                 self.turns
                     .working_subagents()
-                    .filter_map(|s| self.stop_wait(&s.thread_id, self.recorded().helper_turn(s), s.thread_stop())),
+                    .filter_map(|s| self.helper_stop_wait(s, &latest)),
             )
             .chain(
                 self.turns
-                    .moved_command_stops()
+                    .moved_command_stops(&latest)
                     .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed())),
             )
+            .chain(self.unrecorded_report_waits(&latest).map(|(_, left)| left))
             .chain(self.catalog.min_change_wait(self.stop_timeout))
             .chain(
                 self.harnesses

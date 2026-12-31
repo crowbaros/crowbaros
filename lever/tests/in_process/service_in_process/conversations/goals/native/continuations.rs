@@ -91,8 +91,57 @@ fn goal_continuation_a_scoped_helper_stop_does_not_interrupt_an_idle_main_sessio
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
     stop(&mut book, &thread, &first);
     assert_eq!(task_cancellations(&book.harness), ["helper"]);
+    let whole = json!({"op":"stop","thread":thread});
+    assert_eq!(book.call(whole.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert_eq!(book.call(whole)["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
     book.harness.push_event(task_helper(&thread, "done"));
     book.svc.on_harness_readable(&mut book.log);
     let history = book.call(json!({"op":"resume","thread":thread}));
     assert_eq!(history["turns"][2]["state"], "done");
+}
+
+#[test]
+fn a_wider_stop_reaches_an_idle_session_once_after_a_turn_stop_held_its_replies() {
+    let (mut book, thread, [_, second]) = working();
+    book.harness.push_event(task_helper(&thread, "working"));
+    compare(&mut book, &thread, &second);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let scoped = json!({"op":"stop","thread":thread,"turn":2});
+    assert_eq!(book.call(scoped.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["helper", "book"]);
+    assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), None)]);
+    assert_eq!(book.call(scoped)["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
+    let whole = json!({"op":"stop","thread":thread});
+    assert_eq!(book.call(whole.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert!(book.harness.take_cancelled_prompts().is_empty());
+    assert_eq!(book.call(whole)["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
+}
+
+#[test]
+fn a_repeated_stop_of_the_latest_ended_turn_spares_an_older_helper() {
+    let (mut book, thread, [_, second]) = working();
+    book.harness.push_event(task_helper(&thread, "working"));
+    compare(&mut book, &thread, &second);
+    book.harness.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: thread.clone(),
+        harness_subagent_id: "later".into(),
+        title: Some("Later".into()),
+        state: Some("working".into()),
+        error: None,
+        launch: Some(Default::default()),
+    });
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let latest = json!({"op":"stop","thread":thread,"turn":3});
+    assert_eq!(book.call(latest.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["later", "book"]);
+    assert!(book.harness.take_cancelled_prompts().is_empty());
+    assert_eq!(book.call(latest)["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
+    assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["helper"]);
 }

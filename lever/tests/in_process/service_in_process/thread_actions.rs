@@ -2209,6 +2209,28 @@ fn a_stop_of_the_whole_thread_outlasts_lever_for_each_of_its_subagents() {
 }
 
 #[test]
+fn a_repeated_stop_reaches_a_late_helper_once() {
+    for late in [false, true] {
+        let mut pair = Pair::new("full-access");
+        let stop = json!({"op":"stop","thread":pair.target});
+        if !late {
+            pair.selected(task_helper(&pair.target, "working"));
+        }
+        let outcome = pair.service.handle_request(5, true, false, &stop, &mut pair.log);
+        assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+        if late {
+            pair.selected(task_helper(&pair.target, "working"));
+        }
+        let mut sessions = task_cancellations(&pair.harness);
+        sessions.sort();
+        assert_eq!(sessions, ["chapter", "helper"]);
+        let outcome = pair.service.handle_request(5, true, false, &stop, &mut pair.log);
+        assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+        assert!(task_cancellations(&pair.harness).is_empty());
+    }
+}
+
+#[test]
 fn a_turn_stop_before_confirmation_survives_shutdown_with_the_right_scope() {
     for stop_all in [false, true] {
         let mut pair = Pair::new("full-access");
@@ -2281,12 +2303,14 @@ fn a_turn_stop_that_could_not_be_saved_is_retried_before_lever_acknowledges_it()
 #[test]
 fn a_repeated_stop_can_succeed_as_soon_as_storage_recovers() {
     let (mut pair, stop) = refused_turn_stop();
+    pair.harness.take_calls();
     let reply = pair
         .service
         .handle_request(5, true, false, &stop, &mut pair.log)
         .reply
         .unwrap();
     assert_eq!(reply["reply"], "ok", "{reply}");
+    assert!(task_cancellations(&pair.harness).is_empty());
     let reopened = Store::open(std::path::Path::new(pair.db.path().unwrap()), unix_now()).unwrap();
     assert_eq!(reopened.turn_state(&pair.target, 1).unwrap(), Some(TurnState::Stopped));
     reopened.close().unwrap();
@@ -2294,7 +2318,7 @@ fn a_repeated_stop_can_succeed_as_soon_as_storage_recovers() {
 
 #[test]
 fn a_confirmed_end_releases_the_thread_before_the_next_stop_retry() {
-    let (mut pair, _) = refused_turn_stop();
+    let (mut pair, earlier) = refused_turn_stop();
     pair.harness.push_event(HarnessEvent::PromptFinished {
         thread_id: pair.target.clone(),
         turn: 1,
@@ -2308,6 +2332,14 @@ fn a_confirmed_end_releases_the_thread_before_the_next_stop_retry() {
         .reply
         .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 5));
     assert_eq!(reply["reply"], "sent", "{reply}");
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &pair.target, 2);
+    pair.harness.take_calls();
+    let stop = json!({"op":"stop","thread":pair.target,"turn":2});
+    for (request, calls) in [(&earlier, vec![]), (&stop, vec!["chapter"]), (&stop, vec![])] {
+        let outcome = pair.service.handle_request(5, true, false, request, &mut pair.log);
+        assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+        assert_eq!(task_cancellations(&pair.harness), calls);
+    }
 }
 
 #[test]

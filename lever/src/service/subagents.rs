@@ -1,25 +1,19 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
 use super::journal::{HelperStop, PendingStop, StoppedLaunch};
-use super::turns::WorkingSubagent;
+pub(super) use super::turns::SubagentUpdate;
+use super::turns::{SessionTurn, Source, WorkingSubagent};
 use super::wire::{
     Broadcast, Effects, RequestOutcome, STOP_UNSAVED, UNFOLLOWED_MESSAGE, error_outcome, error_reply, ok_reply,
     store_failed, subagent_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::harness::SubagentLaunch;
+use crate::harness::{OwnTurnSource, SubagentLaunch};
 use crate::log::Log;
 use crate::store::{SubagentOrigin, SubagentPatch, SubagentRecord};
 use crowbar_protocol::lever::{ErrorCode, SubagentControls, SubagentState};
 use std::collections::HashMap;
 use std::time::Instant;
-
-pub(super) struct SubagentUpdate<'a> {
-    pub(super) title: Option<&'a str>,
-    pub(super) state: Option<SubagentState>,
-    pub(super) error: Option<&'a str>,
-    pub(super) launch: Option<SubagentLaunch>,
-}
 
 impl WorkingSubagent {
     fn live_record(&self) -> SubagentRecord {
@@ -41,18 +35,29 @@ impl WorkingSubagent {
 }
 
 impl HelperStop {
-    fn combine(earlier: Option<Self>, later: Option<Self>) -> Option<Self> {
+    pub(super) fn combine(earlier: Option<Self>, later: Option<Self>) -> Option<Self> {
         match (earlier, later) {
             (Some(Self::Thread(a)), Some(Self::Thread(b))) => Some(Self::Thread(a.min(b))),
             (Some(Self::Thread(at)), _) | (_, Some(Self::Thread(at))) => Some(Self::Thread(at)),
+            (Some(Self::Individual(a)), Some(Self::Individual(b))) => Some(Self::Individual(a.min(b))),
             _ => earlier.or(later),
         }
     }
 
-    fn command_stop_time(self) -> Instant {
+    pub(super) fn individual() -> Self {
+        Self::Individual(Instant::now())
+    }
+
+    pub(super) fn asked(self) -> Instant {
         match self {
-            Self::Thread(when) => when,
-            Self::Individual => Instant::now(),
+            Self::Thread(when) | Self::Individual(when) => when,
+        }
+    }
+
+    pub(super) fn thread_time(self) -> Option<Instant> {
+        match self {
+            Self::Thread(when) => Some(when),
+            Self::Individual(_) => None,
         }
     }
 }
@@ -98,7 +103,7 @@ impl Service {
                 "This subagent can’t be stopped individually in its current run.",
             );
         };
-        self.stop_helper_commands(thread, id, Instant::now());
+        self.stop_helper_commands(thread, id, HelperStop::individual());
         let mut effects = self.handle_subagent_updated(
             thread,
             &session,
@@ -147,12 +152,16 @@ impl Service {
             Some(sub) => sub.stop_saved,
             None => stop_asked.map(|_| true),
         };
+        let cancelled_run = previous.and_then(|sub| sub.cancelled_run);
+        let stop_target = self
+            .thread_harness(thread_id)
+            .and_then(|h| h.subagent_controls(harness_subagent_id))
+            .filter(|controls| controls.stop)
+            .map(|controls| controls.run);
         let first_turn = launch.is_some()
             && previous.is_some_and(|sub| sub.controls.is_none())
-            && self
-                .thread_harness(thread_id)
-                .and_then(|h| h.subagent_controls(harness_subagent_id))
-                .is_some_and(|controls| controls.stop);
+            && stop_target.is_some()
+            && stop_target != cancelled_run;
         let starting = previous.is_none() || first_turn;
         let stop_asked = stop_asked.or_else(|| {
             if !starting {
@@ -161,16 +170,22 @@ impl Service {
             if self.recorded().launch_pending(thread_id, &record.id) {
                 return self
                     .recorded()
-                    .stop_held(thread_id)
-                    .then(|| HelperStop::Thread(Instant::now()));
+                    .held_launch_stop(thread_id, recorded_turn)
+                    .map(HelperStop::Thread);
             }
             self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn, launch)
         });
+        let cancelled = starting
+            && self
+                .record()
+                .release_report_helper(thread_id, harness_subagent_id, recorded_turn);
         if starting && let Some(stop) = stop_asked {
             if first_turn {
-                self.stop_helper_commands(thread_id, &record.id, stop.command_stop_time());
+                self.stop_helper_commands(thread_id, &record.id, stop);
             }
-            self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
+            if !cancelled {
+                self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
+            }
         }
         record.controls = self.offered_controls(thread_id, &record.id, harness_subagent_id, stop_asked);
         let changed = self
@@ -181,6 +196,11 @@ impl Service {
         self.record().subagent_works(WorkingSubagent {
             parent: record.parent.clone(),
             controls: record.controls.clone(),
+            cancelled_run: if starting && stop_asked.is_some() {
+                stop_target
+            } else {
+                cancelled_run
+            },
             thread_id: thread_id.to_string(),
             turn: recorded_turn,
             subagent_id: record.id.clone(),
@@ -201,12 +221,20 @@ impl Service {
         recorded_turn: u64,
         launch: Option<SubagentLaunch>,
     ) -> Option<HelperStop> {
+        if let Some(Source::Stopped { turn, asked }) = self.recorded().report_helper(thread_id, harness_subagent_id)
+            && turn == recorded_turn
+        {
+            return Some(HelperStop::Thread(asked));
+        }
         if let Some(launch) = launch {
             if launch.pending.is_some() {
                 return self
                     .recorded()
-                    .stop_held(thread_id)
-                    .then(|| HelperStop::Thread(Instant::now()));
+                    .held_launch_stop(thread_id, recorded_turn)
+                    .map(HelperStop::Thread);
+            }
+            if let Some(asked) = launch.run.and_then(|run| self.recorded().stopped_run(thread_id, run)) {
+                return Some(HelperStop::Thread(asked));
             }
             if launch.turn.is_some() {
                 return self.stop_for_identified_launch(
@@ -225,7 +253,9 @@ impl Service {
                 .recorded()
                 .stopped_launch(thread_id, harness_subagent_id, recorded_turn)
         {
-            return Some(HelperStop::Thread(Instant::now()));
+            return Some(HelperStop::Thread(
+                self.recorded().helper_stop_time(thread_id, recorded_turn),
+            ));
         }
         match self.launcher_session(thread_id, harness_subagent_id) {
             Some(session) => self
@@ -236,6 +266,91 @@ impl Service {
                 .stop_over_new_subagent(thread_id, recorded_turn)
                 .map(HelperStop::Thread),
         }
+    }
+
+    /// The turn that what a thread's own session says goes to. A thread that
+    /// has no turn working is woken by it, when `opens` and its subagents ran
+    /// in this harness or the harness says when its own turns end: the harness began a turn of its own, as OpenCode
+    /// does when a subagent reports back. That turn is the thread's newest
+    /// when the harness began the newest and Lever ended it as quiet;
+    /// otherwise, and for a harness that ends its own, it is a new one. Each heard from keeps its turn working.
+    pub(super) fn turn_for_session_update(
+        &mut self,
+        thread_id: &str,
+        opens: bool,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) -> Option<u64> {
+        self.turn_for_session_message(thread_id, opens, "", OwnTurnSource::Callback, broadcasts, log)
+    }
+
+    pub(super) fn turn_for_session_message(
+        &mut self,
+        thread: &str,
+        opens: bool,
+        message: &str,
+        source: OwnTurnSource,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) -> Option<u64> {
+        let SessionTurn { turn, matched, helpers } =
+            self.record_session_turn(thread, opens, message, source, broadcasts, log)?;
+        for run in matched {
+            broadcasts.extend(
+                self.identify_launch(thread, run, None, Some(turn), Default::default(), log)
+                    .broadcasts,
+            );
+        }
+        let mut helpers = helpers;
+        while let Some(first) = helpers.pop_first() {
+            let chain = std::iter::successors(Some(first), |(session, _)| {
+                helpers.remove_entry(self.launcher_session(thread, session)?)
+            })
+            .collect::<Vec<_>>();
+            for (session, helper) in chain.into_iter().rev() {
+                let update = SubagentUpdate {
+                    title: helper.title.as_deref(),
+                    state: Some(helper.state),
+                    error: helper.error.as_deref(),
+                    launch: helper.launch.map(|launch| SubagentLaunch {
+                        turn: Some(turn),
+                        ..launch
+                    }),
+                };
+                broadcasts.extend(self.handle_subagent_updated(thread, &session, update, log).broadcasts);
+            }
+        }
+        self.restore_report_commands(thread, turn, broadcasts, log);
+        Some(turn)
+    }
+
+    fn hold_report_helper(&mut self, thread: &str, session: &str, update: &SubagentUpdate<'_>, log: &mut Log) -> bool {
+        let source = match self.recorded().report_helper_source(
+            thread,
+            session,
+            update,
+            self.launcher_session(thread, session),
+            self.thread_harness(thread)
+                .and_then(|h| h.retired_turn_of(session))
+                .is_some(),
+        ) {
+            Ok(Some(source @ Source::Unrecorded(_))) => source,
+            Ok(None) if update.state == Some(SubagentState::Working) => {
+                self.record().release_finished_report_helper(thread, session);
+                return false;
+            }
+            Ok(_) => return false,
+            Err(error) => {
+                store_failed(log, &error);
+                return true;
+            }
+        };
+        if self.record().keep_report_helper(thread, session, source, update)
+            && let Some(harness) = self.thread_harness_mut(thread)
+        {
+            harness.cancel_session(session);
+        }
+        true
     }
 
     /// Ensures a subagent row exists in the store for `(thread_id, harness_subagent_id)`.
@@ -253,6 +368,19 @@ impl Service {
         if self.recorded().being_deleted(thread_id)
             || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id)
         {
+            return None;
+        }
+        if self.hold_report_helper(
+            thread_id,
+            harness_subagent_id,
+            &SubagentUpdate {
+                title,
+                state: None,
+                error: None,
+                launch: None,
+            },
+            log,
+        ) {
             return None;
         }
         let turn = self.turn_for_subagent(thread_id, harness_subagent_id)?;
@@ -324,10 +452,11 @@ impl Service {
         if let Some((owner, scope)) = record.unsaved_launch_stop(thread, launcher) {
             return (owner == turn).then_some(scope);
         }
-        if let Some(parent) = record.working_subagent_of_session(thread, launcher) {
-            return parent.requested_stop().filter(|_| parent.turn == turn);
-        }
-        if record.subagent_turn(thread, launcher).ok()?? != turn {
+        let owner = match record.working_subagent_of_session(thread, launcher) {
+            Some(parent) => parent.turn,
+            None => record.subagent_turn(thread, launcher).ok()??,
+        };
+        if owner != turn {
             return None;
         }
         record.stop_over_launcher(thread, launcher, session, turn)
@@ -342,6 +471,7 @@ impl Service {
     ) -> HashMap<String, HelperStop> {
         let record = self.recorded();
         let helpers = record.awaiting_launch(thread, pending);
+        let prior = record.stopped_run(thread, pending);
         let by_session: HashMap<_, _> = helpers.iter().filter_map(|h| Some((h.current_session?, h))).collect();
         let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut stops = HashMap::new();
@@ -354,7 +484,9 @@ impl Service {
                     .map(String::as_str)
                     .or_else(|| self.launcher_session(thread, session))
             });
-            let stop = if let Some(parent) = launcher.and_then(|session| by_session.get(session)) {
+            let stop = if let Some(asked) = prior {
+                Some(HelperStop::Thread(asked))
+            } else if let Some(parent) = launcher.and_then(|session| by_session.get(session)) {
                 if owner.unwrap_or(parent.turn) == turn {
                     children.entry(parent.id).or_default().push(helper.id);
                 }
@@ -399,24 +531,17 @@ impl Service {
             .identify_launch(thread, pending, parent, owner, |id| stops.contains_key(id))
         {
             Ok(records) => self.publish_launch(thread, records, |id| stops.get(id).copied(), log),
-            Err(error) if !stops.is_empty() && stops.values().all(|stop| matches!(stop, HelperStop::Individual)) => {
+            Err(error) if !stops.is_empty() && stops.values().all(|stop| matches!(stop, HelperStop::Individual(_))) => {
                 store_failed(log, &error);
                 let mut updates = Vec::new();
-                for id in stops.keys() {
-                    self.stop_helper_commands(thread, id, Instant::now());
+                for (id, &stop) in &stops {
+                    self.stop_helper_commands(thread, id, stop);
                     if let Some(sub) = self.recorded().working_subagent(id)
                         && sub.stop_asked.is_none()
                     {
                         let session = sub.harness_session_id.clone();
                         let mut live = sub.live_record();
-                        self.track_working_subagent(
-                            thread,
-                            sub.turn,
-                            &session,
-                            &mut live,
-                            Some(HelperStop::Individual),
-                            None,
-                        );
+                        self.track_working_subagent(thread, sub.turn, &session, &mut live, Some(stop), None);
                         updates.extend(self.cancel_inherited_helper(thread, id, &session, log));
                     }
                 }
@@ -424,9 +549,8 @@ impl Service {
                     thread: thread.into(),
                     pending,
                     owner,
-                    helpers: stops.into_keys().collect(),
+                    helpers: stops.into_iter().collect(),
                     launchers,
-                    scope: HelperStop::Individual,
                 }));
                 updates
             }
@@ -448,12 +572,7 @@ impl Service {
         log: &mut Log,
     ) -> Result<Vec<Broadcast>, String> {
         let stops = self.stops_for_launch(&launch.thread, launch.pending, launch.owner, &launch.launchers);
-        let stop_for = |id: &str| {
-            HelperStop::combine(
-                stops.get(id).copied(),
-                launch.helpers.contains(id).then_some(launch.scope),
-            )
-        };
+        let stop_for = |id: &str| HelperStop::combine(stops.get(id).copied(), launch.helpers.get(id).copied());
         let records = self
             .record()
             .identify_launch(&launch.thread, launch.pending, None, launch.owner, |id| {
@@ -473,7 +592,7 @@ impl Service {
         for (session, turn, mut record) in records {
             let stop = stop_for(&record.id);
             if let Some(scope) = stop {
-                self.stop_helper_commands(thread, &record.id, scope.command_stop_time());
+                self.stop_helper_commands(thread, &record.id, scope);
             }
             if record.state == SubagentState::Working
                 && let Some(sub) = self.recorded().working_subagent(&record.id)
@@ -517,6 +636,14 @@ impl Service {
         update: SubagentUpdate<'_>,
         log: &mut Log,
     ) -> Effects {
+        if self.recorded().being_deleted(thread_id)
+            || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id)
+        {
+            return Effects::default();
+        }
+        if self.hold_report_helper(thread_id, harness_subagent_id, &update, log) {
+            return Effects::default();
+        }
         let SubagentUpdate {
             title,
             state,
@@ -524,11 +651,6 @@ impl Service {
             launch,
         } = update;
         let from_launcher = launch.is_some();
-        if self.recorded().being_deleted(thread_id)
-            || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id)
-        {
-            return Effects::default();
-        }
         // Snapshot prior DB state so duplicate terminal updates emit no redundant broadcast.
         let before = self
             .recorded()
@@ -650,27 +772,39 @@ impl Service {
             Ok(saved) => saved,
             Err(err) => {
                 self.record().could_not_save(thread_id, &err, log);
-                if existing_id.is_none()
-                    && !matches!(
-                        effective_state,
-                        Some(
-                            SubagentState::Done
-                                | SubagentState::Stopped
-                                | SubagentState::Interrupted
-                                | SubagentState::Failed
-                        )
+                let terminal = effective_state.filter(|state| {
+                    matches!(
+                        state,
+                        SubagentState::Done
+                            | SubagentState::Stopped
+                            | SubagentState::Interrupted
+                            | SubagentState::Failed
                     )
-                {
-                    self.stop_untracked_subagent(thread_id, harness_subagent_id, turn, launch);
+                });
+                if existing_id.is_none() {
+                    if terminal.is_none() {
+                        self.stop_untracked_subagent(thread_id, harness_subagent_id, turn, launch);
+                    } else if let Some(source @ Source::Stopped { turn: owner, .. }) =
+                        self.recorded().report_helper(thread_id, harness_subagent_id)
+                        && owner == turn
+                    {
+                        self.record().keep_report_helper(
+                            thread_id,
+                            harness_subagent_id,
+                            source,
+                            &SubagentUpdate {
+                                title: title.as_deref(),
+                                state: terminal.clone(),
+                                error: error.as_deref(),
+                                launch,
+                            },
+                        );
+                        self.work_beside_a_turn_ended(thread_id);
+                    }
                 }
                 // Release terminal subagents and queue their ending in journal on store error so the thread never wedges.
-                if let Some(terminal) = match effective_state {
-                    Some(SubagentState::Done) => Some(SubagentState::Done),
-                    Some(SubagentState::Stopped) => Some(SubagentState::Stopped),
-                    Some(SubagentState::Interrupted) => Some(SubagentState::Interrupted),
-                    Some(SubagentState::Failed) => Some(SubagentState::Failed),
-                    _ => None,
-                } && let Some(sub_id) = existing_id
+                if let Some(terminal) = terminal
+                    && let Some(sub_id) = existing_id
                     && let Some(active) = self.record().subagent_let_go(&sub_id)
                 {
                     let err_owned = error.as_deref().map(str::to_string);
@@ -732,18 +866,16 @@ impl Service {
             self.record().save_subagent_stop(&record.id, log);
             changed
         } else {
+            self.record()
+                .release_report_helper(thread_id, harness_subagent_id, recorded_turn);
             let launcher = if launch.is_none() {
                 self.launcher_session(thread_id, harness_subagent_id).map(str::to_owned)
             } else {
                 None
             };
-            let was_working = self.record().subagent_stopped_working(
-                &patch,
-                recorded_turn,
-                &record,
-                stop_asked.is_some(),
-                launcher.as_deref(),
-            );
+            let was_working =
+                self.record()
+                    .subagent_stopped_working(&patch, recorded_turn, &record, stop_asked, launcher.as_deref());
             broadcasts.extend(
                 self.record()
                     .flush_subagent_text(thread_id, recorded_turn, &record.id, None, log),
@@ -794,7 +926,13 @@ impl Service {
             .recorded()
             .working_subagent_of_session(thread_id, harness_subagent_id)
             .is_some();
-        if tracked {
+        if tracked
+            || self
+                .recorded()
+                .report_helper(thread_id, harness_subagent_id)
+                .and_then(Source::turn)
+                == Some(turn)
+        {
             return;
         }
         match self.stop_for_new_subagent(thread_id, harness_subagent_id, turn, launch) {
@@ -802,7 +940,7 @@ impl Service {
                 thread_id,
                 "a subagent went on under a Stop, and Lever could not record it",
             ),
-            Some(HelperStop::Individual) => {
+            Some(HelperStop::Individual(_)) => {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.cancel_session(harness_subagent_id);
                 }
@@ -824,12 +962,14 @@ impl Service {
         self.recorded()
             .working_subagent_of_session(thread_id, harness_subagent_id)
             .map(|s| s.turn)
+            .or_else(|| self.recorded().report_helper(thread_id, harness_subagent_id)?.turn())
             .or_else(|| {
                 let launcher = self.launcher_session(thread_id, harness_subagent_id)?;
                 let record = self.recorded();
                 record
-                    .unsaved_launch_stop(thread_id, launcher)
-                    .map(|(owner, _)| owner)
+                    .report_helper(thread_id, launcher)
+                    .and_then(Source::turn)
+                    .or_else(|| record.unsaved_launch_stop(thread_id, launcher).map(|(owner, _)| owner))
                     .or_else(|| record.working_subagent_of_session(thread_id, launcher).map(|s| s.turn))
                     .or_else(|| record.subagent_turn(thread_id, launcher).ok().flatten())
             })

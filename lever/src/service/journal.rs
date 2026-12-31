@@ -43,7 +43,7 @@ struct RequestEnd {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HelperStop {
     Thread(Instant),
-    Individual,
+    Individual(Instant),
 }
 
 #[derive(PartialEq, Eq)]
@@ -51,9 +51,16 @@ pub(super) struct StoppedLaunch {
     pub(super) thread: String,
     pub(super) pending: u64,
     pub(super) owner: Option<u64>,
-    pub(super) helpers: BTreeSet<String>,
+    pub(super) helpers: BTreeMap<String, HelperStop>,
     pub(super) launchers: HashMap<String, String>,
-    pub(super) scope: HelperStop,
+}
+
+impl StoppedLaunch {
+    fn stops_thread(&self) -> bool {
+        self.helpers
+            .values()
+            .any(|scope| matches!(scope, HelperStop::Thread(_)))
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -123,7 +130,7 @@ impl PendingStop {
             Self::Queue(thread) | Self::GroupQueue { thread, .. } | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
             Self::Subagent { thread, .. } => thread.as_deref() == Some(id),
-            Self::SubagentLaunch(launch) => launch.thread == id && matches!(launch.scope, HelperStop::Thread(_)),
+            Self::SubagentLaunch(launch) => launch.thread == id && launch.stops_thread(),
             Self::Delegate(stop) => stop.turns().any(|child| child.thread == id),
             Self::Group(stop) => stop.threads().any(|thread| thread == id),
             Self::FindDesktopAsks(thread) | Self::Waits(thread) | Self::NewWaits(thread) => {
@@ -352,24 +359,31 @@ impl WriteBehindJournal {
 
     pub(super) fn stopped_launch(&self, thread: &str, id: &str) -> Option<(u64, HelperStop)> {
         self.stops.iter().find_map(|stop| match stop {
-            PendingStop::SubagentLaunch(launch) if launch.thread == thread && launch.helpers.contains(id) => {
-                Some((launch.owner?, launch.scope))
+            PendingStop::SubagentLaunch(launch) if launch.thread == thread => {
+                Some((launch.owner?, *launch.helpers.get(id)?))
             }
             _ => None,
         })
     }
 
-    pub(super) fn stop_launches(&mut self, thread: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
+    pub(super) fn stop_launches(
+        &mut self,
+        thread: &str,
+        turn: Option<u64>,
+        now: Instant,
+    ) -> Vec<(String, Option<u64>)> {
         let mut stopping = Vec::new();
         for stop in &mut self.stops {
             if let PendingStop::SubagentLaunch(launch) = stop
                 && launch.thread == thread
                 && (turn.is_none() || turn == launch.owner)
             {
-                if matches!(launch.scope, HelperStop::Individual) {
-                    launch.scope = HelperStop::Thread(now);
+                for (id, scope) in &mut launch.helpers {
+                    if matches!(scope, HelperStop::Individual(_)) {
+                        *scope = HelperStop::Thread(now);
+                    }
+                    stopping.push((id.clone(), launch.owner));
                 }
-                stopping.extend(launch.helpers.iter().cloned());
             }
         }
         stopping
@@ -487,7 +501,7 @@ impl WriteBehindJournal {
         !self.unsaved_endings.is_empty()
             || self.stops.iter().any(|stop| match stop {
                 PendingStop::Subagent { thread, .. } => thread.is_some(),
-                PendingStop::SubagentLaunch(launch) => matches!(launch.scope, HelperStop::Thread(_)),
+                PendingStop::SubagentLaunch(launch) => launch.stops_thread(),
                 _ => true,
             })
     }

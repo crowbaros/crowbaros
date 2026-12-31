@@ -3642,12 +3642,57 @@ Apply these rules at each step of a
   contents changed, ask for a new decision. Keep the root helper’s
   receipt even for a partial result.
 - **Recover the outcome separately from cleanup.** Record Stop for the
-  affected working turns and subagents before replying. A subagent can
-  outlive its turn. Keep each completed outcome. On harness loss,
-  shutdown or restart, a saved Stop means `stopped` and an unexpected
-  loss means `interrupted`. Reconcile surviving processes separately.
-  Finding one cannot reopen a turn. Losing sight of one cannot
-  establish that cleanup finished.
+  affected working turns and subagents before replying. Each
+  [working turn](../lever/src/service/turns.rs) keeps the first Stop
+  deadline. The [session record](../lever/src/service/turns/launches.rs)
+  keeps that deadline for late helpers and commands. Use the confirmed
+  owner even while the launch awaits a write. When the store cannot
+  confirm a turn, act only on work Lever can identify. A Stop cannot
+  bind a future turn. A reopened turn can receive its own Stop. Calls
+  sent before it reopened and their descendants keep the earlier
+  deadline. Keep each subagent’s Stop with its run for commands that
+  arrive after the subagent ends.
+
+  Track the cancellation sent to the parent session separately from
+  the hold on replies. A report that starts under the hold has its own
+  first Stop deadline. Its helpers and commands share that deadline.
+  They cannot extend the deadline of work already asked to stop.
+  A new message from another thread can start its own work while
+  the hold still applies to earlier work and automatic reports. Its
+  main-session permission requests are declined until the person sends
+  an accepted message. Helpers and commands inherit the new turn's narrowed
+  scope. Wait for independent helpers, commands and scheduled jobs
+  before ending a shared harness. A prompt waiting for a held report
+  to finish cannot delay the report’s Stop. If the report ignores
+  Stop and the harness must end, record the report as stopped and the
+  waiting prompt as interrupted unless the person stopped it too.
+
+  When the store cannot open a held report, keep its cancellation and
+  deadline with the session until the harness confirms the end or
+  Lever can record the report. Keep the thread visible in Activity
+  and leave the previous answer intact. Hold new prompts while
+  the report owns the session. Track its helpers and commands with
+  that first deadline and bind them to the turn when the store opens
+  it. Work attributed to earlier turns keeps its owner.
+  Some harnesses do not announce the end of a report. If a check
+  at or after the deadline finds no output since cancellation, check
+  for open commands, helpers and launches belonging to that report.
+  While any remain, keep its source and first cancellation. Otherwise
+  a new message can use the session and the next report gets its own
+  cancellation. Silence alone does not confirm the end.
+  Retry a failed write without cancelling the same work twice. A Stop
+  for the whole session can follow one for a prompt, helper or command
+  without extending an existing deadline. Before ending a harness,
+  let each remaining turn, waiting prompt, helper and command reach
+  its own first Stop deadline. Ask a late helper to stop even if its
+  turn’s deadline has passed. Once the turn ends, that late arrival
+  alone cannot end work the person left running.
+
+  A subagent can outlive its turn. Keep each completed outcome. On
+  harness loss, shutdown or restart, a saved Stop means `stopped` and
+  an unexpected loss means `interrupted`. Reconcile surviving processes
+  separately. Finding one cannot reopen a turn. Losing sight of one
+  cannot establish that cleanup finished.
 - **Deliver once.** The saved claim identifies the recipient and the
   attempt. Use `task_arrivals` for a delegate’s result. It can return
   even when the parent has less access. For a queued message, a reply

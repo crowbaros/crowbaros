@@ -636,13 +636,15 @@ impl Service {
             .broadcasts
             .extend(self.start_again(std::time::Instant::now(), log));
         effects.broadcasts.extend(self.check_prompt_folders(log));
+        self.retry_deferred_background(&mut effects.broadcasts, log);
+        self.note_quiet_reports();
         for (thread_id, turn) in self.harness_turns_stopped_and_quiet() {
             effects
                 .broadcasts
                 .extend(self.end_turn_as_stopped(&thread_id, turn, log));
         }
         for (thread_id, turn) in self.turns_overdue_to_stop() {
-            effects.extend(self.force_stop(&thread_id, turn, log));
+            effects.extend(self.finish_overdue_turn(&thread_id, turn, log));
         }
         for (thread_id, turn) in self.harness_turns_gone_quiet() {
             effects.broadcasts.extend(self.end_harness_turn(&thread_id, turn, log));
