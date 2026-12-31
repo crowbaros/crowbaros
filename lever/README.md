@@ -1112,6 +1112,8 @@ started it to wait for. A process that outlives a graceful idle stop
 stays in the thread's group until it ends. Stop, Stop All, archive and
 delete reach the group even after the harness has gone.
 
+### Startup and recovery
+
 One Lever runs for each state directory. Before it opens its log, its
 `running` marker, its database, or its sockets, Lever takes an exclusive
 `flock(2)` on `<state>/lock` and holds it until it exits. A second Lever started
@@ -2546,9 +2548,11 @@ ACP today:
   `"origin":"wait"` and the wait's ID (`"wait"`). One transaction saves
   the turn with its origin and ends the wait or sets it to wait again.
   If the write fails, the event stays pending through a restart. After
-  the write, a restart never sends the event again. An unfinished turn
-  becomes `stopped` if Lever saved a Stop and `interrupted` otherwise. The turn starts the thread's harness when none
-  runs, shows in the mark and uses the thread's mode, Model and effort.
+  the write, a restart never sends the event again. The turn follows
+  the [usual recovery rules](#startup-and-recovery), including when a
+  reminder is waiting for an access choice. It starts the thread's harness
+  when none runs, shows in the mark and uses the thread's mode, Model and
+  effort.
   Before sleeping, Lever checks for
   events it read after it last checked the waits. A wait can then start a
   turn without waiting for another event to wake Lever. `on` is one of:
@@ -12090,10 +12094,12 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   other subagents' messages. Indexes by thread and turn let Lever read
   requests, notes, steers and queued messages without scanning other
   threads' records.
-  A request that waits when Lever starts is withdrawn, as any turn or subagent
-  that was still working is interrupted. A write the database does not take is
-  logged as an `error` that names what could not be done and nothing a thread
-  said. How a turn or subagent ended is tried again until the database takes it,
+  At [startup](#startup-and-recovery), Lever withdraws waiting requests
+  for turns that ended. A working subagent with a saved Stop becomes
+  `stopped`. Other working subagents become `interrupted`.
+  A write the database does not take is logged as an `error` that names
+  what could not be done and nothing a thread said. How a turn or subagent
+  ended is tried again until the database takes it,
   so a thread is not left `working` in the record after its work is over, and
   `list` and `resume` say how it ended in the meantime.
 - `attachments/<thread>/` (mode `0700`, files `0600`) holds a thread's private
