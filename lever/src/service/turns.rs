@@ -7036,6 +7036,23 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_report_reaching_its_deadline_during_wake_spares_an_older_helper() {
+        let dir = TempDir::new();
+        let (mut service, _db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        service.turns.hold_working_subagent("old".into(), worker("old", 1));
+        report_over_prompt(&mut service);
+        service.stop_turn("thread", Some(3), true, &mut log);
+        assert!(service.harness_turns_stopped_and_quiet().is_empty());
+        service.stop_timeout = Duration::ZERO;
+        for (thread, turn) in service.turns_overdue_to_stop() {
+            service.finish_overdue_turn(&thread, turn, &mut log);
+        }
+        assert_eq!(service.turns.working_turn_number("thread"), Some(2));
+        assert!(service.recorded().working_subagent("old").is_some());
+    }
+
+    #[test]
     fn goal_shutdown_stopping_a_report_keeps_the_waiting_prompts_deadline() {
         let dir = TempDir::new();
         let (mut service, _db) = stopped_launcher(&dir);

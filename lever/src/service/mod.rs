@@ -2236,44 +2236,48 @@ impl Service {
         let mut stopped_quiet: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(tid, t)| {
-                let TurnDispatch::HarnessStarted {
-                    last_heard, open_acts, ..
-                } = &t.dispatch
-                else {
-                    return false;
-                };
-                // Scope hold checks to `t.turn` so work on older turns (with their own stop timers) does not block.
-                t.stopped_and_quiet(*last_heard, self.stop_timeout)
-                    && open_acts.is_empty()
-                    && !self.harnesses.ends_its_own_turns(tid)
-                    && !self
-                        .turns
-                        .waiting_requests()
-                        .any(|w| &w.thread_id == *tid && w.turn == t.turn)
-                    && !self
-                        .turns
-                        .shares()
-                        .waiting_shares()
-                        .any(|w| &w.thread_id == *tid && w.turn == t.turn)
-                    && !self.terminal_reads.has_work_for_turn(tid, t.turn)
-                    && !self.captures.has_work_for_turn(tid, t.turn)
-                    && !self.waits.has_work_for_turn(tid, t.turn)
-                    && !self.has_pending_act(tid, t.turn)
-                    && !self.titles.has_image_work_for_turn(tid, t.turn)
-                    && !self
-                        .mcp
-                        .checking_images()
-                        .any(|(_, id, turn)| id == *tid && turn == t.turn)
-                    && !self
-                        .turns
-                        .working_subagents()
-                        .any(|s| &s.thread_id == *tid && self.recorded().helper_turn(s) == t.turn)
-            })
+            .filter(|(tid, t)| t.stop_asked.is_some() && self.harness_turn_stopped_and_quiet(tid, t.turn))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         stopped_quiet.sort();
         stopped_quiet
+    }
+
+    fn harness_turn_stopped_and_quiet(&self, tid: &str, turn: u64) -> bool {
+        let Some(t) = self.turns.working_turn(tid).filter(|active| active.turn == turn) else {
+            return false;
+        };
+        let TurnDispatch::HarnessStarted {
+            last_heard, open_acts, ..
+        } = &t.dispatch
+        else {
+            return false;
+        };
+        t.stopped_and_quiet(*last_heard, self.stop_timeout)
+            && open_acts.is_empty()
+            && !self.harnesses.ends_its_own_turns(tid)
+            && !self
+                .turns
+                .waiting_requests()
+                .any(|w| w.thread_id == tid && w.turn == t.turn)
+            && !self
+                .turns
+                .shares()
+                .waiting_shares()
+                .any(|w| w.thread_id == tid && w.turn == t.turn)
+            && !self.terminal_reads.has_work_for_turn(tid, t.turn)
+            && !self.captures.has_work_for_turn(tid, t.turn)
+            && !self.waits.has_work_for_turn(tid, t.turn)
+            && !self.has_pending_act(tid, t.turn)
+            && !self.titles.has_image_work_for_turn(tid, t.turn)
+            && !self
+                .mcp
+                .checking_images()
+                .any(|(_, id, turn)| id == tid && turn == t.turn)
+            && !self
+                .turns
+                .working_subagents()
+                .any(|s| s.thread_id == tid && self.recorded().helper_turn(s) == t.turn)
     }
 
     fn stop_wait(
