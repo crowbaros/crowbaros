@@ -2,9 +2,9 @@ use super::super::instances::GroupResume;
 use super::super::record::task_event;
 use super::super::thread_access::within;
 use super::super::turns::{RequestTarget, TurnDispatch};
-use super::super::wire::ok_reply;
+use super::super::wire::{Broadcast, ok_reply};
 use super::{DelegateSession, FolderRules, ProjectCheck, ProjectResult, RequestOutcome, Service, refused, storage};
-use crowbar_protocol::lever::TurnState;
+use crowbar_protocol::lever::{TaskSummary, TurnState};
 
 fn changed() -> RequestOutcome {
     refused("The group or a waiting request changed. Check the group before resuming.")
@@ -267,18 +267,6 @@ impl Service {
             Ok(None) => return refused("Choose an attached group in this thread that can still be paused or resumed."),
             Err(err) => return storage(err),
         };
-        for (parent, task) in &changes {
-            if task.system_copy.is_some()
-                && task.active_and_attached()
-                && let Some(child) = &task.child
-            {
-                self.pending_actions()
-                    .set_copy_creation_paused(&child.thread, child.turn, task.group_paused());
-            }
-            if !pause && !task.group_paused() {
-                self.turns.look_for_notices(parent);
-            }
-        }
         if pause {
             self.cancel_group_resume(group);
             for (_, task) in &changes {
@@ -305,10 +293,26 @@ impl Service {
         RequestOutcome {
             reply: Some(ok_reply()),
             subscribe: None,
-            broadcasts: changes
-                .into_iter()
-                .map(|(parent, task)| task_event(parent, task))
-                .collect(),
+            broadcasts: self.publish_group_changes(changes),
         }
+    }
+
+    pub(super) fn publish_group_changes(&mut self, changes: Vec<(String, TaskSummary)>) -> Vec<Broadcast> {
+        changes
+            .into_iter()
+            .map(|(parent, task)| {
+                if task.system_copy.is_some()
+                    && task.active_and_attached()
+                    && let Some(child) = &task.child
+                {
+                    self.pending_actions()
+                        .set_copy_creation_paused(&child.thread, child.turn, task.group_paused());
+                }
+                if task.pause.is_some() && !task.group_paused() {
+                    self.turns.look_for_notices(&parent);
+                }
+                task_event(parent, task)
+            })
+            .collect()
     }
 }

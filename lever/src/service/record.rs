@@ -3661,32 +3661,14 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread: &str,
         task: &str,
-        mode: Option<&String>,
+        mode: Option<&str>,
         over: &[String],
-    ) -> Result<Vec<Broadcast>, String> {
-        let assignments = self.store.promote_in(thread, task, mode.map(String::as_str), over)?;
-        let lowered = mode.filter(|_| !assignments.is_empty()).map(|mode| {
-            thread_updated(
-                thread,
-                ThreadChange {
-                    mode: Some(mode.clone()),
-                    ..ThreadChange::default()
-                },
-            )
-        });
+    ) -> Result<Vec<(String, TaskSummary)>, String> {
+        let assignments = self.store.promote_in(thread, task, mode, over)?;
         if !assignments.is_empty() {
             self.turns.remember_parent(thread, None);
         }
-        for (parent, task) in &assignments {
-            if task.pause.is_some() && !task.group_paused() {
-                self.turns.look_for_notices(parent);
-            }
-        }
-        Ok(assignments
-            .into_iter()
-            .map(|(parent, summary)| task_event(parent, summary))
-            .chain(lowered)
-            .collect())
+        Ok(assignments)
     }
 
     pub(super) fn cancel_task(&mut self, stop: &TaskStop) -> Result<(), String> {
