@@ -208,10 +208,7 @@ impl Service {
                     .stop_held(thread_id)
                     .then(|| HelperStop::Thread(self.recorded().helper_stop_time(thread_id, recorded_turn)));
             }
-            if let Some(asked) = launch
-                .run
-                .and_then(|run| self.turns.run_owner(thread_id, run)?.stopped())
-            {
+            if let Some(asked) = launch.run.and_then(|run| self.recorded().stopped_run(thread_id, run)) {
                 return Some(HelperStop::Thread(asked));
             }
             if launch.turn.is_some() {
@@ -350,10 +347,7 @@ impl Service {
     ) -> HashMap<String, HelperStop> {
         let record = self.recorded();
         let helpers = record.awaiting_launch(thread, pending);
-        let prior = self
-            .turns
-            .run_owner(thread, pending)
-            .and_then(|source| source.stopped());
+        let prior = record.stopped_run(thread, pending);
         let by_session: HashMap<_, _> = helpers.iter().filter_map(|h| Some((h.current_session?, h))).collect();
         let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut stops = HashMap::new();

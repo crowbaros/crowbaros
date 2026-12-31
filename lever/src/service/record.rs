@@ -1375,6 +1375,10 @@ impl<'a> Recorded<'a> {
         matches!(self.turn_state(thread, turn), Ok(Some(TurnState::Stopped)))
     }
 
+    pub(super) fn stopped_run(&self, thread: &str, run: u64) -> Option<Instant> {
+        self.turns.run_owner(thread, run)?.stopped()
+    }
+
     pub(super) fn stop_for_launch(&self, thread: &str, turn: u64) -> Option<Instant> {
         self.turns
             .inherited_stop(thread, turn)
