@@ -5284,10 +5284,14 @@ mod tests {
         };
         let mut child;
         match case {
-            ReportProcessScenario::OrdinaryLate | ReportProcessScenario::RecoveredLate | ReportProcessScenario::OpeningRecoversLate => {
+            ReportProcessScenario::OrdinaryLate
+            | ReportProcessScenario::RecoveredLate
+            | ReportProcessScenario::OpeningRecoversLate => {
                 match case {
                     ReportProcessScenario::RecoveredLate => recover(&mut service, &mut log),
-                    ReportProcessScenario::OpeningRecoversLate => db.execute_batch("DROP TRIGGER fail_insert;").unwrap(),
+                    ReportProcessScenario::OpeningRecoversLate => {
+                        db.execute_batch("DROP TRIGGER fail_insert;").unwrap()
+                    }
                     _ => {}
                 }
                 tick(crate::sys::boot_ticks());
@@ -5312,7 +5316,10 @@ mod tests {
                     state: Some(state.into()),
                     detail: None,
                 };
-                service.thread_processes(thread).unwrap().command(1, Some("independent"));
+                service
+                    .thread_processes(thread)
+                    .unwrap()
+                    .command(1, Some("independent"));
                 tick(crate::sys::boot_ticks());
                 service.apply_harness_event(&key, other("pending", true), &mut log);
                 service.apply_harness_event(&key, other("working", false), &mut log);
@@ -5322,7 +5329,8 @@ mod tests {
                 }
                 if matches!(
                     case,
-                    ReportProcessScenario::RecoveredCommandThenLateCommand | ReportProcessScenario::OrdinaryCommandThenLateCommand
+                    ReportProcessScenario::RecoveredCommandThenLateCommand
+                        | ReportProcessScenario::OrdinaryCommandThenLateCommand
                 ) {
                     child = cat(group);
                     tick(crate::sys::start_time(child.id()).unwrap());

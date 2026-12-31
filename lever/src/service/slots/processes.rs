@@ -212,11 +212,7 @@ impl Processes {
     }
 
     pub(super) fn start_report_command(&mut self, opening: &mut ReportOpening) {
-        let Some(report) = self
-            .prompts
-            .iter()
-            .find(|prompt| prompt.id == opening.report)
-        else {
+        let Some(report) = self.prompts.iter().find(|prompt| prompt.id == opening.report) else {
             return;
         };
         if let Some(owner) = &report.owner {
@@ -339,7 +335,10 @@ impl Processes {
             if let Some(opening) = opening
                 && let Some(report) = self.prompts.iter().position(|prompt| prompt.id == opening.report)
                 && self.prompts[report].began <= process_id.started
-                && (self.unrecorded_report.as_ref().is_some_and(|pending| pending.start == opening.report)
+                && (self
+                    .unrecorded_report
+                    .as_ref()
+                    .is_some_and(|pending| pending.start == opening.report)
                     || opening.command.is_some_and(|command_id| {
                         self.prompts
                             .iter()
