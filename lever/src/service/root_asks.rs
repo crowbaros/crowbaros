@@ -21,6 +21,8 @@ mod recovery;
 mod selection;
 
 use super::Service;
+use super::instances::{DesktopCheck, ProjectCheck, ProjectResult};
+use super::record::DesktopSource;
 use super::wire::{Effects, PeerReply, RequestOutcome, default_cwd, mcp_result, unix_now};
 use crate::actions::IN_TURN_ROOT_WAIT;
 use crate::log::{Event, Log};
@@ -675,7 +677,7 @@ impl Service {
         if !self.root_asks.resumed || retry_due {
             self.root_asks.resumed = true;
             self.root_asks.resume_retry_at = None;
-            self.resume_root_asks(log);
+            self.resume_root_asks(None, log);
         }
         effects.broadcasts.extend(self.check_system_records(log));
         let expired = self
@@ -786,9 +788,17 @@ impl Service {
         effects
     }
 
-    /// Sends again every act as root Lever's record keeps, as parked: their
-    /// turns ended when Lever stopped. Fulcrum shows each afresh.
-    fn resume_root_asks(&mut self, log: &mut Log) {
+    fn retry_desktop_questions(&mut self) {
+        self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
+    }
+
+    pub(super) fn resume_root_asks(&mut self, checked: Option<(&DesktopCheck, &ProjectResult)>, log: &mut Log) {
+        if checked
+            .is_some_and(|(check, result)| result.unanswered || !self.project_settings_current(check.folders.revision))
+        {
+            self.retry_desktop_questions();
+            return;
+        }
         let records = match self.store.root_asks() {
             Ok(records) => records,
             Err(err) => {
@@ -796,12 +806,14 @@ impl Service {
                     Event::Error,
                     &format!("could not read the acts as root that wait: {err}"),
                 );
-                self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
+                self.retry_desktop_questions();
                 return;
             }
         };
         for record in records {
-            if self.root_asks.asks.contains_key(&record.id)
+            if checked.is_some_and(|(check, _)| check.id != record.id)
+                || self.root_asks.asks.contains_key(&record.id)
+                || self.checking_desktop_question(&record.id)
                 || self.recorded().finding_desktop_asks(&record.thread_id)
                 || self.recorded().desktop_ask_ended(&record.id)
             {
@@ -811,48 +823,83 @@ impl Service {
                 .is_ok_and(|request| request.delegated_copy().is_some())
             {
                 let _ = self.record_copy_answer(&record, None, log);
-                let _ = self.record().end_desktop_ask(&record.id);
-                self.desktop_ask_changed(&record.thread_id, record.turn);
+                self.retire_desktop_question(&record);
                 continue;
             }
-            match self.can_resume_desktop_ask(&record) {
-                Ok(true) => {}
-                Ok(false) => {
-                    let _ = self.record().end_desktop_ask(&record.id);
-                    self.desktop_ask_changed(&record.thread_id, record.turn);
-                    continue;
-                }
-                Err(err) => {
-                    let _ = log.write(Event::Error, &format!("could not check a parked act as root: {err}"));
-                    self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
-                    continue;
-                }
-            }
-            let id = record.id.clone();
-            let thread_id = record.thread_id.clone();
-            let title = record.title.clone();
-            let turn = record.turn;
-            if let Err(err) = self.root_asks.start(record, None) {
-                // Keep the row and retry if the root helper is not up yet.
-                if err.starts_with(ROOT_HELPER_UNAVAILABLE) {
-                    self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
-                    continue;
-                }
-                let _ = self.record().end_desktop_ask(&id);
-                self.desktop_ask_changed(&thread_id, turn);
-                let outcome = RootOutcome::Failed {
-                    message: err,
-                    output: String::new(),
-                };
-                let text = parked_answer_message(&title, &outcome);
-                let _ = self.queue_root_answer(&thread_id, turn, &text, log);
+            if let Err(err) = self.resume_desktop_question(record, checked, log) {
+                let _ = log.write(Event::Error, &format!("could not check a parked act as root: {err}"));
+                self.retry_desktop_questions();
             }
         }
     }
 
-    fn can_resume_desktop_ask(&self, record: &RootAskRecord) -> Result<bool, String> {
-        Ok(self.recorded().desktop_source_current(&record.thread_id, record.turn)?
-            && self.stands_under_parents(&record.thread_id)?)
+    fn resume_desktop_question(
+        &mut self,
+        record: RootAskRecord,
+        checked: Option<(&DesktopCheck, &ProjectResult)>,
+        log: &mut Log,
+    ) -> Result<(), String> {
+        let thread = &record.thread_id;
+        let saved = self.recorded();
+        let source = saved.desktop_source(thread, record.turn)?;
+        if !self.stands_under_parents(thread)? || matches!(source, DesktopSource::Withdrawn) {
+            self.retire_desktop_question(&record);
+            return Ok(());
+        }
+        if let Some((check, result)) = checked {
+            if check.turn != record.turn
+                || !matches!(source, DesktopSource::Assigned(child) if child == check.assignment)
+            {
+                self.retry_desktop_questions();
+            } else if self.verify_desktop_assignment(check, result)? {
+                self.restore_desktop_question(record, log);
+            } else {
+                self.retire_desktop_question(&record);
+            }
+        } else if let DesktopSource::Assigned(assignment) = source {
+            let Some(meta) = saved.meta(thread)? else {
+                self.retire_desktop_question(&record);
+                return Ok(());
+            };
+            let check = ProjectCheck::DesktopQuestion(DesktopCheck {
+                id: record.id,
+                turn: record.turn,
+                assignment,
+                folders: self.folder_rules(meta.cwd),
+            });
+            if self.start_project_check(None, check).reply.is_some() {
+                self.retry_desktop_questions();
+            }
+        } else {
+            self.restore_desktop_question(record, log);
+        }
+        Ok(())
+    }
+
+    fn retire_desktop_question(&mut self, record: &RootAskRecord) {
+        let _ = self.record().end_desktop_ask(&record.id);
+        self.desktop_ask_changed(&record.thread_id, record.turn);
+    }
+
+    fn restore_desktop_question(&mut self, record: RootAskRecord, log: &mut Log) {
+        let id = record.id.clone();
+        let thread_id = record.thread_id.clone();
+        let title = record.title.clone();
+        let turn = record.turn;
+        if let Err(err) = self.root_asks.start(record, None) {
+            if err.starts_with(ROOT_HELPER_UNAVAILABLE) {
+                self.retry_desktop_questions();
+                return;
+            }
+            let _ = self.record().end_desktop_ask(&id);
+            self.desktop_ask_changed(&thread_id, turn);
+            let outcome = RootOutcome::Failed {
+                message: err,
+                output: String::new(),
+            };
+            let text = parked_answer_message(&title, &outcome);
+            let _ = self.queue_root_answer(&thread_id, turn, &text, log);
+        }
     }
 
     /// The answer to a parked act goes to its thread as the thread's next

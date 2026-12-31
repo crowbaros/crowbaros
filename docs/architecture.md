@@ -4196,9 +4196,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   Use the saved queue and waits even when the harness is unavailable
   at restart. An ask that has reached Fulcrum stays with Fulcrum. Save the
   asking turn and its assignment when the question opens. On restart and
-  on every retry, check the asking turn, its Stop, its project and the
-  current access of the thread and its parents before contacting the
-  helper. If the check fails to read the record, wait and try again.
+  on every retry, check its Stop and the current access of the thread
+  and its parents. For an assignment, check the original project, the
+  folder and current delegation rules as for Resume. After the folder
+  check, read the question and its owners again before contacting the
+  helper. If a read fails or the rules change during the check, retry.
   If authority has ended, withdraw only that question. Keep its answer
   or the operation's outcome with that task, even when a nested report
   advances the assignment or the task ends before Pause. Check the asking

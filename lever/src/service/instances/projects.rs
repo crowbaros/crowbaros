@@ -316,6 +316,13 @@ impl ResumeFolder {
     }
 }
 
+pub(in super::super) struct DesktopCheck {
+    pub(in super::super) id: String,
+    pub(in super::super) turn: u64,
+    pub(in super::super) assignment: TaskChild,
+    pub(in super::super) folders: FolderRules,
+}
+
 pub(in super::super) struct GroupResume {
     pub(in super::super) parent: String,
     pub(in super::super) group: String,
@@ -460,6 +467,7 @@ pub(in super::super) enum ProjectCheck {
         folders: FolderRules,
         needs_checked_folder: bool,
     },
+    DesktopQuestion(DesktopCheck),
     ReleaseGroup(Box<GroupResume>),
     ResumeGroup {
         child: String,
@@ -574,6 +582,7 @@ impl ProjectCheck {
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
             Self::Prompt { child, .. } | Self::ResumeGroup { child, .. } => Some(child),
+            Self::DesktopQuestion(check) => Some(&check.assignment.thread),
             Self::Discussion { call, .. } => Some(&call.scope.sender.thread),
             Self::Steer { request, .. } => request.thread.as_deref(),
             _ => None,
@@ -609,6 +618,7 @@ impl ProjectCheck {
             | Self::Assign(AssignmentCheck { folders, .. })
             | Self::StartTask(StartCheck { folders, .. })
             | Self::Prompt { folders, .. }
+            | Self::DesktopQuestion(DesktopCheck { folders, .. })
             | Self::ResumeGroup { folders, .. }
             | Self::Discussion { folders, .. }
             | Self::Steer { folders, .. }
@@ -1293,6 +1303,13 @@ impl Service {
         self.start_project_check(Some(peer), check)
     }
 
+    pub(in super::super) fn checking_desktop_question(&self, id: &str) -> bool {
+        self.instances
+            .projects
+            .iter()
+            .any(|job| matches!(&job.request, Some((_, ProjectCheck::DesktopQuestion(check))) if check.id == id))
+    }
+
     pub(in super::super) fn checking_automatic_start(&self, thread: &str) -> bool {
         self.instances.projects.iter().any(|job| match &job.request {
             Some((_, ProjectCheck::Automatic { start, .. })) => start.thread == thread,
@@ -1646,6 +1663,18 @@ impl Service {
         self.instances.projects.splice(..0, reads);
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn hold_desktop_check_for_test(&mut self, log: &mut crate::log::Log) -> impl FnOnce(&mut Self) + use<> {
+        self.process_root_asks(log);
+        let projects = &mut self.instances.projects;
+        let index = projects
+            .iter()
+            .position(|job| matches!(job.request, Some((_, ProjectCheck::DesktopQuestion(_)))))
+            .unwrap();
+        let job = projects.remove(index);
+        move |service: &mut Self| service.instances.projects.push(job)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn hold_prompt_folder_for_test(&mut self, thread: &str) -> Option<impl FnOnce(&mut Self) + use<>> {
         let projects = &mut self.instances.projects;
@@ -1864,6 +1893,7 @@ impl Service {
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::Side { .. }
+            | ProjectCheck::DesktopQuestion(_)
             | ProjectCheck::Discussion { .. }
             | ProjectCheck::Capability(_)
             | ProjectCheck::ThreadImage { .. }
@@ -2013,6 +2043,10 @@ impl Service {
                 folders: FolderRules { cwd, .. },
                 ..
             })
+            | ProjectCheck::DesktopQuestion(DesktopCheck {
+                folders: FolderRules { cwd, .. },
+                ..
+            })
             | ProjectCheck::ResumeGroup {
                 folders: FolderRules { cwd, .. },
                 ..
@@ -2150,6 +2184,7 @@ impl Service {
                 | ProjectCheck::StartTask(_)
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::ResumeGroup { .. }
+                | ProjectCheck::DesktopQuestion(_)
                 | ProjectCheck::Discussion { .. }
                 | ProjectCheck::Steer { .. }
                 | ProjectCheck::Parent { .. }

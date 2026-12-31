@@ -557,6 +557,51 @@ fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
 }
 
 #[test]
+fn recovery_checks_the_current_project_rules_before_retrying_a_desktop_question() {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    pair.service.set_root_helper_socket(pair._dir.0.join("absent.sock"));
+    plan.wake();
+    let pair = &mut plan.working.pair;
+    assert_eq!(pair.count("root_asks"), 1);
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":pair.project,"allowed":["codex"]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("back.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    pair.service.retry_parked_questions_for_test();
+    plan.until("the revoked question is withdrawn", |p| {
+        p.working.pair.count("root_asks") == 0
+    });
+    assert!(helper.requests().is_empty());
+    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+}
+
+#[test]
+fn recovery_rechecks_a_desktop_question_after_its_folder_check() {
+    for stop in [false, true] {
+        let (plan, _, _answer) = desktop_before_pause(false);
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        let release = pair.service.hold_desktop_check_for_test(&mut pair.log);
+        assert_eq!(pair.count("root_asks"), 1);
+        if stop {
+            change(&mut plan, "stop-group");
+        } else {
+            continuations::clear_project(&plan);
+        }
+        release(&mut plan.working.pair.service);
+        plan.until("the question is gone", |p| p.working.pair.count("root_asks") == 0);
+        plan.rest();
+        assert!(helper.requests().is_empty());
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+    }
+}
+
+#[test]
 fn group_pause_keeps_a_desktop_question_after_restart() {
     let (mut plan, child, _answer) = parked_desktop_ask();
     plan.working.finishes(&child, 1);

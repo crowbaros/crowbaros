@@ -57,6 +57,21 @@ pub(super) struct DelegateSession<'a> {
     recovery: Option<&'a super::turns::RecoveryBinding>,
 }
 
+impl<'a> DelegateSession<'a> {
+    fn saved(meta: &'a ThreadMeta, turn: u64, assignment: u64) -> Self {
+        Self {
+            turn,
+            cwd: &meta.cwd,
+            mode: &meta.mode,
+            model: meta.model.as_deref(),
+            effort: meta.effort.as_deref(),
+            from_person: false,
+            paused_assignment: Some(assignment),
+            recovery: None,
+        }
+    }
+}
+
 impl<'a> From<&'a super::turns::WorkingTurn> for DelegateSession<'a> {
     fn from(active: &'a super::turns::WorkingTurn) -> Self {
         Self {

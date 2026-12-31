@@ -139,16 +139,7 @@ impl Service {
                 if !later_crash && !matches!(state, Some(TurnState::Done | TurnState::Failed)) {
                     return Err(changed());
                 }
-                DelegateSession {
-                    turn: current,
-                    cwd: &meta.cwd,
-                    mode: &meta.mode,
-                    model: meta.model.as_deref(),
-                    effort: meta.effort.as_deref(),
-                    from_person: false,
-                    paused_assignment: None,
-                    recovery: None,
-                }
+                DelegateSession::saved(meta, current, assignment)
             }
             _ => return Err(changed()),
         };

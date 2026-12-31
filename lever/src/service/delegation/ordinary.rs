@@ -123,6 +123,28 @@ impl Service {
         Ok(session.to_owned())
     }
 
+    pub(in crate::service) fn verify_desktop_assignment(
+        &self,
+        check: &super::super::instances::DesktopCheck,
+        result: &ProjectResult,
+    ) -> Result<bool, String> {
+        let child = &check.assignment.thread;
+        let Some(meta) = self.recorded().meta(child)? else {
+            return Ok(false);
+        };
+        let active = DelegateSession::saved(&meta, check.turn, check.assignment.turn);
+        match self.verify_delegate_access(child, active, &meta.harness_instance, &check.folders, result) {
+            Ok(_) => Ok(true),
+            Err(outcome)
+                if outcome.reply.as_ref().and_then(|reply| reply.refusal_code())
+                    == Some(&super::ErrorCode::StorageError) =>
+            {
+                Err("The assignment could not be read.".into())
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
     pub(super) fn verify_delegate_access(
         &self,
         child: &str,

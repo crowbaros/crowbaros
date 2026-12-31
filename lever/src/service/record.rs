@@ -87,6 +87,12 @@ pub(super) struct Recorder<'a> {
     turns: &'a mut TurnTracker,
 }
 
+pub(super) enum DesktopSource {
+    Withdrawn,
+    Personal,
+    Assigned(TaskChild),
+}
+
 pub(super) struct ReadOnlyLink {
     pub(super) thread: String,
     pub(super) independent: bool,
@@ -1818,23 +1824,31 @@ impl<'a> Recorded<'a> {
         owner.stopped || self.journal.input_stop_pending(self.store, owner)
     }
 
-    pub(super) fn desktop_source_current(&self, thread: &str, turn: u64) -> Result<bool, String> {
+    pub(super) fn desktop_source(&self, thread: &str, turn: u64) -> Result<DesktopSource, String> {
         if matches!(self.turn_state(thread, turn)?, None | Some(TurnState::Stopped))
             || self.turn_stop_asked(thread, turn)
             || matches!(self.goal_turn(thread, turn)?, crate::store::GoalTurn::Closed)
         {
-            return Ok(false);
+            return Ok(DesktopSource::Withdrawn);
         }
-        for owner in self.store.input_owners(thread, turn)? {
+        let owners = self.store.input_owners(thread, turn)?;
+        if owners.is_empty() {
+            return Ok(DesktopSource::Personal);
+        }
+        let mut source = DesktopSource::Withdrawn;
+        for owner in owners {
             if self.input_owner_stopped(&owner)
                 || !self
                     .store
                     .assignment_project_matches(&owner.child.thread, owner.child.turn)?
             {
-                return Ok(false);
+                return Ok(DesktopSource::Withdrawn);
+            }
+            if owner.child.thread == thread {
+                source = DesktopSource::Assigned(owner.child);
             }
         }
-        Ok(true)
+        Ok(source)
     }
 
     pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> bool {
