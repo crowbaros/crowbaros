@@ -11,7 +11,7 @@ use crowbar_protocol::lever::{ClientRequest, LaunchWorkspace, ThreadLaunch, Thre
 
 impl Service {
     pub(super) fn launch_prompt(
-        &self,
+        &mut self,
         origin: SendOrigin<'_>,
         target: &SendTarget,
         chose_mode: bool,
@@ -78,11 +78,14 @@ impl Service {
                 )
             }
         };
-        if first && self.cgroups.project_action_running(&target.thread_id) {
-            return Err(error_outcome(
-                ErrorCode::Working,
-                "Lever could not confirm that the project action has stopped. Check for running commands before sending the first message.",
-            ));
+        if first {
+            self.confirm_group_vacancies();
+            if self.cgroups.project_action_running(&target.thread_id) {
+                return Err(error_outcome(
+                    ErrorCode::Working,
+                    "Lever could not confirm that the project action has stopped. Check for running commands before sending the first message.",
+                ));
+            }
         }
         if catalog_folder.is_some_and(|checked| saved != checked) {
             return Err(error_outcome(

@@ -1207,8 +1207,12 @@ that takes no other program's word for who is asking.
   automatic removal wait while the action has a worker or Lever cannot
   inspect its group. If recovery is interrupted, the project, copy and
   thread or standalone run IDs keep the copy reserved until Lever confirms
-  that the action group is empty or gone. This reservation
-  gives Lever no permission to signal a process or apply a limit.
+  that the action group is empty or gone. To watch the action, the
+  manager verifies both the saved project and the owner directory
+  before opening the group. It follows the open handle across renames.
+  A replacement cannot release the original action’s copy.
+  This reservation gives Lever no permission to signal a process or
+  apply a limit.
   After a restart, a matching live thread group returns to Activity.
   Stop, archive and delete can still end its processes.
   When earlier workers remain, the next harness and its helpers start
@@ -1235,17 +1239,37 @@ that takes no other program's word for who is asking.
   its original `threads/<id>/project-action` path.
   Lever keeps the last verified placement for the life of the thread,
   even if the group empties or disappears. If recovery finds the group
-  missing or replaced, it retires the recorded identity. A group that
-  later appears at the same path cannot inherit the old placement,
-  even if its device and inode match. Before inspecting the groups,
-  recovery marks their records in the store. It clears those marks
-  when it commits the results. If it cannot mark the records, Lever stops before
-  accepting work. An interrupted recovery leaves marked placements
-  unusable. Once the kernel confirms the group is empty, new work can
+  missing or replaced, it retires the recorded identity. Neither an
+  empty replacement nor a missing leaf under a replacement project
+  establishes that earlier work ended. When an unresolved placement
+  becomes verifiably vacant, save that result before reporting the work
+  finished or releasing its copy. A failed write keeps the placement
+  unresolved until a later check can save it. Distinguish an empty
+  group from one that disappeared. If the same group fills again,
+  save that observation and show unresolved work in Activity until
+  the group is verifiably empty or gone. A failed save or unreadable
+  membership cannot erase this observation. The earlier placement
+  gives no authority to signal the new occupant. Once the group
+  disappears, a replacement cannot inherit its placement even if the
+  device and inode match.
+  Before inspecting the groups, recovery marks their records in the
+  store. Use the same record for startup and for each retry. A failed
+  write for one group must leave Lever free to save what it learned
+  about the others. Clear the marks when the results commit. If a nested
+  action ends while other work continues, retrying the release of its
+  copy can complete recovery for that thread only while its original
+  group and project are still verified. If Lever cannot mark the records,
+  it stops before accepting work. An interrupted recovery leaves marked
+  placements unusable. A mark on a previously empty group preserves
+  that evidence for the next check. Keep the group unresolved while
+  it cannot be inspected. A verified replacement retires the earlier
+  identity. Once the kernel confirms the group is empty, new work can
   claim it and record a fresh placement. If Lever can read the thread
   groups but cannot create a new one, it still recovers the earlier
-  workers. If the groups cannot be inspected, the threads with saved
-  placements must wait. Other threads can use process groups.
+  workers. If the groups cannot be inspected, new starts in threads
+  with saved placements must wait. A saved vacancy with no outstanding
+  action still lets the person finish the thread, archive the project
+  or review its copy for removal. Other threads can use process groups.
   [The manager](../lever/src/cgroup/budgets.rs) keeps these paths
   separate from permission checks and Stop.
 - **Token and cost reports follow the harness session.** The adapter
@@ -3587,7 +3611,16 @@ Apply these rules at each step of a
   signalling. A process or group number alone proves neither.
   If a leader exits, a group changes or the list is incomplete, keep
   unresolved work visible and its copy reserved. Show an unknown
-  count when it cannot be measured. Signal only verified members.
+  count when it cannot be measured. A verified, populated group can
+  have an unknown count. If even membership is uncertain, keep the work
+  in Activity and refuse a Stop preview for that thread. A direct Stop
+  can still end a separately verified current session. Leave the
+  uncertain earlier work alone. When a parent has independently
+  verified work, leave an attached thread with only
+  unverified work out of the Stop targets. Include its status when
+  checking that the preview still matches. Recheck the same evidence
+  on confirmation and at every restart.
+  Signal only verified members.
   Stop the whole group only when every member falls within the scope
   the person chose.
 - **Pause before the next start.** A running operation can finish.

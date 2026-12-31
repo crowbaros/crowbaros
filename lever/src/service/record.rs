@@ -2759,6 +2759,10 @@ impl<'a> Recorder<'a> {
         self.store.release_group_copy(owner, copy, kind)
     }
 
+    pub(super) fn save_vacant_group(&self, owner: &str, group: &crate::cgroup::SavedGroup) -> bool {
+        self.store.save_vacant_group(owner, group)
+    }
+
     pub(super) fn save_group(&self, owner: &str, group: Option<&crate::cgroup::SavedGroup>) -> Result<(), String> {
         self.store.save_group(owner, group)
     }

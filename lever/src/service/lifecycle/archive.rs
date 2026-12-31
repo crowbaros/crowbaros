@@ -154,7 +154,12 @@ impl Service {
         })
     }
 
-    pub(in crate::service) fn preview_project_archive(&self, project: &str, request: Option<String>) -> RequestOutcome {
+    pub(in crate::service) fn preview_project_archive(
+        &mut self,
+        project: &str,
+        request: Option<String>,
+    ) -> RequestOutcome {
+        self.confirm_group_vacancies();
         let mut preview = match self.archive_review(project) {
             Ok(review) => review.preview,
             Err(error) => return failed(error, request.as_deref()),
@@ -174,6 +179,7 @@ impl Service {
         request: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.confirm_group_vacancies();
         let review = match self.archive_review(project) {
             Ok(review) if review.preview.revision == revision => review,
             Ok(_) => {
