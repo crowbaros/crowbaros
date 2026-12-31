@@ -709,11 +709,8 @@ impl CgroupManager {
 
     fn check_after_kill(&mut self, pgid: u32, started: u64, keep: &[u32], command: bool) {
         let identity = (pgid, started);
-        let retrying = self
-            .stopping
-            .iter()
-            .any(|group| (group.pgid, group.started) == identity);
-        if kept_harness(keep, identity) && !retrying {
+        let same_group = |group: &StoppingGroup| (group.pgid, group.started) == identity;
+        if kept_harness(keep, identity) && !self.stopping.iter().any(same_group) {
             return;
         }
         let mut remains = !command && !self.superseded(identity) && sys::original_group_remains(pgid, started, &[]);
@@ -739,7 +736,11 @@ impl CgroupManager {
                 group.fallback.push(identity);
             }
         }
-        if !retrying {
+        if let Some(retry) = self.stopping.iter_mut().find(|group| same_group(group)) {
+            if remains {
+                retry.command = false;
+            }
+        } else {
             let delay = Duration::from_millis(50);
             self.stopping.push(StoppingGroup {
                 command,

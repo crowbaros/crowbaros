@@ -3256,14 +3256,7 @@ os.read(r, 1)
     let marked = groups.ending_member("review", member);
     let scheduled = groups.next_fallback_check().is_some();
     if expired {
-        for _ in 0..8 {
-            let Some(next) = groups.next_fallback_check() else {
-                break;
-            };
-            std::thread::sleep(next.saturating_duration_since(Instant::now()));
-            assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
-        }
-        assert!(groups.next_fallback_check().is_none());
+        expire_stop_retries(&mut groups);
     }
     writeln!(input, "fork").unwrap();
     let late = read_pid();
@@ -3293,5 +3286,78 @@ os.read(r, 1)
         retried && stopped,
         "expired={expired} retried={retried} stopped={stopped}"
     );
+    assert!(groups.next_fallback_check().is_none());
+}
+
+fn expire_stop_retries(groups: &mut CgroupManager) {
+    for _ in 0..8 {
+        let Some(next) = groups.next_fallback_check() else {
+            break;
+        };
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
+    }
+    assert!(groups.next_fallback_check().is_none());
+}
+
+#[test]
+fn one_cleanup_pass_direct_stop_rechecks_the_original_group_after_a_moved_worker_forks_and_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut groups, mut harness, mut read_pid) = moved_worker(
+        r#"import os, signal, subprocess
+r, w = os.pipe()
+if os.fork() == 0:
+    signal.alarm(30)
+    print(os.getpid(), flush=True)
+    input()
+    os.close(w)
+    input()
+    late = subprocess.Popen(["sleep", "30"])
+    print(late.pid, flush=True)
+    os._exit(0)
+os.close(w)
+os.read(r, 1)
+"#,
+    );
+    let worker = read_pid();
+    let group = (harness.id(), sys::start_time(harness.id()).unwrap());
+    assert_eq!(sys::process_group(worker), Some(group.0));
+    let mut input = harness.stdin.take().unwrap();
+    assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+    groups.retire("review", Some(group.0));
+    writeln!(input).unwrap();
+    assert!(harness.wait().unwrap().success());
+    groups.prune_fallback_groups("review", &[]);
+    assert!(groups.group_current(group).unwrap());
+    sys::REFUSE_SIGNALS_TO.set(Some(worker));
+    assert!(groups.kill_thread_group("review", &[]).is_empty());
+    assert!(groups.next_fallback_check().is_some());
+    expire_stop_retries(&mut groups);
+    assert!(groups.tracks_fallback("review", group));
+    assert!(groups.kill_thread_group("review", &[]).is_empty());
+    sys::REFUSE_SIGNALS_TO.set(None);
+    writeln!(input, "fork").unwrap();
+    let late = read_pid();
+    let fd = sys::PidFd::open(late).unwrap();
+    reap_workers(&[worker], &[late]);
+    groups.forget_reaped_groups();
+    let owner = groups.thread_id_for_pid(late);
+    let next = groups.next_fallback_check();
+    if let Some(next) = next {
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !fd.has_exited() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stopped = fd.has_exited();
+    let _ = fd.terminate(true);
+    reap_workers(&[late], &[]);
+    groups.forget_reaped_groups();
+    assert_eq!(owner.as_deref(), Some("review"));
+    assert!(next.is_some() && stopped, "retry={next:?} stopped={stopped}");
     assert!(groups.next_fallback_check().is_none());
 }
