@@ -87,10 +87,7 @@ fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
 
 fn chosen_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
     let mut target = task_target(row)?;
-    target.saved = row
-        .get::<_, Option<String>>("choice")?
-        .map(|value| from_json(row, "choice", &value))
-        .transpose()?;
+    target.saved = members::chosen_member(row)?;
     if let Some(choice) = &target.saved
         && !matches!(choice.members.as_slice(), [member]
             if member.target.matches(&target.instance, &target.model, &target.effort)
@@ -614,7 +611,8 @@ impl Store {
                  t.system_copy IS NOT NULL AS in_system_copy,
                  EXISTS (SELECT 1 FROM meta WHERE key='refused_system_copy:'||t.id) AS refused_system_copy,
                  (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
-                 coalesce(m.value->>'$.saved',(SELECT value->>'$.choice' FROM meta WHERE key='task_role:'||t.id)) AS choice,
+                 m.value->>'$.saved' AS choice,
+                 CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
                  t.replaced_turn IS NOT NULL OR EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id) AS retried",
             ))
             .map_err(failed)?
@@ -702,7 +700,7 @@ impl Store {
             .conn
             .prepare_cached(&chosen_tasks(
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
-             m.value->>'$.saved' AS choice",
+             m.value->>'$.saved' AS choice,NULL AS task_role",
                 "m.value->>'$.claim'='limit'",
             ))
             .map_err(failed)?;

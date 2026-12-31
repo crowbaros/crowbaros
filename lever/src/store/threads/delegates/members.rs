@@ -6,12 +6,36 @@ use crowbar_protocol::lever::{
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct AssignedRole {
     #[serde(flatten)]
     task: TaskRole,
     #[serde(skip_serializing_if = "Option::is_none")]
     choice: Option<SavedChoice>,
+}
+
+pub(super) fn chosen_member(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<SavedChoice>>> {
+    let Some(data) = row.get::<_, Option<String>>("task_role")? else {
+        return row
+            .get::<_, Option<String>>("choice")?
+            .map(|value| from_json(row, "choice", &value))
+            .transpose();
+    };
+    let assigned: AssignedRole = from_json(row, "task_role", &data)?;
+    let role = assigned.task.role;
+    if let Some(choice) = assigned.choice
+        && matches!(choice.members.as_slice(), [member]
+            if member.role == role.name
+                && member.blob == role.blob
+                && member.source.as_ref() == role.source.as_ref().map(|source| &source.selected))
+    {
+        return Ok(Some(Box::new(choice)));
+    }
+    Err(rusqlite::Error::FromSqlConversionFailure(
+        row.as_ref().column_index("task_role")?,
+        rusqlite::types::Type::Text,
+        "The saved member does not match this task’s role.".into(),
+    ))
 }
 
 pub(super) fn assigned_role(

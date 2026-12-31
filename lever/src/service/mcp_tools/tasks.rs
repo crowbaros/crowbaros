@@ -411,7 +411,6 @@ impl Service {
                 };
                 request.inherited_goal = inherited && goal.is_some();
                 request.goal = goal;
-                request.replaces = approval.as_ref().map_or_default(|approval| approval.replaces.clone());
                 super::super::decode::validate_group(&request)?;
                 let parent = self.admit_group(&request, false)?;
                 if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
@@ -448,14 +447,14 @@ impl Service {
                     {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
                     }
-                    Some(allowed.elsewhere.unwrap_or(allowed.shown))
+                    Some((allowed.elsewhere.unwrap_or(allowed.shown), allowed.choices))
                 } else {
                     None
                 };
                 if !proposal.bind_choices(approved) {
                     return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
                 }
-                if proposal.allowed
+                if proposal.reviewed.is_some()
                     && proposal.unreviewed
                     && self.needs_unreviewed_consent(thread, &proposal.parent, &proposal.members)?
                 {
@@ -736,7 +735,6 @@ impl Service {
                     arrived: caller.arrived,
                     work: Some(work),
                     workspace: None,
-                    replaces: request.replaces,
                 }),
                 Some((&caller, roster)),
                 log,
@@ -782,10 +780,10 @@ impl Service {
                     request,
                     members,
                     parent,
-                    allowed,
+                    reviewed,
                     ..
                 } = *proposal;
-                self.check_assignment(peer, request, members, allowed, parent.cwd, Some(caller))
+                self.check_assignment(peer, request, members, reviewed, parent.cwd, Some(caller))
             }
             TaskTool::Workspace(selection, reviewed) => {
                 self.task_workspace(peer, thread, &caller, &selection, reviewed.as_deref(), log)

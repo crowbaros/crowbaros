@@ -4,9 +4,11 @@ use crowbar_protocol::lever::{CopyStart, DelegateAccess, LaunchCopy, ProjectCopy
 pub(super) struct OfferedPlacement {
     pub(super) members: Vec<Proposed>,
     pub(super) retries: std::collections::BTreeMap<usize, String>,
+    pub(super) replaces: Vec<String>,
 }
 
 pub(super) struct AllowedWork {
+    pub(super) choices: Box<super::record::ReviewedChoices>,
     pub(super) inherited_goal: bool,
     pub(super) goal: Option<crowbar_protocol::lever::GoalWork>,
     pub(super) text: String,

@@ -5514,7 +5514,7 @@ mod tests {
         let record = service.recorded();
         assert!(record.stop_pending(None));
         let choices = record.assignment_choices("thread", 2).unwrap();
-        assert!(!choices.pending);
+        assert!(choices.pending.is_empty());
         assert!(choices.saved.is_empty());
         assert!(!record.work_stop_pending("thread"));
         assert_eq!(record.history_turn("thread", "reader", true), None);
@@ -5526,7 +5526,9 @@ mod tests {
         service
             .record()
             .retry_stop(crate::service::journal::PendingStop::Queue("other".into()));
-        assert!(service.recorded().assignment_choices("thread", 2).unwrap().pending);
+        let stopped = service.recorded().assignment_choices("thread", 2).unwrap();
+        assert!(!stopped.pending.is_empty());
+        assert!(!stopped.matches_review(&choices.review()));
     }
 
     #[test]

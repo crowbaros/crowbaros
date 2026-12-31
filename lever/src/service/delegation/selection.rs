@@ -1,5 +1,5 @@
 use super::super::proposed::{Given, Place, Proposed};
-use super::super::record::AssignmentChoices;
+use super::super::record::{AssignmentChoices, ReviewedChoices};
 use super::super::wire::RequestOutcome;
 use super::{Service, storage};
 use crate::store::{DelegateGroup, StandingChoice};
@@ -78,6 +78,37 @@ impl ChosenTargets<'_> {
 }
 
 impl Service {
+    pub(super) fn can_retry(&self, request: &DelegateGroup, retries: &BTreeMap<usize, String>) -> bool {
+        !request.is_outgoing() && !retries.is_empty() && !self.has_pending_retry(request, retries)
+    }
+
+    pub(super) fn selection_current(
+        &self,
+        choices: &AssignmentChoices,
+        request: &DelegateGroup,
+        proposed: &[Proposed],
+        reviewed: Option<&ReviewedChoices>,
+    ) -> bool {
+        if request.message_choice != choices.current {
+            return false;
+        }
+        if let Some(review) = reviewed {
+            if !choices.matches_review(review) {
+                return false;
+            }
+        } else if !choices.pending.is_empty() {
+            return false;
+        }
+        if let Some((_, requested)) = &choices.current {
+            return reviewed.is_some() || !request.is_outgoing() && matches_choice(request, proposed, requested);
+        }
+        let retries = choices.retries(request, proposed);
+        if self.can_retry(request, &retries) {
+            return request.retries == retries;
+        }
+        request.retries.is_empty() && (reviewed.is_some() || choices.saved.is_empty())
+    }
+
     pub(super) fn assignment_selection(&self, request: &DelegateGroup) -> Result<AssignmentChoices, RequestOutcome> {
         self.recorded()
             .assignment_choices(&request.thread, request.turn)

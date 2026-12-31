@@ -144,13 +144,18 @@ impl Service {
         let targets = selection.as_ref().map_or_default(AssignmentChoices::targets);
         let shown = check.map(|check| check.proposed.as_slice());
         let proposed = self.propose_with_targets(requester, parent, request, shown, targets)?;
-        if let Some(check) = check
-            && (proposed != check.proposed
-                || selection
-                    .as_ref()
-                    .is_some_and(|choices| !self.selection_current(choices, request, &proposed, check.allowed)))
-        {
-            return Err(refused(CHANGED));
+        if let Some(check) = check {
+            if proposed != check.proposed {
+                return Err(refused(CHANGED));
+            }
+            if selection
+                .as_ref()
+                .is_some_and(|choices| !self.selection_current(choices, request, &proposed, check.reviewed.as_deref()))
+            {
+                return Err(refused(
+                    "Lever couldn’t confirm the person’s choice of delegate. Nothing was sent. Give the work again.",
+                ));
+            }
         }
         Ok(proposed)
     }

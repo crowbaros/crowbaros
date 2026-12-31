@@ -269,6 +269,7 @@ pub(in super::super) struct AssignmentCheck {
     pub(in super::super) caller: Option<Box<MainCaller>>,
     pub(in super::super) request: Box<DelegateGroup>,
     pub(in super::super) proposed: Vec<Proposed>,
+    pub(in super::super) reviewed: Option<Box<super::super::record::ReviewedChoices>>,
     pub(in super::super) allowed: bool,
     pub(in super::super) folders: FolderRules,
     pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
@@ -1334,7 +1335,11 @@ impl Service {
             .filter_map(|work| work.continue_child.as_ref())
     }
 
-    pub(in super::super) fn has_pending_retry(&self, request: &DelegateGroup) -> bool {
+    pub(in super::super) fn has_pending_retry(
+        &self,
+        request: &DelegateGroup,
+        retries: &BTreeMap<usize, String>,
+    ) -> bool {
         let checking = self.instances.projects.iter().filter_map(|job| match &job.request {
             Some((_, ProjectCheck::Assign(check))) => Some(check.request.as_ref()),
             _ => None,
@@ -1342,8 +1347,7 @@ impl Service {
         checking.chain(self.preparing_groups()).any(|pending| {
             pending.thread == request.thread
                 && (pending.turn != request.turn || pending.key != request.key)
-                && request
-                    .retries
+                && retries
                     .values()
                     .any(|id| pending.retries.values().any(|other| other == id) || pending.replaces.contains(id))
         })

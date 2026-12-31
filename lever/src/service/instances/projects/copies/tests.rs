@@ -2874,6 +2874,7 @@ fn checking(key: &str) -> AssignmentCheck {
         caller: None,
         request: Box::new(group(key)),
         proposed: Vec::new(),
+        reviewed: None,
         allowed: true,
         folders: FolderRules {
             cwd: "/work/Notes".into(),
@@ -3111,15 +3112,15 @@ fn a_pending_retry_only_holds_the_failed_member_it_uses() {
         .prepare(Preparing::new(1, pending, digest, (1, Vec::new()), slots));
     let mut separate = group("another");
     separate.retries.insert(0, "researcher-task".into());
-    assert!(!desk.service.has_pending_retry(&separate));
+    assert!(!desk.service.has_pending_retry(&separate, &separate.retries));
     separate.retries.insert(1, "reviewer-task".into());
-    assert!(desk.service.has_pending_retry(&separate));
+    assert!(desk.service.has_pending_retry(&separate, &separate.retries));
     separate.key = "work".into();
-    assert!(!desk.service.has_pending_retry(&separate));
+    assert!(!desk.service.has_pending_retry(&separate, &separate.retries));
     separate.turn += 1;
-    assert!(desk.service.has_pending_retry(&separate));
+    assert!(desk.service.has_pending_retry(&separate, &separate.retries));
     desk.service.instances.on_peer_gone(1);
-    assert!(!desk.service.has_pending_retry(&separate));
+    assert!(!desk.service.has_pending_retry(&separate, &separate.retries));
 }
 
 #[test]

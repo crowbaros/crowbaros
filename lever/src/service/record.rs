@@ -12,7 +12,7 @@ pub(super) enum ReadScope {
 }
 
 use super::HarnessKey;
-use super::journal::{HelperStop, PendingStop, WriteBehindJournal};
+use super::journal::{HelperStop, PendingChoices, PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
 use super::turns::{HarnessStart, PendingHelper, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
@@ -62,7 +62,30 @@ pub(super) struct AssignmentChoices {
     pub(super) current: Option<(u64, Box<TurnDelegate>)>,
     pub(super) limits: Vec<TurnDelegate>,
     pub(super) saved: Vec<StandingChoice>,
-    pub(super) pending: bool,
+    pub(super) pending: PendingChoices,
+}
+
+pub(super) struct ReviewedChoices {
+    current: Option<(u64, Box<TurnDelegate>)>,
+    tasks: BTreeSet<String>,
+    pending: PendingChoices,
+}
+
+impl AssignmentChoices {
+    pub(super) fn review(&self) -> Box<ReviewedChoices> {
+        Box::new(ReviewedChoices {
+            current: self.current.clone(),
+            tasks: self.saved.iter().map(|item| item.task.clone()).collect(),
+            pending: self.pending.clone(),
+        })
+    }
+
+    pub(super) fn matches_review(&self, review: &ReviewedChoices) -> bool {
+        self.current == review.current
+            && self.saved.len() == review.tasks.len()
+            && self.saved.iter().all(|item| review.tasks.contains(&item.task))
+            && review.pending.covers(&self.pending)
+    }
 }
 
 pub(super) struct ProjectCatalog {
@@ -2526,7 +2549,7 @@ impl<'a> Recorded<'a> {
             current,
             saved,
             limits,
-            pending: self.journal.standing_choices_wait_for_writes(),
+            pending: self.journal.pending_choices(),
         })
     }
 

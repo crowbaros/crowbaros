@@ -3639,8 +3639,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   A member shown as refused keeps its retry and its access limit even
   when a teammate starts. Refuse the request if the choices cannot be
   read. While a Stop or ending awaits a write, keep the choices and ask
-  before assigning any work. If the plan or the choices that authorized
-  it have changed at admission, stop and ask for a new decision.
+  before assigning any work. At admission, ask for a new decision if a
+  new Stop or ending awaits a write, the plan changed or the choices
+  that authorized it changed. When the person chooses a delegate for
+  a message, ask before giving additional work on that turn. Leave
+  the original assignment in place while it still matches that choice.
 - **Return by thread identity.** A saved name carries no history. Keep
   the role and sources on the task. Only the same parent in the same
   project can explicitly continue an idle member with the same role,

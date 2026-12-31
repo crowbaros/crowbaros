@@ -1,5 +1,5 @@
 use super::super::proposed::{Given, OfferedPlacement, Place, Proposed};
-use super::super::record::AssignmentChoices;
+use super::super::record::{AssignmentChoices, ReviewedChoices};
 use super::super::thread_access::{acts_freely, has_auto};
 use super::choice::Elsewhere;
 use super::selection::matches_choice;
@@ -15,28 +15,32 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) members: Vec<Proposed>,
     pub(in crate::service) work: String,
     pub(in crate::service) parent: ThreadMeta,
-    pub(in crate::service) allowed: bool,
+    pub(in crate::service) reviewed: Option<Box<ReviewedChoices>>,
     pub(in crate::service) unreviewed: bool,
     freely: bool,
     selection: AssignmentChoices,
 }
 
 impl Proposal {
-    pub(in crate::service) fn offer(&self, members: Vec<Proposed>, replacing: bool) -> OfferedPlacement {
-        let retries = if replacing {
-            Default::default()
-        } else {
-            self.selection.retries(&self.request, &members)
-        };
-        OfferedPlacement { members, retries }
+    pub(in crate::service) fn review(&self) -> Box<ReviewedChoices> {
+        self.selection.review()
     }
 
-    pub(in crate::service) fn bind_choices(&mut self, approved: Option<OfferedPlacement>) -> bool {
-        self.allowed = approved.is_some();
-        let retries = approved.map(|placement| {
+    pub(in crate::service) fn bind_choices(
+        &mut self,
+        approved: Option<(OfferedPlacement, Box<ReviewedChoices>)>,
+    ) -> bool {
+        let retries = if let Some((placement, review)) = approved {
+            if !self.selection.matches_review(&review) {
+                return false;
+            }
+            self.reviewed = Some(review);
             self.members = placement.members;
-            placement.retries
-        });
+            self.request.replaces = placement.replaces;
+            Some(placement.retries)
+        } else {
+            None
+        };
         if !self.members.is_empty() {
             self.selection.apply(&mut self.request, &self.members);
         }
@@ -127,7 +131,7 @@ impl Service {
                 request,
                 unreviewed: false,
                 freely: false,
-                allowed: false,
+                reviewed: None,
             });
         }
         let members = self.propose_with_targets(
@@ -147,7 +151,7 @@ impl Service {
             work,
             unreviewed,
             freely: self.parent_acts_freely(&request.thread, &parent),
-            allowed: false,
+            reviewed: None,
             parent,
             request,
             members,
@@ -278,6 +282,27 @@ impl Service {
         text
     }
 
+    pub(in crate::service) fn offered_placement(
+        &self,
+        proposal: &Proposal,
+        members: Vec<Proposed>,
+        replacements_shown: &[String],
+    ) -> OfferedPlacement {
+        let request = &proposal.request;
+        let mut retries = proposal.selection.retries(request, &members);
+        let replaces = if self.can_retry(request, &retries) {
+            Vec::new()
+        } else {
+            retries.clear();
+            replacements_shown.to_vec()
+        };
+        OfferedPlacement {
+            members,
+            retries,
+            replaces,
+        }
+    }
+
     pub(in crate::service) fn assignment_card(&self, proposal: &Proposal) -> Option<Card> {
         let request = &proposal.request;
         let replaced = self.replaced_choice(&proposal.selection, request, &proposal.members);
@@ -286,7 +311,7 @@ impl Service {
             .members
             .iter()
             .any(|member| member.needs_the_person(proposal.freely));
-        let pending = proposal.selection.pending;
+        let pending = !proposal.selection.pending.is_empty();
         if !(request.is_outgoing() || asks_first || pending || proposal.unreviewed || access_asks || replaced.is_some())
         {
             return None;
@@ -353,22 +378,6 @@ impl Service {
         })
     }
 
-    pub(super) fn selection_current(
-        &self,
-        choices: &AssignmentChoices,
-        request: &DelegateGroup,
-        proposed: &[Proposed],
-        allowed: bool,
-    ) -> bool {
-        request.message_choice == choices.current
-            && request
-                .replaces
-                .iter()
-                .all(|id| choices.saved.iter().any(|choice| &choice.task == id))
-            && (request.retries.is_empty() || request.retries == choices.retries(request, proposed))
-            && (allowed || !choices.pending && self.replaced_choice(choices, request, proposed).is_none())
-    }
-
     fn replaced_choice(
         &self,
         choices: &AssignmentChoices,
@@ -399,8 +408,7 @@ impl Service {
             });
         }
         let chosen = &choices.saved;
-        let retry = !request.is_outgoing() && !request.retries.is_empty() && !self.has_pending_retry(request);
-        if chosen.is_empty() || retry {
+        if chosen.is_empty() || self.can_retry(request, &request.retries) {
             return None;
         }
         let mut requested = Vec::new();

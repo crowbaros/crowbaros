@@ -79,7 +79,6 @@ struct Approval {
     arrived: Instant,
     work: Option<AllowedWork>,
     workspace: Option<Box<task_workspace::Reviewed>>,
-    replaces: Vec<String>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -990,8 +989,9 @@ impl Service {
                     );
                 }
                 let work = proposal.map(|proposal| {
-                    let offer = |members| proposal.offer(members, !replaces.is_empty());
+                    let offer = |members| self.offered_placement(proposal, members, &replaces);
                     AllowedWork {
+                        choices: proposal.review(),
                         goal: proposal.request.goal.clone(),
                         inherited_goal: proposal.request.inherited_goal,
                         text: proposal.work.clone(),
@@ -1018,7 +1018,6 @@ impl Service {
                             arrived,
                             work,
                             workspace,
-                            replaces,
                         },
                         auth: auth.into(),
                         session: session.into(),

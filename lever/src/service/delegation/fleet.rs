@@ -92,6 +92,7 @@ impl Service {
                 caller: None,
                 request: Box::new(request),
                 proposed,
+                reviewed: None,
                 allowed: true,
                 folders: self.folder_rules(cwd),
                 targets: None,

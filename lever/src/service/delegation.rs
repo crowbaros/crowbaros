@@ -648,7 +648,7 @@ impl Service {
             Ok((parent, members))
         });
         match checked {
-            Ok((parent, members)) => self.check_assignment(peer, request, members, true, parent.cwd, None),
+            Ok((parent, members)) => self.check_assignment(peer, request, members, None, parent.cwd, None),
             Err(outcome) => outcome,
         }
     }
@@ -658,7 +658,7 @@ impl Service {
         peer: u64,
         request: DelegateGroup,
         proposed: Vec<Proposed>,
-        allowed: bool,
+        reviewed: Option<Box<super::record::ReviewedChoices>>,
         cwd: String,
         caller: Option<Box<MainCaller>>,
     ) -> RequestOutcome {
@@ -667,12 +667,13 @@ impl Service {
             peer,
             ProjectCheck::Assign(AssignmentCheck {
                 incoming: None,
+                allowed: caller.is_none() || reviewed.is_some(),
+                reviewed,
                 caller,
                 folders: self.folder_rules(cwd),
                 request: Box::new(request),
                 copies: own.cloned().collect(),
                 proposed,
-                allowed,
                 targets: None,
                 prepared: false,
             }),
