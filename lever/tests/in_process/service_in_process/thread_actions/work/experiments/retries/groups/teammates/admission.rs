@@ -369,8 +369,7 @@ fn approve_other(work: &mut Working, assignment: Value) {
     asking::receipt(&project_reply(&mut pair.service, &mut pair.log, peer));
 }
 
-#[test]
-fn the_approved_replacement_starts_when_an_overlapping_retry_is_withdrawn() {
+fn overlapping_replacement() -> (Working, u64) {
     let mut work = failed_group_in(&[asking::assign("fake")], true);
     let pair = &mut work.pair;
     std::fs::write(pair.project.join("text"), "original").unwrap();
@@ -385,15 +384,69 @@ fn the_approved_replacement_starts_when_an_overlapping_retry_is_withdrawn() {
             .is_empty()
     );
     pair.service.hold_copies_for_test(false);
-    let replies = catalog::project_replies(&mut pair.service, &mut pair.log, 2);
+    (work, peer)
+}
+
+fn only_the_replacement_started(pair: &Pair, peer: u64, replies: &[crowbar_lever::service::PeerReply]) {
+    assert_eq!(replies.len(), 2);
     assert_eq!((replies[0].peer_id, replies[1].peer_id), (TOOL, peer));
-    assert_eq!(replies[0].message["ok"], false);
+    assert_eq!(
+        replies[0].message["ok"], false,
+        "{:?} {:?}",
+        replies[0].message, replies[1].message
+    );
     let given = asking::receipt(&replies[1].message);
     assert_eq!(given["key"], "other", "{given}");
-    assert!(given["tasks"][0]["copy"]["copy_id"].is_string(), "{given}");
+    let task = &given["tasks"][0];
+    assert!(task["copy"]["copy_id"].is_string(), "{given}");
+    assert!(task["child"].is_string(), "{given}");
+    assert_eq!(task["access"], "parent", "{given}");
+    assert_eq!(task["mode"], FULL, "{given}");
     assert_eq!(asking::tasks(pair), 2);
     assert_eq!(pair.count("tasks WHERE replaced_turn IS NOT NULL"), 1);
     assert_eq!(pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
+}
+
+#[test]
+fn the_approved_replacement_starts_when_an_overlapping_retry_is_withdrawn() {
+    let (mut work, peer) = overlapping_replacement();
+    let pair = &mut work.pair;
+    let replies = catalog::project_replies(&mut pair.service, &mut pair.log, 2);
+    only_the_replacement_started(pair, peer, &replies);
+}
+
+fn finish_together(pair: &mut Pair, peers: [u64; 2]) {
+    let deadline = Instant::now() + LIMIT;
+    let mut checks = [None, None];
+    while checks.iter().any(Option::is_none) {
+        assert!(
+            Instant::now() < deadline,
+            "both assignments reach the final folder check"
+        );
+        let wake = pair.service.on_wake(&mut pair.log);
+        assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
+        for (check, peer) in checks.iter_mut().zip(peers) {
+            if check.is_none() {
+                *check = pair.service.hold_prepared_assignment_for_test(peer);
+            }
+        }
+    }
+    for release in checks {
+        release.unwrap()(&mut pair.service);
+        crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+    }
+}
+
+#[test]
+fn only_the_approved_replacement_starts_when_both_folder_checks_finish_in_one_wake() {
+    for replacement_first in [false, true] {
+        let (mut work, peer) = overlapping_replacement();
+        let pair = &mut work.pair;
+        finish_together(pair, if replacement_first { [peer, TOOL] } else { [TOOL, peer] });
+        let mut replies = pair.service.on_wake(&mut pair.log).replies;
+        replies.sort_by_key(|reply| reply.peer_id);
+        only_the_replacement_started(pair, peer, &replies);
+    }
 }
 
 #[test]

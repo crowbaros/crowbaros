@@ -61,6 +61,7 @@ pub(super) struct InstanceCoordinator {
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
     pending_checks: Vec<(u64, bool, u64)>,
     projects: Vec<projects::PendingProject>,
+    ready_projects: std::vec::IntoIter<projects::CheckedProject>,
     copies: Vec<projects::PendingCopy>,
     #[cfg(any(test, feature = "test-support"))]
     copies_held_for_test: bool,
@@ -262,6 +263,7 @@ impl InstanceCoordinator {
             changed_names: HashSet::new(),
             pending_checks: Vec::new(),
             projects: Vec::new(),
+            ready_projects: Default::default(),
             copies: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             copies_held_for_test: false,
