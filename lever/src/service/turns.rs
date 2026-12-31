@@ -7258,6 +7258,25 @@ mod tests {
     }
 
     #[test]
+    fn a_later_thread_stop_keeps_the_first_deadline_for_each_earlier_command() {
+        let mut turns = TurnTracker::default();
+        let second = Instant::now();
+        let first = second.checked_sub(Duration::from_secs(1)).unwrap();
+        for (turn, asked) in [(2, first), (4, second)] {
+            turns.session_ran("thread", turn);
+            turns.session_launches("thread").stop(None, asked);
+            turns.hold_stop("thread".into(), asked, true);
+            turns.personal_message_accepted("thread");
+        }
+        turns.session_ran("thread", 5);
+        let session = turns.session_launches("thread");
+        assert_eq!(
+            [1, 2, 3, 4, 5].map(|turn| session.command_stop_time(turn)),
+            [Some(first), Some(first), Some(second), Some(second), None]
+        );
+    }
+
+    #[test]
     fn a_group_stop_reaches_an_older_command_that_moves_to_the_background_late() {
         let dir = TempDir::new();
         let (mut service, db) = stopped_launcher(&dir);
