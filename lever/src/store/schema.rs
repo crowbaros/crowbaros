@@ -278,8 +278,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP VIEW personal_follow_ups AS
          SELECT t.id AS task FROM tasks t JOIN turns a
            ON a.thread_id=t.child_thread AND a.turn_number=t.child_turn WHERE EXISTS (
-             SELECT 1 FROM turns m WHERE m.thread_id=t.child_thread AND m.turn_number>coalesce(a.continues,a.turn_number)
-               AND (m.from_person OR EXISTS (SELECT 1 FROM meta WHERE key='personal_steer:'||m.id))
+             SELECT 1 FROM turns m WHERE m.thread_id=t.child_thread AND m.turn_number>=coalesce(a.continues,a.turn_number)
+               AND (m.from_person AND m.turn_number>coalesce(a.continues,a.turn_number)
+                    OR EXISTS (SELECT 1 FROM meta WHERE key='personal_steer:'||m.id))
                AND m.state<>'stopped' AND NOT EXISTS (SELECT 1 FROM stopping_turns s WHERE s.id=m.id)
              UNION ALL
              SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread AND q.turn_number>=coalesce(a.continues,a.turn_number)

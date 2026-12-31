@@ -579,14 +579,76 @@ fn ownership_a_personal_steer_in_a_finished_report_releases_the_cancelled_remind
     plan.working.finishes(&middle, 1);
     plan.working.finishes(&child, 1);
     assert!(plan.working.prompt_in(&middle, 2).is_some());
-    let follow = json!({"op":"send","thread":middle,"text":"Check the next chapter."});
+    accept_personal_steer(&mut plan, &middle);
+    plan.working.finishes(&middle, 2);
+    plan.rest();
+    let parent = plan.working.parent.clone();
+    plan.working.cancels_the("group", &parent, &middle);
+    check_released_reminder(plan, &middle, 3);
+}
+
+#[test]
+fn ownership_a_personal_steer_on_the_assignment_turn_releases_the_cancelled_reminder() {
+    let (mut plan, child) = reminder_with_sibling();
+    accept_personal_steer(&mut plan, &child);
+    plan.working.finishes(&child, 1);
+    plan.rest();
+    assert_eq!(plan.row(0)["state"], "done");
+    let parent = plan.working.parent.clone();
+    plan.working.cancels_the("group", &parent, &child);
+    let sibling = plan.child(1).unwrap();
+    plan.working.stops(&sibling, 1);
+    check_released_reminder(plan, &child, 2);
+}
+
+#[test]
+fn ownership_a_personal_steer_before_a_nested_report_releases_the_cancelled_reminder() {
+    let (mut plan, middle, child) = nested_group();
+    set_reminder(&mut plan, &middle);
+    accept_personal_steer(&mut plan, &middle);
+    plan.working.finishes(&middle, 1);
+    plan.working.finishes(&child, 1);
+    assert!(plan.working.prompt_in(&middle, 2).is_some());
+    plan.working.finishes(&middle, 2);
+    plan.rest();
+    assert_eq!(plan.row(0)["child"]["turn"], 2);
+    let parent = plan.working.parent.clone();
+    plan.working.cancels_the("group", &parent, &middle);
+    check_released_reminder(plan, &middle, 3);
+}
+
+#[test]
+fn ownership_a_personal_steer_on_a_stopped_assignment_cannot_release_the_reminder() {
+    let (mut plan, child) = reminder_with_sibling();
+    accept_personal_steer(&mut plan, &child);
+    let parent = plan.working.parent.clone();
+    plan.working.cancels_the("group", &parent, &child);
+    let sibling = plan.child(1).unwrap();
+    plan.working.stops(&child, 1);
+    plan.working.stops(&sibling, 1);
+    plan.rest();
+    let mut plan = waiting::again(plan);
+    plan.rest();
+    assert_eq!(plan.working.turn_state(&child, 1), "stopped");
+    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+    assert_eq!(
+        plan.working.text(
+            "SELECT m.value FROM waits w JOIN meta m ON m.key='wait_source:'||w.id WHERE w.thread_id=?1",
+            &child
+        ),
+        plan.ids[0]
+    );
+}
+
+fn accept_personal_steer(plan: &mut Plan, thread: &str) {
+    let follow = json!({"op":"send","thread":thread,"text":"Check the next chapter."});
     let sent = person(&mut plan.working.pair, &follow);
     assert_eq!(sent["reply"], "queued", "{sent}");
     let calls = plan.working.pair.harness.calls();
     let steer = calls
         .iter()
         .find_map(|call| match call {
-            RecordedCall::Steer { thread_id, steer, .. } if thread_id == &middle => Some(*steer),
+            RecordedCall::Steer { thread_id, steer, .. } if thread_id == thread => Some(*steer),
             _ => None,
         })
         .unwrap();
@@ -598,11 +660,11 @@ fn ownership_a_personal_steer_in_a_finished_report_releases_the_cancelled_remind
         p.working.pair.count("steers") == 1
     });
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'personal_steer:*'"), 1);
-    plan.working.finishes(&middle, 2);
+}
+
+fn check_released_reminder(mut plan: Plan, thread: &str, turn: u64) {
     plan.rest();
-    let parent = plan.working.parent.clone();
-    plan.working.cancels_the("group", &parent, &middle);
-    plan.rest();
+    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
     let mut plan = waiting::again(waiting::again(plan));
     plan.rest();
@@ -610,16 +672,16 @@ fn ownership_a_personal_steer_in_a_finished_report_releases_the_cancelled_remind
     plan.working
         .pair
         .db
-        .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
+        .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [thread])
         .unwrap();
     let pair = &mut plan.working.pair;
-    drive_harness_start(&mut pair.service, &mut pair.log, &middle);
-    open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
-    assert!(plan.working.prompt_in(&middle, 3).is_some());
+    drive_harness_start(&mut pair.service, &mut pair.log, thread);
+    open_on(&mut plan.working, thread, thread, FULL, MODEL);
+    assert!(plan.working.prompt_in(thread, turn).is_some());
     assert_eq!(
-        plan.working
-            .pair
-            .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=3"),
+        plan.working.pair.count(&format!(
+            "task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number={turn}"
+        )),
         0
     );
 }
