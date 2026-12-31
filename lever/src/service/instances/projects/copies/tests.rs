@@ -3992,10 +3992,10 @@ fn copy_review_releases_a_nested_vacancy_before_first_review() {
     let id = desk.rows().into_keys().next().unwrap();
     recover_actions(&mut desk, Some(root));
     let saved = serde_json::to_value(&desk.service.store.saved_groups().unwrap()["t-original"]).unwrap();
-    assert!(!saved["copy"].is_string(), "saved={saved}");
+    assert!(saved["copy"].is_null(), "{saved}");
     assert!(desk.service.processes_using_copy("t-original"));
     recover_actions(&mut desk, None);
     let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
     let review = desk.ask(&request);
-    assert_eq!(review["reply"], "copy-review", "still has copy = {}, {review}", saved["copy"].is_string());
+    assert_eq!(review["reply"], "copy-review", "{review}");
 }
