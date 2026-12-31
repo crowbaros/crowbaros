@@ -2888,14 +2888,11 @@ fn one_cleanup_pass_keeps_a_split_fork_after_two_exits_in_a_leaderless_group() {
 fn one_cleanup_pass_keeps_a_split_fork_across_another_project_move() {
     if sys::in_reaper_test() {
         surviving_generation("move");
+        surviving_generation("move-original");
     }
 }
 
-fn surviving_generation(mode: &str) {
-    let (mut service, dir) = test_service("next-generation");
-    let mut log = Log::open(dir.join("lever.log")).unwrap();
-    prepare_fallback_projects(&mut service, &dir, &mut log);
-    let program = r#"import os, signal, sys
+const MOVED_GENERATIONS: &str = r#"import os, signal, sys
 mode = sys.argv[1]
 first = os.fork()
 if first:
@@ -2908,17 +2905,66 @@ if os.fork():
     os._exit(0)
 for generation in range(4):
     signal.alarm(30)
-    if generation == 3 or mode not in ("original", "leaderless"):
+    if generation == 3 or mode not in ("original", "move-original", "leaderless"):
         os.setpgid(0, 0)
     print(os.getpid(), flush=True)
     input()
     if os.fork():
         os._exit(0)
 "#;
-    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, mode, program);
+
+#[test]
+fn one_cleanup_pass_keeps_the_earlier_projects_usage_unknown_until_a_held_split_fork_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("held-split");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, "live", MOVED_GENERATIONS);
+    until(|| sys::parent_group_session(worker).is_some_and(|(parent, _, _)| parent == std::process::id()));
+    std::io::Write::write_all(&mut input, b"\n").unwrap();
+    let child = sys::PidFd::open(read_pid()).unwrap();
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(worker)
+    });
+    sys::REFUSE_SIGNALS_TO.set(Some(child.pid()));
+    service.kill_thread_group("thread", &[]);
+    harness.wait().unwrap();
+    service.frames_on_wake(&mut log);
+    let held = service
+        .cgroups
+        .ending_member("thread", sys::LiveProcess::read(child.pid()).unwrap().member());
+    let protected = service.processes_using_copy("thread");
+    let count = service.retirement("thread").map(|(_, count)| count);
+    let (row, reports) = thread_activity(&service, Some("trip"));
+    let totals = |service: &Service| ["book", "trip"].map(|p| service.cgroups.resources(p, None).cpu_ms);
+    let before = totals(&service);
+    sys::REFUSE_SIGNALS_TO.set(None);
+    child.terminate(true).unwrap();
+    assert!(reap_stopped_command(&mut service, child));
+    assert!(held && protected);
+    assert_eq!(count, Some(Some(1)));
+    assert_eq!(row.processes.len(), 1);
+    assert!(row.processes[0].project_unknown);
+    assert_eq!(before, [None, Some(5)]);
+    assert_eq!(project_cpu(&reports), [("book", None), ("trip", Some(5))]);
+    assert_eq!(totals(&service), [Some(5), Some(5)]);
+    assert!(!service.processes_using_copy("thread"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn surviving_generation(mode: &str) {
+    let (mut service, dir) = test_service("next-generation");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, mode, MOVED_GENERATIONS);
     until(|| sys::parent_group_session(worker).is_some_and(|(parent, _, _)| parent == std::process::id()));
     let leader = harness.id();
     let live_harness = matches!(mode, "live" | "move");
+    let original = matches!(mode, "original" | "move-original");
+    let second_move = matches!(mode, "move" | "move-original");
     if mode == "leaderless" {
         let group = sys::process_group(worker).unwrap();
         until(|| sys::pid_is_dead(group));
@@ -2943,29 +2989,33 @@ for generation in range(4):
             service.harvest_reaped_orphans();
             sys::pid_is_dead(parent)
         });
-        if generation == 0 && live_harness {
+        if generation == 0 && (live_harness || second_move) {
             assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
-            if mode == "move" {
+            if second_move {
                 assert!(
                     !service
                         .cgroups
                         .needs_new_group("thread", Some("later"), Default::default)
                 );
                 assert_eq!(service.cgroups.placed_project("thread"), Some("later"));
-                service.cgroups.retire("thread", Some(leader));
+                if live_harness {
+                    service.cgroups.retire("thread", Some(leader));
+                }
             }
             assert_eq!(service.retirement("thread").map(|(_, count)| count), Some(Some(1)));
-            retire(&mut service, &mut log);
+            if live_harness {
+                retire(&mut service, &mut log);
+            }
         }
         parent = child;
-        if mode == "original" && generation < 2 {
+        if original && generation < 2 {
             assert_eq!(sys::process_group(child), Some(leader));
             assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
             assert!(service.processes_using_copy("thread"));
             assert_eq!(service.cgroups.resources("book", None).cpu_ms, None);
             continue;
         }
-        let project = if mode == "move" { "later" } else { "trip" };
+        let project = if second_move { "later" } else { "trip" };
         let (row, _) = thread_activity(&service, Some(project));
         protected.push((
             service.processes_using_copy("thread"),
@@ -2982,6 +3032,6 @@ for generation in range(4):
     assert!(!service.processes_using_copy("thread"));
     assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
     fs::remove_dir_all(dir).unwrap();
-    let expected = if mode == "original" { 1 } else { 3 };
+    let expected = if original { 1 } else { 3 };
     assert_eq!(protected, vec![(true, true, true, None); expected], "{mode}");
 }

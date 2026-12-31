@@ -173,17 +173,15 @@ impl History {
             .collect()
     }
 
-    fn unresolved_sources(&self, manager: &CgroupManager) -> Vec<Identity> {
+    fn remaining_groups(&self) -> MutexGuard<'_, HashMap<Identity, UnresolvedGroup>> {
         let mut groups = self.unresolved();
         groups.retain(|&id, group| sys::GroupHandle::current(group.handle.as_deref(), id).unwrap_or(true));
         groups
+    }
+
+    fn unresolved_sources(&self) -> Vec<Identity> {
+        self.remaining_groups()
             .values()
-            .filter(|group| {
-                group
-                    .members
-                    .iter()
-                    .any(|&member| !matches!(manager.registered_owner(member, None), Ok(Some(_))))
-            })
             .flat_map(|group| group.sources.iter().copied())
             .collect()
     }
@@ -984,8 +982,13 @@ impl CgroupManager {
     }
 
     pub(super) fn unresolved_commands(&self, thread: &str) -> bool {
-        self.command_history(thread)
-            .is_some_and(|history| !history.unresolved_sources(self).is_empty())
+        self.command_history(thread).is_some_and(|history| {
+            history
+                .remaining_groups()
+                .values()
+                .flat_map(|group| &group.members)
+                .any(|&member| !matches!(self.registered_owner(member, None), Ok(Some(_))))
+        })
     }
 
     fn surviving_commands(&self, thread: &str) -> impl Iterator<Item = &Origin> {
@@ -997,7 +1000,7 @@ impl CgroupManager {
             history?.commands().get(&id).copied()
         });
         known
-            .chain(history.into_iter().flat_map(|history| history.unresolved_sources(self)))
+            .chain(history.into_iter().flat_map(History::unresolved_sources))
             .filter_map(move |source| Some(&history?.earlier.get(&source)?.origin))
     }
 
