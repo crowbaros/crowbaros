@@ -112,7 +112,16 @@ fn a_piped_yes_cannot_link_an_unreviewed_folder() {
     let here = project(&visitor, "Notes");
     let (id, peer) = pair(&owner, &visitor);
     let (mut sharing, address) = route(&owner, &peer, &there);
-    let result = visitor.run(&["fleet", "link", &here, &id, &address, &there], "yes\n");
+    let (answer, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"yes\n").unwrap();
+    drop(writer);
+    let result = Ran::of(
+        visitor
+            .agent(&["fleet", "link", &here, &id, &address, &there])
+            .stdin(answer)
+            .output()
+            .unwrap(),
+    );
     assert_ne!(result.status, 0, "{result:?}");
     assert!(result.err.contains("terminal"), "{result:?}");
     assert!(works(&visitor, &["fleet", "links", &here]).contains("No linked projects"));
