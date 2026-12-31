@@ -2,7 +2,7 @@ use super::super::proposed::{Given, Place, Proposed, ReviewedChoices};
 use super::super::record::AssignmentChoices;
 use super::super::wire::RequestOutcome;
 use super::{Service, storage};
-use crate::store::{DelegateGroup, RefusedLimit, Replacement, StandingChoice};
+use crate::store::{DelegateGroup, DelegatePlan, RefusedLimit, Replacement, StandingChoice};
 use crowbar_protocol::lever::{Assignment, DelegateAccess, LaunchWorkspace, SavedChoice, SavedMember, TurnDelegate};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -505,6 +505,30 @@ impl AssignmentChoices {
             keep_unassigned_choices(request, members, self, &starts, &refused);
             self.reconcile_limits(request);
         }
+    }
+
+    pub(super) fn admit_replacements(&self, request: &mut DelegateGroup, plans: &[DelegatePlan]) -> bool {
+        request.replaces.retain(|task| {
+            let Some(&Replacement { index, in_place }) = request.replacements.get(task) else {
+                return true;
+            };
+            if !matches!(plans[index], DelegatePlan::Refused { .. }) {
+                return true;
+            }
+            let held = request.unapproved.entry(index).or_default();
+            if in_place
+                && let Some(source) = self.saved.iter().find(|choice| &choice.task == task)
+                && source.replaced
+                && source.target.access.limited()
+            {
+                *held = Some(RefusedLimit {
+                    target: source.target.clone(),
+                    kept: Some(task.clone()),
+                });
+            }
+            false
+        });
+        self.check_refused_limits(request)
     }
 
     fn check_refused_limits(&self, request: &mut DelegateGroup) -> bool {

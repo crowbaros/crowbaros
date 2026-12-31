@@ -412,18 +412,6 @@ impl From<DelegateRequest> for DelegateGroup {
 }
 
 impl DelegateGroup {
-    pub(crate) fn admit_replacements(&mut self, plans: &[DelegatePlan]) {
-        self.replaces.retain(|task| {
-            if let Some(replacement) = self.replacements.get(task)
-                && matches!(plans[replacement.index], DelegatePlan::Refused { .. })
-            {
-                self.unapproved.insert(replacement.index, None);
-                return false;
-            }
-            true
-        });
-    }
-
     pub(crate) fn is_outgoing(&self) -> bool {
         matches!(self.fleet, Some(FleetGroup::Outgoing(_) | FleetGroup::Handoff { .. }))
     }

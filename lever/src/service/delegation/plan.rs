@@ -151,7 +151,7 @@ impl Service {
         requester: &DelegateRequester,
         parent: &ThreadMeta,
         check: &mut AssignmentCheck,
-    ) -> Result<Vec<Proposed>, RequestOutcome> {
+    ) -> Result<(Vec<Proposed>, Option<AssignmentChoices>), RequestOutcome> {
         let request = &mut *check.request;
         let selection = match requester {
             DelegateRequester::Person => None,
@@ -168,7 +168,7 @@ impl Service {
         {
             return Err(refused(CHOICE_CHANGED));
         }
-        Ok(proposed)
+        Ok((proposed, selection))
     }
 
     pub(super) fn propose_with_targets(
@@ -486,7 +486,7 @@ impl Service {
         if request.fleet.is_some() && !self.allows_paired_work(&request.thread) {
             return Err(refused("The destination thread stopped. Start no new work there."));
         }
-        let mut proposed = self.check_proposal(requester, parent, check)?;
+        let (mut proposed, selection) = self.check_proposal(requester, parent, check)?;
         let request = &*check.request;
         let freely = self.parent_acts_freely(&request.thread, parent);
         if self.needs_unreviewed_consent(&request.thread, parent, &proposed)?
@@ -624,7 +624,11 @@ impl Service {
             ));
         }
         let limit = budget.map_or_else(|| self.assignment_limit(None), |capacity| capacity.limit);
-        check.request.admit_replacements(&plans);
+        if let Some(choices) = selection
+            && !choices.admit_replacements(&mut check.request, &plans)
+        {
+            return Err(refused(CHOICE_CHANGED));
+        }
         Ok(DelegatePlans::Ready(plans, catalog, limit))
     }
 

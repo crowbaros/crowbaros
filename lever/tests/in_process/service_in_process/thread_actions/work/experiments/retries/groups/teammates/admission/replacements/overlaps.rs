@@ -330,3 +330,101 @@ fn a_second_approval_cannot_displace_a_retry_that_is_preparing_its_copy() {
     pair.service.hold_copies_for_test(false);
     asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL + 1));
 }
+
+#[test]
+fn a_late_copy_refusal_cannot_retire_the_other_reviewers_limit() {
+    for failed in [0, 1] {
+        let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+        let mut work = failed_group_in(&[reader.clone(), reader], true);
+        std::fs::write(work.pair.project.join("text"), "original").unwrap();
+        copies::repository(&work.pair.project);
+        let writer = named(asking::asks("opencode", "parent"), "reviewer");
+        let mut writers = [writer.clone(), writer.clone()];
+        writers[failed]["workspace"] = json!({"type":"copy","compare_with":"0".repeat(40)});
+        let first = group_card(&mut work, "replace", &writers);
+        let other = named(asking::asks("opencode", "files-only"), "researcher");
+        let mut missing = named(asking::assign("opencode"), "reviewer");
+        missing["files"] = json!(["text"]);
+        let pair = &mut work.pair;
+        let second = teammate_card(pair, &[other.clone(), missing]);
+        assert_eq!(pair.answer(&second, "once")["reply"], "ok");
+        let early = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL + 1));
+        assert!(early["tasks"][1]["refusal"].is_string(), "{early}");
+        let held = "tasks t JOIN meta m ON m.key='message_member:'||t.id
+            JOIN tasks source ON source.id=m.value->>'$.kept'
+            WHERE m.value->>'$.claim'='limit' AND t.replaced_turn IS NULL AND source.replaced_turn IS NULL";
+        assert_eq!(pair.count(held), 1);
+        let before = asking::tasks(pair);
+        assert_eq!(pair.answer(&first, "once")["reply"], "ok");
+        let reply = project_reply(&mut pair.service, &mut pair.log, TOOL);
+        if failed == 1 {
+            refused(&reply, "couldn’t confirm the person’s choice");
+            assert_eq!(asking::tasks(pair), before);
+        } else {
+            let later = asking::receipt(&reply);
+            assert!(
+                later["tasks"][failed]["refusal"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Commit 0000000"),
+                "{later}"
+            );
+            let child = later["tasks"][1 - failed]["child"].as_str().unwrap();
+            work.opens(child, 1, writer["model"].as_str().unwrap());
+            work.finishes(child, 1);
+        }
+        let child = early["tasks"][0]["child"].as_str().unwrap();
+        work.opens(child, 1, other["model"].as_str().unwrap());
+        work.finishes(child, 1);
+        finish_report(&mut work, 2);
+        assert_eq!((standing_limits(&work), work.pair.count(held)), (1, 1));
+        let choice = named(asking::assign("opencode"), "reviewer");
+        let given = asking::receipt(&asking::reply(&mut work.pair, asking::request("default", &[choice])));
+        assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
+    }
+}
+
+#[test]
+fn a_late_copy_refusal_keeps_the_reader_displaced_by_a_teammate() {
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let mut work = failed_group_in(&[reader], true);
+    std::fs::write(work.pair.project.join("text"), "original").unwrap();
+    copies::repository(&work.pair.project);
+    let mut writer = named(asking::asks("opencode", "parent"), "reviewer");
+    writer["workspace"] = json!({"type":"copy","compare_with":"0".repeat(40)});
+    let first = group_card(&mut work, "replace", &[writer, asking::assign("fake")]);
+    let other = named(asking::asks("opencode", "files-only"), "researcher");
+    let pair = &mut work.pair;
+    let second = teammate_card(pair, std::slice::from_ref(&other));
+    assert_eq!(pair.answer(&second, "once")["reply"], "ok");
+    let early = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL + 1));
+    assert_eq!(standing_limits(&work), 0);
+    let later = allow_group(&mut work, &first);
+    assert!(
+        later["tasks"][0]["refusal"]
+            .as_str()
+            .unwrap()
+            .contains("Commit 0000000"),
+        "{later}"
+    );
+    for (task, model) in [
+        (&early["tasks"][0], other["model"].as_str().unwrap()),
+        (&later["tasks"][1], MODEL),
+    ] {
+        let child = task["child"].as_str().unwrap();
+        work.opens(child, 1, model);
+        work.finishes(child, 1);
+    }
+    finish_report(&mut work, 2);
+    assert_eq!(
+        work.pair.count(
+            "tasks t JOIN meta m ON m.key='message_member:'||t.id
+         JOIN tasks source ON source.id=m.value->>'$.kept'
+         WHERE m.value->>'$.claim'='limit' AND t.replaced_turn IS NULL AND source.replaced_turn=2"
+        ),
+        1
+    );
+    let choice = named(asking::assign("opencode"), "reviewer");
+    let given = asking::receipt(&asking::reply(&mut work.pair, asking::request("default", &[choice])));
+    assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
+}
