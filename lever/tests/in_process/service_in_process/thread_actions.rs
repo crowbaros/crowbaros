@@ -2178,8 +2178,82 @@ fn a_stop_of_the_whole_thread_outlasts_lever_for_each_of_its_subagents() {
         } else {
             "Silent interrupted,Talks interrupted"
         };
+        let state: String = pair
+            .db
+            .query_row(
+                "SELECT state FROM turns WHERE thread_id=?1 AND turn_number=1",
+                [&target],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, if stop { "stopped" } else { "interrupted" });
         assert_eq!(states, expected);
     }
+}
+
+#[test]
+fn a_turn_stop_before_confirmation_survives_shutdown_with_the_right_scope() {
+    for stop_all in [false, true] {
+        let mut pair = Pair::new("full-access");
+        let request = if stop_all {
+            json!({"op":"stop-all"})
+        } else {
+            json!({"op":"stop","thread":pair.target,"turn":1})
+        };
+        let answer = pair
+            .service
+            .handle_request(5, true, false, &request, &mut pair.log)
+            .reply
+            .unwrap();
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        let path = std::path::PathBuf::from(pair.db.path().unwrap());
+        pair.service.shutdown(&mut pair.log).unwrap();
+        let expected = if stop_all { "stopped" } else { "interrupted" };
+        let state = |thread: &str| {
+            pair.db
+                .query_row(
+                    "SELECT state FROM turns WHERE thread_id=?1 AND turn_number=1",
+                    [thread],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(state(&pair.caller), expected);
+        assert_eq!(state(&pair.target), "stopped");
+        let reopened = Store::open(&path, unix_now()).unwrap();
+        assert_eq!(state(&pair.caller), expected);
+        assert_eq!(state(&pair.target), "stopped");
+        reopened.close().unwrap();
+    }
+}
+
+#[test]
+fn a_turn_stop_that_could_not_be_saved_is_retried_before_lever_acknowledges_it() {
+    let mut pair = Pair::new("full-access");
+    pair.db
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+         BEGIN SELECT RAISE(ABORT,'full'); END",
+        )
+        .unwrap();
+    let stop = json!({"op":"stop","thread":pair.target,"turn":1});
+    let failed = pair
+        .service
+        .handle_request(5, true, false, &stop, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(failed["code"], "storage-error", "{failed}");
+    assert!(
+        pair.harness
+            .calls()
+            .iter()
+            .any(|call| matches!(call,RecordedCall::CancelSession {session_id} if session_id=="chapter"))
+    );
+    pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    pair.service.on_wake(&mut pair.log);
+    let reopened = Store::open(std::path::Path::new(pair.db.path().unwrap()), unix_now()).unwrap();
+    assert_eq!(reopened.turn_state(&pair.target, 1).unwrap(), Some(TurnState::Stopped));
+    reopened.close().unwrap();
 }
 
 #[test]

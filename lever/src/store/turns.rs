@@ -11,7 +11,7 @@ pub(crate) use overlap::{full_path, meeting};
 pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
 use super::records::*;
-use super::schema::STATE_WHEN_LOST;
+use super::schema::{STATE_WHEN_LOST, TURN_WHEN_LOST};
 use super::{GoalWake, NoteInput, Store, WaitRecord};
 use crate::project::FolderFingerprint;
 use crate::sys;
@@ -44,7 +44,7 @@ type ThreadCompactionRow = (u64, String, i64, u64, u64);
 
 /// Records that SQLite still considered working when a harness stopped.
 pub(crate) struct InterruptedThreadWork {
-    pub(crate) turns: Vec<u64>,
+    pub(crate) turns: Vec<(u64, TurnState)>,
     pub(crate) subagents: Vec<(u64, SubagentRecord)>,
     pub(crate) compactions: Vec<(u64, CompactionRecord)>,
 }
@@ -735,6 +735,18 @@ impl Store {
         Ok(lead)
     }
 
+    pub(crate) fn mark_turn_stopping(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO meta(key,value)
+                 SELECT 'stopping_turn:'||id,'1' FROM turns
+                 WHERE thread_id=?1 AND turn_number=?2 AND state='working'",
+                params![thread, turn as i64],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not save the turn’s Stop: {e}"))
+    }
+
     pub fn finish_turn(
         &self,
         thread_id: &str,
@@ -846,8 +858,8 @@ impl Store {
             .map_err(|e| format!("could not read subagent session ID row: {e}"))
     }
 
-    /// Marks every currently-working turn and subagent as `interrupted` and
-    /// returns the affected `(thread_id, turn_number)` pairs.
+    /// Ends working turns and subagents as stopped when asked, interrupted
+    /// otherwise, and returns the affected `(thread_id, turn_number)` pairs.
     pub fn interrupt_all_working(&self, now: i64) -> Result<Vec<(String, u64)>, String> {
         self.save_text(None)?;
         super::schema::recover_tasks(&self.conn, now)?;
@@ -868,8 +880,10 @@ impl Store {
         if !interrupted.is_empty() {
             self.conn
                 .execute(
-                    "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'
-                 AND id NOT IN (SELECT turn_id FROM held_access)",
+                    &format!(
+                        "UPDATE turns SET state = {TURN_WHEN_LOST}, ended_at = ?1 WHERE state = 'working'
+                 AND id NOT IN (SELECT turn_id FROM held_access)"
+                    ),
                     params![now],
                 )
                 .map_err(|e| format!("could not mark working turns interrupted: {e}"))?;
@@ -889,17 +903,15 @@ impl Store {
         Ok(interrupted)
     }
 
-    /// Marks the turns and subagents that SQLite still considers working for
-    /// one thread as interrupted after its in-memory harness state is gone.
     pub(crate) fn interrupt_thread_working(&self, thread_id: &str, now: i64) -> Result<InterruptedThreadWork, String> {
         self.save_text(Some(thread_id))?;
         self.all_or_none("interrupt thread work", || {
             let mut stmt = self
                 .conn
-                .prepare("SELECT turn_number FROM turns WHERE thread_id = ?1 AND state = 'working' ORDER BY turn_number")
+                .prepare(&format!("SELECT turn_number, {TURN_WHEN_LOST} FROM turns WHERE thread_id = ?1 AND state = 'working' ORDER BY turn_number"))
                 .map_err(|e| format!("could not prepare thread working turns query: {e}"))?;
             let turns = stmt
-                .query_map([thread_id], |r| r.get::<_, i64>(0).map(|turn| turn as u64))
+                .query_map([thread_id], |r| Ok((r.get::<_, i64>(0)? as u64, TurnState::from(r.get::<_, String>(1)?))))
                 .map_err(|e| format!("could not query thread working turns: {e}"))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("could not read thread working turn row: {e}"))?;
@@ -952,7 +964,7 @@ impl Store {
             if !turns.is_empty() || !subagents.is_empty() || !compactions.is_empty() {
                 self.conn
                     .execute(
-                        "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'",
+                        &format!("UPDATE turns SET state = {TURN_WHEN_LOST}, ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'"),
                         params![now, thread_id],
                     )
                     .map_err(|e| format!("could not mark thread turns interrupted: {e}"))?;

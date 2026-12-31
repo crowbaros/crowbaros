@@ -2662,14 +2662,7 @@ impl Service {
                 }
             }
             broadcasts.extend(self.end_turn(tid, active.turn, state.clone(), None, log));
-            broadcasts.push(if state == TurnState::Stopped {
-                Broadcast {
-                    thread_id: tid.to_string(),
-                    message: turn_ended(TurnEnd::Stopped, tid, active.turn),
-                }
-            } else {
-                self.recorded().turn_unanswered(tid, active.turn, None)
-            });
+            broadcasts.push(self.recorded().turn_lost(tid, active.turn, state));
         }
         broadcasts.extend(
             self.record()
@@ -3086,6 +3079,7 @@ impl Service {
             let session = session_id.clone();
             let turn = prompt.turn;
             prompt.stop_asked.get_or_insert_with(Instant::now);
+            self.record().save_turn_stop(thread_id, turn, log);
             if !whole_thread && let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.cancel_prompt(&session, Some(turn));
             }
@@ -3107,9 +3101,9 @@ impl Service {
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {
                 let sid = session_id.clone();
                 let prompt = matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }).then_some(active.turn);
-                if active.stop_asked.is_none() {
-                    active.stop_asked = Some(Instant::now());
-                }
+                let turn = active.turn;
+                active.stop_asked.get_or_insert_with(Instant::now);
+                self.record().save_turn_stop(thread_id, turn, log);
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     cancel_running_prompt(harness.as_mut(), &sid, whole_thread, prompt);
                 }

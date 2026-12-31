@@ -3,7 +3,7 @@
 
 use super::Service;
 use super::record::Recorded;
-use super::wire::{Broadcast, RequestOutcome, error_outcome};
+use super::wire::{Broadcast, RequestOutcome, TurnEnd, error_outcome, turn_ended};
 use crate::log::Log;
 use crate::store::{ThreadRecord, TurnRecord};
 use crowbar_protocol::lever::{
@@ -54,6 +54,17 @@ impl Service {
 }
 
 impl Recorded<'_> {
+    pub(super) fn turn_lost(&self, thread: &str, turn: u64, state: TurnState) -> Broadcast {
+        if state == TurnState::Stopped {
+            Broadcast {
+                thread_id: thread.into(),
+                message: turn_ended(TurnEnd::Stopped, thread, turn),
+            }
+        } else {
+            self.turn_unanswered(thread, turn, None)
+        }
+    }
+
     pub(super) fn turn_unanswered(&self, thread: &str, turn: u64, failed: Option<&str>) -> Broadcast {
         let recorded = self.thread_turns(thread, turn, turn).ok().flatten();
         let retry = recorded

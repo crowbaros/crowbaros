@@ -2556,7 +2556,7 @@ impl<'a> Recorder<'a> {
                 return Vec::new();
             }
         };
-        let mut task_turns = ended.turns.clone();
+        let mut task_turns: Vec<_> = ended.turns.iter().map(|(turn, _)| *turn).collect();
         for (turn, _) in &ended.subagents {
             if !task_turns.contains(turn) {
                 task_turns.push(*turn);
@@ -2585,8 +2585,12 @@ impl<'a> Recorder<'a> {
             message: compaction_event(thread_id, turn, &record),
         }));
         let record = Recorded::new(self.store, self.journal, self.turns);
-        let unanswered = ended.turns.into_iter();
-        broadcasts.extend(unanswered.map(|turn| record.turn_unanswered(thread_id, turn, None)));
+        broadcasts.extend(
+            ended
+                .turns
+                .into_iter()
+                .map(|(turn, state)| record.turn_lost(thread_id, turn, state)),
+        );
         broadcasts
     }
 
@@ -2854,6 +2858,31 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn stop_desktop_asks(&self, thread: &str, ids: &[String]) -> Result<(), String> {
         self.store.retire_root_asks(thread, ids)
+    }
+
+    pub(super) fn save_turn_stop(&mut self, thread: &str, turn: u64, log: &mut Log) {
+        if let Err(err) = self.store.mark_turn_stopping(thread, turn) {
+            store_failed(log, &err);
+            self.journal.retry_stop(PendingStop::Turn {
+                thread: thread.into(),
+                turn,
+            });
+        }
+    }
+
+    pub(super) fn retry_turn_stop(&mut self, thread: &str, turn: u64, log: &mut Log) {
+        if self
+            .turns
+            .working_turn(thread)
+            .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
+            || self
+                .turns
+                .working_prompt(thread, turn)
+                .is_some_and(|prompt| prompt.stop_asked.is_some())
+            || self.journal.turn_ending(thread, turn) == Some(&TurnState::Stopped)
+        {
+            self.save_turn_stop(thread, turn, log);
+        }
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
@@ -4573,6 +4602,9 @@ impl<'a> Recorder<'a> {
         self.journal.save_incomplete(self.store);
         if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
+            if state == TurnState::Stopped {
+                self.save_turn_stop(thread_id, turn, log);
+            }
             self.journal.push_turn_ending(thread_id, turn, state, error);
         }
         match self.store.is_assigned_turn(thread_id, turn) {

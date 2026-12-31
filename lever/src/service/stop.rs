@@ -522,6 +522,10 @@ impl Service {
                     .collect()
             }),
             PendingStop::Queue(thread) => self.drop_queued(thread),
+            PendingStop::Turn { thread, turn } => {
+                self.record().retry_turn_stop(thread, *turn, log);
+                Ok(Vec::new())
+            }
             PendingStop::FindDesktopAsks(scope) => {
                 let threads = match scope {
                     Some(thread) => vec![thread.clone()],
