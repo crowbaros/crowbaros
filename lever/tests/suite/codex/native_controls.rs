@@ -111,6 +111,37 @@ fn a_subagents_stop_is_only_acknowledged_after_the_selected_run_is_saved() {
 }
 
 #[test]
+fn a_refused_individual_stop_is_cleared_even_while_helper_status_writes_fail() {
+    let dir = TempDir::new();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, _) = send(&mut peer, None, "network: helper starts, parent says");
+    read_until(&mut peer, |v| v["event"] == "text");
+    let before = resume(&mut peer, &thread);
+    let helper = &before["turns"][0]["subagents"][0];
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    db.execute_batch("CREATE TRIGGER untouchable BEFORE UPDATE ON subagents BEGIN SELECT RAISE(ABORT,'busy'); END")
+        .unwrap();
+    std::fs::write(dir.0.join("unsupported"), "turn/interrupt\n").unwrap();
+    let stop =
+        json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":helper["controls"]["run"]});
+    let reply = call(&mut peer, stop);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    wait_until("the helper to decline Stop", || {
+        let live = resume(&mut peer, &thread);
+        let controls = &live["turns"][0]["subagents"][0]["controls"];
+        controls["stop"] == false && controls["stopping"] != true && controls["reason"].is_string()
+    });
+    db.execute_batch("DROP TRIGGER untouchable").unwrap();
+    lever.kill_and_wait();
+    let restarted = start(&dir.0);
+    let after = resume(&mut handshake(&restarted.surface), &thread);
+    let turn = &after["turns"][0];
+    assert_eq!(turn["state"], "interrupted");
+    assert_eq!(turn["subagents"][0]["state"], "interrupted");
+}
+
+#[test]
 fn a_stop_that_reaches_a_nested_helper_on_its_first_turn_outlasts_lever() {
     let dir = TempDir::new();
     std::fs::write(dir.0.join("late-reader"), "early").unwrap();

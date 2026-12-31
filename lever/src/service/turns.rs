@@ -5254,6 +5254,39 @@ mod tests {
     }
 
     #[test]
+    fn native_controls_one_helpers_unsaved_stop_preserves_other_callers_history() {
+        let dir = TempDir::new();
+        let (mut service, id, mut log) = stopping_reader(&dir);
+        let db = rusqlite::Connection::open(dir.0.join("lever.sqlite")).unwrap();
+        let prompt = WorkingTurn::harness(
+            2,
+            service.recorded().meta("thread").unwrap().unwrap(),
+            TurnDispatch::PromptInFlight {
+                session_id: "root".into(),
+            },
+        );
+        service.turns.begin_working_turn("thread".into(), prompt);
+        service
+            .turns
+            .hold_working_subagent("sibling".into(), worker("sibling", 2));
+        db.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        assert!(!service.record().confirm_subagent_stop(&id, 7, &mut log));
+        let record = service.recorded();
+        assert!(record.stop_pending(None));
+        assert!(record.work_stop_pending("thread"));
+        assert_eq!(record.history_turn("thread", "reader", true), None);
+        assert_eq!(record.history_turn("thread", "root", false), Some((2, None)));
+        assert_eq!(
+            record.history_turn("thread", "sibling", true),
+            Some((2, Some("sibling".into())))
+        );
+    }
+
+    #[test]
     fn native_controls_a_retry_after_a_refusal_cannot_stop_the_next_run() {
         for block_clear in [false, true] {
             let dir = TempDir::new();
@@ -5267,6 +5300,10 @@ mod tests {
             db.execute_batch(&format!(
                 "CREATE TRIGGER full BEFORE {reject} BEGIN SELECT RAISE(ABORT,'full'); END;"
             ))
+            .unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER untouchable BEFORE UPDATE ON subagents BEGIN SELECT RAISE(ABORT,'busy'); END;",
+            )
             .unwrap();
             service.record().save_subagent_stop(&id, &mut log);
             assert_eq!(service.record().confirm_subagent_stop(&id, 7, &mut log), block_clear);
@@ -5289,7 +5326,7 @@ mod tests {
             assert_eq!(marked(), block_clear);
             service.turns.working_subagents.get_mut(&id).unwrap().controls =
                 Some(crowbar_protocol::lever::SubagentControls::stop_only(8, "Reading"));
-            db.execute_batch("DROP TRIGGER full").unwrap();
+            db.execute_batch("DROP TRIGGER full; DROP TRIGGER untouchable").unwrap();
             service.retry_stops(&mut log);
             assert!(!service.recorded().work_stop_pending("thread"));
             assert!(!marked());
