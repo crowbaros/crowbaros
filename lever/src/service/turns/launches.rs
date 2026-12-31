@@ -12,6 +12,7 @@ pub(super) struct SessionLaunches {
     runs: HashMap<u64, Source>,
     candidates: HashMap<u64, Vec<Candidate>>,
     stopped: HashMap<u64, LaunchStop>,
+    stopped_commands_before: Option<(u64, Instant)>,
     pub(super) helpers: HashMap<String, ReportHelper>,
     commands: HashMap<ReportCall, (Source, ReportCommandState)>,
     pub(super) unresolved: HashMap<String, Option<Source>>,
@@ -344,6 +345,21 @@ impl SessionLaunches {
 
     pub(super) fn stop_time(&self, turn: u64) -> Option<Instant> {
         self.stopped.get(&turn).copied().map(LaunchStop::asked)
+    }
+
+    pub(super) fn stop_earlier_commands(&mut self, asked: Instant) {
+        if let Some(turn) = self.root
+            && self.stopped_commands_before.is_none_or(|(before, _)| turn > before)
+        {
+            self.stopped_commands_before = Some((turn, asked));
+        }
+    }
+
+    pub(super) fn command_stop_time(&self, turn: u64) -> Option<Instant> {
+        self.stop_time(turn).or_else(|| {
+            let (before, asked) = self.stopped_commands_before?;
+            (turn < before).then_some(asked)
+        })
     }
 
     pub(super) fn stop_held_report(&mut self, turn: u64, now: Instant) {

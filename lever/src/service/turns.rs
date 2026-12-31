@@ -2161,14 +2161,6 @@ impl TurnTracker {
         self.launches.get(thread)?.stop_time(turn)
     }
 
-    fn command_stopped(&self, thread: &str, turn: u64) -> bool {
-        self.launch_stop_time(thread, turn).is_some()
-            || matches!(
-                self.held_stops.get(thread),
-                Some(StopUntil::PersonalMessage { whole_thread: true, .. })
-            ) && self.session_turn(thread).is_some_and(|latest| turn < latest)
-    }
-
     pub(super) fn inherited_stop(&self, thread: &str, turn: u64) -> Option<Instant> {
         self.launch_stop_time(thread, turn)
             .or_else(|| match self.held_stops.get(thread)? {
@@ -2406,6 +2398,9 @@ impl TurnTracker {
     }
 
     fn hold_stop(&mut self, thread_id: String, asked: Instant, whole_thread: bool) {
+        if whole_thread && let Some(session) = self.launches.get_mut(&thread_id) {
+            session.stop_earlier_commands(asked);
+        }
         match self.held_stops.get_mut(&thread_id) {
             Some(StopUntil::PersonalMessage { whole_thread: held, .. }) => *held |= whole_thread,
             Some(StopUntil::NextTurn(_)) => {}
@@ -3741,14 +3736,16 @@ impl Service {
             self.watch_command(thread, call.into(), report);
         }
         let ends_harness = self.turns.stop_deadline_ends_harness(thread, Some(turn), helper);
-        let helper_stop = helper.and_then(|id| self.turns.helper_stop(thread, id));
-        let launch_stop = helper_stop
-            .map(HelperStop::asked)
-            .or_else(|| self.turns.inherited_stop(thread, turn));
-        let stopped = match helper {
-            Some(_) => helper_stop.is_some(),
-            None => self.turns.command_stopped(thread, turn) || self.recorded().turn_stopped(thread, turn),
+        let owner_stop = match helper {
+            Some(id) => self.turns.helper_stop(thread, id).map(HelperStop::asked),
+            None => self
+                .turns
+                .launches
+                .get(thread)
+                .and_then(|session| session.command_stop_time(turn)),
         };
+        let stopped = owner_stop.is_some() || helper.is_none() && self.recorded().turn_stopped(thread, turn);
+        let launch_stop = owner_stop.or_else(|| self.turns.inherited_stop(thread, turn));
         if (stopped
             || self.recorded().turn_stopping(thread, turn)
                 && !helper.is_some_and(|id| self.turns.launch_pending(thread, id)))

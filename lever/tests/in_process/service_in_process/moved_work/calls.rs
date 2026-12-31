@@ -454,6 +454,34 @@ fn a_thread_stop_during_a_failed_command_read_ends_an_overdue_command_from_any_t
 }
 
 #[test]
+fn a_thread_stop_survives_a_new_message_while_an_older_command_waits_for_recovery() {
+    let mut rig = Rig::new(Duration::ZERO);
+    let thread = rig.thread.clone();
+    rig.act("working");
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
+    assert_eq!(
+        rig.ask(&json!({"op":"send","thread":thread,"text":"Next."}))["reply"],
+        "sent"
+    );
+    assert_eq!(rig.ask(&json!({"op":"stop","thread":thread}))["reply"], "ok");
+    rig.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Stopped,
+    });
+    rig.heard();
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    db.execute_batch("ALTER TABLE acts RENAME TO offline_acts").unwrap();
+    rig.act("background");
+    db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
+    let sent = rig.ask(&json!({"op":"send","thread":rig.thread,"text":"Again."}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
+    assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
+}
+
+#[test]
 fn a_thread_stop_during_a_failed_command_read_still_stops_a_later_callback() {
     let mut rig = stop_during_a_failed_command_read(false);
     rig.harness.take_calls();
