@@ -41,6 +41,14 @@ impl WorkingSubagent {
 }
 
 impl HelperStop {
+    fn combine(earlier: Option<Self>, later: Option<Self>) -> Option<Self> {
+        match (earlier, later) {
+            (Some(Self::Thread(a)), Some(Self::Thread(b))) => Some(Self::Thread(a.min(b))),
+            (Some(Self::Thread(at)), _) | (_, Some(Self::Thread(at))) => Some(Self::Thread(at)),
+            _ => earlier.or(later),
+        }
+    }
+
     fn command_stop_time(self) -> Instant {
         match self {
             Self::Thread(when) => when,
@@ -334,7 +342,7 @@ impl Service {
             } else {
                 record.stop_for_launch(thread, turn).map(HelperStop::Thread)
             };
-            if let Some(stop) = stop.or(helper.stop) {
+            if let Some(stop) = HelperStop::combine(helper.stop, stop) {
                 stops.insert(helper.id.to_owned(), stop);
                 stopped.push((helper.id, stop));
             }
@@ -445,7 +453,14 @@ impl Service {
                 && let Some(sub) = self.recorded().working_subagent(&record.id)
             {
                 let prior = sub.stop_asked;
-                self.track_working_subagent(thread, turn, &session, &mut record, prior.or(stop), None);
+                self.track_working_subagent(
+                    thread,
+                    turn,
+                    &session,
+                    &mut record,
+                    HelperStop::combine(prior, stop),
+                    None,
+                );
                 self.record().save_subagent_stop(&record.id, log);
                 if stop.is_some() && prior.is_none() {
                     broadcasts.extend(self.cancel_inherited_helper(thread, &record.id, &session, log));
