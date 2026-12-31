@@ -113,7 +113,7 @@ def sign_in(name, environ=os.environ):
         return SignIn("the lab's own login", folder=folder)
     try:
         files = GATEWAYS[name](Path(environ['HOME'])) if name in GATEWAYS else {}
-    except (ValueError, AttributeError) as error:
+    except (ValueError, AttributeError, TypeError, OSError) as error:
         raise NotSignedIn(f"{harness.label}'s own settings cannot be read for a gateway: {type(error).__name__}") from None
     if files:
         return SignIn('the gateway key in your own CLI settings', files=files)

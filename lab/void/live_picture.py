@@ -64,21 +64,29 @@ def moved_strip(before, after):
     return shift if rows >= FEWEST_ROWS and rows * 2 >= could and rows * 2 >= rival * 3 else 0
 
 
-def moves(before, after):
-    """Each distance content moved down between two frames, with the left and right of where, widest first.
+def holds_content(rows):
+    repeats = Counter(rows)
+    return sum(repeats[row] <= BACKGROUND_REPEATS for row in rows) >= FEWEST_ROWS
 
-    What stands still beside it, as a sidebar or a scrollbar, shares its rows, so each strip is compared alone.
+
+def moves(before, after):
+    """Each area whose content moved between two frames: how far down, and its left and right, widest first.
+
+    What stands still beside it, as a sidebar or a scrollbar, shares its rows, so each strip is compared alone. An area
+    ends where content stood still or moved another way, and goes on across what is empty.
     """
     width = len(before[0]) // 3
     count = max(1, width // STRIP)
-    found = {}
+    areas, joined = [], False
     for left, right in pairwise(at * width // count for at in range(count + 1)):
-        shift = moved_strip(*([row[left * 3:right * 3] for row in rows] for rows in (before, after)))
-        if shift:
-            strips, first, _ = found.get(shift, (0, left, right))
-            found[shift] = strips + 1, first, right
-    return [(shift, left, right) for shift, (_, left, right) in
-            sorted(found.items(), key=lambda entry: (-entry[1][0], abs(entry[0])))]
+        old, new = ([row[left * 3:right * 3] for row in rows] for rows in (before, after))
+        shift = moved_strip(old, new)
+        if shift and joined and areas[-1][0] == shift:
+            areas[-1] = shift, areas[-1][1], right
+        elif shift:
+            areas.append((shift, left, right))
+        joined = bool(shift) or joined and not (old == new and holds_content(old))
+    return sorted(areas, key=lambda area: (area[1] - area[2], abs(area[0])))
 
 
 def report(frames):
@@ -89,8 +97,8 @@ def report(frames):
         found = moves(before, after)
         if found:
             shifts.append(found[0][0])
-        said = [f"{'down' if shift > 0 else 'up'} {abs(shift)} px" + (
-            f' between x {left} and {right}' if len(found) > 1 else '') for shift, left, right in found]
+        said = [f"{'down' if shift > 0 else 'up'} {abs(shift)} px between x {left} and {right}"
+                for shift, left, right in found]
         lines.append((bool(found), f'  {at:5} ms  rows {changed[0]} to {changed[-1]}' + (
             f", content moved {' and '.join(said)}" if said else '')))
     if len(lines) > MOST_LINES:

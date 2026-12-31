@@ -119,6 +119,27 @@ class Pictures(unittest.TestCase):
                                  [(shifts[0], 200, 500), (shifts[1], 0, 100)])
                 self.assertEqual(live_picture.moves(frame(*tops), frame(*tops)), [])
 
+    def test_areas_apart_that_move_equally_far_are_two_and_an_empty_gap_does_not_part_one(self):
+        source = random.Random(3)
+        blank = [bytes(300)] * 400
+
+        def column(top):
+            area = random.Random(source.random())
+            rows = [area.randbytes(300) for _ in range(60)]
+            return lambda shift: [*blank[:top + shift], *rows, *blank[top + shift + 60:]]
+
+        first, last, still = column(100), column(140), column(120)
+
+        def frame(between, shift):
+            return [b''.join(row) for row in zip(first(shift), between, last(shift))]
+
+        for between, expected in ((still(0), [(45, 0, 100), (45, 200, 300)]), (blank, [(45, 0, 300)])):
+            found = live_picture.moves(frame(between, 0), frame(between, 45))
+            self.assertEqual(found, expected)
+            said = live_picture.report([(0, frame(between, 0)), (9, frame(between, 45))])[1]
+            for _, left, right in expected:
+                self.assertIn(f'down 45 px between x {left} and {right}', said)
+
     def test_the_report_counts_content_that_comes_straight_back(self):
         content = [random.Random(seed).randbytes(30) for seed in range(40)]
         for tops, back in (((150, 113, 150, 113, 150), 3), ((150, 113, 76, 39), 0), ((150, 113, 130), 0)):
@@ -205,12 +226,19 @@ class Accounts(unittest.TestCase):
 
     def test_settings_that_cannot_be_read_are_said_without_what_they_hold(self):
         for name, path, texts in (('claude', '.claude/settings.json', (f'{{"env": {SECRET}', f'["{SECRET}"]')),
-                                  ('codex', '.codex/config.toml', (f'key = {SECRET}', 'model_providers = "text"\nmodel_provider = "a"'))):
+                                  ('codex', '.codex/config.toml', (f'key = {SECRET}', 'model_providers = "text"\nmodel_provider = "a"',
+                                                                   'model_provider = ["a"]', '[model_provider]\na = 1'))):
             for text in texts:
                 self.write(path, text)
                 with self.subTest(text=text), self.assertRaisesRegex(live_accounts.NotSignedIn, 'cannot be read') as said:
                     live_accounts.sign_in(name, self.environ)
                 self.assertNotIn(SECRET, str(said.exception))
+
+    def test_settings_that_may_not_be_opened_are_a_refusal(self):
+        self.write('.codex/config.toml', '')
+        with patch.object(Path, 'read_text', side_effect=PermissionError), \
+                self.assertRaisesRegex(live_accounts.NotSignedIn, 'cannot be read'):
+            live_accounts.sign_in('codex', self.environ)
 
     def test_a_login_that_refreshes_is_never_borrowed(self):
         self.write('.claude/.credentials.json', json.dumps(dict(claudeAiOauth=dict(refreshToken=SECRET))))
