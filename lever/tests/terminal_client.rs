@@ -4611,9 +4611,13 @@ fn terminal_copy_removal_keeps_unique_work_on_eof_and_clears_a_group_only_after_
     let id = row["copy"]["id"].as_str().unwrap();
     let group = row["group"].as_str().unwrap();
     let path = Path::new(row["copy"]["working"]["path"].as_str().unwrap());
-    let blocked = Ran::of(run(fixture.agent(&["remove-copy", "Book", id]), "yes\n"));
-    assert_ne!(blocked.status, 0);
-    assert!(blocked.err.contains("turn"), "{blocked:?}");
+    let blocked = fixture.run(&["remove-copy", "Book", id]);
+    assert_ne!(blocked.status, 0, "{blocked:?}");
+    assert!(
+        blocked.err.contains("turn") && blocked.err.contains("using this copy"),
+        "{blocked:?}"
+    );
+    assert!(!blocked.err.contains("Type yes to confirm"), "{blocked:?}");
     assert!(path.exists());
     fs::write(path.join("late"), "notes").unwrap();
     fs::write(fixture.lab.directory.join("go"), "").unwrap();
