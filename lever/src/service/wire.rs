@@ -182,6 +182,12 @@ pub(super) struct RequestOutcome {
     pub(super) broadcasts: Vec<Broadcast>,
 }
 
+impl RequestOutcome {
+    pub(super) fn storage_failure(&self) -> bool {
+        self.reply.as_ref().and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError)
+    }
+}
+
 /// Serializes a typed wire message to the JSON `Value` that goes on a socket
 /// or into the record.
 #[expect(clippy::expect_used, reason = "wire protocol messages are always JSON-serializable")]
