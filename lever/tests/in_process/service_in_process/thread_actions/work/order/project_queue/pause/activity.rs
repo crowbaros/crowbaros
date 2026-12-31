@@ -519,41 +519,74 @@ fn recovery_checks_a_delegates_access_before_submitting_a_parked_desktop_questio
 
 #[test]
 fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
-    for revoke in [false, true] {
-        let (plan, _, _answer) = desktop_before_pause(false);
-        let mut plan = waiting::again(plan);
-        let pair = &mut plan.working.pair;
-        let socket = pair._dir.0.join("check.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        pair.service.set_root_helper_socket(socket);
-        pair.db
-            .execute_batch("ALTER TABLE task_input_turns RENAME TO unavailable")
-            .unwrap();
-        plan.wake();
-        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-        assert_eq!(plan.working.pair.count("root_asks"), 1);
-        plan.working
-            .pair
-            .db
-            .execute_batch("ALTER TABLE unavailable RENAME TO task_input_turns")
-            .unwrap();
-        if revoke {
-            continuations::clear_project(&plan);
+    for (table, after_check) in [
+        ("task_input_turns", false),
+        ("thread_sides", false),
+        ("shared_copy_folders", true),
+    ] {
+        for revoke in [false, true] {
+            let (plan, _, _answer) = desktop_before_pause(false);
+            let mut plan = waiting::again(plan);
+            let pair = &mut plan.working.pair;
+            let socket = pair._dir.0.join("check.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            pair.service.set_root_helper_socket(socket);
+            let release = after_check.then(|| pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap());
+            pair.db
+                .execute_batch(&format!("ALTER TABLE {table} RENAME TO unavailable"))
+                .unwrap();
+            if let Some(release) = release {
+                release(&mut pair.service);
+                plan.rest();
+            } else {
+                plan.wake();
+            }
+            assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            assert_eq!(plan.working.pair.count("root_asks"), 1);
+            plan.working
+                .pair
+                .db
+                .execute_batch(&format!("ALTER TABLE unavailable RENAME TO {table}"))
+                .unwrap();
+            if revoke {
+                continuations::clear_project(&plan);
+            }
+            let pair = &mut plan.working.pair;
+            let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+            pair.service.set_root_helper_socket(helper.path.clone());
+            pair.service.retry_parked_questions_for_test();
+            plan.until("the question is settled", |p| p.working.pair.count("root_asks") == 0);
+            plan.working.pair.service.retry_parked_questions_for_test();
+            plan.rest();
+            assert_eq!(helper.requests().len(), usize::from(!revoke));
+            assert_eq!(
+                plan.working.pair.count("queued WHERE state='queued'"),
+                i64::from(!revoke)
+            );
         }
-        let pair = &mut plan.working.pair;
-        let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
-        pair.service.set_root_helper_socket(helper.path.clone());
-        pair.service.retry_parked_questions_for_test();
-        plan.until("the question is settled", |p| p.working.pair.count("root_asks") == 0);
-        plan.working.pair.service.retry_parked_questions_for_test();
-        plan.rest();
-        assert_eq!(helper.requests().len(), usize::from(!revoke));
-        assert_eq!(
-            plan.working.pair.count("queued WHERE state='queued'"),
-            i64::from(!revoke)
-        );
     }
+}
+
+#[test]
+fn recovery_withdraws_the_question_of_a_disabled_child_harness() {
+    let mut plan = Plan::new(FULL, "group", &[assign("opencode"), assign("fake")]);
+    let child = plan.child(0).unwrap();
+    plan.open(0);
+    plan.open(1);
+    let _answer = park_desktop_ask(&mut plan, &child);
+    plan.working.finishes(&child, 1);
+    plan.rest();
+    assert_eq!(plan.row(0)["state"], "done");
+    change(&mut plan, "pause-group");
+    let mut plan = waiting::again(plan);
+    change_instance(&mut plan, "opencode", |instance| instance["enabled"] = json!(false));
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    pair.service.retry_parked_questions_for_test();
+    plan.until("question settled", |p| p.working.pair.count("root_asks") == 0);
+    assert_eq!(helper.requests().len(), 0, "helper after disabling the child's harness");
 }
 
 #[test]

@@ -986,6 +986,10 @@ impl<'a> Recorded<'a> {
         self.store.allows_unreviewed(thread)
     }
 
+    pub(super) fn assignment_project_matches(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.assignment_project_matches(child, turn)
+    }
+
     pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
         self.store.check_assignment_project(child, turn)
     }
@@ -1840,9 +1844,7 @@ impl<'a> Recorded<'a> {
         let mut source = DesktopSource::Withdrawn;
         for owner in owners {
             if self.input_owner_stopped(&owner)
-                || !self
-                    .store
-                    .assignment_project_matches(&owner.child.thread, owner.child.turn)?
+                || !self.assignment_project_matches(&owner.child.thread, owner.child.turn)?
             {
                 return Ok(DesktopSource::Withdrawn);
             }

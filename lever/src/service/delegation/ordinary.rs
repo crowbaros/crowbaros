@@ -1,5 +1,5 @@
 use super::super::delegate_access::{Giver, UNCONFIRMED, Unreviewed};
-use super::super::instances::{FolderRules, ProjectResult};
+use super::super::instances::{DesktopCheck, FolderRules, ProjectResult};
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{DelegateSession, Service, ThreadMeta, refused, storage};
@@ -125,7 +125,7 @@ impl Service {
 
     pub(in crate::service) fn verify_desktop_assignment(
         &self,
-        check: &super::super::instances::DesktopCheck,
+        check: &DesktopCheck,
         result: &ProjectResult,
     ) -> Result<bool, String> {
         let child = &check.assignment.thread;
@@ -172,12 +172,16 @@ impl Service {
             || record.being_deleted(child)
             || link.archived
             || link.instance != instance
-            || record.check_assignment_project(child, assigned).is_err()
+            || self.instance_config(instance).is_none_or(|config| !config.enabled)
+            || !record.assignment_project_matches(child, assigned).map_err(storage)?
         {
             return Err(changed());
         }
         self.giving(&link.parent, &parent)?;
-        if self.over_parent(&link, std::slice::from_ref(active.mode), &self.troubles_above(&link)) {
+        if !self
+            .check_parent_access(&link, std::slice::from_ref(active.mode))
+            .map_err(storage)?
+        {
             return Err(refused(
                 "The harness did not confirm the access and Model this work was given. Nothing was sent.",
             ));
@@ -185,8 +189,7 @@ impl Service {
         let limits = self.delegate_project_limits(active.cwd, folders, result.matches())?;
         self.delegate_permission(&link.instance, Some(&limits))
             .map_err(|status| refused(status.label()))?;
-        self.delegate_directory(Some(child), active.cwd, result)
-            .map_err(|_| changed())?;
+        self.delegate_directory(Some(child), active.cwd, result)?;
         let folder = result.folder().ok_or_else(changed)?;
         if folder.cwd != active.cwd
             || !record

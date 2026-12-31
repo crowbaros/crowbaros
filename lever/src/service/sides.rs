@@ -470,6 +470,16 @@ impl Service {
     }
 
     pub(super) fn troubles_from(&self, thread: &str, judged: &mut Judged) -> Troubles {
+        self.read_troubles(thread, judged)
+            .unwrap_or_else(|_| [Trouble::MoreAccess].into())
+    }
+
+    pub(super) fn check_parent_access(&self, link: &SideLink, modes: &[String]) -> Result<bool, String> {
+        let above = self.read_troubles(&link.parent, &mut Judged::default())?;
+        Ok(!self.over_parent(link, modes, &above))
+    }
+
+    fn read_troubles(&self, thread: &str, judged: &mut Judged) -> Result<Troubles, String> {
         let mut line = Vec::new();
         let mut next = thread.to_owned();
         let mut troubles = loop {
@@ -480,26 +490,25 @@ impl Service {
                 break [Trouble::MoreAccess].into();
             }
             let link = match judged.links.remove(&next) {
-                Some(link) => Ok(Some(link)),
-                None => self.recorded().held_link(&next),
+                Some(link) => Some(link),
+                None => self.recorded().held_link(&next)?,
             };
             match link {
-                Ok(Some(link)) if !link.independent => {
+                Some(link) if !link.independent => {
                     next.clone_from(&link.parent);
                     line.push(link);
                 }
-                Ok(_) => {
+                _ => {
                     judged.troubles.insert(next, Troubles::new());
                     break Troubles::new();
                 }
-                Err(_) => break [Trouble::MoreAccess].into(),
             }
         };
         for link in line.into_iter().rev() {
             troubles.extend(self.troubles_with_parent(&link));
             judged.troubles.insert(link.side, troubles.clone());
         }
-        troubles
+        Ok(troubles)
     }
 
     fn troubles_with_parent(&self, link: &SideLink) -> Troubles {
@@ -538,7 +547,7 @@ impl Service {
     pub(super) fn stands_under_parents(&self, thread: &str) -> Result<bool, String> {
         let record = self.recorded();
         if let Some(link) = record.delegate_link(thread)?
-            && self.over_parent(&link, std::slice::from_ref(&link.mode), &self.troubles_above(&link))
+            && !self.check_parent_access(&link, std::slice::from_ref(&link.mode))?
         {
             return Ok(false);
         }
