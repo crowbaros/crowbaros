@@ -386,7 +386,7 @@ impl Store {
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, message: &str, now: i64) -> Result<u64, String> {
         let source = self.latest_turn(thread_id)?.map(|(turn, _, _)| turn);
-        self.begin_harness_turn_from(thread_id, message, source, None, now)
+        self.begin_harness_turn_from(thread_id, message, source, None, false, now)
     }
 
     pub(crate) fn begin_harness_turn_from(
@@ -395,10 +395,14 @@ impl Store {
         message: &str,
         source: Option<u64>,
         waiting: Option<u64>,
+        stopping: bool,
         now: i64,
     ) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
             let turn = self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)?;
+            if stopping {
+                self.mark_turn_stopping(thread_id, turn)?;
+            }
             if let Some(prompt) = waiting {
                 let changed = self
                     .conn

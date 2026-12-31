@@ -46,6 +46,13 @@ pub(super) enum TaskContext {
     Delegate,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum HarnessStart {
+    Continue,
+    Separate,
+    Stopping,
+}
+
 pub(super) struct SubagentSteer {
     pub(super) peer: u64,
     pub(super) thread: String,
@@ -4609,9 +4616,16 @@ impl Service {
         let thread_stopped = self.turns.stop_held(thread_id);
         let held = thread_stopped || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
         self.cancel_chosen_integrations(thread_id);
+        let start = if held {
+            HarnessStart::Stopping
+        } else if separate {
+            HarnessStart::Separate
+        } else {
+            HarnessStart::Continue
+        };
         let Ok(turn) = self
             .record()
-            .harness_turn_opened(thread_id, held || separate, message, origin, unix_now(), log)
+            .harness_turn_opened(thread_id, start, message, origin, unix_now(), log)
         else {
             // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
             if held || separate_prompt {

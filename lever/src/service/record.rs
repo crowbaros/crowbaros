@@ -14,7 +14,7 @@ pub(super) enum ReadScope {
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
-use super::turns::{HelperStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
+use super::turns::{HarnessStart, HelperStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
     queued_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event,
@@ -3692,14 +3692,14 @@ impl<'a> Recorder<'a> {
     pub(super) fn harness_turn_opened(
         &mut self,
         thread_id: &str,
-        afresh: bool,
+        start: HarnessStart,
         message: &str,
         source: Option<u64>,
         now: i64,
         log: &mut Log,
     ) -> Result<u64, ()> {
         let reopened = match self.store.latest_turn(thread_id) {
-            Ok(Some((turn, TurnState::Done, Some(TurnOrigin::Harness)))) if !afresh => {
+            Ok(Some((turn, TurnState::Done, Some(TurnOrigin::Harness)))) if start == HarnessStart::Continue => {
                 match self.store.reopen_harness_turn(thread_id, turn, now) {
                     Ok(true) => Some(turn),
                     Ok(false) => None,
@@ -3719,7 +3719,14 @@ impl<'a> Recorder<'a> {
             Some(turn) => Ok(turn),
             None => self
                 .store
-                .begin_harness_turn_from(thread_id, message, source, waiting, now)
+                .begin_harness_turn_from(
+                    thread_id,
+                    message,
+                    source,
+                    waiting,
+                    start == HarnessStart::Stopping,
+                    now,
+                )
                 .map_err(|err| {
                     store_failed(log, &err);
                 }),
