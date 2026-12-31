@@ -288,6 +288,69 @@ fn machine_activity_can_stop_a_parent_without_stopping_an_unverified_child() {
 }
 
 #[test]
+fn machine_activity_stop_reaches_only_a_verified_session_when_earlier_work_is_uncertain() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for (all, scheduling) in [(false, false), (true, false), (false, true)] {
+        let (mut service, dir, mut log) = fixture();
+        let group = service.prepare_work_group(THREAD).unwrap().unwrap();
+        let mut earlier = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        fs::write(group.join("cgroup.procs"), earlier.id().to_string()).unwrap();
+        fs::write(group.join("cgroup.kill"), "").unwrap();
+        fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+        let session = service.prepare_work_group(THREAD).unwrap().unwrap();
+        let mut leader = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let mut child = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let (mut harness, _) = StubHarness::new(None);
+        harness.pid = Some(leader.id());
+        harness.session = Some("session".into());
+        harness.scheduling = scheduling;
+        service.harnesses.slots.insert(
+            HarnessKey::Thread(THREAD.into()),
+            managed("inst", harness, false, false),
+        );
+        service.begin_process_tracking(THREAD, 1);
+        fs::write(
+            session.join("cgroup.procs"),
+            format!("{}\n{}\n", leader.id(), child.id()),
+        )
+        .unwrap();
+        fs::write(session.join("cgroup.kill"), "").unwrap();
+        fs::write(session.join("cgroup.events"), "populated 1\n").unwrap();
+        let seen = preview(&mut service, &mut log);
+        assert_eq!(seen["view"], "preview", "{seen}");
+        fs::remove_file(group.join("cgroup.procs")).unwrap();
+        assert_eq!(confirm(&mut service, &mut log, &seen)["view"], "unavailable");
+        assert!(fs::read(session.join("cgroup.kill")).unwrap().is_empty());
+        assert!(service.session_processes_to_stop(THREAD));
+        let stop = if all {
+            json!({"op":"stop-all"})
+        } else {
+            json!({"op":"stop","thread":THREAD})
+        };
+        let reply = service.handle_request(1, true, false, &stop, &mut log).reply.unwrap();
+        let parent_signal = fs::read(group.join("cgroup.kill")).unwrap();
+        let current_signal = fs::read(session.join("cgroup.kill")).unwrap();
+        drop(earlier.stdin.take());
+        drop(leader.stdin.take());
+        drop(child.stdin.take());
+        assert!(earlier.wait().unwrap().success());
+        leader.wait().unwrap();
+        child.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        if all {
+            assert_eq!(reply["stopped"], json!([THREAD]));
+        } else {
+            assert_eq!(reply["reply"], "ok", "{reply}");
+        }
+        assert!(parent_signal.is_empty());
+        assert_eq!(current_signal, b"1\n", "{stop}, scheduling={scheduling}");
+        assert!(service.thread_harness(THREAD).is_none());
+    }
+}
+
+#[test]
 fn machine_activity_end_wait_spares_unverified_work_after_session_placement_fails() {
     if !sys::in_reaper_test() {
         return;

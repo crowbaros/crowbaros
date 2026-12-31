@@ -430,8 +430,18 @@ impl CgroupManager {
         }
     }
 
-    pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
-        self.retry_children(keep_pids, |child| child.belongs_to(thread_id));
+    fn kill_control_group(&mut self, thread_id: &str, keep_pids: &[u32]) {
+        if matches!(self.retirement(thread_id, None, keep_pids), EarlierWork::Unverified) {
+            if let Some(session) = self
+                .retired_groups
+                .get(thread_id)
+                .and_then(|group| group.session.as_ref())
+                && self.thread_leaf(thread_id).is_some_and(Directory::current)
+            {
+                session.with_verified_dir(|dir| kill_cgroup_dir(dir, keep_pids));
+            }
+            return;
+        }
         self.retired_groups.remove(thread_id);
         if let Some(leaf) = self.thread_leaf(thread_id) {
             leaf.with_verified_dir(|dir| {
@@ -442,6 +452,11 @@ impl CgroupManager {
                 }
             });
         }
+    }
+
+    pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
+        self.retry_children(keep_pids, |child| child.belongs_to(thread_id));
+        self.kill_control_group(thread_id, keep_pids);
         let mut pending = Vec::new();
         if let Some(groups) = self.fallback_groups.remove(thread_id) {
             for (pgid, started) in groups {

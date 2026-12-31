@@ -2162,7 +2162,6 @@ impl Service {
     pub(super) fn stop_process_group(&mut self, thread: &str) -> bool {
         self.check_idle_group(thread);
         match self.retired_work(thread) {
-            RetiredWork::Unverified => return false,
             RetiredWork::Commands => return true,
             RetiredWork::Recheck(groups) => {
                 let next = Instant::now() + Duration::from_millis(1);
@@ -2177,7 +2176,7 @@ impl Service {
                         });
                 }
             }
-            RetiredWork::None => {}
+            RetiredWork::None | RetiredWork::Unverified => {}
         }
         let record = self.recorded();
         let commands = record.has_moved_command(thread);

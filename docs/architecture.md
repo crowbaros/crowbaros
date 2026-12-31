@@ -3568,8 +3568,10 @@ Apply these rules at each step of a
   unresolved work visible and its copy reserved. Show an unknown
   count when it cannot be measured. A verified, populated group can
   have an unknown count. If even membership is uncertain, keep the work
-  in Activity and refuse to target that thread. When a parent has
-  independently verified work, leave an attached thread with only
+  in Activity and refuse a Stop preview for that thread. A direct Stop
+  can still end a separately verified current session. Leave the
+  uncertain earlier work alone. When a parent has independently
+  verified work, leave an attached thread with only
   unverified work out of the Stop targets. Include its status when
   checking that the preview still matches. Recheck the same evidence
   on confirmation and at every restart.
