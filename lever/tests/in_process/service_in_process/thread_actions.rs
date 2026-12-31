@@ -2289,7 +2289,7 @@ fn a_confirmed_end_releases_the_thread_before_the_next_stop_retry() {
         .service
         .handle_request(5, true, false, &send, &mut pair.log)
         .reply
-        .unwrap();
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 5));
     assert_eq!(reply["reply"], "sent", "{reply}");
 }
 

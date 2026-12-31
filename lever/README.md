@@ -1129,11 +1129,12 @@ turns ended, removes its sockets and `running` marker, closes its database,
 logs the stop and exits with status `0`.
 
 On shutdown, or when opening the database after a crash, Lever marks a turn
-with a saved [Stop](#stop) `stopped`. Other unfinished turns become
-`interrupted`. Lever withdraws their waiting requests. A pending access
-choice can survive a restart unless the person stopped its turn. A Share
-that needs to be attached again makes that turn fail instead.
-Reading those threads starts no harness and repeats no work. The next message starts the harness on demand and loads the
+with a saved [Stop](#stop) `stopped`. A turn waiting for an access choice
+keeps waiting unless it was stopped or needs the person to attach a Share
+again. In the latter case it fails. Other unfinished turns become
+`interrupted`. Lever withdraws waiting requests for turns that ended.
+Reading those threads starts no harness and repeats no work. The next
+message starts the harness on demand and loads the
 thread's saved session. The socket tests kill both Lever and its harness while
 text is being recorded, reopen all threads, and verify the next messages load
 the original sessions. The desktop check exercises the pinned OpenCode build,
