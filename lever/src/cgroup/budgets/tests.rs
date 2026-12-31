@@ -2891,11 +2891,17 @@ os.read(read, 1)
         assert_eq!(retired, ([1, 1], false, true, None), "{split}");
         assert_eq!(members, [Some("review".into()), Some("review".into())]);
         assert!(copy);
-        assert_eq!(groups.retirement("review", None, &[]).unwrap().1, Some(2));
+        assert!(groups.retired("review"));
+        let work = groups.background("review", None, &[]);
+        assert!(work.present());
+        assert_eq!(work.count(), Some(2));
         if split == "after" {
             fs::rename(root.path().join("threads"), root.path().join("unreadable")).unwrap();
             assert!(groups.copy_in_use("review", None, &[]));
-            assert_eq!(groups.retirement("review", None, &[]).unwrap().1, None);
+            assert!(groups.retired("review"));
+            let work = groups.background("review", None, &[]);
+            assert!(work.present());
+            assert_eq!(work.count(), None);
             assert!(groups.thread_child_pids("review", None, &[]).is_empty());
             assert!(groups.needs_new_group("review", Some("notes"), ProcessOwners::default));
             assert!(groups.kill_thread_group("review", &[]).is_empty());
