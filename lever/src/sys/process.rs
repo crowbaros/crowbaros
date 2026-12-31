@@ -590,6 +590,7 @@ fn exit_status_across_reap(
 /// The original process group of a harness, identified by its leader’s pidfd.
 pub struct GroupHandle {
     pub(crate) session: u32,
+    group_probe_supported: bool,
     leader: PidFd,
 }
 
@@ -600,6 +601,7 @@ impl GroupHandle {
         (process.started == started && process.group == pid).then(|| {
             Arc::new(Self {
                 session: process.session,
+                group_probe_supported: Self::probe(&leader).is_ok(),
                 leader,
             })
         })
@@ -623,24 +625,34 @@ impl GroupHandle {
         Err(io::Error::other("Could not verify the original process group."))
     }
 
-    pub(crate) fn present(&self) -> io::Result<bool> {
+    fn probe(leader: &PidFd) -> io::Result<()> {
         let rc = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
-                self.leader.raw_fd(),
+                leader.raw_fd(),
                 0,
                 std::ptr::null::<libc::siginfo_t>(),
                 libc::PIDFD_SIGNAL_PROCESS_GROUP,
             )
         };
-        if rc == 0 {
-            return Ok(true);
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
         }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            Ok(false)
-        } else {
-            Err(error)
+        #[cfg(test)]
+        if refused(leader.pid, 0) {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn present(&self) -> io::Result<bool> {
+        let Err(error) = Self::probe(&self.leader) else {
+            return Ok(true);
+        };
+        match error.raw_os_error() {
+            Some(libc::ESRCH) => Ok(false),
+            Some(libc::EPERM) if self.group_probe_supported => Ok(true),
+            _ => Err(error),
         }
     }
 }

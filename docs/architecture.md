@@ -3576,8 +3576,10 @@ Apply these rules at each step of a
   earlier. Apply the same check when excluding another harness’s
   processes. A harness starts a private session. Record the leader’s
   session ID and keep a pidfd for that leader. After it exits, check
-  the original group through the pidfd with signal zero. A new group
-  can reuse both the process group and the session number. If the
+  the original group through the pidfd with signal zero. If the check
+  succeeded at registration, a later permission denial means the group
+  still has a member. It grants no permission to signal that member.
+  A new group can reuse both the process group and the session number. If the
   kernel cannot verify the group and the leader is gone, leave
   ownership unresolved. Check who owns an exit before reaping the
   last member and report it only when the wait succeeds.

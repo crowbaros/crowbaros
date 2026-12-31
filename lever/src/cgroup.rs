@@ -1704,6 +1704,33 @@ mod tests {
     }
 
     #[test]
+    fn machine_activity_a_group_check_distinguishes_signal_permission_from_ownership() {
+        if !sys::in_reaper_test() {
+            return;
+        }
+        let mut leader = group_child(0);
+        let group = leader.id();
+        let birth = sys::start_time(group).unwrap();
+        let mut worker = group_child(i32::try_from(group).unwrap());
+        let mut groups = CgroupManager::disabled();
+        groups.record_fallback_process("review", group, birth);
+        sys::REFUSE_SIGNALS_TO.set(Some(group));
+        let blocked = sys::GroupHandle::capture(group, birth).unwrap();
+        groups.retire("review", Some(group));
+        assert!(leader.wait().unwrap().success());
+        let owner = groups.thread_id_for_pid(worker.id());
+        let members = groups.earlier_members("review", None, &[]).pids;
+        let unresolved = sys::GroupHandle::current(Some(&blocked), (group, birth)).is_err();
+        let held = groups.copy_in_use("review", None, &[]);
+        sys::REFUSE_SIGNALS_TO.set(None);
+        assert!(worker.wait().unwrap().success());
+        assert_eq!(owner.as_deref(), Some("review"));
+        assert_eq!(members, [worker.id()]);
+        assert!(held && unresolved);
+        assert!(!groups.group_current((group, birth)).unwrap());
+    }
+
+    #[test]
     fn machine_activity_a_reaped_leader_identifies_only_its_original_group() {
         use std::os::unix::process::ExitStatusExt;
 
