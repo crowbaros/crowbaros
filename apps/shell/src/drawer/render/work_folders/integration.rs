@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::controller::IntegrationChoice as Choice;
 use crowbar_protocol::lever::{
     GOAL_INTEGRATION_LIMITS, INTEGRATION_LIMITS, IntegrationGoal, IntegrationPreview, IntegrationReceipt,
-    IntegrationResult as View, IntegrationSource, IntegrationState,
+    IntegrationResult as View, IntegrationSource, IntegrationState, integration_effects,
 };
 
 fn column() -> Div {
@@ -67,11 +67,7 @@ fn source(from: &IntegrationSource, p: Palette) -> Div {
 }
 
 fn limits(other: u32) -> Div {
-    column().child(INTEGRATION_LIMITS).when(other > 0, |body| {
-        body.child(format!(
-            "The source threads also used {other} commands or other tools. Effects outside these files stay."
-        ))
-    })
+    column().child(INTEGRATION_LIMITS).children(integration_effects(other))
 }
 
 fn instructions(goal: &IntegrationGoal, p: Palette) -> Div {

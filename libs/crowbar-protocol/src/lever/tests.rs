@@ -11,6 +11,23 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[test]
+fn the_copy_review_counts_commands_and_other_tools() {
+    assert_eq!(integration_effects(0), None);
+    assert_eq!(
+        integration_effects(1).as_deref(),
+        Some("The source threads also used 1 command or tool. Effects outside these files stay.")
+    );
+    for count in [2, u32::MAX] {
+        assert_eq!(
+            integration_effects(count),
+            Some(format!(
+                "The source threads also used {count} commands or other tools. Effects outside these files stay."
+            ))
+        );
+    }
+}
+
+#[test]
 fn usage_limit_moves_require_a_signed_in_destination_and_preserve_access() {
     let mut status: HarnessInstanceStatus = serde_json::from_value(json!({
         "id":"target","kind":"claude-code","name":"Target","program":"example","enabled":true,"state":"signed-in"
