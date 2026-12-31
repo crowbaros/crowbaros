@@ -2,6 +2,7 @@ use super::observation::number;
 use super::{CgroupManager, Directory, GroupState, ProcessOwners, create_cgroup_dir, enable_controllers, ipc_cgroup};
 use crate::sys;
 use crowbar_protocol::lever::{ProjectBudgets, ProjectResources, ResourceBudget, ResourceLimit};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -78,7 +79,7 @@ pub(super) struct EndingGroup {
 
 type Identity = (u32, u64);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Origin {
     Known(Option<String>),
     Unknown,
@@ -107,11 +108,18 @@ struct History {
     unresolved: Mutex<HashMap<Identity, UnresolvedGroup>>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CommandSource {
+    root: Identity,
+    session: u32,
+    origin: Origin,
+}
+
 #[derive(Clone)]
 struct UnresolvedGroup {
     observed: sys::GroupMember,
     members: std::collections::HashSet<Identity>,
-    sources: std::collections::HashSet<Identity>,
+    sources: HashSet<CommandSource>,
     handle: Option<Arc<sys::GroupHandle>>,
 }
 
@@ -174,14 +182,13 @@ impl History {
         self.unresolved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn carry_unresolved(&mut self, previous: &Self) {
-        let groups = previous.unresolved().clone();
-        for source in groups.values().flat_map(|group| &group.sources) {
-            self.earlier
-                .entry(*source)
-                .or_insert_with(|| previous.earlier[source].clone());
+    fn command_source(&self, root: Identity) -> CommandSource {
+        let process = &self.earlier[&root];
+        CommandSource {
+            root,
+            session: process.session,
+            origin: process.origin.clone(),
         }
-        self.unresolved = Mutex::new(groups);
     }
 
     fn record_unresolved_descendant(&self, ancestor: Identity, child: Identity) -> bool {
@@ -195,11 +202,11 @@ impl History {
         found
     }
 
-    fn unresolved_exit(&self, member: sys::GroupMember) -> Vec<Identity> {
+    fn unresolved_exit(&self, member: sys::GroupMember) -> Vec<CommandSource> {
         self.unresolved()
             .iter()
             .filter(|&(&id, group)| group.includes(id, member))
-            .flat_map(|(_, group)| group.sources.iter().copied())
+            .flat_map(|(_, group)| group.sources.iter().cloned())
             .collect()
     }
 
@@ -209,10 +216,10 @@ impl History {
         groups
     }
 
-    fn unresolved_sources(&self) -> Vec<Identity> {
+    fn unresolved_sources(&self) -> Vec<CommandSource> {
         self.remaining_groups()
             .values()
-            .flat_map(|group| group.sources.iter().copied())
+            .flat_map(|group| group.sources.iter().cloned())
             .collect()
     }
 
@@ -813,7 +820,7 @@ impl CgroupManager {
             );
         }
         if let Some(previous) = previous {
-            history.carry_unresolved(previous);
+            history.unresolved = Mutex::new(previous.unresolved().clone());
         }
         let check_ancestry = !history.commands().is_empty() || !history.unresolved().is_empty();
         if check_ancestry
@@ -949,7 +956,10 @@ impl CgroupManager {
             } else {
                 None
             };
-            let sources = source.map_or_else(|| history.unresolved_exit(member), |source| vec![source]);
+            let sources = source.map_or_else(
+                || history.unresolved_exit(member),
+                |source| vec![history.command_source(source)],
+            );
             if sources.is_empty() {
                 continue;
             }
@@ -964,10 +974,10 @@ impl CgroupManager {
         history: &History,
         member: sys::GroupMember,
         private: Option<Identity>,
-        sources: &[Identity],
+        sources: &[CommandSource],
         protected: &[u32],
     ) {
-        let prior_session = |session| sources.iter().any(|id| history.earlier[id].session == session);
+        let prior_session = |session| sources.iter().any(|source| source.session == session);
         let Some((survivors, incomplete)) = member.survivors_before_reap(protected, prior_session) else {
             return;
         };
@@ -1019,10 +1029,20 @@ impl CgroupManager {
                     .cloned()
                     .or_else(|| sys::GroupHandle::capture(id.0, id.1)),
             });
-            group
-                .members
-                .extend(observed.into_iter().map(|seen| (seen.pid, seen.started)));
-            group.sources.extend(sources);
+            let origins = history.observed();
+            for seen in observed {
+                let identity = (seen.pid, seen.started);
+                group.members.insert(identity);
+                if let Some(origin) = origins.get(&identity) {
+                    group.sources.insert(CommandSource {
+                        root: identity,
+                        session: seen.session,
+                        origin: origin.clone(),
+                    });
+                } else {
+                    group.sources.extend(sources.iter().cloned());
+                }
+            }
         }
     }
 
@@ -1031,20 +1051,26 @@ impl CgroupManager {
             .is_some_and(|history| history.remaining_groups().values().any(|group| !group.covered(self)))
     }
 
-    fn surviving_commands(&self, thread: &str) -> impl Iterator<Item = &Origin> {
+    fn surviving_commands(&self, thread: &str) -> impl Iterator<Item = Origin> {
         let history = self.command_history(thread);
-        let known = self.moved_commands(thread).into_iter().filter_map(move |id| {
+        let outside = (!self.fallback_groups.contains_key(thread)).then(|| self.moved_commands(thread));
+        let known = outside.into_iter().flatten().filter_map(move |id| {
             if !self.command_member(thread, id, id.0).unwrap_or(true) {
                 return None;
             }
-            history?.commands().get(&id).copied()
+            let history = history?;
+            let source = *history.commands().get(&id)?;
+            Some(history.earlier.get(&source)?.origin.clone())
         });
-        known
-            .chain(history.into_iter().flat_map(History::unresolved_sources))
-            .filter_map(move |source| Some(&history?.earlier.get(&source)?.origin))
+        known.chain(
+            history
+                .into_iter()
+                .flat_map(History::unresolved_sources)
+                .map(|source| source.origin),
+        )
     }
 
-    pub(super) fn fallback_projects(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub(super) fn fallback_projects(&self) -> impl Iterator<Item = (&str, Cow<'_, str>)> {
         let active = self.fallback_groups.iter().filter_map(|(thread, groups)| {
             if groups.iter().all(|id| self.ending_groups.contains_key(id)) {
                 return None;
@@ -1057,21 +1083,21 @@ impl CgroupManager {
             .map(|owner| (owner.thread.as_str(), &owner.placement));
         active
             .chain(ending)
-            .flat_map(|(thread, placement)| placement.projects().map(move |project| (thread, project)))
-            .chain(
-                self.groups
-                    .assigned
-                    .keys()
-                    .filter(|thread| !self.fallback_groups.contains_key(*thread))
-                    .flat_map(|thread| {
-                        self.surviving_commands(thread)
-                            .filter_map(move |origin| Some((thread.as_str(), origin.project()?)))
-                    }),
-            )
+            .flat_map(|(thread, placement)| {
+                placement
+                    .projects()
+                    .map(move |project| (thread, Cow::Borrowed(project)))
+            })
+            .chain(self.groups.assigned.keys().flat_map(|thread| {
+                self.surviving_commands(thread).filter_map(move |origin| match origin {
+                    Origin::Known(Some(project)) => Some((thread.as_str(), Cow::Owned(project))),
+                    _ => None,
+                })
+            }))
             .chain(
                 self.ending_children
                     .values()
-                    .filter_map(|child| Some((child.thread.as_deref()?, child.origin.project()?))),
+                    .filter_map(|child| Some((child.thread.as_deref()?, Cow::Borrowed(child.origin.project()?)))),
             )
     }
 

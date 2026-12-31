@@ -1683,7 +1683,7 @@ mod tests {
         let ending = groups.ending_member("earlier", sys::LiveProcess::read(worker.id()).unwrap().member());
         let projects = groups
             .fallback_projects()
-            .map(|(thread, project)| (thread.to_owned(), project.to_owned()))
+            .map(|(thread, project)| (thread.to_owned(), project.into_owned()))
             .collect::<Vec<_>>();
         groups.retry_fallback_kills(|_| Vec::new());
         groups.kill_thread_group("earlier", &[]);
