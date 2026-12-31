@@ -40,6 +40,18 @@ def png(rows):
         b'IDAT', zlib.compress(b''.join(b'\0' + row for row in rows), 1)) + chunk(b'IEND', b'')
 
 
+def png_rows(data):
+    """The rows of a PNG that `png` wrote."""
+    width, height, depth, color = struct.unpack('>IIBB', data[16:26])
+    start = data.index(b'IDAT') + 4
+    length, = struct.unpack('>I', data[start - 8:start - 4])
+    packed = zlib.decompress(data[start:start + length])
+    line = width * 3 + 1
+    if (depth, color, len(packed)) != (8, 2, line * height) or any(packed[::line]):
+        raise ValueError('Expected a picture this session took')
+    return [packed[y * line + 1:(y + 1) * line] for y in range(height)]
+
+
 def moved_strip(before, after):
     """How many pixels the changed content moved down between two frames, or 0 if it did not move.
 

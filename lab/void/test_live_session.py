@@ -10,6 +10,7 @@ import socket
 import string
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -19,6 +20,7 @@ from unittest.mock import MagicMock, Mock, patch
 import zlib
 
 import live_accounts
+import live_compare
 import live_input
 import live_picture
 import live_session
@@ -451,6 +453,20 @@ class Sandbox(unittest.TestCase):
                 '/bin', '/sbin', '/lib')
         self.assertEqual([source for source in bound if not source.startswith(ours)], [])
 
+    def test_the_time_zone_is_the_only_part_of_etc_that_changes(self):
+        with tempfile.TemporaryDirectory() as home:
+            said = []
+            for zone in (None, 'UTC'):
+                command, descriptors = live_session.sandbox(home, zone=zone)
+                for descriptor in descriptors:
+                    os.close(descriptor)
+                said.append(command)
+        self.assertNotIn('/etc/localtime', said[0])
+        at = said[1].index('/etc/localtime')
+        self.assertEqual(said[1][at - 2:at], ['--symlink', '/usr/share/zoneinfo/UTC'])
+        here = {str(entry) for entry in Path('/etc').iterdir()} - {'/etc/localtime', '/etc/passwd'}
+        self.assertEqual(here - set(said[1]), set())
+
     def test_only_a_real_harness_has_the_network(self):
         self.assertIn('--unshare-net', self.kept()[1][1])
         self.assertNotIn('--unshare-net', self.kept(network=True)[1][1])
@@ -511,6 +527,21 @@ class Steps(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, 'ended during this step'):
             live_session.drive(Path('folder'), ['look'], 5)
 
+    def test_a_session_that_has_gone_is_said_though_a_pipe_ends_the_program(self):
+        script = ('import signal, socket, sys; sys.path.insert(0, sys.argv[1]); import live_session as s\n'
+                  'signal.signal(signal.SIGPIPE, signal.SIG_DFL); a, b = socket.socketpair(); b.close()\n'
+                  's.connect = lambda _: a; s.drive("folder", ["look"], 5)')
+        ended = subprocess.run([sys.executable, '-c', script, str(live_session.SCRIPT.parent)], capture_output=True, text=True)
+        self.assertEqual((ended.returncode, 'ended during this step' in ended.stderr), (1, True))
+
+    def test_the_clock_has_moved_though_the_drawers_place_cannot_be_told(self):
+        session = live_session.Session.__new__(live_session.Session)
+        session.input, session.settled = Mock(at=(1, 2), size=live_session.SIZE), Mock()
+        session.view = lambda: drawer(controls=['close'])
+        session.do_hover = Mock(side_effect=LookupError)
+        session.redraw()
+        session.input.move.assert_called_with(1, 2)
+
     def test_a_session_is_reached_through_a_path_longer_than_a_socket_allows(self):
         with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as server:
             folder = Path(root) / ('long' * 40)
@@ -544,7 +575,7 @@ class Steps(unittest.TestCase):
             keeper = MagicMock(**{'poll.return_value': None if error is KeyboardInterrupt else 1})
             with self.subTest(error=error), tempfile.TemporaryDirectory() as root, \
                     patch.object(live_session, 'SESSIONS', Path(root)), patch.object(live_session, 'seed_home'), \
-                    patch.object(live_session.shutil, 'which', return_value='tool'), \
+                    patch.object(live_session, 'build_clock'), patch.object(live_session.shutil, 'which', return_value='tool'), \
                     patch.object(live_session.subprocess, 'Popen', return_value=keeper), \
                     patch.object(live_session, 'alive', side_effect=alive), self.assertRaises(error):
                 live_session.main(['up', '--no-build'])
@@ -566,6 +597,14 @@ class Steps(unittest.TestCase):
                 patch.object(live_session, 'build') as build, self.assertRaisesRegex(SystemExit, 'bwrap, sway'):
             live_session.main(['up'])
         build.assert_not_called()
+
+    def test_only_a_scripted_session_needs_a_compiler(self):
+        for words, missing in ((['up'], 'cc'), (['up', '--harness', 'claude'], None)):
+            with self.subTest(words), patch.object(live_session.shutil, 'which', lambda name: name != 'cc'), \
+                    patch.object(live_session, 'lock_session', side_effect=KeyboardInterrupt), \
+                    self.assertRaises(SystemExit if missing else KeyboardInterrupt) as stopped:
+                live_session.main(words)
+            self.assertIn(missing or '', str(stopped.exception))
 
     def test_a_reload_restarts_what_differs_from_the_running_programs(self):
         for changed, expected in ((['shell'], ['shell']), (['lever', 'shell'], ['lever', 'shell']), ([], None),
@@ -653,6 +692,7 @@ class Driving(unittest.TestCase):
         session = live_session.Session.__new__(live_session.Session)
         waiting = list(views)
         session.input = Mock()
+        session.read = {'app.log': 90, 'lever.log': 5}
 
         def chord(name):
             if name == 'enter':
@@ -775,7 +815,9 @@ class Driving(unittest.TestCase):
         session.env = dict(PATH=os.environ['PATH'])
         with patch.object(live_session, 'HOME', Path('/')):
             began = time.monotonic()
-            self.assertEqual(session.do_run('sleep 30 & echo one; echo two >&2; exit 3'), ['one', 'two', 'exit 3'])
+            self.assertEqual(session.do_run('sleep 30 & echo one; echo two >&2'), ['one', 'two'])
+            with self.assertRaisesRegex(RuntimeError, 'exit 3\nwhy'):
+                session.do_run('echo why; exit 3')
             self.assertLess(time.monotonic() - began, 5)
             with self.assertRaisesRegex(TimeoutError, 'longer than 0.3 s. It had said:\nearly'), \
                     live_session.time_limit(0.3, 'run'):
@@ -788,6 +830,7 @@ class Driving(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '(?s)ended with 4 .*no display'):
                 session.do_app("sh -c 'echo no display; exit 4'")
             session.do_app('sleep 30')
+            self.assertEqual(session.read, {'lever.log': 5})
             session.stop('app')
 
     def test_a_second_app_takes_the_place_of_the_first(self):
@@ -854,6 +897,207 @@ class Drawer(unittest.TestCase):
         places = [base, dict(turns=[turn(), turn(number=2)]), dict(turns=[turn() | dict(steered=[dict(text='x')])]),
                   dict(turns=[turn() | dict(queued=[dict(text='x')])])]
         self.assertEqual(len(set(map(live_session.messages, places))), len(places))
+
+
+class Comparing(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def save(self, session, name, rows):
+        (self.root / session).mkdir(exist_ok=True)
+        (self.root / session / name).write_bytes(live_picture.png(rows))
+
+    def compare(self):
+        return live_compare.compare(self.root / 'before', self.root / 'after', self.root / 'pairs')
+
+    def test_each_changed_area_is_found_wherever_it_is(self):
+        for seed in range(40):
+            source = random.Random(seed)
+            before = [source.randbytes(120) for _ in range(120)]
+            after = [bytearray(row) for row in before]
+            places = []
+            for top in (source.randint(5, 20), source.randint(60, 80)):
+                left, right, bottom = source.randint(0, 15), source.randint(16, 39), top + source.randint(0, 20)
+                places.append((left, top, right, bottom))
+                for y in range(top, bottom + 1):
+                    for x in (left, right):
+                        after[y][x * 3] ^= 255
+            with self.subTest(seed=seed):
+                self.assertEqual(live_compare.areas(before, [bytes(row) for row in after]), places)
+                self.assertEqual(live_compare.areas(before, before), [])
+
+    def test_only_pictures_that_differ_are_paired(self):
+        plain, changed = [bytes(300)] * 60, [bytes(300)] * 30 + [bytes(150) + b'\xff' * 3 + bytes(147)] + [bytes(300)] * 29
+        for session, second in (('before', plain), ('after', changed)):
+            self.save(session, '001-same.png', plain)
+            self.save(session, '002-one.png', second)
+            self.save(session, '003-two.png', second)
+        self.save('after', '004-new.png', plain)
+        lines = self.compare()
+        self.assertEqual(lines[0], '1 of 4 pictures are the same')
+        self.assertIn('  x 50 to 50, y 30 to 30: one two', lines)
+        self.assertIn(f"new is only in {self.root / 'after'}", lines)
+        self.assertEqual(sorted(path.name for path in (self.root / 'pairs').iterdir()), ['one.png', 'two.png'])
+        pair = live_picture.png_rows((self.root / 'pairs/one.png').read_bytes())
+        self.assertEqual((len(pair[0]) // 3, len(pair)), (212, 60))
+        self.assertIn(live_compare.OUTLINE, pair[30])
+
+    def test_pictures_pair_by_name_though_one_session_took_more(self):
+        for number, name in enumerate(('first', '', 'twice', 'twice', 'last'), 1):
+            self.save('before', f"{number:03}{name and '-'}{name}.png", [bytes([number]) * 30] * 9)
+        self.save('before', '006-1.png', [bytes(30)] * 9)
+        self.save('before', '007-motion.png', [bytes(30)] * 9)
+        for number, was, name in ((1, 1, 'first'), (2, 9, 'added'), (3, 5, 'last')):
+            self.save('after', f'{number:03}-{name}.png', [bytes([was]) * 30] * 9)
+        self.assertEqual(sorted(live_compare.pictures(self.root / 'before')),
+                         ['002', '003-twice', '004-twice', '006-1', 'first', 'last'])
+        self.assertEqual(self.compare()[0], '2 of 7 pictures are the same')
+
+    def test_pictures_of_another_size_are_said_not_compared(self):
+        self.save('before', '001.png', [bytes(300)] * 60)
+        self.save('after', '001.png', [bytes(330)] * 50)
+        self.assertIn('  100x60 before, 110x50 after: 001', self.compare())
+
+    def test_a_picture_is_read_back_as_it_was_written(self):
+        for seed in range(10):
+            source = random.Random(seed)
+            rows = [source.randbytes(3 * (seed + 1)) for _ in range(source.randint(1, 9))]
+            self.assertEqual(live_picture.png_rows(live_picture.png(rows)), rows)
+
+
+class Playing(unittest.TestCase):
+    def file(self, text):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'steps.txt'
+        path.write_text(text)
+        return path
+
+    def play(self, text, **patches):
+        with patch.object(live_session, 'up') as up, patch.object(live_session, 'down') as down, \
+                patch.object(live_session, 'drive', return_value=[], **patches) as drive, \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                live_session.main(['play', str(self.file(text)), '--session', 'one', '--no-build'])
+            finally:
+                self.calls = up, drive, down
+
+    def test_a_file_starts_a_session_takes_its_steps_and_stops(self):
+        self.play('# about\nup --mode ask-first --held turn\n\nnew\ntype "one\\ntwo"\nwait idle --limit 3\n')
+        up, drive, down = self.calls
+        self.assertEqual((up.call_args.args[1].mode, up.call_args.args[1].held, up.call_args.args[1].no_build),
+                         ('ask-first', ['turn'], True))
+        self.assertEqual([call.args[1:] for call in drive.call_args_list],
+                         [(['new'], live_session.STEP_LIMIT), (['type', 'one\ntwo'], live_session.STEP_LIMIT),
+                          (['wait', 'idle'], 3), (['state', 'connected'], live_session.STEP_LIMIT)])
+        down.assert_called_once()
+
+    def test_a_step_that_fails_ends_the_play_and_the_session(self):
+        with self.assertRaises(SystemExit):
+            self.play('new\nlook\nlook\n', side_effect=[[], SystemExit('No'), []])
+        _, drive, down = self.calls
+        self.assertEqual(drive.call_count, 2)
+        down.assert_called_once()
+
+    def test_a_program_that_the_last_step_ended_fails_the_play(self):
+        with self.assertRaisesRegex(SystemExit, 'shell stopped'):
+            self.play('new\n', side_effect=[[], SystemExit('shell stopped')])
+
+    def test_a_file_with_a_wrong_line_starts_nothing(self):
+        for text in ('up\nnew\nloook\n', 'up --session other\nnew\n', 'up --limit 1\nnew\n', 'up --colour\nnew\n',
+                     'up --mode "ask-first\nnew\n'):
+            with self.subTest(text), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.play(text)
+            for call in self.calls:
+                call.assert_not_called()
+
+    def test_a_line_break_is_written_only_where_text_is_typed(self):
+        steps = [step for step, _ in live_session.read_steps(
+            ['type "a\\nb"', 'motion 1 send "a\\nb"', "run 'printf \"a\\nb\"'"])]
+        self.assertEqual(steps, [['type', 'a\nb'], ['motion', '1', 'send', 'a\nb'], ['run', 'printf "a\\nb"']])
+
+    def test_down_waits_for_a_session_that_no_longer_answers(self):
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()) as said:
+            folder = Path(root) / 'one'
+            folder.mkdir()
+            live_session.down(folder)
+        self.assertIn('Stopped', said.getvalue())
+
+    def test_compare_exits_as_diff_does(self):
+        for lines, expected in ((['2 of 2 pictures are the same'], None), (['1 of 2 pictures are the same', 'x'], 1),
+                                (['0 pictures to compare'], 1)):
+            with tempfile.TemporaryDirectory() as root, patch.object(live_session, 'SESSIONS', Path(root)), \
+                    patch.object(live_compare, 'compare', return_value=lines), contextlib.redirect_stdout(io.StringIO()):
+                for name in ('one', 'two'):
+                    (Path(root) / name).mkdir()
+                try:
+                    code = live_session.main(['compare', 'one', 'two'])
+                except SystemExit as stopped:
+                    code = stopped.code
+            self.assertEqual(code, expected)
+
+    def test_the_saved_steps_can_be_read(self):
+        starts, _, steps = live_session.read_play(live_session.SCRIPT.with_name('live_drawer.txt'))
+        live_session.command_line().parse_args(['up', *starts])
+        names = [step[1] for step, _ in steps if step[0] == 'look']
+        self.assertEqual(len(names), len(set(names)))
+
+
+class Clock(unittest.TestCase):
+    def session(self, folder):
+        session = live_session.Session.__new__(live_session.Session)
+        session.clock = Path(folder) / 'clock'
+        session.redraw = Mock()
+        return session
+
+    def test_a_program_reads_the_time_the_session_set(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session = self.session(folder)
+            library = Path(folder) / 'clock.so'
+            subprocess.run(['cc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror', '-o', library, live_session.CLOCK], check=True)
+            script = 'import time; print(time.time(), time.monotonic(), time.localtime().tm_year)'
+
+            def read():
+                env = dict(os.environ, LD_PRELOAD=str(library), LIVE_CLOCK=str(session.clock), TZ='UTC')
+                said = subprocess.run([sys.executable, '-c', script], env=env, check=True, capture_output=True, text=True)
+                return list(map(float, said.stdout.split()))
+
+            for ahead in (0, 90.25, -90.75, -4e7, 4e7):
+                session.set_clock(ahead)
+                now, steady, year = read()
+                with self.subTest(ahead=ahead):
+                    self.assertAlmostEqual(now, time.time() + ahead, delta=3)
+                    self.assertAlmostEqual(steady, time.monotonic(), delta=3)
+                    self.assertEqual(year, time.gmtime(now).tm_year)
+
+    def test_the_clock_moves_ahead_by_what_is_asked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session = self.session(folder)
+            session.set_clock(live_session.FIRST_MINUTE.timestamp() - time.time())
+            for ahead, said in (('30m', 'Monday 05 January 2026, 10:11'), ('2d', 'Wednesday 07 January 2026, 10:11')):
+                self.assertIn(said, session.do_clock(ahead)[0])
+                session.redraw.assert_called()
+            for wrong in ('-1h', '5', '1w', 'h', ''):
+                with self.subTest(wrong), self.assertRaises(ValueError):
+                    session.do_clock(wrong)
+            session.clock = None
+            with self.assertRaisesRegex(ValueError, 'real harness'):
+                session.do_clock('1h')
+
+    def test_logs_gives_each_line_once(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(live_session, 'INSIDE', Path(folder)):
+            session = self.session(folder)
+            session.read = {}
+            log = Path(folder) / 'lever.log'
+            log.write_text('one\ntwo\n')
+            self.assertEqual(session.do_logs(), ['lever: one', 'lever: two'])
+            self.assertEqual(session.do_logs(), ['Nothing was logged'])
+            with log.open('a') as more:
+                more.write('three\nfour\nfive\n')
+            said = session.do_logs('2')
+            self.assertIn('1 earlier lines', said[0])
+            self.assertEqual(said[1:], ['lever: four', 'lever: five'])
+            for wrong in ('0', '-2', 'all'):
+                with self.subTest(wrong), self.assertRaises(ValueError):
+                    session.do_logs(wrong)
 
 
 class Script(unittest.TestCase):

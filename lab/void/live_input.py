@@ -45,6 +45,7 @@ def character_codes(character):
 class Input:
     def __init__(self, path, size):
         self.size = size
+        self.at = 0, 0
         self.buffer = b''
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.connect(str(path))
@@ -117,6 +118,7 @@ class Input:
             self.press(codes, 0.004)
 
     def move(self, x, y):
+        self.at = x, y
         self.send(8, 1, struct.pack('<IIIII', self.now(), round(x), round(y), *self.size))
         self.send(8, 4, b'')
 
