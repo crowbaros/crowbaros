@@ -465,7 +465,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  SELECT 1 FROM queued WHERE id IN (SELECT queued_id FROM stopped_group_inputs) AND state='queued');
              INSERT OR IGNORE INTO stopped_group_waits SELECT id FROM waits
              WHERE held IS NULL
-               AND id IN (SELECT id FROM assignment_waits WHERE group_id=OLD.id);
+               AND id IN (SELECT id FROM assignment_waits WHERE group_id=OLD.id
+                          AND (due OR OLD.id IN (SELECT id FROM stopping_groups WHERE by_person)));
              UPDATE waits SET held='stop',held_at=unixepoch(),pending=NULL
              WHERE held IS NULL AND id IN (SELECT id FROM stopped_group_waits);
              SELECT RAISE(ABORT,'Could not stop the group reminders') WHERE EXISTS (

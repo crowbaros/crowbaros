@@ -4209,7 +4209,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   Use the assignment that owns each question, reply and reminder so a Stop
   on a reused child leaves the other groups' inputs alone. An Agent's
   cancellation withdraws that assignment's questions and keeps queued
-  answers. Record which assignment requested private input when the
+  answers and future reminders. Hold a reminder already due when its
+  group is cancelled. Record which assignment requested private input when the
   request opens. Keep pending delivery in the scope of Stop and recheck
   the assignment even after its turn ends. A person's own turn between
   reports keeps its questions and reminders separate from the assignment.
