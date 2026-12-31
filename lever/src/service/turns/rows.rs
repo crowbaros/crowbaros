@@ -120,7 +120,9 @@ impl TurnTracker {
             self.rows.open.insert(task.id.clone(), row);
             !same
         };
-        if changed {
+        if task.ended.is_some() && self.has_open_task(parent) {
+            self.check_input_rows(parent);
+        } else if changed {
             self.check_row_of(parent);
         }
     }

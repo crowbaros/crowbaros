@@ -819,6 +819,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT INTO changed_recoveries SELECT id FROM main.task_groups
              WHERE id=NEW.group_id AND report_only_stop ON CONFLICT DO NOTHING;
          END;
+         CREATE TEMP TRIGGER suppressed_group_input BEFORE DELETE ON main.meta
+         WHEN OLD.key GLOB 'queued_assignment:*' OR OLD.key GLOB 'wait_source:*' OR OLD.key GLOB 'deferred_wait:*'
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM main.task_groups
+             WHERE report_only_stop AND id IN (
+                 SELECT group_id FROM tasks WHERE id=OLD.value AND OLD.key NOT GLOB 'deferred_wait:*'
+                 UNION ALL SELECT group_id FROM deferred_group_holds WHERE key=OLD.key)
+             ON CONFLICT DO NOTHING;
+         END;
          CREATE TEMP TRIGGER report_interrupted AFTER UPDATE OF state ON main.turns
          WHEN NEW.origin='task-result' AND NEW.state='interrupted'
          BEGIN

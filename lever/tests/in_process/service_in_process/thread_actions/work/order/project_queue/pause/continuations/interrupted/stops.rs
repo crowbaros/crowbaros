@@ -587,8 +587,16 @@ fn ownership_group_stop_reaches_a_nested_turn_after_both_reports_were_suppressed
     }
 }
 
-fn assert_group_stop_cleared(plan: &mut Plan) {
-    for index in 0..2 {
+pub(super) fn request_and_collect_rows(plan: &mut Plan, request: &Value) {
+    let pair = &mut plan.working.pair;
+    let result = pair.service.handle_request(PERSON, true, false, request, &mut pair.log);
+    let reply = result.reply.unwrap();
+    assert_eq!(reply["reply"], "ok", "{request} {reply}");
+    plan.told.extend(branches::task_rows(result.broadcasts));
+}
+
+pub(super) fn assert_group_stop_cleared(plan: &mut Plan) {
+    for index in 0..plan.ids.len() {
         let row = plan.row(index);
         let saved: crowbar_protocol::lever::TaskSummary = serde_json::from_value(row.clone()).unwrap();
         assert!(!saved.can_stop_group());
@@ -606,14 +614,35 @@ fn ownership_group_stop_tracks_the_last_nested_reminder_until_it_leaves_the_bran
     }
     use Change::*;
 
-    for restart in [false, true] {
+    enum Setup {
+        Original,
+        Restarted,
+        Reassigned,
+    }
+    use Setup::*;
+
+    for setup in [Original, Restarted, Reassigned] {
         for change in [EndWait, FinishTurn, PromoteChild, PromoteParent] {
             let (mut plan, child) = suppressed_reports(true);
-            if restart {
-                plan = waiting::again(plan);
-                plan.rest();
-            }
             let middle = plan.child(0).unwrap();
+            let mut middle_task = plan.ids[0].clone();
+            match setup {
+                Original => {}
+                Restarted => {
+                    plan = waiting::again(plan);
+                    plan.rest();
+                }
+                Reassigned => {
+                    let parent = plan.working.parent.clone();
+                    plan.working.follows_up(&parent, 3);
+                    plan.working.follows_up(&middle, 3);
+                    plan.working.finishes(&middle, 3);
+                    plan.rest();
+                    middle_task = continue_in_new_group(&mut plan, &middle, false);
+                    assert!(plan.working.prompt_in(&middle, 4).is_some());
+                    plan.rest();
+                }
+            }
             let assignment = plan.working.row_of(&middle, &child);
             assert!(outer_task(&mut plan).can_stop_group());
             assert_eq!(assignment["group_work_pending"], true);
@@ -624,23 +653,18 @@ fn ownership_group_stop_tracks_the_last_nested_reminder_until_it_leaves_the_bran
                     Some(json!({"op":"end-wait","wait":id}))
                 }
                 PromoteChild => Some(json!({"op":"promote","thread":child,"task":assignment["id"]})),
-                PromoteParent => Some(json!({"op":"promote","thread":middle,"task":plan.ids[0]})),
+                PromoteParent => Some(json!({"op":"promote","thread":middle,"task":middle_task})),
                 FinishTurn => None,
             };
             if let Some(request) = request {
-                let pair = &mut plan.working.pair;
-                let result = pair
-                    .service
-                    .handle_request(PERSON, true, false, &request, &mut pair.log);
-                assert_eq!(result.reply.unwrap()["reply"], "ok");
-                plan.told.extend(branches::task_rows(result.broadcasts));
+                request_and_collect_rows(&mut plan, &request);
             } else {
                 plan.working
                     .pair
                     .db
                     .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
                     .unwrap();
-                if restart {
+                if matches!(setup, Restarted) {
                     open_on(&mut plan.working, &child, &child, FULL, MODEL);
                 }
                 assert!(plan.working.prompt_in(&child, 2).is_some());
@@ -657,5 +681,107 @@ fn ownership_group_stop_tracks_the_last_nested_reminder_until_it_leaves_the_bran
                 assert_eq!(plan.told.iter().rfind(|t| t["id"] == row["id"]), Some(&row));
             }
         }
+    }
+}
+
+fn suppress_report(plan: &mut Plan) {
+    plan.end_parent(1);
+    let parent = plan.working.parent.clone();
+    plan.working.follows_up(&parent, 2);
+    stop_second_turn(plan, &parent);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("task_groups WHERE report_only_stop"), 1);
+}
+
+fn end_operation_after_suppressing_report(helper: bool) {
+    let (mut plan, child) = activity::sending_desktop_reply();
+    let [subagent, command] = work_beside_a_turn(&child);
+    plan.working
+        .pair
+        .harness
+        .push_events(if helper { subagent } else { command });
+    plan.working.finishes(&child, 2);
+    let sibling = plan.child(1).unwrap();
+    if plan.working.prompt_in(&sibling, 1).is_none() {
+        plan.open(1);
+    }
+    plan.working.finishes(&sibling, 1);
+    suppress_report(&mut plan);
+    assert!(outer_task(&mut plan).can_stop_group());
+    plan.told.clear();
+    plan.working.pair.harness.push_event(if helper {
+        task_helper(&child, "done")
+    } else {
+        moved_command(&child, "done")
+    });
+    plan.rest();
+    assert_group_stop_cleared(&mut plan);
+}
+
+#[test]
+fn ownership_group_stop_clears_when_the_desktop_replys_command_ends() {
+    end_operation_after_suppressing_report(false);
+}
+
+#[test]
+fn ownership_group_stop_clears_when_the_desktop_replys_helper_ends() {
+    end_operation_after_suppressing_report(true);
+}
+
+#[test]
+fn ownership_group_stop_clears_when_the_reminder_owner_is_deleted() {
+    let (mut plan, child) = reminder_with_sibling();
+    plan.working.finishes(&child, 1);
+    suppress_report(&mut plan);
+    plan.ends(1, "Ready.", TurnOutcome::Done);
+    plan.rest();
+    assert!(outer_task(&mut plan).can_stop_group());
+    plan.told.clear();
+    let request = json!({"op":"delete","thread":child});
+    let pair = &mut plan.working.pair;
+    let result = pair
+        .service
+        .handle_request(PERSON, true, false, &request, &mut pair.log);
+    assert!(result.reply.is_none(), "{:?}", result.reply);
+    plan.told.extend(branches::task_rows(result.broadcasts));
+    plan.working.pair.harness.push_event(HarnessEvent::SessionDeleted {
+        thread_id: child.clone(),
+        result: Ok(()),
+    });
+    plan.until("the child is deleted", |p| {
+        p.working.text("SELECT count(*)||'' FROM threads WHERE id=?1", &child) == "0"
+    });
+    plan.rest();
+    assert_group_stop_cleared(&mut plan);
+}
+
+#[test]
+fn ownership_group_stop_clears_when_the_last_queued_message_is_taken_back_or_dropped() {
+    for drop_queue in [false, true] {
+        let (mut plan, child) = paused_queue(false);
+        suppress_report(&mut plan);
+        let mut plan = without_harness(plan);
+        plan.rest();
+        change(&mut plan, "resume-group");
+        plan.rest();
+        assert_eq!(plan.row(0)["state"], "done");
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 1);
+        assert!(outer_task(&mut plan).can_stop_group());
+        plan.told.clear();
+        let request = if drop_queue {
+            json!({"op":"stop","thread":child})
+        } else {
+            let id = plan
+                .working
+                .text("SELECT id FROM queued WHERE thread_id=?1 AND state='queued'", &child);
+            json!({"op":"unqueue","thread":child,"queued":id})
+        };
+        request_and_collect_rows(&mut plan, &request);
+        plan.rest();
+        assert_eq!(
+            plan.working.pair.count("queued WHERE state='dropped'"),
+            i64::from(drop_queue)
+        );
+        assert_group_stop_cleared(&mut plan);
     }
 }

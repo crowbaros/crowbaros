@@ -70,6 +70,44 @@ fn ownership_a_suppressed_group_can_stop_its_only_deferred_reminder() {
     check_no_reminder_turn(waiting::again(plan), &child, 3);
 }
 
+#[test]
+fn ownership_group_stop_clears_when_stopping_the_newer_turn_revokes_an_earlier_reminder() {
+    enum Stop {
+        TurnEnds,
+        Child,
+        NewGroup,
+    }
+    use Stop::*;
+
+    for stop in [TurnEnds, Child, NewGroup] {
+        let (mut plan, child) = steered_after_reassignment(true);
+        plan.rest();
+        assert_eq!(plan.row(0)["group_work_pending"], true);
+        plan.told.clear();
+        match stop {
+            TurnEnds => {}
+            Child => stops::request_and_collect_rows(&mut plan, &json!({"op":"stop","thread":child,"turn":2})),
+            NewGroup => {
+                let group = plan.working.text(
+                    "SELECT group_id FROM tasks WHERE child_thread=?1 AND child_turn=2",
+                    &child,
+                );
+                let request = json!({"op":"stop-group","thread":plan.working.parent,"group":group});
+                stops::request_and_collect_rows(&mut plan, &request);
+            }
+        }
+        plan.working.pair.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: child.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Stopped,
+        });
+        plan.rest();
+        assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_wait:*'"), 0);
+        stops::assert_group_stop_cleared(&mut plan);
+    }
+}
+
 fn ignore_revocation(plan: &Plan, marker: &str) {
     plan.working
         .pair

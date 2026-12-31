@@ -5136,7 +5136,7 @@ impl<'a> Recorder<'a> {
         } else {
             self.journal.clear_subagent_stop(subagent_id);
         }
-        self.check_paused_operation(thread_id, turn);
+        self.check_assignment_operation(thread_id, turn);
         broadcasts
     }
 
@@ -5328,7 +5328,7 @@ impl<'a> Recorder<'a> {
         } else {
             self.store.upsert_subagent(patch, now)?
         };
-        self.check_paused_operation(patch.thread_id, turn);
+        self.check_assignment_operation(patch.thread_id, turn);
         if let crate::store::SubagentOrigin::Pending(run) = patch.origin
             && !self.turns.is_working_subagent(&record.id)
         {
@@ -5417,7 +5417,7 @@ impl<'a> Recorder<'a> {
                 }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
                 if patch.state.is_some() {
-                    self.check_paused_operation(patch.thread_id, turn);
+                    self.check_assignment_operation(patch.thread_id, turn);
                 }
                 if check_changed {
                     self.turns.goal_work_changed(patch.thread_id, turn);
@@ -5435,8 +5435,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    fn check_paused_operation(&mut self, thread: &str, turn: u64) {
-        if self.turns.attached_task_parent(thread).is_some() && self.store.request_paused(thread, turn) == Ok(true) {
+    fn check_assignment_operation(&mut self, thread: &str, turn: u64) {
+        if self.turns.attached_task_parent(thread).is_some()
+            && self.store.operation_affects_rows(thread, turn) == Ok(true)
+        {
             self.turns.check_input_rows(thread);
         }
     }
@@ -5515,7 +5517,7 @@ impl<'a> Recorder<'a> {
         match self.store.upsert_subagent_act(&patch, unix_now()) {
             Ok(act) => {
                 if patch.state.is_some() {
-                    self.check_paused_operation(patch.thread_id, turn);
+                    self.check_assignment_operation(patch.thread_id, turn);
                 }
                 if act.state == ActState::Background {
                     self.turns.bind_command(
@@ -5943,7 +5945,7 @@ impl<'a> Recorder<'a> {
             };
             let saved = self.store.upsert_subagent_act(&patch, unix_now());
             let record = saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
-            self.check_paused_operation(thread_id, turn);
+            self.check_assignment_operation(thread_id, turn);
             let event = Broadcast {
                 thread_id: thread_id.to_string(),
                 message: subagent_act_event(thread_id, turn, sub_id, &record),
@@ -5964,7 +5966,7 @@ impl<'a> Recorder<'a> {
         let saved = self.store.record_act(&patch, unix_now());
         let (actual_turn, record, check_changed) =
             saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
-        self.check_paused_operation(thread_id, actual_turn);
+        self.check_assignment_operation(thread_id, actual_turn);
         if check_changed {
             self.turns.goal_work_changed(thread_id, actual_turn);
         }
