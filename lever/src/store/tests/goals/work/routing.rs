@@ -740,7 +740,10 @@ fn an_agent_correction_cannot_reassign_an_unresolved_helper_whichever_turn_launc
             Some(work(&first, 1))
         );
         let owner = if launched_here { current } else { other };
-        let saved = tree.store.identify_launch("book", 4, None, Some(owner)).unwrap();
+        let saved = tree
+            .store
+            .identify_launch("book", 4, None, Some(owner), |_| false)
+            .unwrap();
         assert_eq!(saved[0].1, owner);
         assert_eq!(tree.store.route_goal(&change, current, 17).is_ok(), !launched_here);
         tree.close();

@@ -122,6 +122,7 @@ impl Store {
         pending: u64,
         parent: Option<u64>,
         owner: Option<u64>,
+        stopping: impl Fn(&str) -> bool,
     ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
         self.all_or_none("identify a helper's launcher", || {
             let mut stmt = self.conn.prepare_cached(
@@ -165,6 +166,9 @@ impl Store {
                     "UPDATE subagents SET owner_turn=?1,pending_launch=?2 WHERE id=?3 AND owner_turn IS NULL",
                     params![owner.filter(|_| parent.is_none()).map(|n|n as i64), parent.map(|n|n as i64), record.id],
                 ).map_err(|e| format!("could not record the sender of a helper: {e}"))?;
+                if record.state == SubagentState::Working && stopping(&record.id) {
+                    self.mark_subagent_stopping(&record.id, true)?;
+                }
             }
             Ok(records)
         })
@@ -172,6 +176,20 @@ impl Store {
 
     pub fn upsert_subagent(&self, patch: &SubagentPatch<'_>, now: i64) -> Result<(u64, SubagentRecord), String> {
         self.all_or_none("keep a subagent", || self.upsert_subagent_unguarded(patch, now))
+    }
+
+    pub(crate) fn upsert_stopping_subagent(
+        &self,
+        patch: &SubagentPatch<'_>,
+        now: i64,
+    ) -> Result<(u64, SubagentRecord), String> {
+        self.all_or_none("keep a stopping subagent", || {
+            let (turn, record) = self.upsert_subagent_unguarded(patch, now)?;
+            if record.state == SubagentState::Working && turn == patch.turn_number {
+                self.mark_subagent_stopping(&record.id, true)?;
+            }
+            Ok((turn, record))
+        })
     }
 
     fn upsert_subagent_unguarded(&self, patch: &SubagentPatch<'_>, now: i64) -> Result<(u64, SubagentRecord), String> {
@@ -357,7 +375,8 @@ impl Store {
     /// Stop outlasts Lever. The mark goes when the subagent ends.
     pub(crate) fn mark_subagent_stopping(&self, subagent_id: &str, stopping: bool) -> Result<(), String> {
         let sql = if stopping {
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('stopping_subagent:' || ?1, '1')"
+            "INSERT OR IGNORE INTO meta (key, value)
+             SELECT 'stopping_subagent:' || id, '1' FROM subagents WHERE id=?1 AND state='working'"
         } else {
             "DELETE FROM meta WHERE key = 'stopping_subagent:' || ?1"
         };

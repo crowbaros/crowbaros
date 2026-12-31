@@ -661,12 +661,14 @@ impl Protocol {
             }
             return;
         }
+        let mut launchers = HashMap::new();
         for (sid, helper) in &mut self.children {
             if let Some(input) = helper.input.as_mut().filter(|i| i.pending == Some(pending)) {
                 input.pending = parent;
                 input.turn = owner.unwrap_or(input.turn);
             }
             if helper.pending.map(PendingHelper::id) == Some(pending) {
+                launchers.insert(sid.clone(), helper.parent.clone());
                 helper.pending = parent.map(PendingHelper::Inherited);
                 helper.turn = owner.or(helper.turn);
                 if let Some(ended) = self.ended_helpers.get_mut(sid) {
@@ -682,6 +684,7 @@ impl Protocol {
             pending,
             parent,
             turn: owner,
+            launchers,
         });
     }
 

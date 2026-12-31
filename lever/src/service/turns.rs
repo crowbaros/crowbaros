@@ -10,6 +10,7 @@ mod rows;
 mod search;
 
 use super::compaction::{COMPACT, Candidate};
+use super::journal::HelperStop;
 use super::notices::{Notices, PendingNotice};
 use super::secrets::{CallReply, OutputRedactor, Secrets};
 use super::share_ledger::ShareLedger;
@@ -358,12 +359,6 @@ pub(super) struct WorkingSubagent {
     pub(super) stop_saved: Option<bool>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum HelperStop {
-    Thread(Instant),
-    Individual,
-}
-
 impl WorkingSubagent {
     pub(super) fn requested_stop(&self) -> Option<HelperStop> {
         self.stop_asked.or_else(|| {
@@ -384,6 +379,13 @@ impl WorkingSubagent {
             _ => None,
         }
     }
+}
+
+pub(super) struct PendingHelper<'a> {
+    pub(super) id: &'a str,
+    pub(super) current_session: Option<&'a str>,
+    pub(super) turn: u64,
+    pub(super) stop: Option<HelperStop>,
 }
 
 struct SubagentRun {
@@ -1071,6 +1073,34 @@ impl TurnTracker {
             .entry(thread.into())
             .or_default()
             .insert(id.into(), run);
+    }
+
+    pub(super) fn awaiting_launch(&self, thread: &str, pending: u64) -> Vec<PendingHelper<'_>> {
+        let mut helpers = Vec::new();
+        let Some(ids) = self.pending_helpers.get(thread) else {
+            return helpers;
+        };
+        for (session, runs) in self.harness_children.get(thread).into_iter().flatten() {
+            for (age, run) in runs.iter().rev().enumerate() {
+                if ids.get(&run.subagent_id) != Some(&pending) {
+                    continue;
+                }
+                let stop = self
+                    .working_subagent(&run.subagent_id)
+                    .and_then(WorkingSubagent::requested_stop)
+                    .or_else(|| {
+                        matches!(run.stop, SubagentStop::Asked | SubagentStop::Released)
+                            .then_some(HelperStop::Individual)
+                    });
+                helpers.push(PendingHelper {
+                    id: &run.subagent_id,
+                    current_session: (age == 0).then_some(session.as_str()),
+                    turn: run.turn,
+                    stop,
+                });
+            }
+        }
+        helpers
     }
 
     pub(super) fn launch_pending(&self, thread: &str, id: &str) -> bool {
@@ -2000,6 +2030,10 @@ impl TurnTracker {
         false
     }
 
+    pub(super) fn latest_helper_id(&self, thread: &str, session: &str) -> Option<&str> {
+        Some(&self.harness_children.get(thread)?.get(session)?.last()?.subagent_id)
+    }
+
     fn subagent_stop(&self, thread_id: &str, session: &str) -> Option<SubagentStop> {
         Some(self.harness_children.get(thread_id)?.get(session)?.last()?.stop)
     }
@@ -2867,7 +2901,17 @@ impl Service {
         }
 
         let now = Instant::now();
-        let child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
+        let mut child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
+        for id in self.record().stop_launches(thread_id, requested_turn, now) {
+            if let Some(sub) = self.turns.working_subagents.get_mut(&id) {
+                if sub.thread_stop().is_none() {
+                    sub.stop_asked = Some(HelperStop::Thread(now));
+                }
+                if requested_turn.is_some() && !child_sessions_to_cancel.contains(&sub.harness_session_id) {
+                    child_sessions_to_cancel.push(sub.harness_session_id.clone());
+                }
+            }
+        }
         let stopping: Vec<_> = self
             .turns
             .working_subagents()
@@ -5156,6 +5200,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn native_controls_a_late_launch_never_borrows_a_replacement_runs_stop() {
+        let mut tracker = TurnTracker::default();
+        tracker.insert_harness_child("thread", "reader");
+        tracker.hold_working_subagent("reader".into(), worker("reader", 1));
+        tracker.await_launcher("thread", "reader", 11);
+        tracker.take_working_subagent("reader");
+        let mut replacement = worker("replacement", 2);
+        replacement.harness_session_id = "reader".into();
+        replacement.stop_asked = Some(HelperStop::Individual);
+        tracker.hold_working_subagent("replacement".into(), replacement);
+        tracker.await_launcher("thread", "replacement", 12);
+        let earlier = tracker.awaiting_launch("thread", 11);
+        assert_eq!(earlier.len(), 1);
+        assert_eq!(earlier[0].id, "reader");
+        assert!(earlier[0].current_session.is_none());
+        assert!(earlier[0].stop.is_none());
+        let later = tracker.awaiting_launch("thread", 12);
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].id, "replacement");
+        assert_eq!(later[0].current_session, Some("reader"));
+        assert!(matches!(later[0].stop, Some(HelperStop::Individual)));
+    }
+
     fn stopping_reader(dir: &TempDir) -> (Service, String, Log) {
         let (mut service, _db) = stopped_launcher(dir);
         let mut log = Log::open(dir.0.join("test.log")).unwrap();
@@ -5248,10 +5316,134 @@ mod tests {
     }
 
     #[test]
-    fn native_controls_a_stopping_reader_is_stopped_on_interrupt_and_exit() {
-        for exit in [true, false] {
+    fn native_controls_one_helpers_unsaved_stop_preserves_other_callers_history() {
+        let dir = TempDir::new();
+        let (mut service, id, mut log) = stopping_reader(&dir);
+        let db = rusqlite::Connection::open(dir.0.join("lever.sqlite")).unwrap();
+        let prompt = WorkingTurn::harness(
+            2,
+            service.recorded().meta("thread").unwrap().unwrap(),
+            TurnDispatch::PromptInFlight {
+                session_id: "root".into(),
+            },
+        );
+        service.turns.begin_working_turn("thread".into(), prompt);
+        service
+            .turns
+            .hold_working_subagent("sibling".into(), worker("sibling", 2));
+        db.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        assert_eq!(
+            service.recorded().history_turn("thread", "root", false),
+            Some((2, None))
+        );
+        service.record().save_subagent_stop(&id, &mut log);
+        let record = service.recorded();
+        assert!(record.stop_pending(None));
+        assert!(record.standing_choices("thread", 2).unwrap().is_empty());
+        assert!(!record.work_stop_pending("thread"));
+        assert_eq!(record.history_turn("thread", "reader", true), None);
+        assert_eq!(record.history_turn("thread", "root", false), Some((2, None)));
+        assert_eq!(
+            record.history_turn("thread", "sibling", true),
+            Some((2, Some("sibling".into())))
+        );
+        service
+            .record()
+            .retry_stop(crate::service::journal::PendingStop::Queue("other".into()));
+        assert!(service.recorded().standing_choices("thread", 2).is_err());
+    }
+
+    #[test]
+    fn native_controls_a_retry_after_a_refusal_cannot_stop_the_next_run() {
+        for (block_clear, interrupt) in [(false, false), (true, false), (false, true), (true, true)] {
             let dir = TempDir::new();
-            let (mut service, _id, mut log) = stopping_reader(&dir);
+            let (mut service, id, mut log) = stopping_reader(&dir);
+            let db = rusqlite::Connection::open(dir.0.join("lever.sqlite")).unwrap();
+            let reject = if block_clear {
+                "DELETE ON meta WHEN OLD.key GLOB 'stopping_subagent:*'"
+            } else {
+                "INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'"
+            };
+            db.execute_batch(&format!(
+                "CREATE TRIGGER full BEFORE {reject} BEGIN SELECT RAISE(ABORT,'full'); END;"
+            ))
+            .unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER untouchable BEFORE UPDATE ON subagents BEGIN SELECT RAISE(ABORT,'busy'); END;",
+            )
+            .unwrap();
+            service.record().save_subagent_stop(&id, &mut log);
+            assert_eq!(service.recorded().stop_pending(None), !block_clear);
+            service.handle_subagent_updated(
+                "thread",
+                "reader",
+                crate::service::subagents::SubagentUpdate {
+                    title: None,
+                    state: None,
+                    error: None,
+                    launch: None,
+                },
+                &mut log,
+            );
+            assert!(!service.recorded().subagent_stop_asked(&id));
+            assert_eq!(service.recorded().stop_pending(None), block_clear);
+            let marks = "SELECT count(*) FROM meta WHERE key='stopping_subagent:'||?1";
+            let marked = || db.query_row(marks, [&id], |row| row.get::<_, bool>(0)).unwrap();
+            assert_eq!(marked(), block_clear);
+            if interrupt {
+                service.interrupt_thread("thread", &mut log);
+                assert_eq!(service.recorded().stop_pending(None), block_clear);
+                db.execute_batch("DROP TRIGGER full").unwrap();
+                service.retry_stops(&mut log);
+                assert!(!service.recorded().stop_pending(None));
+                drop(service);
+                db.execute_batch("DROP TRIGGER untouchable").unwrap();
+                let store = Store::open(&dir.0.join("lever.sqlite"), unix_now()).unwrap();
+                let row = store.subagent_summary("thread", "reader").unwrap().unwrap();
+                assert_eq!(row.state, SubagentState::Interrupted);
+                continue;
+            }
+            service.turns.working_subagents.get_mut(&id).unwrap().controls =
+                Some(crowbar_protocol::lever::SubagentControls::stop_only(8, "Reading"));
+            db.execute_batch("DROP TRIGGER full; DROP TRIGGER untouchable").unwrap();
+            service.retry_stops(&mut log);
+            assert!(!service.recorded().stop_pending(None));
+            assert!(!marked());
+            assert!(!service.recorded().subagent_stop_asked(&id));
+            service.interrupt_thread("thread", &mut log);
+            let row = service
+                .recorded()
+                .subagent_summary("thread", "reader")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, SubagentState::Interrupted);
+        }
+    }
+
+    #[test]
+    fn native_controls_a_stopping_reader_is_stopped_on_interrupt_and_exit() {
+        for (exit, reject_end) in [(false, true), (true, true), (false, false), (true, false)] {
+            let dir = TempDir::new();
+            let (mut service, id, mut log) = stopping_reader(&dir);
+            let path = dir.0.join("lever.sqlite");
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'
+                 BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+            if reject_end {
+                db.execute_batch(
+                    "CREATE TRIGGER refuse_end BEFORE UPDATE ON subagents BEGIN SELECT RAISE(ABORT,'busy'); END;",
+                )
+                .unwrap();
+            }
+            service.record().save_subagent_stop(&id, &mut log);
+            assert!(service.recorded().stop_pending(None));
             if exit {
                 service.interrupt_thread("thread", &mut log);
             } else {
@@ -5267,20 +5459,242 @@ mod tests {
                     &mut log,
                 );
             }
-            let row = service
+            assert_eq!(service.recorded().stop_pending(None), reject_end);
+            db.execute_batch("DROP TRIGGER full").unwrap();
+            if reject_end {
+                service.retry_stops(&mut log);
+                db.execute_batch("DROP TRIGGER refuse_end").unwrap();
+            }
+            assert!(!service.recorded().stop_pending(None));
+            drop(service);
+            let store = Store::open(&path, unix_now()).unwrap();
+            let row = store.subagent_summary("thread", "reader").unwrap().unwrap();
+            assert_eq!(
+                row.state,
+                SubagentState::Stopped,
+                "exit={exit}, reject_end={reject_end}"
+            );
+        }
+    }
+
+    fn pending_reader_stop(dir: &TempDir, reject: Option<&str>) -> (Service, rusqlite::Connection, Log, String) {
+        let (mut service, db) = stopped_launcher(dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        service.stop_timeout = Duration::ZERO;
+        let prompt = WorkingTurn::harness(
+            2,
+            service.recorded().meta("thread").unwrap().unwrap(),
+            TurnDispatch::PromptInFlight {
+                session_id: "root".into(),
+            },
+        );
+        service.turns.begin_working_turn("thread".into(), prompt);
+        let run = crate::harness::SubagentLaunch::next_id();
+        service.handle_subagent_updated(
+            "thread",
+            "reader",
+            crate::service::subagents::SubagentUpdate {
+                title: Some("Reader"),
+                state: Some(SubagentState::Working),
+                error: None,
+                launch: Some(crate::harness::SubagentLaunch {
+                    turn: Some(1),
+                    pending: Some(run),
+                    ..Default::default()
+                }),
+            },
+            &mut log,
+        );
+        let id = service
+            .recorded()
+            .working_subagent_of_session("thread", "reader")
+            .unwrap()
+            .subagent_id
+            .clone();
+        service.turns.working_subagents.get_mut(&id).unwrap().controls =
+            Some(crowbar_protocol::lever::SubagentControls::stopping(7));
+        if let Some(reject) = reject {
+            db.execute_batch(&format!(
+                "CREATE TRIGGER full BEFORE {reject} BEGIN SELECT RAISE(ABORT,'full'); END;"
+            ))
+            .unwrap();
+        }
+        service.identify_launch("thread", run, None, Some(2), Default::default(), &mut log);
+        assert_eq!(service.recorded().stop_pending(None), reject.is_some());
+        assert!(!service.recorded().work_stop_pending("thread"));
+        assert!(
+            service
                 .recorded()
-                .subagent_summary("thread", "reader")
+                .working_subagent(&id)
                 .unwrap()
-                .unwrap();
-            assert_eq!(row.state, SubagentState::Stopped, "exit={exit}");
+                .thread_stop()
+                .is_none()
+        );
+        (service, db, log, id)
+    }
+
+    #[test]
+    fn native_controls_a_pending_launch_uses_its_confirmed_turn_for_the_stop_deadline() {
+        let dir = TempDir::new();
+        let (mut service, db, mut log, id) = pending_reader_stop(&dir, Some("UPDATE OF owner_turn ON subagents"));
+        service.turns.hold_working_subagent("old".into(), worker("old", 1));
+        let reply = service.handle_stop("thread", Some(2), &mut log).reply.unwrap();
+        assert_eq!(reply.refusal_code(), Some(&ErrorCode::StorageError));
+        service.turns.take_working_turn("thread");
+        assert!(!service.recorded().subagent_stop_asked("old"));
+        assert!(
+            service
+                .recorded()
+                .working_subagent(&id)
+                .unwrap()
+                .thread_stop()
+                .is_some()
+        );
+        assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
+        assert_eq!(service.own_next_wait(), Some(Duration::ZERO));
+        db.execute_batch("DROP TRIGGER full").unwrap();
+        service.retry_stops(&mut log);
+        assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
+    }
+
+    #[test]
+    fn native_controls_stopping_the_last_pending_helper_holds_late_replies() {
+        for already_stopping in [false, true] {
+            let dir = TempDir::new();
+            let (mut service, db, mut log, id) = pending_reader_stop(&dir, Some("UPDATE OF owner_turn ON subagents"));
+            service.turns.take_working_turn("thread");
+            db.execute_batch(
+                "UPDATE turns SET state='done' WHERE turn_number=2;
+                 INSERT INTO turns (thread_id,turn_number,message,state,created_at)
+                 VALUES ('thread',3,'Independent','done',3);",
+            )
+            .unwrap();
+            if already_stopping {
+                service.stop_turn_work("thread", Some(2), false, false, &mut log);
+            }
+            assert!(!service.turns.stop_held("thread"));
+            let before = service.recorded().working_subagent(&id).unwrap().thread_stop();
+            let reply = service.handle_stop("thread", Some(2), &mut log).reply.unwrap();
+            assert_eq!(reply.refusal_code(), Some(&ErrorCode::StorageError));
+            assert!(
+                service.turns.stop_held("thread"),
+                "already stopping = {already_stopping}"
+            );
+            let asked = service.recorded().working_subagent(&id).unwrap().thread_stop().unwrap();
+            if let Some(earlier) = before {
+                assert_eq!(asked, earlier);
+            }
+        }
+    }
+
+    #[test]
+    fn native_controls_a_turn_stop_reaches_a_helper_whose_launch_is_being_retried() {
+        for reject in [
+            None,
+            Some("INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'"),
+            Some("UPDATE OF owner_turn ON subagents"),
+        ] {
+            let retry = reject.is_some();
+            let dir = TempDir::new();
+            let (mut service, db, mut log, id) = pending_reader_stop(&dir, reject);
+            let reply = service.handle_stop("thread", Some(2), &mut log).reply.unwrap();
+            assert_eq!(
+                reply.refusal_code(),
+                retry.then_some(&ErrorCode::StorageError),
+                "{reject:?}"
+            );
+            let deadline = |s: &Service| s.recorded().working_subagent(&id).unwrap().thread_stop();
+            let asked = deadline(&service).unwrap();
+            if retry {
+                assert!(service.recorded().work_stop_pending("thread"));
+                service.retry_stops(&mut log);
+                assert_eq!(deadline(&service), Some(asked));
+                db.execute_batch("DROP TRIGGER full").unwrap();
+                service.retry_stops(&mut log);
+            }
+            assert!(!service.recorded().stop_pending(None));
+            assert!(!service.recorded().launch_pending("thread", &id));
+            assert_eq!(service.recorded().subagent_turn("thread", "reader").unwrap(), Some(2));
+            service.turns.take_working_turn("thread");
+            assert_eq!(deadline(&service), Some(asked));
+            assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
+        }
+    }
+
+    #[test]
+    fn native_controls_a_late_helper_cannot_commit_a_stopped_owner_without_the_stop() {
+        for pending in [true, false] {
+            let dir = TempDir::new();
+            let (mut service, db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            let run = crate::harness::SubagentLaunch::next_id();
+            let start = |s: &mut Service, log: &mut Log| {
+                s.handle_subagent_updated(
+                    "thread",
+                    "reader",
+                    crate::service::subagents::SubagentUpdate {
+                        title: Some("Reader"),
+                        state: Some(SubagentState::Working),
+                        error: None,
+                        launch: Some(crate::harness::SubagentLaunch {
+                            turn: Some(if pending { 2 } else { 1 }),
+                            pending: pending.then_some(run),
+                            ..Default::default()
+                        }),
+                    },
+                    log,
+                );
+            };
+            let assign = |s: &mut Service, log: &mut Log| {
+                if pending {
+                    s.identify_launch("thread", run, None, Some(1), Default::default(), log);
+                } else {
+                    start(s, log);
+                }
+            };
+            if pending {
+                start(&mut service, &mut log);
+            }
+            db.execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'
+                 BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+            assign(&mut service, &mut log);
+            let owner = || {
+                db.query_row(
+                    "SELECT max(owner_turn) FROM subagents WHERE harness_session_id='reader'",
+                    [],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .unwrap()
+            };
+            assert_eq!(owner(), None, "pending={pending}");
+            assert_eq!(
+                service.recorded().subagent_turn("thread", "reader").unwrap(),
+                pending.then_some(2)
+            );
+            db.execute_batch("DROP TRIGGER full").unwrap();
+            assign(&mut service, &mut log);
+            assert_eq!(owner(), Some(1));
+            drop(service);
+            let store = Store::open(&dir.0.join("lever.sqlite"), unix_now()).unwrap();
+            assert_eq!(
+                store.subagent_summary("thread", "reader").unwrap().unwrap().state,
+                SubagentState::Stopped
+            );
         }
     }
 
     #[test]
     fn goal_shutdown_a_pending_run_and_its_server_follow_only_the_confirmed_owner_or_whole_thread() {
-        for (owner, whole_thread, finished) in
-            [(1, false, false), (1, false, true), (2, false, false), (2, true, false)]
-        {
+        for (owner, whole_thread, finished) in [
+            (1, false, false),
+            (1, false, true),
+            (1, true, false),
+            (2, false, false),
+            (2, true, false),
+        ] {
             let dir = TempDir::new();
             let (mut service, db) = stopped_launcher(&dir);
             let mut log = Log::open(dir.0.join("test.log")).unwrap();
@@ -5346,7 +5760,17 @@ mod tests {
                 whole_thread
             );
             assert_eq!(service.recorded().subagent_stop_asked(&id), whole_thread);
-            service.identify_launch("thread", pending, None, Some(owner), &mut log);
+            let stopped_at = |s: &Service| {
+                s.recorded()
+                    .working_subagent(&id)
+                    .and_then(WorkingSubagent::thread_stop)
+            };
+            let asked = stopped_at(&service);
+            service.identify_launch("thread", pending, None, Some(owner), Default::default(), &mut log);
+            if whole_thread {
+                assert!(asked.is_some());
+                assert_eq!(stopped_at(&service), asked);
+            }
             if whole_thread || owner == 1 || finished {
                 assert!(caller(&service).is_err());
             } else {
@@ -5414,7 +5838,7 @@ mod tests {
             assert!(!service.recorded().request_comes_too_late("thread", Some("reader")));
             assert!(service.track_command("thread", 1, Some(&record.id), "run", &ActState::Background));
             let parent = crate::harness::SubagentLaunch::next_id();
-            service.identify_launch("thread", pending, Some(parent), Some(2), &mut log);
+            service.identify_launch("thread", pending, Some(parent), Some(2), Default::default(), &mut log);
             assert_eq!(service.recorded().subagent_turn("thread", "reader").unwrap(), Some(2));
             assert!(service.recorded().launch_pending("thread", &record.id));
             assert!(
@@ -5429,7 +5853,7 @@ mod tests {
             let command = &service.turns.moved_commands["thread"]["run"];
             assert_eq!(command.turn, 2);
             assert!(command.stop_asked.is_none());
-            service.identify_launch("thread", parent, None, Some(owner), &mut log);
+            service.identify_launch("thread", parent, None, Some(owner), Default::default(), &mut log);
             assert!(!service.recorded().launch_pending("thread", &record.id));
             assert_eq!(service.recorded().subagent_stop_asked(&record.id), owner == stopped);
             assert_eq!(

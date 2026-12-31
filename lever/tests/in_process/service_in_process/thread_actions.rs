@@ -2294,7 +2294,7 @@ fn a_confirmed_end_releases_the_thread_before_the_next_stop_retry() {
 }
 
 #[test]
-fn a_subagents_stop_that_could_not_be_saved_is_saved_when_it_is_next_heard_of() {
+fn a_subagents_stop_that_could_not_be_saved_is_retried_without_another_harness_event() {
     let mut pair = Pair::new("full-access");
     let target = pair.target.clone();
     pair.selected(task_helper(&target, "working"));
@@ -2306,11 +2306,14 @@ fn a_subagents_stop_that_could_not_be_saved_is_saved_when_it_is_next_heard_of() 
         .unwrap();
     let request = json!({"op":"stop","thread":target});
     let outcome = pair.service.handle_request(5, true, false, &request, &mut pair.log);
-    assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+    let reply = outcome.reply.unwrap();
+    assert_eq!(reply["code"], "storage-error", "{reply}");
     let marks = "SELECT count(*) FROM meta WHERE key LIKE 'stopping_subagent:%'";
     let marked = |pair: &Pair| pair.db.query_row(marks, [], |row| row.get::<_, i64>(0)).unwrap();
     assert_eq!(marked(&pair), 0);
     pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    pair.service.on_wake(&mut pair.log);
+    assert_eq!(marked(&pair), 1);
     pair.selected(task_helper(&target, "working"));
     assert_eq!(marked(&pair), 1);
     pair.selected(task_helper(&target, "stopped"));

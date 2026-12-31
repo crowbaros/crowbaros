@@ -11132,7 +11132,9 @@ Only the person may send these requests. The two examples are independent.
 
 Lever checks the current run and capability again at delivery. An old
 run, a different thread or an unavailable control gets an error. Stop
-replies `ok` when requested. Watch the subagent’s state for the outcome.
+replies `ok` once Lever saves the request. If the write fails, Lever
+replies `storage-error` and retries the write without asking the harness
+to stop again. Watch the subagent’s state for the outcome.
 Its siblings and parent stay active. A stalled Stop never escalates to
 the whole thread. If Lever ends before the outcome is saved, the
 subagent shows `stopped` after a restart, unless the harness had

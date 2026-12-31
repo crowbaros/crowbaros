@@ -125,6 +125,17 @@ impl Store {
             self.mark_turn_stopping(&child.thread, child.turn)
                 .map_err(ProjectError::Storage)?;
         }
+        let helpers = self
+            .conn
+            .prepare_cached(&format!(
+                "{WORK} SELECT s.id FROM work w JOIN subagents s ON s.thread_id=w.thread AND s.owner_turn=w.turn
+                 WHERE s.state='working'"
+            ))?
+            .query_map(params![goal, revision as i64], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        for id in helpers {
+            self.mark_subagent_stopping(&id, true).map_err(ProjectError::Storage)?;
+        }
         let groups = self
             .conn
             .prepare_cached(&format!("{WORK} SELECT parent_thread,id FROM groups"))?

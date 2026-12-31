@@ -42,6 +42,8 @@ pub fn names_a_thread(subscription: &str) -> bool {
     .contains(&subscription)
 }
 
+pub(super) const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the Stop. It will try again.";
+
 /// Why a subagent the harness took up again after it restarted is shown as
 /// failed, though it may go on.
 pub(super) const UNFOLLOWED_MESSAGE: &str = "The Agent took up this subagent again after its harness restarted. The harness \

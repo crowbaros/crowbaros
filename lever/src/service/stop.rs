@@ -4,8 +4,8 @@
 
 use super::journal::PendingStop;
 use super::wire::{
-    Broadcast, RequestOutcome, ThreadChange, error_outcome, error_outcome_for_request, error_reply, ok_reply,
-    store_failed, thread_updated,
+    Broadcast, RequestOutcome, STOP_UNSAVED, ThreadChange, error_outcome, error_outcome_for_request, error_reply,
+    ok_reply, store_failed, thread_updated,
 };
 use super::{HarnessKey, Service};
 use crate::harness::Harness;
@@ -13,8 +13,6 @@ use crate::log::Log;
 use crate::service::harness_gone::ProcessEnd;
 use crate::store::{GroupStop, TaskStop};
 use crowbar_protocol::lever::{ErrorCode, StoppedAll, TaskChild};
-
-const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the Stop. It will try again.";
 
 impl Service {
     pub(super) fn handle_end_wait(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
@@ -523,6 +521,8 @@ impl Service {
             }),
             PendingStop::Queue(thread) => self.drop_queued(thread),
             PendingStop::Turn { thread, turn, .. } => self.record().retry_turn_stop(thread, *turn).map(|()| Vec::new()),
+            PendingStop::Subagent { id, .. } => self.record().retry_subagent_stop(id, log).map(|()| Vec::new()),
+            PendingStop::SubagentLaunch(launch) => self.retry_stopped_launch(launch, log),
             PendingStop::FindDesktopAsks(scope) => {
                 let threads = match scope {
                     Some(thread) => vec![thread.clone()],

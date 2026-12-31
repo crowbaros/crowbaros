@@ -708,3 +708,63 @@ fn a_turn_stop_is_part_of_the_goal_commit_before_the_harness_is_told() {
     }
     tree.close();
 }
+
+#[test]
+fn a_subagents_stop_commits_with_its_goal_even_after_the_turn_finishes() {
+    use crate::store::{SubagentOrigin, SubagentPatch};
+    use crowbar_protocol::lever::SubagentState;
+
+    let (mut tree, query, [goal, other]) = setup("goal-helper-stop");
+    let turn = start(&tree, &message(&goal, 1, "read")).unwrap();
+    let launch = |turn_number, session: &str, origin| {
+        tree.store
+            .upsert_subagent(
+                &SubagentPatch {
+                    thread_id: "book",
+                    turn_number,
+                    harness_session_id: session,
+                    title: None,
+                    origin,
+                    state: Some(SubagentState::Working),
+                    error: None,
+                },
+                9,
+            )
+            .unwrap();
+    };
+    launch(turn, "reader", SubagentOrigin::Launch);
+    launch(turn, "unclaimed", SubagentOrigin::Pending(4));
+    tree.end("book", &TurnState::Done);
+    let next = start(&tree, &message(&other, 1, "elsewhere")).unwrap();
+    launch(next, "other", SubagentOrigin::Launch);
+    let request = stop(&query, &goal, 1);
+    tree.store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'
+             BEGIN SELECT RAISE(ABORT,'full'); END",
+        )
+        .unwrap();
+    let failed = tree.store.change_goal(&request, false, GoalActor::Drawer, 18);
+    assert!(matches!(failed, Err(crate::project::ProjectError::Storage(_))));
+    tree.store.conn.execute_batch("DROP TRIGGER full").unwrap();
+    let (saved, _) = tree.store.change_goal(&request, false, GoalActor::Drawer, 19).unwrap();
+    assert!(!saved.replayed);
+    for _ in 0..2 {
+        tree.reopen();
+        assert_eq!(tree.store.turn_state("book", turn).unwrap(), Some(TurnState::Done));
+        assert_eq!(
+            tree.store.turn_state("book", next).unwrap(),
+            Some(TurnState::Interrupted)
+        );
+        for (session, expected) in [
+            ("reader", SubagentState::Stopped),
+            ("unclaimed", SubagentState::Interrupted),
+            ("other", SubagentState::Interrupted),
+        ] {
+            let state = tree.store.subagent_summary("book", session).unwrap().unwrap().state;
+            assert_eq!(state, expected, "{session}");
+        }
+    }
+    tree.close();
+}

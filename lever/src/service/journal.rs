@@ -40,6 +40,22 @@ struct RequestEnd {
     question_answers: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HelperStop {
+    Thread(Instant),
+    Individual,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct StoppedLaunch {
+    pub(super) thread: String,
+    pub(super) pending: u64,
+    pub(super) owner: Option<u64>,
+    pub(super) helpers: BTreeSet<String>,
+    pub(super) launchers: HashMap<String, String>,
+    pub(super) scope: HelperStop,
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) enum PendingStop {
     AllQueues,
@@ -49,6 +65,11 @@ pub(super) enum PendingStop {
         turn: u64,
         sender: Option<String>,
     },
+    Subagent {
+        thread: Option<String>,
+        id: String,
+    },
+    SubagentLaunch(StoppedLaunch),
     FindDesktopAsks(Option<String>),
     DesktopAsks {
         thread: String,
@@ -67,6 +88,10 @@ pub(super) enum PendingStop {
 }
 
 impl PendingStop {
+    fn is_subagent(&self, subagent: &str) -> bool {
+        matches!(self, Self::Subagent { id, .. } if id == subagent)
+    }
+
     fn is_turn(&self, id: &str, number: u64) -> bool {
         matches!(self, Self::Turn {thread, turn, ..} if thread == id && *turn == number)
     }
@@ -76,6 +101,8 @@ impl PendingStop {
             Self::AllQueues => true,
             Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
+            Self::Subagent { thread, .. } => thread.as_deref() == Some(id),
+            Self::SubagentLaunch(launch) => launch.thread == id && matches!(launch.scope, HelperStop::Thread(_)),
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
@@ -226,6 +253,17 @@ impl WriteBehindJournal {
         std::mem::take(&mut self.withdrawals)
     }
 
+    pub(super) fn clear_subagent_stop(&mut self, id: &str) {
+        self.stops.retain(|stop| !stop.is_subagent(id));
+    }
+
+    pub(super) fn subagent_ending(&self, id: &str) -> Option<&SubagentState> {
+        self.unsaved_subagent_endings
+            .iter()
+            .rfind(|ending| ending.subagent_id == id)
+            .map(|ending| &ending.state)
+    }
+
     pub(super) fn turn_stop_saved(&mut self, thread: &str, turn: u64) {
         self.stops.retain(|stop| !stop.is_turn(thread, turn));
     }
@@ -234,6 +272,31 @@ impl WriteBehindJournal {
         if let Some(PendingStop::Turn { sender, .. }) = self.stops.iter_mut().find(|stop| stop.is_turn(parent, turn)) {
             *sender = Some(side.into());
         }
+    }
+
+    pub(super) fn stopped_launch(&self, thread: &str, id: &str) -> Option<(u64, HelperStop)> {
+        self.stops.iter().find_map(|stop| match stop {
+            PendingStop::SubagentLaunch(launch) if launch.thread == thread && launch.helpers.contains(id) => {
+                Some((launch.owner?, launch.scope))
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn stop_launches(&mut self, thread: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
+        let mut stopping = Vec::new();
+        for stop in &mut self.stops {
+            if let PendingStop::SubagentLaunch(launch) = stop
+                && launch.thread == thread
+                && (turn.is_none() || turn == launch.owner)
+            {
+                if matches!(launch.scope, HelperStop::Individual) {
+                    launch.scope = HelperStop::Thread(now);
+                }
+                stopping.extend(launch.helpers.iter().cloned());
+            }
+        }
+        stopping
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
@@ -302,8 +365,13 @@ impl WriteBehindJournal {
         self.unsaved_endings.iter().any(|e| e.thread_id == thread_id)
     }
 
-    pub(super) fn has_unsaved_turn_endings(&self) -> bool {
+    pub(super) fn standing_choices_wait_for_writes(&self) -> bool {
         !self.unsaved_endings.is_empty()
+            || self.stops.iter().any(|stop| match stop {
+                PendingStop::Subagent { thread, .. } => thread.is_some(),
+                PendingStop::SubagentLaunch(launch) => matches!(launch.scope, HelperStop::Thread(_)),
+                _ => true,
+            })
     }
 
     pub(super) fn turn_ending(&self, thread_id: &str, turn: u64) -> Option<&TurnState> {
@@ -394,7 +462,7 @@ impl WriteBehindJournal {
                 .is_err()
         });
         self.unsaved_subagent_endings.retain(|ending| {
-            store
+            if store
                 .finish_subagent(
                     &ending.thread_id,
                     &ending.subagent_id,
@@ -403,6 +471,11 @@ impl WriteBehindJournal {
                     now,
                 )
                 .is_err()
+            {
+                return true;
+            }
+            self.stops.retain(|stop| !stop.is_subagent(&ending.subagent_id));
+            false
         });
         self.save_incomplete(store);
         if self.unsaved_endings.is_empty() {
