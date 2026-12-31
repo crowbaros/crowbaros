@@ -1162,9 +1162,9 @@ impl Store {
                    (t.group_id IN (SELECT id FROM paused_groups) AND t.id IN
                       (SELECT task FROM assignment_inputs WHERE thread_id=?1)))
                     OR t.group_id IN (
-                        SELECT m.group_id FROM tasks m JOIN task_groups o ON o.id=m.group_id
-                        WHERE m.child_thread=?1 AND o.report_only_stop)
-                 ORDER BY t.child_turn"
+                        SELECT m.group_id FROM tasks m JOIN suppressed_groups_to_refresh o ON o.id=m.group_id
+                        WHERE m.child_thread=?1)
+                 ORDER BY t.child_turn,g.seq,t.position"
             ))
             .map_err(failed)?
             .query_map(params![thread, input_changed], |row| {

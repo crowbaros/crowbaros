@@ -392,9 +392,7 @@ impl Store {
                     stop_queue_through=CASE WHEN ?2 THEN (SELECT MAX(seq) FROM queued) ELSE stop_queue_through END,
                     state=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN 'stopped' ELSE state END,
                     ended_at=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN ?3 ELSE NULL END
-                 WHERE group_id=?1 AND ended_at IS NULL
-                   AND id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
-                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=tasks.child_thread)",
+                 WHERE id IN (SELECT id FROM assignments_to_stop WHERE group_id=?1 AND ended_at IS NULL)",
                 params![group, by_person, now],
             )
             .map_err(|e| format!("could not stop the group's assignments: {e}"))?;

@@ -2972,6 +2972,11 @@ fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
                 assert!(member.supersedes(&pending));
                 assert!(stopped.supersedes(&pending));
                 assert!(!pending.supersedes(&stopped));
+                let conflicting = TaskSummary {
+                    group_stopped: true,
+                    ..pending.clone()
+                };
+                assert!(!conflicting.supersedes(&pending));
                 if !member.state.is_active() {
                     let mut stale = stopped.clone();
                     stale.state = TaskState::Working;

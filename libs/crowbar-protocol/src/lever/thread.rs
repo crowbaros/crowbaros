@@ -1414,7 +1414,7 @@ impl TaskSummary {
                         .is_none_or(|(now, old)| now.copy_id == old.copy_id))
             && (!previous.group_stopped || self.group_stopped)
             && (!previous.stopping || self.stopping || !self.state.is_active())
-            && !(self.group_stopped && self.return_pending)
+            && !(self.group_stopped && (self.return_pending || self.group_work_pending))
             && (self.child.is_none() || self.child == previous.child || resumed || went_on || previous.waits_to_start())
             && (!previous.independent || self.independent || self.child.is_none())
             && (previous.waits_to_start() || !self.waits_to_start())

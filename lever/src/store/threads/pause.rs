@@ -77,7 +77,7 @@ impl Store {
                  UNION ALL
                  SELECT 1 FROM assignment_inputs i WHERE i.thread_id=?1 AND i.turn_number=?2
                    AND (i.group_id IN (SELECT id FROM paused_groups)
-                     OR ?3 AND EXISTS (SELECT 1 FROM task_groups WHERE id=i.group_id AND report_only_stop))",
+                     OR ?3 AND EXISTS (SELECT 1 FROM suppressed_groups_to_refresh WHERE id=i.group_id))",
             )
             .and_then(|mut query| query.exists(rusqlite::params![thread, turn as i64, include_suppressed]))
             .map_err(failed)
