@@ -218,18 +218,6 @@ pub(super) struct HarnessSlots {
 }
 
 impl HarnessSlots {
-    fn thread_processes(&mut self, thread: &str) -> Option<&mut processes::Processes> {
-        let slot = self.slots.get_mut(&HarnessKey::Thread(thread.into()))?;
-        slot.harness.pid()?;
-        Some(&mut slot.processes)
-    }
-
-    pub(super) fn start_report_command(&mut self, thread: &str, opening: &mut ReportOpening) {
-        if let Some(processes) = self.thread_processes(thread) {
-            processes.start_report_command(opening);
-        }
-    }
-
     fn keep_for_kill(&self, mut active: Vec<u32>, leader: u32) -> Vec<u32> {
         if self.departures.iter().any(|d| d.process.pid() == leader) {
             active.retain(|&pid| pid != leader);
@@ -1908,7 +1896,9 @@ impl Service {
     }
 
     fn thread_processes(&mut self, thread: &str) -> Option<&mut processes::Processes> {
-        self.harnesses.thread_processes(thread)
+        let slot = self.harnesses.slots.get_mut(&HarnessKey::Thread(thread.into()))?;
+        slot.harness.pid()?;
+        Some(&mut slot.processes)
     }
 
     pub(super) fn begin_process_tracking(&mut self, thread: &str, turn: u64) {
@@ -1925,6 +1915,11 @@ impl Service {
 
     pub(super) fn pending_report_command(&mut self, thread: &str) -> Option<ReportOpening> {
         self.thread_processes(thread)?.pending_command()
+    }
+
+    pub(super) fn start_report_process(&mut self, thread: &str, mut opening: ReportOpening) -> Option<ReportOpening> {
+        self.thread_processes(thread)?.start_report_command(&mut opening);
+        Some(opening)
     }
 
     pub(super) fn forget_report_processes(&mut self, thread: &str) {

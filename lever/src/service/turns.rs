@@ -2252,6 +2252,16 @@ impl TurnTracker {
         self.launches.get(thread)?.report_command(helper, call)
     }
 
+    fn pending_opening(
+        &mut self,
+        thread: &str,
+        helper: Option<&str>,
+        call: &str,
+        turn: Option<u64>,
+    ) -> Option<&mut ReportOpening> {
+        self.launches.get_mut(thread)?.pending_command(helper, call, turn)
+    }
+
     pub(super) fn has_unrecorded_report(&self, thread: &str) -> bool {
         self.unrecorded_report(thread).is_some()
     }
@@ -3681,10 +3691,11 @@ impl Service {
         state: Option<&ActState>,
     ) {
         if matches!(state, Some(ActState::Working | ActState::Background))
-            && let Some(session) = self.turns.launches.get_mut(thread)
-            && let Some(opening) = session.pending_command(helper, call, turn)
+            && let Some(opening) = self.turns.pending_opening(thread, helper, call, turn).copied()
+            && let Some(started) = self.start_report_process(thread, opening)
+            && let Some(pending) = self.turns.pending_opening(thread, helper, call, turn)
         {
-            self.harnesses.start_report_command(thread, opening);
+            *pending = started;
         }
     }
 
