@@ -408,6 +408,63 @@ fn as_reviewer(choice: Value, has_role: bool) -> Value {
     if has_role { named(choice, "reviewer") } else { choice }
 }
 
+fn missing_reviewer_for_test(has_role: bool) -> Value {
+    as_reviewer(
+        with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}})),
+        has_role,
+    )
+}
+
+fn still_reporting_reader(has_role: bool) -> (Working, String) {
+    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
+    install_copy_tools(&mut work.pair);
+    let parent = work.parent.clone();
+    let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+    let given = by_person(
+        &mut work.pair,
+        &json!({"op":"delegate","thread":parent,"turn":1,"key":"first","report":"group",
+            "assignments":[reader.clone(), named(asking::asks("opencode", "parent"), "implementer")]}),
+    );
+    fail(&mut work, &given["tasks"][0], reader["model"].as_str().unwrap());
+    let source = given["tasks"][0]["task"].as_str().unwrap().to_owned();
+    let implementer = given["tasks"][1]["child"].as_str().unwrap();
+    work.opens(implementer, 1, reader["model"].as_str().unwrap());
+    work.finishes(implementer, 1);
+    finish_report(&mut work, 1);
+    (work, source)
+}
+
+#[test]
+fn a_retired_reader_is_not_displaced_again_when_a_later_card_has_no_reviewer() {
+    for has_role in [true, false] {
+        let (mut work, source) = still_reporting_reader(has_role);
+        let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+        let researcher = named(asking::asks("opencode", "files-only"), "researcher");
+        let first = group_card(&mut work, "one", &[writer.clone(), researcher.clone()]);
+        approve_writers(&mut work, &first, &[writer.clone(), researcher.clone()]);
+        assert_eq!(work.text(
+            "SELECT CAST(EXISTS (SELECT 1 FROM meta r JOIN tasks n ON n.id=r.value JOIN task_groups o ON o.id=n.group_id
+             JOIN tasks t ON r.key='task_replaced_by:'||t.id WHERE t.id=?1 AND o.parent_turn=t.replaced_turn) AS TEXT)",
+            &source,
+        ), "1");
+        finish_report(&mut work, 2);
+        let missing = missing_reviewer_for_test(has_role);
+        let researcher_model = researcher["model"].as_str().unwrap();
+        let mut request = asking::request("two", &[researcher.clone(), missing]);
+        request["report"] = json!("group");
+        let given = asking::receipt(&asking::reply(&mut work.pair, request));
+        let child = given["tasks"][0]["child"].as_str().unwrap();
+        work.opens(child, 1, researcher_model);
+        work.finishes(child, 1);
+        finish_report(&mut work, 3);
+        asking::ask_before(&mut work.pair);
+        let default = as_reviewer(asking::assign("opencode"), has_role);
+        let card = group_card(&mut work, "default", &[default]);
+        let given = allow_group(&mut work, &card);
+        assert_eq!(given["tasks"][0]["access"], "parent", "{given}");
+    }
+}
+
 fn ask_for_another_target(work: &mut Working) {
     let before = asking::tasks(&work.pair);
     let card = asking::card(&mut work.pair, asking::request("elsewhere", &[asking::assign("fake")]));
