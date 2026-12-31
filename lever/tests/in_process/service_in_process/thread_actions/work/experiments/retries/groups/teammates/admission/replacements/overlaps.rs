@@ -627,7 +627,21 @@ fn overlapping_refusals(has_role: bool, order: RefusalOrder) {
     if late {
         pair.service.hold_copies_for_test(true);
         assert_eq!(pair.answer(&first, "once")["reply"], "ok");
-        assert!(pair.until("the copy begins", |p| !p.copies().is_empty()).is_empty());
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            assert!(Instant::now() < deadline, "the copy begins");
+            let wake = pair.service.on_wake(&mut pair.log);
+            assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
+            if wake.broadcasts.iter().any(|event| {
+                event.message["event"] == "note"
+                    && event.message["thread"] == pair.caller
+                    && event.message["turn"] == 2
+                    && event.message["progress"] == true
+            }) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     assert_eq!(pair.answer(&second, "once")["reply"], "ok");
     let teammate = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL + 1));
