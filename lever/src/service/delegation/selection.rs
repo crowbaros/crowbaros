@@ -192,6 +192,10 @@ fn take_retry<'a>(
     Some(remaining.swap_remove(matched))
 }
 
+fn starts_and_refusals(members: &[Proposed]) -> (Vec<usize>, Vec<usize>) {
+    (0..members.len()).partition(|&index| members[index].place().is_some())
+}
+
 fn keep_unassigned_choices(
     request: &mut DelegateGroup,
     members: &[Proposed],
@@ -284,7 +288,9 @@ impl AssignmentChoices {
         }
         let mut remaining: Vec<_> = self.saved.iter().collect();
         let mut retries = BTreeMap::new();
-        for (index, member) in members.iter().enumerate() {
+        let (starts, refused) = starts_and_refusals(members);
+        for index in starts.into_iter().chain(refused) {
+            let member = &members[index];
             let Some(choice) = take_retry(&mut remaining, request, index, Some(member)) else {
                 return BTreeMap::new();
             };
@@ -296,8 +302,7 @@ impl AssignmentChoices {
     }
 
     pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed]) {
-        let (starts, refused): (Vec<_>, Vec<_>) =
-            (0..members.len()).partition(|&index| members[index].place().is_some());
+        let (starts, refused) = starts_and_refusals(members);
         request.unapproved = refused.iter().map(|&index| (index, None)).collect();
         if self.current.is_some() {
             request.message_choice.clone_from(&self.current);

@@ -369,6 +369,42 @@ fn approve_other(work: &mut Working, assignment: Value) {
     asking::receipt(&project_reply(&mut pair.service, &mut pair.log, peer));
 }
 
+#[test]
+fn a_refused_duplicate_leaves_the_approved_reader_its_choice_while_a_copy_is_preparing() {
+    let reader = asking::asks("opencode", "files-only");
+    for reader in [reader.clone(), named(reader, "reviewer")] {
+        for refused in [0, 1] {
+            let mut work = failed_group_in(&[reader.clone(), reader.clone()], true);
+            let pair = &mut work.pair;
+            std::fs::write(pair.project.join("text"), "original").unwrap();
+            copies::repository(&pair.project);
+            pair.service.hold_copies_for_test(true);
+            let peer = begin_other(pair, copies::copying(&json!({})));
+            assert!(pair.until("the copy begins", |p| !p.copies().is_empty()).is_empty());
+
+            let mut assignments = [reader.clone(), reader.clone()];
+            assignments[refused]["files"] = json!(["text"]);
+            assignments[refused].as_object_mut().unwrap().remove("access");
+            let card = group_card(&mut work, "partial", &assignments);
+            let detail = card["detail"].as_str().unwrap();
+            assert!(
+                detail.starts_with("Requested:") && detail.contains("Won’t start"),
+                "{card}"
+            );
+            assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+            let reply = work.pair.next();
+            let replaced = work.pair.count("tasks WHERE replaced_turn IS NOT NULL");
+            work.pair.service.hold_copies_for_test(false);
+            asking::receipt(&project_reply(&mut work.pair.service, &mut work.pair.log, peer));
+            let given = asking::receipt(&reply);
+            assert!(given["tasks"][refused]["refusal"].is_string(), "{given}");
+            assert_eq!(given["tasks"][1 - refused]["access"], "files-only", "{given}");
+            assert!(given["tasks"][1 - refused]["child"].is_string(), "{given}");
+            assert_eq!(replaced, 1);
+        }
+    }
+}
+
 fn overlapping_replacement() -> (Working, u64) {
     let mut work = failed_group_in(&[asking::assign("fake")], true);
     let pair = &mut work.pair;
