@@ -4214,8 +4214,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   answers and future reminders. Hold a reminder already due when its
   assignment or group is cancelled. Suppressing a report leaves the
   group's remaining inputs open to Stop, including those of attached
-  groups. When the person sends another message to the child, release
-  surviving replies and reminders from the stopped assignment.
+  groups. Keep replies and reminders with a cancelled assignment until
+  it ends and the person has a message that survives Stop. Whichever
+  happens last saves the release in the same transaction. Keep a held
+  reminder with its owner until the hold lifts.
   Record which assignment requested private input when the request opens.
   Keep pending delivery in the scope of Stop and recheck the assignment
   even after its turn ends. A person's own turn between

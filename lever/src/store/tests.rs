@@ -3510,6 +3510,39 @@ fn three_assignments_with_queued_questions() -> Store {
 }
 
 #[test]
+fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.conn.execute_batch(
+        "UPDATE task_groups SET delivery='suppressed',report_only_stop=1;
+         INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,within_task)
+           VALUES ('nested','folder','one',1,'next','hash','collecting',11,'first');
+         UPDATE tasks SET state='done',ended_at=12;
+         UPDATE tasks SET group_id='nested' WHERE id='second';",
+    ).unwrap();
+    let can_stop = || store.group_to_stop("parent", "group", true).unwrap().is_some();
+    for delivery in ["collecting", "ready", "held", "suppressed"] {
+        store
+            .conn
+            .execute("UPDATE task_groups SET delivery=?1 WHERE id='nested'", [delivery])
+            .unwrap();
+        assert_eq!(can_stop(), delivery != "suppressed", "{delivery}");
+    }
+    store
+        .conn
+        .execute_batch("INSERT INTO meta(key,value) VALUES ('task_pause:nested','nested');")
+        .unwrap();
+    assert!(can_stop());
+    store.conn.execute_batch(
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn,folder_id)
+         SELECT child_thread,'parent',1,group_id,id,instance,model,effort,cwd,access,limited_to,child_turn,'folder' FROM tasks WHERE id='first';",
+    ).unwrap();
+    assert!(!can_stop());
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
@@ -3526,6 +3559,8 @@ fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
             turn: 1,
         })
         .unwrap();
+    store.finish_turn("one", 1, &TurnState::Stopped, None, 12).unwrap();
+    store.finish_task("one", 1, 12).unwrap();
     for thread in ["one", "two"] {
         assert_eq!(store.lift_waits(thread, 13).unwrap().len(), 3);
         for wait in store.waits(Some(thread)).unwrap() {

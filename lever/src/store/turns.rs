@@ -235,6 +235,7 @@ impl Store {
         }
         let turn = self.create_turn(thread_id, message, None, now)?;
         self.person_wrote(thread_id, turn, None)?;
+        self.release_stopped_inputs(thread_id)?;
         all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
         Ok(turn)
     }
@@ -347,6 +348,9 @@ impl Store {
         }
         if attachments.from_person {
             self.person_wrote(thread_id, turn, attachments.retried_turn)?;
+            if attachments.queued_id.is_none() && attachments.retry_wait.is_none() {
+                self.release_stopped_inputs(thread_id)?;
+            }
         }
         self.save_message_sender(
             thread_id,
@@ -1717,6 +1721,9 @@ impl Store {
             }
             if state == QueuedState::Queued {
                 self.reactivate_on_message(thread_id)?;
+                if from_person {
+                    self.release_stopped_inputs(thread_id)?;
+                }
             }
             if has_quotes {
                 self.conn

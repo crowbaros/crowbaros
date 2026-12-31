@@ -392,7 +392,7 @@ impl Service {
             .iter()
             .chain(input_turns.iter().map(|input| &input.thread))
             .any(|id| self.recorded().stop_pending(Some(id)));
-        broadcasts.extend(self.save_stop(
+        let tasks_saved = self.record_stop(
             PendingStop::Tasks {
                 thread: Some(thread_id.into()),
                 turn: requested_turn,
@@ -400,9 +400,10 @@ impl Service {
                 children,
                 input_turns,
             },
+            &mut broadcasts,
             log,
-        ));
-        let reply = if !children_saved || self.recorded().work_stop_pending(thread_id) {
+        );
+        let reply = if !tasks_saved || !children_saved || self.recorded().work_stop_pending(thread_id) {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else if unreadable {
             error_reply(
@@ -630,6 +631,11 @@ impl Service {
 
     fn save_stop(&mut self, stop: PendingStop, log: &mut Log) -> Vec<Broadcast> {
         let mut updates = Vec::new();
+        self.record_stop(stop, &mut updates, log);
+        updates
+    }
+
+    fn record_stop(&mut self, stop: PendingStop, updates: &mut Vec<Broadcast>, log: &mut Log) -> bool {
         let result = match &stop {
             PendingStop::Group(group) => {
                 updates.push(thread_updated(&group.parent, ThreadChange::default()));
@@ -687,6 +693,7 @@ impl Service {
                     .map(|()| Vec::new())
             }
         };
+        let mut saved = true;
         let result = result.and_then(|mut events| {
             if matches!(
                 stop,
@@ -702,18 +709,21 @@ impl Service {
                         PendingStop::Group(stop) => Some(stop.group.clone()),
                         _ => None,
                     };
-                    events.extend(self.save_stop(PendingStop::GroupQueue { thread, group }, log));
+                    saved &= self.record_stop(PendingStop::GroupQueue { thread, group }, &mut events, log);
                 }
             }
             Ok(events)
         });
         match result {
-            Ok(events) => updates.extend(events),
+            Ok(events) => {
+                updates.extend(events);
+                saved
+            }
             Err(err) => {
                 store_failed(log, &err);
                 self.record().retry_stop(stop);
+                false
             }
         }
-        updates
     }
 }

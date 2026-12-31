@@ -185,7 +185,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          SELECT thread_id,turn_number FROM main.requests
          WHERE kind='{}' AND state='answered' AND answer IN ('submitted','delivering');
          CREATE TEMP VIEW stopped_assignments AS
-         SELECT t.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
+         SELECT t.id,t.ended_at FROM tasks t JOIN task_groups g ON g.id=t.group_id
          WHERE t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop;
          CREATE TEMP VIEW assignment_inputs AS
          SELECT c.thread_id,c.turn_number,c.state,c.origin,t.id AS task,t.group_id,
@@ -259,10 +259,37 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP VIEW paused_waits AS
          SELECT * FROM assignment_waits WHERE group_id IN (SELECT id FROM paused_groups);
          CREATE TEMP VIEW assignment_messages AS
-         SELECT q.id,q.thread_id,q.turn_number,t.group_id,t.child_turn FROM queued q
+         SELECT q.id,q.thread_id,q.turn_number,t.id AS task,t.group_id,t.child_turn FROM queued q
              JOIN meta m ON m.key='queued_assignment:'||q.id
              JOIN tasks t ON t.id=m.value AND t.child_thread=q.thread_id
          WHERE q.state='queued' AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=q.thread_id);
+         CREATE TEMP VIEW releasable_inputs AS
+         SELECT i.thread_id,i.group_id,i.task,i.key FROM (
+             SELECT thread_id,group_id,task,'wait_source:'||id AS key FROM assignment_waits WHERE held IS NULL
+             UNION ALL
+             SELECT thread_id,group_id,task,'queued_assignment:'||id FROM assignment_messages q
+             WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='stopping_queued:'||q.id)
+         ) i JOIN stopped_assignments s ON s.id=i.task WHERE s.ended_at IS NOT NULL;
+         CREATE TEMP TRIGGER release_input INSTEAD OF DELETE ON releasable_inputs BEGIN
+             DELETE FROM meta WHERE key=OLD.key;
+             SELECT RAISE(ABORT,'Could not release the assignment input') WHERE EXISTS (
+                 SELECT 1 FROM meta WHERE key=OLD.key);
+         END;
+         CREATE TEMP VIEW personal_follow_ups AS
+         SELECT t.id AS task FROM tasks t WHERE EXISTS (
+             SELECT 1 FROM turns WHERE thread_id=t.child_thread AND turn_number>t.child_turn
+               AND from_person AND state IN ('working','done')
+             UNION ALL
+             SELECT 1 FROM queued q WHERE thread_id=t.child_thread AND turn_number>=t.child_turn
+               AND from_person AND state='queued'
+               AND NOT EXISTS (SELECT 1 FROM meta WHERE key='stopping_queued:'||q.id));
+         CREATE TEMP TRIGGER release_settled_inputs AFTER UPDATE OF ended_at ON main.tasks
+         WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL AND NEW.child_thread IS NOT NULL
+           AND EXISTS (SELECT 1 FROM stopped_assignments WHERE id=NEW.id)
+           AND EXISTS (SELECT 1 FROM personal_follow_ups WHERE task=NEW.id)
+         BEGIN
+             DELETE FROM releasable_inputs WHERE task=NEW.id;
+         END;
          CREATE TEMP VIEW stopping_messages AS
          SELECT id,thread_id FROM queued WHERE id IN (SELECT value FROM meta WHERE key GLOB 'stopping_queued:*');
          CREATE TEMP TABLE stopped_group_inputs (thread_id TEXT NOT NULL, turn_number INTEGER NOT NULL, queued_id TEXT);
@@ -292,6 +319,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END;
          CREATE TEMP TRIGGER steer_queued AFTER UPDATE OF state ON main.queued
          WHEN NEW.state='queued' BEGIN
+             DELETE FROM releasable_inputs WHERE NEW.from_person AND thread_id=NEW.thread_id;
              INSERT OR IGNORE INTO meta(key,value)
              SELECT 'paused_reply:'||id,task FROM messages_held_by_pause WHERE id=NEW.id;
          END;
@@ -474,6 +502,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              WHERE group_id=OLD.id AND OLD.id IN (SELECT id FROM stopping_groups WHERE by_person);
              INSERT OR IGNORE INTO stopped_group_waits SELECT id FROM assignment_waits
              WHERE group_id=OLD.id AND held IS NULL AND (due OR OLD.id IN (SELECT id FROM stopping_groups WHERE by_person));
+             DELETE FROM releasable_inputs WHERE group_id=OLD.id
+               AND EXISTS (SELECT 1 FROM personal_follow_ups p WHERE p.task=releasable_inputs.task);
          END;
          CREATE TEMP TRIGGER hold_stopped_reminder AFTER INSERT ON stopped_group_waits
          BEGIN

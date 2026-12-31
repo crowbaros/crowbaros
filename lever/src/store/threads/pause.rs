@@ -141,14 +141,7 @@ impl Store {
 
     pub(in crate::store) fn release_stopped_inputs(&self, thread: &str) -> Result<(), String> {
         self.conn
-            .execute(
-                "DELETE FROM meta WHERE key IN (
-                     SELECT 'wait_source:'||id FROM waits WHERE thread_id=?1 AND held IS NULL
-                     UNION ALL SELECT 'queued_assignment:'||id FROM queued q WHERE thread_id=?1 AND state='queued'
-                       AND NOT EXISTS (SELECT 1 FROM meta WHERE key='stopping_queued:'||q.id))
-                   AND EXISTS (SELECT 1 FROM stopped_assignments WHERE id=meta.value)",
-                [thread],
-            )
+            .execute("DELETE FROM releasable_inputs WHERE thread_id=?1", [thread])
             .map(drop)
             .map_err(|e| format!("could not release the stopped assignment’s inputs: {e}"))
     }

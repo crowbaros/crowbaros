@@ -348,6 +348,8 @@ fn ownership_a_person_releasing_a_queued_answer_does_not_restart_the_stopped_ass
             .text("SELECT text FROM queued WHERE thread_id=?1 AND state='queued'", &child);
         if changed {
             continuations::clear_project(&plan);
+        } else if scope == "task" {
+            refuse_message_until_inputs_release(&mut plan, &child, "queued_assignment");
         }
         wake_reply_queue(&mut plan, &child);
         assert!(plan.working.prompt_in(&child, 2).unwrap().contains(&reply));
@@ -362,4 +364,52 @@ fn ownership_a_person_releasing_a_queued_answer_does_not_restart_the_stopped_ass
             0
         );
     }
+}
+
+#[test]
+fn ownership_parent_turn_stop_reports_failed_cleanup_of_a_finished_childs_answer() {
+    let (mut plan, child, answer) = desktop_before_pause(false);
+    plan.working.follows_up(&child, 2);
+    answer.send(Answer::No).unwrap();
+    plan.until("the desktop reply waits behind a personal turn", |p| {
+        p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+    });
+    change(&mut plan, "resume-group");
+    let stop = json!({"op":"stop","thread":plan.working.parent,"turn":1});
+    queue(&mut plan, &child, "Please continue.");
+    failed_queue_drop(&mut plan, &child, &["dropped", "queued"], &stop);
+    assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+}
+
+#[test]
+fn ownership_group_stop_drops_an_answer_before_its_cancelled_assignment_settles() {
+    let (mut plan, child, answer) = open_desktop_question();
+    answer.send(Answer::No).unwrap();
+    plan.until("the desktop reply waits behind its assignment", |p| {
+        p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+    });
+    let parent = plan.working.parent.clone();
+    plan.working.cancels(&parent, &child);
+    queue(&mut plan, &child, "One more question.");
+    change(&mut plan, "stop-group");
+    assert_eq!(plan.working.pair.count("queued WHERE state='dropped'"), 2);
+    let plan = waiting::again(plan);
+    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+}
+
+#[test]
+fn ownership_a_personal_turn_keeps_the_answer_of_a_finished_assignment_when_the_agent_cancels() {
+    let (mut plan, child, answer) = outstanding_desktop_ask(false);
+    plan.working.follows_up(&child, 2);
+    answer.send(Answer::No).unwrap();
+    plan.until("the desktop reply waits behind the personal turn", |p| {
+        p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+    });
+    let parent = plan.working.parent.clone();
+    plan.working.cancels_the("group", &parent, &child);
+    plan.working.finishes(&child, 2);
+    assert!(plan.working.prompt_in(&child, 3).is_some());
+    let given = plan.working.passes_on(&child, "more", &assign("fake"));
+    assert_eq!(given["ok"], true, "{given}");
 }

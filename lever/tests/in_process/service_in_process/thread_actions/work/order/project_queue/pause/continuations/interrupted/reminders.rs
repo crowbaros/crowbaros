@@ -498,6 +498,9 @@ fn ownership_a_person_releasing_a_reminder_does_not_restart_the_stopped_assignme
                 plan.working.pair.count("waits WHERE held='stop'"),
                 i64::from(scope == "person")
             );
+            if scope == "task" && !changed {
+                refuse_message_until_inputs_release(&mut plan, &child, "wait_source");
+            }
             plan.working.follows_up(&child, 2);
             plan.working.finishes(&child, 2);
             assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
@@ -533,4 +536,63 @@ fn ownership_a_future_reminder_preserves_group_stop_when_queue_cleanup_fails() {
         plan.working.pair.count("waits WHERE held='stop' AND pending IS NULL"),
         1
     );
+}
+
+#[test]
+fn ownership_group_stop_holds_a_reminder_before_its_cancelled_assignment_settles() {
+    let (mut plan, middle) = reminder_with_sibling();
+    let sibling = plan.child(1).unwrap();
+    let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
+    plan.working.finishes(&middle, 1);
+    let parent = plan.working.parent.clone();
+    plan.working.cancels(&parent, &middle);
+    plan.working.follows_up(&middle, 2);
+    change(&mut plan, "stop-group");
+    plan.working.stops(&middle, 2);
+    plan.working.stops(&child, 1);
+    plan.working.stops(&sibling, 1);
+    plan.rest();
+    let mut plan = waiting::again(plan);
+    plan.working
+        .pair
+        .db
+        .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
+        .unwrap();
+    plan.rest();
+    assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+    assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
+}
+
+#[test]
+fn ownership_a_personal_turn_surviving_cancellation_releases_the_assignments_reminder() {
+    for cancel_first in [true, false] {
+        let (mut plan, middle, child) = nested_group();
+        set_reminder(&mut plan, &middle);
+        plan.working.finishes(&middle, 1);
+        let parent = plan.working.parent.clone();
+        if cancel_first {
+            plan.working.cancels(&parent, &middle);
+        }
+        plan.working.follows_up(&middle, 2);
+        if !cancel_first {
+            plan.working.cancels(&parent, &middle);
+        }
+        plan.working.stops(&child, 1);
+        plan.working.finishes(&middle, 2);
+        plan.rest();
+        plan.working
+            .pair
+            .db
+            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
+            .unwrap();
+        assert!(plan.working.prompt_in(&middle, 3).is_some());
+        assert_eq!(
+            plan.working
+                .pair
+                .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=3"),
+            0
+        );
+        let given = plan.working.passes_on(&middle, "more", &assign("fake"));
+        assert_eq!(given["ok"], true, "{given}");
+    }
 }

@@ -823,8 +823,13 @@ fn saved_input_after_restart(plan: Plan, child: &str, pending: &str, revoke: boo
 }
 
 fn failed_group_queue_drop(plan: &mut Plan, child: &str, expected: &[&str]) {
+    let stop = json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]});
+    failed_queue_drop(plan, child, expected, &stop);
+}
+
+fn failed_queue_drop(plan: &mut Plan, child: &str, expected: &[&str], stop: &Value) {
     let group = plan.row(0)["group"].as_str().unwrap().to_owned();
-    let stop = json!({"op":"stop-group","thread":plan.working.parent,"group":group});
+    let group_stop = stop["op"] == "stop-group";
     let pair = &mut plan.working.pair;
     pair.db
         .execute_batch(
@@ -832,7 +837,7 @@ fn failed_group_queue_drop(plan: &mut Plan, child: &str, expected: &[&str]) {
              BEGIN SELECT RAISE(ABORT,'full'); END;",
         )
         .unwrap();
-    let failed = pair.service.handle_request(PERSON, true, false, &stop, &mut pair.log);
+    let failed = pair.service.handle_request(PERSON, true, false, stop, &mut pair.log);
     assert_eq!(failed.reply.unwrap()["code"], "storage-error");
     let dropped = |event: &crowbar_lever::service::Broadcast| {
         event.thread_id == child && event.message["event"] == "queued" && event.message["state"] == "dropped"
@@ -841,14 +846,17 @@ fn failed_group_queue_drop(plan: &mut Plan, child: &str, expected: &[&str]) {
     assert_eq!(pair.count("queued WHERE state='queued'"), expected.len() as i64);
     let send = json!({"op":"send","thread":child,"text":"A new question."});
     assert_eq!(by_person(pair, &send)["code"], "storage-error");
+    if !group_stop {
+        assert_eq!(by_person(pair, stop)["code"], "storage-error");
+    }
     pair.db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
     let path = pair._dir.0.join("restart.sqlite");
     pair.db.execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
     let check = |db: &rusqlite::Connection| {
         let stopped = db
             .query_row(
-                "SELECT stopped AND delivery='suppressed' FROM task_groups WHERE id=?1",
-                [&group],
+                "SELECT stopped=?2 AND delivery='suppressed' FROM task_groups WHERE id=?1",
+                rusqlite::params![group, group_stop],
                 |row| row.get::<_, bool>(0),
             )
             .unwrap();
@@ -872,4 +880,23 @@ fn failed_group_queue_drop(plan: &mut Plan, child: &str, expected: &[&str]) {
     );
     check(&pair.db);
     assert!(!pair.service.on_wake(&mut pair.log).broadcasts.iter().any(dropped));
+}
+
+fn refuse_message_until_inputs_release(plan: &mut Plan, child: &str, key: &str) {
+    let pair = &mut plan.working.pair;
+    let follow = json!({"op":"send","thread":child,"text":"Check the next chapter."});
+    for failure in ["ABORT,'full'", "IGNORE"] {
+        pair.db
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse_release BEFORE DELETE ON meta WHEN OLD.key GLOB '{key}:*'
+                 BEGIN SELECT RAISE({failure}); END;"
+            ))
+            .unwrap();
+        let failed = person(pair, &follow);
+        assert_eq!(failed["code"], "storage-error", "{failed}");
+        assert_eq!(pair.count("turns WHERE turn_number=2"), 0);
+        assert_eq!(pair.count("queued WHERE from_person"), 0);
+        assert_eq!(pair.count(&format!("meta WHERE key GLOB '{key}:*'")), 1);
+        pair.db.execute_batch("DROP TRIGGER refuse_release").unwrap();
+    }
 }
