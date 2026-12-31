@@ -5268,7 +5268,9 @@ mod tests {
                 "CREATE TRIGGER full BEFORE {reject} BEGIN SELECT RAISE(ABORT,'full'); END;"
             ))
             .unwrap();
+            service.record().save_subagent_stop(&id, &mut log);
             assert_eq!(service.record().confirm_subagent_stop(&id, 7, &mut log), block_clear);
+            assert_eq!(service.recorded().work_stop_pending("thread"), !block_clear);
             service.handle_subagent_updated(
                 "thread",
                 "reader",
