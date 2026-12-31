@@ -541,7 +541,7 @@ impl Service {
         }
         let mut judged = Judged::default();
         judged.remember(link);
-        Ok(self.troubles_from(thread, &mut judged).is_empty())
+        Ok(self.read_troubles(thread, &mut judged)?.is_empty())
     }
 
     pub(super) fn stands_under_parents(&self, thread: &str) -> Result<bool, String> {
