@@ -84,6 +84,7 @@ STEP_LIMIT = 20
 START_LIMIT = 60
 APPEAR_LIMIT = 3
 STILL = 0.25
+HOLD_OTHERS = 'filter', 'share-target:'
 BAR = 12
 TICK = 1.1
 DRAFT_LIMIT = 3
@@ -180,6 +181,14 @@ def ask_launcher(request):
 def shortened(text, limit):
     text = ' ⏎ '.join(line for line in text.splitlines() if line.strip())
     return text if len(text) <= limit else text[:limit] + f'… ({len(text)} characters)'
+
+
+def covering(controls, target):
+    """The ID of what the drawer draws over the middle of a control, or None. It lists them in the order it draws them."""
+    x, y = target['x'] + target['w'] / 2, target['y'] + target['h'] / 2
+    return next((control['id'] for control in controls[controls.index(target) + 1:]
+                 if not control['id'].startswith(HOLD_OTHERS)
+                 and control['x'] <= x < control['x'] + control['w'] and control['y'] <= y < control['y'] + control['h']), None)
 
 
 def waiting_requests(turn):
@@ -452,6 +461,20 @@ class Session:
                 last, since = now, time.monotonic()
             time.sleep(0.02)
 
+    def steady(self):
+        """Waits until what can be pressed has been the same for a moment since the last input.
+
+        A program draws what a press opened a moment later.
+        """
+        seen, since = None, self.input.used
+        until = time.monotonic() + 1.5
+        while time.monotonic() < min(until, since + STILL):
+            now = self.controls()
+            if seen not in (None, now):
+                since = time.monotonic()
+            seen = now
+            time.sleep(0.02)
+
     def in_front(self):
         """The controls of the app window that has the keyboard, from its root down, if it tells of any."""
         front = self.windows()[0]
@@ -498,12 +521,8 @@ class Session:
         return left + found['x'] + found['w'] / 2, top + found['y'] + found['h'] / 2
 
     def find(self, name):
-        """The middle of a control on the display, once it is in view and has stopped moving, with nothing over it.
-
-        An app draws what the last press opened a moment later, so its display has to be still first.
-        """
-        if self.in_front():
-            self.settled()
+        """The middle of a control on the display, once it is in view and has stopped moving, with nothing over it."""
+        self.steady()
         until = time.monotonic() + APPEAR_LIMIT
         last = None
         while time.monotonic() < until:
@@ -518,9 +537,11 @@ class Session:
         control = live_tree.named(app).get(name)
         if why := self.unseen(*spot, self.frame() if control else None):
             raise LookupError(f'{name!r} is {why}. Scroll to it, or start with a larger --size')
-        if control and (cover := live_tree.over(app, control)):
-            raise LookupError(f'{name!r} is under {cover!r}. Close what is over it first, as with: key escape')
         view = self.view()
+        entry = next((entry for entry in view['controls'] if entry['id'] == name), None)
+        cover = live_tree.over(app, control) if control else covering(view['controls'], entry) if entry else None
+        if cover:
+            raise LookupError(f'{name!r} is under {cover!r}. Close what is over it first, as with: key escape')
         if control and view['drawer_up'] and not view.get('popped_out') and spot[0] >= self.drawer(view)[0]:
             raise LookupError(f'{name!r} is under the drawer. Close it first, with: press close')
         return spot

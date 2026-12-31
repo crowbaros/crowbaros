@@ -175,6 +175,8 @@ class Naming(unittest.TestCase):
         for control, said in ((self.control('Save', states=('disabled', 'focusable')), "button 'Save' (disabled)"),
                               (self.control('Name', 'text_input', 'Stub', ('editable', 'focused')),
                                "text_input 'Name' = 'Stub' (focused)"),
+                              (self.control('Path', 'text_input', 'a' * 140),
+                               f"text_input 'Path' = '{'a' * 100}'… (140 characters)"),
                               (self.control('Ready', 'status', 'Ready'), "status 'Ready'")):
             self.assertEqual(live_tree.described(control.name, control), said)
 

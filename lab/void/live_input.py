@@ -48,6 +48,7 @@ class Input(Connection):
         super().__init__(path)
         self.size = 1, 1
         self.at = 0, 0
+        self.used = 0
         self.bind('wl_seat', 4)
         self.bind('zwp_virtual_keyboard_manager_v1', 5)
         self.send(5, 0, struct.pack('=II', 4, 6))
@@ -76,6 +77,7 @@ class Input(Connection):
             for code in reversed(down):
                 self.send(6, 1, struct.pack('=III', self.now(), code, 0))
             signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        self.used = time.monotonic()
         time.sleep(hold)
 
     def chord(self, chord):
@@ -89,6 +91,7 @@ class Input(Connection):
         self.at = x, y
         self.send(8, 1, struct.pack('=IIIII', self.now(), round(x), round(y), *self.size))
         self.send(8, 4)
+        self.used = time.monotonic()
 
     def click(self, x, y):
         self.move(x, y)
@@ -114,10 +117,12 @@ class Input(Connection):
     def button(self, down):
         self.send(8, 2, struct.pack('=III', self.now(), LEFT_BUTTON, down))
         self.send(8, 4)
+        self.used = time.monotonic()
 
     def scroll(self, x, y, notches):
         self.move(x, y)
         for _ in range(abs(notches)):
             self.send(8, 3, struct.pack('=IIi', self.now(), 0, 15 * 256 * (1 if notches > 0 else -1)))
             self.send(8, 4)
+            self.used = time.monotonic()
             time.sleep(0.016)

@@ -31,7 +31,7 @@ SECRET = 'a-secret-key'
 
 
 def drawer(turns=(), controls=(), **state):
-    return dict(drawer_up=True, draft='', controls=[dict(id=name, x=900, y=10, w=20, h=20) for name in controls],
+    return dict(drawer_up=True, draft='', controls=[dict(id=name, x=900, y=10 + 30 * at, w=20, h=20) for at, name in enumerate(controls)],
                 state=dict(connected=True, mark='idle', turns=list(turns), **state))
 
 
@@ -756,7 +756,7 @@ class Driving(unittest.TestCase):
         session.view = lambda: waiting.pop(0) if len(waiting) > 1 else waiting[0]
         session.windows = lambda: ('', [])
         session.apps = Mock(**{'open_windows.return_value': []})
-        session.input.size = 1280, 800
+        session.input.size, session.input.used = (1280, 800), 0
         session.focus_drawer = Mock()
         session.times_shown = lambda: 0
         return session
@@ -957,7 +957,6 @@ class Driving(unittest.TestCase):
         session.apps.open_windows.return_value = [('org.example.App', 'Example', controls)]
         session.input.size = 1280, 800
         session.frame = lambda: live_tree.Place(50, 30, 402, 332, top=20, bottom=760)
-        session.settled = Mock()
         return session
 
     def test_a_control_is_the_apps_in_front_by_name_or_else_the_drawers(self):
@@ -967,7 +966,7 @@ class Driving(unittest.TestCase):
                 self.assertEqual(session.find(name), place)
         self.assertEqual(session.controls(), ['Open', 'close', 'threads', 'close'])
         session.windows = lambda: ('', ['org.example.App'])
-        self.assertEqual(session.find('close'), (910, 20))
+        self.assertEqual(session.find('close'), (910, 50))
         with patch.object(live_session, 'APPEAR_LIMIT', 0.1), self.assertRaisesRegex(LookupError, "In view: 'threads' 'close'"):
             session.find('Open')
 
@@ -993,12 +992,34 @@ class Driving(unittest.TestCase):
         session.input.click.assert_not_called()
 
     def test_a_press_waits_for_what_the_last_one_opened(self):
-        session = self.app('Open')
-        controls = session.in_front()
-        session.settled.side_effect = lambda: controls.append(replace(controls[1], number=9, role='menu_item', name='Copy'))
-        with self.assertRaisesRegex(LookupError, "'Open' is under 'Copy'"):
-            session.do_press('Open')
-        session.input.click.assert_not_called()
+        for name in ('Open', 'move-thread'):
+            session = self.app('Open')
+            shown = [dict(id='move-thread', x=900, y=60, w=100, h=20)]
+            session.view = lambda shown=shown: drawer() | dict(controls=list(shown))
+            opened = session.in_front(), replace(session.in_front()[1], number=9, role='menu_item', name='Copy')
+            opens = [None] * 6 + [lambda: (opened[0].append(opened[1]),
+                                           shown.append(dict(id='thread-menu:copy', x=880, y=50, w=300, h=40)))]
+            session.input.used, listed = time.monotonic(), session.controls
+
+            def controls():
+                if opens and (happens := opens.pop(0)):
+                    happens()
+                return listed()
+
+            session.controls = controls
+            with self.subTest(name), self.assertRaisesRegex(LookupError, f"'{name}' is under '(Copy|thread-menu:copy)'"):
+                session.do_press(name)
+            session.input.click.assert_not_called()
+
+    def test_only_what_the_drawer_draws_later_over_a_control_covers_it(self):
+        def at(name, x, y, w, h):
+            return dict(id=name, x=x, y=y, w=w, h=h)
+
+        shown = [at('open-search', 10, 10, 20, 20), at('filter', 0, 0, 300, 40), at('burst:1', 0, 100, 300, 30),
+                 at('share-once', 10, 200, 20, 20), at('share-target:window', 0, 190, 300, 50),
+                 at('thread-menu:copy', 100, 90, 100, 40), at('thread-menu:edit', 100, 130, 100, 40)]
+        expected = {name['id']: None for name in shown} | {'burst:1': 'thread-menu:copy'}
+        self.assertEqual({control['id']: live_session.covering(shown, control) for control in shown}, expected)
 
     def test_a_heading_takes_no_press(self):
         session = self.app('Open')

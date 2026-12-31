@@ -17,6 +17,7 @@ MOST_DESCRIPTORS = 253
 CHOICES = {'list_box_option', 'menu_item', 'menu_item_check_box', 'menu_item_radio', 'menu_list_option'}
 QUESTIONS = {'alert_dialog', 'dialog'}
 MENU_EDGE = 6
+MOST_OF_A_VALUE = 100
 TOP, BOTTOM, LEFT, RIGHT = 1, 2, 4, 8
 OPPOSITE = {TOP: BOTTOM, BOTTOM: TOP, LEFT: RIGHT, RIGHT: LEFT}
 
@@ -339,7 +340,8 @@ def below(controls, control, target):
 
 def described(name, control):
     said = ' '.join(state for state in STATES if state in control.states & SAID)
-    value = f' = {control.value[:60]!r}' if control.value and control.value != control.name else ''
+    cut = f'… ({len(control.value)} characters)' if len(control.value) > MOST_OF_A_VALUE else ''
+    value = f' = {control.value[:MOST_OF_A_VALUE]!r}{cut}' if control.value and control.value != control.name else ''
     return f"{control.role} {name!r}{value}{f' ({said})' if said else ''}"
 
 
