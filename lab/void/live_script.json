@@ -1,0 +1,58 @@
+{
+ "modes": true,
+ "steering": true,
+ "models": [
+  {"id": "stub/quick", "name": "Quick", "efforts": ["low", "high"]},
+  {"id": "stub/deep", "name": "Deep"}
+ ],
+ "default_model": "stub/quick",
+ "commands": [{"name": "review", "description": "Review the working tree"}],
+ "new_session_waits_for": "/session/released/models",
+ "turns": [
+  {"match": "Reminder: look at the oven", "steps": [{"kind": "text", "text": "The bread is ready."}]},
+  {"match": "remind", "steps": [
+   {"kind": "mcp_call", "id": "w1", "tool": "set_wait", "arguments": {"on": "time", "in_minutes": 30, "note": "Reminder: look at the oven"}, "reply": "I will look in 30 minutes."}
+  ]},
+  {"match": "write a title", "steps": [{"kind": "text", "text": "Lantern check"}]},
+  {"match": "hold", "steps": [
+   {"kind": "text", "text": "Before the hold. "},
+   {"kind": "await_file", "path": "/session/released/turn"},
+   {"kind": "text", "text": "After the hold."}
+  ]},
+  {"match": "ask", "steps": [
+   {"kind": "text", "text": "I need to run one command.\n\n"},
+   {"kind": "ask", "id": "a1", "tool_kind": "execute", "title": "cargo test", "raw_input": {"command": "cargo test"}, "output": "12 passed"},
+   {"kind": "text", "text": "The tests passed."}
+  ]},
+  {"match": "fail", "steps": [{"kind": "text", "text": "Part of an answer. "}], "error": {"code": -32603, "message": "The Model is overloaded"}},
+  {"match": "crash", "steps": [{"kind": "text", "text": "Part of an answer. "}], "crash": true, "stderr": "out of memory"},
+  {"match": "quick", "steps": [
+   {"kind": "text", "text": "Running a few commands.\n\n"},
+   {"kind": "act", "id": "q1", "tool_kind": "execute", "title": "ls", "status": "in_progress", "raw_input": {"command": "ls"}},
+   {"kind": "pause_ms", "ms": 60},
+   {"kind": "act_update", "id": "q1", "status": "completed", "content": "count.py"},
+   {"kind": "pause_ms", "ms": 400},
+   {"kind": "act", "id": "q2", "tool_kind": "execute", "title": "wc -l count.py", "status": "in_progress", "raw_input": {"command": "wc -l count.py"}},
+   {"kind": "pause_ms", "ms": 60},
+   {"kind": "act_update", "id": "q2", "status": "completed", "content": "3 count.py"},
+   {"kind": "pause_ms", "ms": 400},
+   {"kind": "text", "text": "All done."}
+  ]},
+  {"match": "long", "steps": [
+   {"kind": "text", "text": "## A long answer\n\nOne paragraph that is wide enough to wrap at every width the drawer can take, with `inline code`, **bold words** and a [link](https://example.org/page).\n\n- a first item\n- a second item that also wraps, because it goes on for longer than the drawer is wide\n  - an item inside it\n\n"},
+   {"kind": "pause_ms", "ms": 300},
+   {"kind": "text", "text": "```rust\nfn main() {\n    println!(\"a line of code that is longer than the drawer is wide, so that it has to scroll\");\n}\n```\n\n| Name | Lines |\n| --- | --- |\n| count.py | 3 |\n| README.md | 3 |\n\n"},
+   {"kind": "pause_ms", "ms": 300},
+   {"kind": "text", "text": "1. one\n2. two\n3. three\n4. four\n5. five\n6. six\n7. seven\n8. eight\n9. nine\n10. ten\n11. eleven\n12. twelve\n\nThe end."}
+  ]},
+  {"match": "", "steps": [
+   {"kind": "thought", "text": "Looking at the folder first."},
+   {"kind": "text", "text": "First words arrive. "},
+   {"kind": "pause_ms", "ms": 400},
+   {"kind": "act", "id": "c1", "tool_kind": "execute", "title": "ls -la", "status": "in_progress", "raw_input": {"command": "ls -la"}},
+   {"kind": "pause_ms", "ms": 400},
+   {"kind": "act_update", "id": "c1", "status": "completed", "content": "README.md\ncount.py"},
+   {"kind": "text", "text": "The folder holds `README.md` and `count.py`."}
+  ]}
+ ]
+}

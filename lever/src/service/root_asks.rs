@@ -21,6 +21,8 @@ mod recovery;
 mod selection;
 
 use super::Service;
+use super::instances::{AssignmentAccess, DesktopCheck, ProjectCheck, ProjectResult};
+use super::record::InputSource;
 use super::wire::{Effects, PeerReply, RequestOutcome, default_cwd, mcp_result, unix_now};
 use crate::actions::IN_TURN_ROOT_WAIT;
 use crate::log::{Event, Log};
@@ -571,6 +573,12 @@ impl Service {
     }
 
     #[cfg(feature = "test-support")]
+    pub fn hold_desktop_check_for_test(&mut self, log: &mut Log) -> Option<impl FnOnce(&mut Self) + use<>> {
+        self.process_root_asks(log);
+        self.take_desktop_check_for_test()
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn retry_parked_questions_for_test(&mut self) {
         self.root_asks.resume_retry_at = Some(Instant::now());
     }
@@ -675,7 +683,7 @@ impl Service {
         if !self.root_asks.resumed || retry_due {
             self.root_asks.resumed = true;
             self.root_asks.resume_retry_at = None;
-            self.resume_root_asks(log);
+            self.resume_root_asks(None, log);
         }
         effects.broadcasts.extend(self.check_system_records(log));
         let expired = self
@@ -786,9 +794,30 @@ impl Service {
         effects
     }
 
-    /// Sends again every act as root Lever's record keeps, as parked: their
-    /// turns ended when Lever stopped. Fulcrum shows each afresh.
-    fn resume_root_asks(&mut self, log: &mut Log) {
+    fn retry_desktop_questions(&mut self) {
+        self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
+    }
+
+    pub(super) fn resume_root_asks(&mut self, mut checked: Option<(DesktopCheck, ProjectResult)>, log: &mut Log) {
+        if checked.as_ref().is_some_and(|(check, result)| {
+            result.unanswered
+                || match &check.next {
+                    Some((_, folders)) => !self.project_settings_current(folders.revision),
+                    None => !result.resume_valid,
+                }
+        }) {
+            self.retry_desktop_questions();
+            return;
+        }
+        if checked.is_none()
+            && let Err(err) = self.store.retry_ended_root_asks()
+        {
+            let _ = log.write(
+                Event::Error,
+                &format!("could not remove ended desktop questions: {err}"),
+            );
+            self.retry_desktop_questions();
+        }
         let records = match self.store.root_asks() {
             Ok(records) => records,
             Err(err) => {
@@ -796,12 +825,15 @@ impl Service {
                     Event::Error,
                     &format!("could not read the acts as root that wait: {err}"),
                 );
-                self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
+                self.retry_desktop_questions();
                 return;
             }
         };
+        let only = checked.as_ref().map(|(check, _)| check.id.clone());
         for record in records {
-            if self.root_asks.asks.contains_key(&record.id)
+            if only.as_ref().is_some_and(|id| *id != record.id)
+                || self.root_asks.asks.contains_key(&record.id)
+                || self.checking_desktop_question(&record.id)
                 || self.recorded().finding_desktop_asks(&record.thread_id)
                 || self.recorded().desktop_ask_ended(&record.id)
             {
@@ -811,29 +843,125 @@ impl Service {
                 .is_ok_and(|request| request.delegated_copy().is_some())
             {
                 let _ = self.record_copy_answer(&record, None, log);
-                let _ = self.record().end_desktop_ask(&record.id);
-                self.desktop_ask_changed(&record.thread_id, record.turn);
+                self.retire_desktop_question(&record);
                 continue;
             }
-            let id = record.id.clone();
-            let thread_id = record.thread_id.clone();
-            let title = record.title.clone();
-            let turn = record.turn;
-            if let Err(err) = self.root_asks.start(record, None) {
-                // Keep the row and retry if the root helper is not up yet.
-                if err.starts_with(ROOT_HELPER_UNAVAILABLE) {
-                    self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
-                    continue;
-                }
-                let _ = self.record().end_desktop_ask(&id);
-                self.desktop_ask_changed(&thread_id, turn);
-                let outcome = RootOutcome::Failed {
-                    message: err,
-                    output: String::new(),
-                };
-                let text = parked_answer_message(&title, &outcome);
-                let _ = self.queue_root_answer(&thread_id, turn, &text, log);
+            if let Err(err) = self.resume_desktop_question(record, checked.take(), log) {
+                let _ = log.write(Event::Error, &format!("could not check a parked act as root: {err}"));
+                self.retry_desktop_questions();
             }
+        }
+    }
+
+    fn resume_desktop_question(
+        &mut self,
+        record: RootAskRecord,
+        checked: Option<(DesktopCheck, ProjectResult)>,
+        log: &mut Log,
+    ) -> Result<(), String> {
+        let thread = &record.thread_id;
+        let saved = self.recorded();
+        let source = saved.input_source(thread, record.turn)?;
+        if !matches!(source, InputSource::Withdrawn)
+            && (saved.desktop_stop_pending(thread)?
+                || self.delegation_settings().is_none()
+                    && saved.held_link(thread)?.is_some_and(|link| !link.independent))
+        {
+            self.retry_desktop_questions();
+            return Ok(());
+        }
+        if matches!(source, InputSource::Withdrawn)
+            || !self.stands_under_parents(thread)?
+            || matches!(source, InputSource::Personal) && !self.desktop_side_allowed(thread)?
+        {
+            self.retire_desktop_question(&record);
+            return Ok(());
+        }
+        let InputSource::Assigned(assignments) = source else {
+            if checked.is_some() {
+                self.retry_desktop_questions();
+            } else {
+                self.restore_desktop_question(record, log);
+            }
+            return Ok(());
+        };
+        let mut completed = Vec::new();
+        let mut rechecked = false;
+        if let Some((check, result)) = checked {
+            completed = check.completed;
+            if let Some((assignment, folders)) = check.next {
+                completed.push((assignment, folders, result));
+            } else {
+                rechecked = true;
+            }
+            if check.turn != record.turn
+                || !assignments
+                    .iter()
+                    .take(completed.len())
+                    .eq(completed.iter().map(|item| &item.0))
+            {
+                self.retry_desktop_questions();
+                return Ok(());
+            }
+        }
+        let next = if let Some(assignment) = assignments.get(completed.len()) {
+            let Some(meta) = saved.meta(&assignment.child.thread)? else {
+                self.retire_desktop_question(&record);
+                return Ok(());
+            };
+            Some((assignment.clone(), self.folder_rules(meta.cwd)))
+        } else {
+            None
+        };
+        if next.is_none() {
+            for (assignment, folders, result) in &completed {
+                match self.verify_input_assignment(&assignment.child, folders, result)? {
+                    AssignmentAccess::Current => continue,
+                    AssignmentAccess::Withdrawn => self.retire_desktop_question(&record),
+                    AssignmentAccess::Retry => self.retry_desktop_questions(),
+                }
+                return Ok(());
+            }
+            if completed.len() == 1 || rechecked {
+                self.restore_desktop_question(record, log);
+                return Ok(());
+            }
+        }
+        let check = ProjectCheck::DesktopQuestion(DesktopCheck {
+            id: record.id,
+            turn: record.turn,
+            next,
+            completed,
+        });
+        if self.start_project_check(None, check).reply.is_some() {
+            self.retry_desktop_questions();
+        }
+        Ok(())
+    }
+
+    fn retire_desktop_question(&mut self, record: &RootAskRecord) {
+        let _ = self.record().end_desktop_ask(&record.id);
+        self.desktop_ask_changed(&record.thread_id, record.turn);
+    }
+
+    fn restore_desktop_question(&mut self, record: RootAskRecord, log: &mut Log) {
+        let id = record.id.clone();
+        let thread_id = record.thread_id.clone();
+        let title = record.title.clone();
+        let turn = record.turn;
+        if let Err(err) = self.root_asks.start(record, None) {
+            if err.starts_with(ROOT_HELPER_UNAVAILABLE) {
+                self.retry_desktop_questions();
+                return;
+            }
+            let _ = self.record().end_desktop_ask(&id);
+            self.desktop_ask_changed(&thread_id, turn);
+            let outcome = RootOutcome::Failed {
+                message: err,
+                output: String::new(),
+            };
+            let text = parked_answer_message(&title, &outcome);
+            let _ = self.queue_root_answer(&thread_id, turn, &text, log);
         }
     }
 

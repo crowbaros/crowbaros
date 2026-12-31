@@ -96,13 +96,9 @@ impl Inspection {
                     child = parent;
                 }
             }
-            let background = if self.groups.retired(id) {
-                self.groups.background(id, owners.harness, &[])
-            } else {
-                Default::default()
-            };
+            let background = self.groups.retired_background(id, owners.harness, &[]);
             let survivors = &background.workers;
-            thread.retired = background.present();
+            thread.retired = background.may_remain();
             thread.working |= thread.retired && background.count().is_none();
             thread.session_processes = members.iter().any(|(&pid, sample)| {
                 !survivors.contains(&(pid, sample.started))

@@ -1,5 +1,5 @@
 use super::{Store, failed};
-use crate::store::{WaitPlanCheck, WaitRecord};
+use crate::store::{WaitLift, WaitPlanCheck, WaitRecord};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeSet;
 
@@ -96,13 +96,13 @@ impl Store {
     ) -> Result<WaitPlanChanges, String> {
         self.all_or_none("check the saved wait plans", || {
             let mut changes = WaitPlanChanges::default();
-            let lifting = match check {
-                WaitPlanCheck::Notes => None,
+            let (lifting, lift) = match check {
+                WaitPlanCheck::Notes => (None, WaitLift::Message),
                 WaitPlanCheck::Sources => {
                     self.recheck_returned_plans(unavailable, &mut changes).map_err(failed)?;
-                    None
+                    (None, WaitLift::Message)
                 }
-                WaitPlanCheck::Lift(thread) => Some(thread),
+                WaitPlanCheck::Lift(thread, lift) => (Some(thread), lift),
             };
             let plans = self
                 .conn
@@ -112,11 +112,11 @@ impl Store {
                  WHERE w.note_input IS NOT NULL AND (
                    (?1 IS NULL AND (w.held IS NULL OR w.id IN (SELECT id FROM changed_note_plans)
                        OR CASE WHEN json_valid(w.spec) THEN json_type(w.spec,'$.note')='text' END))
-                   OR (w.thread_id=?1 AND w.held IS NOT NULL))
+                   OR (w.thread_id=?1 AND w.held IS NOT NULL AND (?2 OR w.seq IN (SELECT seq FROM deferred_waits))))
                  ORDER BY w.seq",
                 )
                 .and_then(|mut q| {
-                    q.query_map([lifting], |r| {
+                    q.query_map(rusqlite::params![lifting, lift == WaitLift::Message], |r| {
                         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()

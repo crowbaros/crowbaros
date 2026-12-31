@@ -10,7 +10,7 @@ use super::wire::{
 };
 use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::log::Log;
-use crate::store::{QueuedFolder, QueuedRecord};
+use crate::store::{QueuedFolder, QueuedRecord, SteerAcceptance, WaitLift};
 use crowbar_protocol::lever::{
     DocumentAttachmentWire, ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply,
     SteerWire, TurnDelegate, share_kind_is_use,
@@ -64,9 +64,36 @@ impl Service {
         if caller != SendCaller::Person {
             return Vec::new();
         }
+        self.accept_personal_message(thread_id, WaitLift::Message, log)
+    }
+
+    pub(super) fn apply_settled_steers(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        let retry = match self.recorded().settled_steers() {
+            Ok(threads) if threads.is_empty() => false,
+            Ok(threads) => {
+                for thread in threads {
+                    events.extend(self.accept_personal_message(&thread, WaitLift::DeferredSteer, log));
+                }
+                !self.recorded().settled_steers().is_ok_and(|left| left.is_empty())
+            }
+            Err(error) => {
+                store_failed(log, &error);
+                true
+            }
+        };
+        self.record().retry_steers(retry);
+        events
+    }
+
+    fn accept_personal_message(&mut self, thread_id: &str, lift: WaitLift, log: &mut Log) -> Vec<Broadcast> {
         self.turns.personal_message_accepted(thread_id);
-        let mut events = self.end_scheduled_retries(thread_id, log);
-        events.extend(self.lift_waits(thread_id, log));
+        let mut events = match self.end_selected_retries(thread_id, lift, log) {
+            Ok(events) => events,
+            Err(_) if lift == WaitLift::DeferredSteer => return Vec::new(),
+            Err(_) => Vec::new(),
+        };
+        events.extend(self.lift_waits(thread_id, lift, log));
         events
     }
 
@@ -1074,6 +1101,11 @@ impl Service {
             delivery.check.cancel(self);
         }
         let thread_id = pending.thread_id;
+        let acceptance = if pending.stopped {
+            SteerAcceptance::Stopped
+        } else {
+            self.recorded().steer_acceptance(&thread_id, pending.turn, log)
+        };
         let shares_json = (!pending.shares.is_empty())
             .then(|| serde_json::to_string(&pending.shares).ok())
             .flatten();
@@ -1095,6 +1127,7 @@ impl Service {
                 documents: documents_json.as_deref(),
                 now,
             },
+            acceptance,
         ) {
             Ok(seq) => Some(seq),
             Err(err) => {
@@ -1123,7 +1156,7 @@ impl Service {
             thread_id: thread_id.clone(),
             message: event,
         }];
-        if !pending.stopped {
+        if acceptance == SteerAcceptance::Immediate {
             broadcasts.extend(self.message_accepted(&thread_id, pending.caller, log));
         }
         Effects {

@@ -17,7 +17,7 @@ impl Service {
     }
 
     pub(in crate::service) fn idle_for_move(
-        &self,
+        &mut self,
         thread: &str,
         recovering_folder: bool,
         log: &mut Log,
@@ -40,6 +40,7 @@ impl Service {
         let meta = self
             .project_thread(thread, None, recovering_folder, log)
             .map_err(|(_, text)| ProjectError::Invalid(text))?;
+        self.confirm_group_vacancies();
         if self.project_action_before_start(thread)
             || self.integrating_goal(thread)
             || self.cgroups.project_action_running(thread)

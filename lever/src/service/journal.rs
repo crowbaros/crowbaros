@@ -60,6 +60,10 @@ pub(super) struct StoppedLaunch {
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
+    GroupQueue {
+        thread: String,
+        groups: Vec<String>,
+    },
     Turn {
         thread: String,
         turn: u64,
@@ -97,10 +101,26 @@ impl PendingStop {
         matches!(self, Self::Turn {thread, turn, ..} if thread == id && *turn == number)
     }
 
+    fn stops_groups(&self) -> bool {
+        matches!(self, Self::Tasks { .. }) || matches!(self, Self::Group(stop) if stop.by_person)
+    }
+
+    fn supersedes_steer(&self, thread: &str, turn: u64) -> bool {
+        let selected = |input: &TaskChild| input.thread == thread && input.turn == turn;
+        match self {
+            Self::Group(stop) => {
+                stop.by_person && (stop.whole_threads().any(|id| id == thread) || stop.input_turns.iter().any(selected))
+            }
+            Self::Tasks { input_turns, .. } => input_turns.iter().any(selected),
+            Self::NewWaits(scope) => scope.as_deref().is_none_or(|id| id == thread),
+            _ => false,
+        }
+    }
+
     fn covers(&self, id: &str) -> bool {
         match self {
             Self::AllQueues => true,
-            Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
+            Self::Queue(thread) | Self::GroupQueue { thread, .. } | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
             Self::Subagent { thread, .. } => thread.as_deref() == Some(id),
             Self::SubagentLaunch(launch) => launch.thread == id && matches!(launch.scope, HelperStop::Thread(_)),
@@ -152,6 +172,7 @@ pub(super) struct WriteBehindJournal {
     unsaved_ask_ends: BTreeSet<String>,
     task_endings: BTreeSet<(String, u64)>,
     retry_tasks: bool,
+    retry_steers: bool,
     returns: Vec<(TaskReturn, Option<Instant>)>,
     announced_returns: HashSet<(String, String)>,
     changed_groups: HashSet<(String, String)>,
@@ -170,6 +191,10 @@ impl WriteBehindJournal {
         std::mem::take(&mut self.recorded_recoveries)
     }
 
+    pub(super) fn retry_steers(&mut self, retry: bool) {
+        self.retry_steers = retry;
+    }
+
     pub(super) fn retry_wait(&self) -> Option<Duration> {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
@@ -180,6 +205,7 @@ impl WriteBehindJournal {
             || !self.withdrawals.is_empty()
             || !self.recorded_recoveries.is_empty()
             || self.retry_return_updates
+            || self.retry_steers
             || self.retry_tasks)
             .then_some(UNSAVED_RETRY)
             .into_iter()
@@ -262,10 +288,19 @@ impl WriteBehindJournal {
         }
     }
 
-    pub(super) fn group_stop_pending(&self, group: &str) -> bool {
+    pub(super) fn stopping_groups(&self) -> impl Iterator<Item = &str> {
         self.stops
             .iter()
-            .any(|s| matches!(s, PendingStop::Group(stop) if stop.group == group))
+            .flat_map(|stop| match stop {
+                PendingStop::Group(stop) => std::slice::from_ref(&stop.group),
+                PendingStop::GroupQueue { groups, .. } => groups.as_slice(),
+                _ => &[],
+            })
+            .map(String::as_str)
+    }
+
+    pub(super) fn group_stop_pending(&self, group: &str) -> bool {
+        self.stopping_groups().any(|id| id == group)
     }
 
     pub(super) fn input_stop_pending(&self, store: &Store, owner: &InputOwner) -> bool {
@@ -273,7 +308,7 @@ impl WriteBehindJournal {
             PendingStop::Group(stop) => {
                 stop.group == owner.group || stop.by_person && stop.whole_threads().any(|id| id == &owner.parent.thread)
             }
-            PendingStop::Delegate(stop) => stop.child == owner.child,
+            PendingStop::Delegate(stop) => owner.stops_with_task && stop.child == owner.child,
             PendingStop::Tasks {
                 thread,
                 turn,
@@ -281,18 +316,23 @@ impl WriteBehindJournal {
                 input_turns,
                 ..
             } => {
-                thread.as_ref().is_none_or(|id| {
-                    id == &owner.parent.thread && turn.is_none_or(|n| n == owner.parent.turn)
-                        || id == &owner.child.thread
-                            && (owner.open && turn.is_none_or(|n| owner.child.turn <= n)
-                                || owner.interrupted_on_hold && turn.is_none_or(|n| owner.child.turn == n))
+                if thread.as_ref().is_none_or(|id| {
+                    id == &owner.parent.thread
+                        && turn.is_none_or(|n| owner.stops_with_parent_turn && n == owner.parent.turn)
                 }) || children.contains(&owner.parent.thread)
-                    || input_turns.iter().any(|input| {
-                        input.thread == owner.child.thread
-                            && store
-                                .input_assignment(&input.thread, input.turn)
-                                .map_or(true, |assigned| assigned == Some(owner.child.turn))
-                    })
+                {
+                    return true;
+                }
+                owner.stops_with_task
+                    && (thread.as_ref() == Some(&owner.child.thread)
+                        && (owner.open && turn.is_none_or(|n| owner.child.turn <= n)
+                            || owner.interrupted_on_hold && turn.is_none_or(|n| owner.child.turn == n))
+                        || input_turns.iter().any(|input| {
+                            input.thread == owner.child.thread
+                                && store
+                                    .input_assignment(&input.thread, input.turn)
+                                    .map_or(true, |assigned| assigned == Some(owner.child.turn))
+                        }))
             }
             _ => false,
         })
@@ -364,6 +404,48 @@ impl WriteBehindJournal {
 
     pub(super) fn stop_pending(&self, thread: Option<&str>) -> bool {
         self.stops.iter().any(|s| thread.is_none_or(|t| s.covers(t)))
+    }
+
+    fn stopping_input_groups(&self, store: &Store, groups: Vec<String>) -> Result<bool, String> {
+        for group in groups {
+            for stop in &self.stops {
+                let covered = match stop {
+                    PendingStop::Group(stop) if stop.by_person => {
+                        store.group_stop_includes_group(&stop.group, &group)?
+                    }
+                    PendingStop::Tasks { thread, turn, .. } => match thread {
+                        Some(parent) => store.thread_stop_includes_group(parent, *turn, &group)?,
+                        None => true,
+                    },
+                    _ => false,
+                };
+                if covered {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) fn can_release_steer(&self, store: &Store, thread: &str) -> Result<bool, String> {
+        if self.stop_pending(Some(thread)) {
+            return Ok(false);
+        }
+        Ok(!self.stops.iter().any(PendingStop::stops_groups)
+            || !self.stopping_input_groups(store, store.deferred_hold_groups(thread)?)?)
+    }
+
+    pub(super) fn steer_stop_pending(&self, store: &Store, thread: &str, turn: u64) -> bool {
+        let direct = self.stops.iter().any(|stop| stop.supersedes_steer(thread, turn));
+        if !direct && !self.stops.iter().any(PendingStop::stops_groups) {
+            return false;
+        }
+        store.has_deferred_steer(thread, Some(turn)).unwrap_or(true)
+            && (direct
+                || store
+                    .releasable_input_groups(thread)
+                    .and_then(|groups| self.stopping_input_groups(store, groups))
+                    .unwrap_or(true))
     }
 
     pub(super) fn finding_desktop_asks(&self, thread: &str) -> bool {
@@ -544,8 +626,11 @@ impl WriteBehindJournal {
         if self.unsaved_endings.is_empty() {
             return;
         }
-        self.unsaved_endings.retain_mut(|ending| {
-            if ending.retried && store.retrying_text(&ending.thread_id) {
+        let mut endings = std::mem::take(&mut self.unsaved_endings);
+        endings.retain_mut(|ending| {
+            if self.steer_stop_pending(store, &ending.thread_id, ending.turn)
+                || ending.retried && store.retrying_text(&ending.thread_id)
+            {
                 return true;
             }
             ending.retried = true;
@@ -564,6 +649,7 @@ impl WriteBehindJournal {
             self.stops.retain(|stop| !stop.is_turn(&ending.thread_id, ending.turn));
             false
         });
+        self.unsaved_endings = endings;
     }
 
     /// Overlays unsaved turn/subagent endings onto a `ThreadSummary` for `list`.
@@ -643,7 +729,7 @@ impl WriteBehindJournal {
 
 #[cfg(test)]
 mod tests {
-    use super::{UNSAVED_RETRY, WriteBehindJournal};
+    use super::{PendingStop, UNSAVED_RETRY, WriteBehindJournal};
     use crate::store::{NewRequest, NewThread, Store};
     use crowbar_protocol::lever::{RequestQuestion, RequestState};
     use std::collections::BTreeMap;
@@ -731,6 +817,48 @@ mod tests {
     }
 
     #[test]
+    fn an_unsaved_stop_of_a_turn_reading_a_report_does_not_stop_the_reporting_childs_input() {
+        use super::{InputOwner, PendingStop, TaskChild, TaskStop};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("lever.sqlite"), 1).unwrap();
+        let assignment = |thread: &str| TaskChild {
+            thread: thread.into(),
+            turn: 1,
+        };
+        let mut owner = InputOwner {
+            task: "assignment".into(),
+            group: "group".into(),
+            parent: assignment("parent"),
+            child: assignment("middle"),
+            open: true,
+            interrupted_on_hold: false,
+            stopped: false,
+            stops_with_task: true,
+            stops_with_parent_turn: true,
+        };
+        let stop = |thread: &str, turn| PendingStop::Tasks {
+            thread: Some(thread.into()),
+            turn: Some(turn),
+            returns_from: None,
+            children: Vec::new(),
+            input_turns: Vec::new(),
+        };
+        let cancel = PendingStop::Delegate(TaskStop {
+            child: owner.child.clone(),
+            below: Vec::new(),
+            input_turns: Vec::new(),
+        });
+        for (request, reaches_delivered) in [(stop("middle", 2), false), (cancel, false), (stop("parent", 1), true)] {
+            let mut journal = WriteBehindJournal::default();
+            journal.retry_stop(request);
+            owner.stops_with_task = true;
+            assert!(journal.input_stop_pending(&store, &owner));
+            owner.stops_with_task = false;
+            assert_eq!(journal.input_stop_pending(&store, &owner), reaches_delivered);
+        }
+    }
+
+    #[test]
     fn recorded_recovery_keeps_the_service_waking_until_retry() {
         let mut journal = WriteBehindJournal::default();
         journal.keep_recorded_recovery("thread");
@@ -739,6 +867,20 @@ mod tests {
             journal.take_recorded_recoveries().into_iter().collect::<Vec<_>>(),
             ["thread"]
         );
+    }
+
+    #[test]
+    fn pending_group_cleanup_holds_the_group_and_child_queue() {
+        let mut journal = WriteBehindJournal::default();
+        journal.retry_stop(PendingStop::GroupQueue {
+            thread: "child".into(),
+            groups: vec!["group".into(), "inner".into()],
+        });
+        assert!(journal.group_stop_pending("group"));
+        assert!(journal.group_stop_pending("inner"));
+        assert!(!journal.group_stop_pending("other"));
+        assert!(journal.work_stop_pending("child"));
+        assert!(!journal.work_stop_pending("parent"));
     }
 
     #[test]

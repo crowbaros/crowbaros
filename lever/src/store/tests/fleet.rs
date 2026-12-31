@@ -134,7 +134,7 @@ fn equal_targets_keep_their_own_machines_limits_across_a_group_report() {
         }
         let mut target = ready.unwrap();
         target.tasks = receipts.iter().map(|receipt| receipt.id.task.clone()).collect();
-        let returned = store.begin_result_turn(&target, "Results", 15, &[]).unwrap();
+        let (returned, _) = store.begin_result_turn(&target, "Results", 15, &[]).unwrap();
         let limits = store.report_limits("parent", returned).unwrap();
         let access: Vec<_> = limits.iter().map(|limit| limit.access).collect();
         assert_eq!(access, named.then_some(FilesOnly).as_slice());
@@ -755,6 +755,57 @@ fn group_pause_a_later_stop_keeps_unsent_paired_work_until_resume_or_group_stop(
             let stop = store.group_to_stop("parent", group, true).unwrap().unwrap();
             store.stop_group(&stop, 13).unwrap();
             assert_eq!(stored(&store, task).summary.status(), Some(State::Stopped));
+        }
+    }
+}
+
+#[test]
+fn a_suppressed_paired_group_loses_stop_when_only_independent_work_remains() {
+    for peers in [&["B"][..], &["B", "C"][..]] {
+        let store = store_in_temp("independent-pair");
+        let mut receipts = assign(&store, peers);
+        let group = receipts[0].id.group.clone();
+        for receipt in &receipts {
+            store
+                .reconcile_fleet(contact(&store, receipt), receipt, 11)
+                .unwrap()
+                .unwrap();
+        }
+        for pause in [true, false] {
+            store.set_group_pause("parent", &group, pause).unwrap().unwrap();
+        }
+        store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+        let later = store.create_turn("parent", "Next", None, 13).unwrap();
+        store.stop_tasks(Some("parent"), Some(later), None).unwrap();
+        for (index, receipt) in receipts.iter_mut().enumerate() {
+            let before = store.group_tasks("parent", &group).unwrap();
+            assert_eq!(before.len(), peers.len());
+            assert!(
+                before
+                    .iter()
+                    .all(|task| task.group_work_pending && task.can_stop_group())
+            );
+            receipt.independent = true;
+            store
+                .reconcile_fleet(contact(&store, receipt), receipt, 14)
+                .unwrap()
+                .unwrap();
+            let attached = index + 1 < peers.len();
+            for by_person in [true, false] {
+                assert_eq!(
+                    store.group_to_stop("parent", &group, by_person).unwrap().is_some(),
+                    attached
+                );
+            }
+            let after = store.group_tasks("parent", &group).unwrap();
+            assert_eq!(after.len(), peers.len());
+            for (task, old) in after.iter().zip(before) {
+                assert_eq!(task.group_work_pending, attached);
+                assert_eq!(task.can_stop_group(), attached);
+                if !attached {
+                    assert!(task.supersedes(&old));
+                }
+            }
         }
     }
 }

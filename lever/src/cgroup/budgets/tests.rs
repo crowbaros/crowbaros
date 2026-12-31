@@ -1,11 +1,12 @@
 use super::*;
-use crate::cgroup::Inspection;
+use crate::cgroup::{EarlierWork, Inspection};
 use crate::log::Log;
 use crowbar_protocol::lever::{
     ActivityThread, ProcessRole,
     ResourceLimit::{Maximum, Unlimited},
 };
 use proptest::prelude::*;
+use std::collections::HashSet;
 use std::process::{Command, Stdio};
 
 fn manager(root: &Path) -> CgroupManager {
@@ -542,23 +543,154 @@ fn project_budgets_recognize_only_the_registered_owner_and_never_elevate_an_unkn
 }
 
 #[test]
+fn machine_activity_a_reused_group_number_cannot_hide_a_command_or_an_adopted_worker() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for older in [true, false] {
+        command_in_reused_group(older);
+    }
+}
+
+fn command_in_reused_group(older: bool) {
+    use std::io::{BufRead, BufReader};
+
+    let program = r#"import os, subprocess, sys
+command = subprocess.Popen(["sleep", "30"], start_new_session=True)
+print(command.pid, flush=True)
+launcher = os.fork()
+if launcher == 0:
+    os.setpgid(0, 0)
+    worker = subprocess.Popen(["sleep", "30"])
+    print(worker.pid, flush=True)
+    os._exit(0)
+os.waitpid(launcher, 0)
+print(launcher, flush=True)
+sys.stdin.read()
+"#;
+    let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+    let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+    let [command, worker, launcher] = std::array::from_fn(|_| lines.next().unwrap().unwrap().parse::<u32>().unwrap());
+    let children = [command, worker];
+    let exits = children.map(|pid| sys::PidFd::open(pid).unwrap());
+    let mut groups = CgroupManager::disabled();
+    groups.prepare_work("other", Some("book"), None).unwrap();
+    groups.prepare_work("current", Some("trip"), None).unwrap();
+    groups.record_fallback_process("other", command, sys::start_time(command).unwrap() - 1);
+    let birth = sys::start_time(worker).unwrap();
+    let stale = if older { birth - 1 } else { birth + 1 };
+    groups.record_fallback_process("other", launcher, stale);
+    groups.record_fallback_process("current", harness.id(), sys::start_time(harness.id()).unwrap());
+    let mut rows = [row("other", "book"), row("current", "trip")];
+    Inspection {
+        groups: groups.clone(),
+        owners: HashMap::new(),
+    }
+    .measure(&mut rows);
+    let visible = groups.thread_child_pids("current", Some(harness.id()), &[]);
+    let owner = groups.thread_id_for_pid(worker);
+    let stale_stop = groups.claim_fallback(worker, (launcher, stale));
+    let stale_wait = groups.pid_belongs_to_thread("other", worker, None, &[]);
+    let mut pending = {
+        let _pass = sys::cleanup_pass();
+        groups.kill_thread_group("current", &[])
+    };
+    while let Some(tree) = pending.pop() {
+        std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
+        let _pass = sys::cleanup_pass();
+        pending.extend(groups.kill_fallback_tree(tree, &[]));
+    }
+    harness.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while exits.iter().any(|fd| !fd.has_exited()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stopped = exits.map(|fd| {
+        let ended = fd.has_exited();
+        if !ended {
+            let _ = fd.terminate(true);
+        }
+        ended
+    });
+    reap_workers(&children, &[]);
+    assert_eq!(owner.as_deref(), Some("current"));
+    assert!(!stale_stop && !stale_wait);
+    assert_eq!(stopped, [true, true]);
+    assert!(rows[0].processes.is_empty());
+    for child in children {
+        assert!(visible.contains(&child));
+        assert!(
+            rows[1]
+                .processes
+                .iter()
+                .any(|p| p.pid == child && p.project.as_deref() == Some("trip"))
+        );
+    }
+}
+
+#[test]
+fn machine_activity_drops_a_delayed_inspection_after_pruning_a_reused_group() {
+    use crate::cgroup::tests::group_child;
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let mut leader = group_child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut worker = group_child(i32::try_from(group).unwrap());
+    let mut groups = CgroupManager::disabled();
+    groups.prepare_work("earlier", Some("book"), None).unwrap();
+    groups.prepare_work("current", Some("trip"), None).unwrap();
+    groups.record_fallback_process("earlier", group, birth - 1);
+    let delayed = Inspection {
+        groups: groups.clone(),
+        owners: HashMap::new(),
+    };
+    groups.prune_fallback_groups("earlier", &[]);
+    groups.record_fallback_process("current", group, birth);
+    assert!(leader.wait().unwrap().success());
+    let mut rows = [row("earlier", "book")];
+    delayed.measure(&mut rows);
+    let owner = groups.thread_id_for_pid(worker.id());
+    assert!(worker.wait().unwrap().success());
+    assert_eq!(owner.as_deref(), Some("current"));
+    assert!(!delayed.placements().current());
+    assert!(rows[0].processes.is_empty());
+}
+
+#[test]
 fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_group() {
     let root = tempfile::tempdir().unwrap();
     let mut groups = manager(root.path());
     fixture(root.path(), "book");
     groups.prepare_work("editor", Some("book"), Some(budget())).unwrap();
-    groups.record_fallback_process("other", 42, 3);
+    let mut leader = crate::cgroup::tests::group_child(0);
+    let group = leader.id();
+    let mut worker = crate::cgroup::tests::group_child(i32::try_from(group).unwrap());
+    let process = sys::LiveProcess::read(worker.id()).unwrap();
+    let birth = sys::start_time(group).unwrap();
+    groups.record_fallback_process("other", group, birth);
+    let mut running = groups.clone();
+    groups.record_ending_group("other", (group, birth));
+    assert!(worker.wait().unwrap().success());
     groups.root_dir = Some(PathBuf::from("/sys/fs/cgroup/example"));
-    let owner = |path: &str| {
-        groups.thread_id_for_orphan(&crate::sys::ReapedOrphan {
-            pid: 43,
-            command: None,
-            pgrp: Some(42),
-            start_time: Some(4),
-            proc_cgroup: Some(format!("0::{path}\n")),
-            status: crate::sys::decode_wait_status(0),
-        })
+    let orphan = |path: &str| crate::sys::ReapedOrphan {
+        pid: process.pid,
+        command: None,
+        pgrp: Some(process.group),
+        session: Some(process.session),
+        start_time: Some(process.started),
+        proc_cgroup: Some(format!("0::{path}\n")),
+        status: crate::sys::decode_wait_status(0),
     };
+    let owner = |path| groups.thread_id_for_orphan(&orphan(path));
+    let stopping = |path| {
+        let (thread, member) = groups.orphan_owner(&orphan(path)).unwrap();
+        member.is_some_and(|process| groups.ending_member(&thread, process))
+    };
+    assert!(!stopping("/example/threads/.projects/book/editor/task"));
+    assert!(stopping("/example/lever"));
     assert_eq!(
         owner("/example/threads/.projects/book/editor/task").as_deref(),
         Some("editor")
@@ -566,6 +698,16 @@ fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_gro
     assert_eq!(owner("/example/threads/.projects/trip/editor"), None);
     assert_eq!(owner("/example/threads/editor"), None);
     assert_eq!(owner("/example/lever").as_deref(), Some("other"));
+    running.root_dir.clone_from(&groups.root_dir);
+    let moved = orphan("/example/threads/.projects/book/editor/task");
+    assert_eq!(running.thread_id_for_orphan(&moved).as_deref(), Some("editor"));
+    assert!(running.empty_fallback_owners().next().is_none());
+    assert!(running.tracks_fallback("other", (group, birth)));
+    assert!(leader.wait().unwrap().success());
+    for (thread, group) in running.empty_fallback_owners().collect::<Vec<_>>() {
+        running.prune_empty_fallback_group(&thread, group);
+    }
+    assert!(!running.tracks_fallback("other", (group, birth)));
 }
 
 #[test]
@@ -654,6 +796,108 @@ fn project_budgets_restart_stops_only_the_recorded_standalone_action() {
     assert!(recovered.leaf_dir(run).is_none());
     let sibling = recovered.prepare_work("editor", Some("book"), Some(budget())).unwrap();
     assert_eq!(sibling, Some(project.join("editor")));
+}
+
+#[test]
+fn project_budgets_releases_an_unreadable_standalone_copy_after_its_leaf_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let mut before = manager(root.path());
+    let project = fixture(root.path(), "book");
+    let run = "a-run";
+    let action = before.action_dir("book", None, run, Some("draft"), None).unwrap();
+    let leaf = project.join(run);
+    mark_populated(&leaf);
+    let saved = HashMap::from([(run.into(), before.saved_group(run).unwrap())]);
+    drop(action);
+    let restore = fs::metadata(&project).unwrap().permissions();
+    fs::set_permissions(&project, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut groups = manager(root.path());
+    groups.recover_work(&HashSet::new(), &saved);
+    assert!(groups.action_uses_copy("book", "draft"));
+    fs::set_permissions(&project, restore).unwrap();
+    fs::remove_dir_all(&leaf).unwrap();
+    groups.confirm_vacancies(|_, _| true);
+    let mut released = false;
+    groups.release_drained_copies(|owner, id, _| {
+        released = owner == run && id == "draft";
+        released
+    });
+    assert!(!groups.action_uses_copy("book", "draft"));
+    assert!(released);
+}
+
+#[test]
+fn project_budgets_forget_a_standalone_action_that_drains_during_recovery() {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut before = manager(root.path());
+    let project = fixture(root.path(), "book");
+    let run = "a-run";
+    let action = before.action_dir("book", None, run, Some("draft"), None).unwrap();
+    let mut value = serde_json::to_value(before.saved_group(run).unwrap()).unwrap();
+    value["absent"] = true.into();
+    let saved = HashMap::from([(run.into(), serde_json::from_value(value).unwrap())]);
+    fs::write(project.join(run).join("cgroup.kill"), "").unwrap();
+    drop(action);
+    let events = project.join(run).join("cgroup.events");
+    mkfifoat(CWD, &events, Mode::RUSR | Mode::WUSR).unwrap();
+    let mut groups = manager(root.path());
+    let updates = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut first = OpenOptions::new().write(true).open(&events).unwrap();
+            fs::remove_file(&events).unwrap();
+            fs::write(&events, "populated 0\n").unwrap();
+            writeln!(first, "populated 1").unwrap();
+        });
+        groups.recover_work(&HashSet::new(), &saved)
+    });
+    assert!(!groups.action_uses_copy("book", "draft"));
+    assert!(matches!(updates.as_slice(), [(owner, None)] if owner == run));
+}
+
+#[test]
+fn project_budgets_release_an_interrupted_standalone_copy_only_after_its_own_group_drains() {
+    let root = tempfile::tempdir().unwrap();
+    let mut before = manager(root.path());
+    let project = fixture(root.path(), "book");
+    let run = "a-run";
+    let action = before.action_dir("book", None, run, Some("draft"), None).unwrap();
+    let leaf = project.join(run);
+    mark_populated(&leaf);
+    let mut value = serde_json::to_value(before.saved_group(run).unwrap()).unwrap();
+    value["absent"] = true.into();
+    let saved = HashMap::from([(run.into(), serde_json::from_value(value).unwrap())]);
+    drop(action);
+    let recover = || {
+        let mut groups = manager(root.path());
+        groups.recover_work(&HashSet::new(), &saved);
+        groups.release_drained_copies(|_, _, _| panic!("unverified action"));
+        assert!(groups.action_uses_copy("book", "draft"));
+        groups
+    };
+    let mut held = recover();
+    let old = root.path().join("old");
+    fs::rename(&leaf, &old).unwrap();
+    fs::create_dir(&leaf).unwrap();
+    fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+    recover();
+    held.release_drained_copies(|_, _, _| panic!("the replacement is empty"));
+    fs::rename(&project, root.path().join("prior")).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::rename(&old, &leaf).unwrap();
+    fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+    recover();
+    held.release_drained_copies(|_, _, _| false);
+    assert!(held.action_uses_copy("book", "draft"));
+    held.release_drained_copies(|owner, id, _| owner == run && id == "draft");
+    assert!(!held.action_uses_copy("book", "draft"));
 }
 
 #[test]
@@ -836,6 +1080,10 @@ fn reused_group_identities(replacement: Replacement) {
     store
         .recover_groups(|saved| displaced.recover_work(&known, saved))
         .unwrap();
+    assert!(matches!(
+        displaced.retirement("writer", None, &[]),
+        EarlierWork::Unverified
+    ));
     assert!(displaced.prepare_work("writer", Some("trip"), None).is_err());
     if matches!(replacement, Replacement::Populated) {
         assert_eq!(fs::read(project.join(run).join("cgroup.kill")).unwrap(), b"");
@@ -849,6 +1097,7 @@ fn reused_group_identities(replacement: Replacement) {
     assert_eq!(fs::read(nested.join("cgroup.kill")).unwrap(), b"");
     assert_eq!(fs::read(project.join(run).join("cgroup.kill")).unwrap(), b"");
     assert!(!store.saved_groups().unwrap().contains_key(run));
+    assert!(matches!(later.retirement("writer", None, &[]), EarlierWork::Unverified));
     assert!(later.thread_dir("writer").is_none());
     assert!(later.prepare_work("writer", Some("trip"), None).is_err());
 }
@@ -1166,6 +1415,12 @@ fn replacement_after_absence(reuse: bool, failure: Option<&str>) {
     let mut later = manager(root.path());
     assert!(store.recover_groups(|saved| later.recover_work(&known, saved)).is_err());
     assert!(later.leaf_dir("writer").is_none());
+    let earlier = later.retirement("writer", None, &[]);
+    if failure.is_some() {
+        assert!(matches!(earlier, EarlierWork::Unverified));
+    } else {
+        assert!(matches!(earlier, EarlierWork::Empty));
+    }
     assert!(later.thread_dir("writer").is_none());
     assert!(!later.project_action_idle("writer"));
     assert!(later.project_action_running("writer"));
@@ -1980,7 +2235,7 @@ fn project_budgets_a_failed_session_placement_still_distinguishes_the_new_fallba
     groups.note_spawn_placement_failed(thread, &io::Error::other("unavailable"), &mut log);
     groups.record_fallback_process(thread, new.id(), crate::sys::start_time(new.id()).unwrap());
     assert!(!session.exists());
-    assert_eq!(groups.retirement(thread, None, &[]).unwrap().1, Some(1));
+    assert_eq!(groups.retirement(thread, None, &[]).confirmed().unwrap().1, Some(1));
     let scanned = groups.session_child_pids(thread, new.id(), &[]);
     drop(old.stdin.take());
     old.wait().unwrap();
@@ -1990,7 +2245,7 @@ fn project_budgets_a_failed_session_placement_still_distinguishes_the_new_fallba
     groups.clear_unreserved_retirement(thread);
     let blocked = groups.session_has_other_work(thread);
     let helpers = groups.helper_dir(thread);
-    assert!(groups.retirement(thread, None, &[]).is_none());
+    assert!(groups.retirement(thread, None, &[]).confirmed().is_none());
     drop(new.stdin.take());
     new.wait().unwrap();
     assert!(!blocked, "the earlier group has emptied");
@@ -2033,7 +2288,7 @@ fn project_budgets_a_second_restart_preserves_older_workers_under_the_same_limit
     assert_ne!(session, earlier);
     assert_eq!(session.parent(), Some(leaf.as_path()));
     assert_eq!(recovered.thread_id_for_pid(worker.id()).as_deref(), Some(thread));
-    assert_eq!(recovered.retirement(thread, None, &[]).unwrap().1, Some(1));
+    assert_eq!(recovered.retirement(thread, None, &[]).confirmed().unwrap().1, Some(1));
     assert!(recovered.session_has_other_work(thread));
     assert_eq!(fs::read_to_string(project.join("cpu.max")).unwrap(), "50000 100000\n");
     drop(worker.stdin.take());
@@ -2261,11 +2516,11 @@ fn machine_activity_an_empty_session_cannot_explain_an_occupied_thread() {
     groups.retire("writer", None);
     let session = groups.separate_session("writer").unwrap().unwrap();
     fs::write(session.join("cgroup.events"), "populated 1\n").unwrap();
-    assert!(groups.retirement("writer", None, &[]).is_none());
+    assert!(matches!(groups.retirement("writer", None, &[]), EarlierWork::Empty));
     fs::write(session.join("cgroup.events"), "populated 0\n").unwrap();
-    assert_eq!(groups.retirement("writer", None, &[]).unwrap().1, None);
+    assert_eq!(groups.retirement("writer", None, &[]).confirmed().unwrap().1, None);
     fs::write(thread.join("cgroup.events"), "populated 0\n").unwrap();
-    assert!(groups.retirement("writer", None, &[]).is_none());
+    assert!(matches!(groups.retirement("writer", None, &[]), EarlierWork::Empty));
 }
 
 #[test]
@@ -2517,4 +2772,119 @@ fn project_budgets_action_reserves_only_its_destination_until_the_nested_group_d
     let _next = launch(&mut groups, "notes").unwrap();
     assert!(groups.action_uses_copy("book", "notes"));
     assert!(!groups.action_uses_copy("book", "draft"));
+}
+
+#[test]
+fn machine_activity_a_foreign_group_cannot_claim_an_adopted_worker_after_its_session_leader_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for reaped in [false, true] {
+        departed_session(reaped);
+    }
+}
+
+fn departed_session(reaped: bool) {
+    use std::io::{BufRead, BufReader};
+
+    let program = r#"import os, subprocess, sys
+launcher = os.fork()
+if launcher == 0:
+    os.setpgid(0, 0)
+    worker = subprocess.Popen(["sleep", "30"])
+    print(worker.pid, flush=True)
+    os._exit(0)
+os.waitpid(launcher, 0)
+print(launcher, flush=True)
+sys.stdin.read()
+"#;
+    let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+    let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+    let [worker, launcher] = std::array::from_fn(|_| lines.next().unwrap().unwrap().parse::<u32>().unwrap());
+    let fd = sys::PidFd::open(worker).unwrap();
+    let stale = sys::start_time(worker).unwrap() - 1;
+    let mut groups = CgroupManager::disabled();
+    groups.prepare_work("other", Some("book"), None).unwrap();
+    groups.prepare_work("current", Some("trip"), None).unwrap();
+    groups.record_fallback_process("other", launcher, stale);
+    groups.record_fallback_process("current", harness.id(), sys::start_time(harness.id()).unwrap());
+    drop(harness.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sys::live_session(harness.id()).is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(sys::live_session(harness.id()).is_none());
+    if reaped {
+        harness.wait().unwrap();
+    }
+    let owner = groups.thread_id_for_pid(worker);
+    let stale_stop = groups.claim_fallback(worker, (launcher, stale));
+    let stale_wait = groups.pid_belongs_to_thread("other", worker, None, &[]);
+    let mut pending = {
+        let _pass = sys::cleanup_pass();
+        groups.kill_thread_group("other", &[])
+    };
+    while let Some(tree) = pending.pop() {
+        std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
+        let _pass = sys::cleanup_pass();
+        pending.extend(groups.kill_fallback_tree(tree, &[]));
+    }
+
+    let killed = fd.has_exited();
+    if !killed {
+        let _ = fd.terminate(true);
+    }
+    let _ = harness.wait();
+    reap_workers(&[worker], &[]);
+    assert!(!killed && !stale_stop && !stale_wait);
+    assert_ne!(owner.as_deref(), Some("other"));
+}
+
+#[test]
+fn machine_activity_follows_an_adopted_group_leader_and_its_child_to_the_same_session() {
+    use std::io::{BufRead, BufReader};
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let program = r#"import os, sys
+middle = os.fork()
+if middle == 0:
+    leader = os.fork()
+    if leader == 0:
+        os.setpgid(0, 0)
+        child = os.fork()
+        if child == 0:
+            os.execvp("sleep", ["sleep", "30"])
+        print(os.getpid(), child, flush=True)
+        os.execvp("sleep", ["sleep", "30"])
+    os._exit(0)
+os.waitpid(middle, 0)
+sys.stdin.read()
+"#;
+    let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+    let line = BufReader::new(harness.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    let pids: Vec<u32> = line.split(' ').map(|p| p.parse().unwrap()).collect();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while sys::parent_group_session(pids[0]).unwrap().0 != std::process::id() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(sys::parent_group_session(pids[0]).unwrap().0, std::process::id());
+    let mut groups = CgroupManager::disabled();
+    groups.prepare_work("current", Some("trip"), None).unwrap();
+    groups.record_fallback_process("current", harness.id(), sys::start_time(harness.id()).unwrap());
+    let owners: Vec<_> = pids.iter().map(|&p| groups.thread_id_for_pid(p)).collect();
+    let listed = groups.thread_child_pids("current", Some(harness.id()), &[]);
+    let seen: Vec<_> = pids.iter().map(|p| listed.contains(p)).collect();
+    for &pid in &pids {
+        let _ = sys::PidFd::open(pid).unwrap().terminate(true);
+    }
+    drop(harness.stdin.take());
+    let _ = harness.wait();
+    reap_workers(&pids, &[]);
+    assert_eq!(owners, [Some("current".to_owned()), Some("current".to_owned())]);
+    assert_eq!(seen, [true, true]);
 }

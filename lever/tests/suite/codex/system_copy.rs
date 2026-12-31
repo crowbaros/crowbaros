@@ -351,8 +351,13 @@ fn a_success_reply_without_the_live_selection_check_is_not_an_application() {
 }
 
 #[test]
-fn a_refusal_a_stale_selection_or_a_missing_copy_while_the_ask_is_open_never_applies() {
-    for expected in ["refused", "stale", "missing"] {
+fn a_refusal_or_a_change_of_selection_copy_or_owner_while_the_ask_is_open_never_applies() {
+    for (case, expected) in [
+        ("refused", "refused"),
+        ("stale", "stale"),
+        ("discarded", "missing"),
+        ("foreign", "missing"),
+    ] {
         let dir = TempDir::new();
         let (decide, receive) = mpsc::channel();
         let mut receive = Some(receive);
@@ -368,13 +373,13 @@ fn a_refusal_a_stale_selection_or_a_missing_copy_while_the_ask_is_open_never_app
         watch_child(&mut watcher, &asking);
         assert_eq!(asking["system_copy"]["state"], "asking", "{asking}");
         assert_eq!(asking["system_copy"]["selected"], json!(["/etc/motd"]));
-        if expected == "refused" {
+        if case == "refused" {
             decide.send(Answer::No).unwrap();
         } else {
-            if expected == "missing" {
-                fs::write(dir.0.join("discarded"), "").unwrap();
-            } else {
+            if case == "stale" {
                 fs::write(dir.0.join("in-copy"), "different\n").unwrap();
+            } else {
+                fs::write(dir.0.join(case), "").unwrap();
             }
             decide.send(yes()).unwrap();
             root.wait_for_withdrawn(1);

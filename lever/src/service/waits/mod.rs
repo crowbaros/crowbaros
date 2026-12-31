@@ -570,7 +570,9 @@ impl Service {
     /// them: what tells a thread's own processes from theirs.
     pub(super) fn thread_harness_identity(&self, thread_id: &str) -> (Option<u32>, Vec<u32>) {
         let key = super::HarnessKey::Thread(thread_id.to_string());
-        let harness_pid = self.thread_harness(thread_id).and_then(crate::harness::Harness::pid);
+        let harness_pid = self
+            .thread_harness(thread_id)
+            .and_then(crate::harness::protected_harness_pid);
         let mut other_harnesses = self.active_harness_pids(Some(&key));
         other_harnesses.extend(self.departing_pids_of(&key));
         (harness_pid, other_harnesses)
@@ -642,13 +644,13 @@ impl Service {
         self.gather_departing();
         let keep = self.active_harness_pids(None);
         let _cleanup = sys::cleanup_pass();
-        let mut retired = HashSet::new();
+        let mut exited = HashSet::new();
         for orphan in sys::reap_orphans_with_info(&keep) {
-            let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) else {
+            let Some((tid, fallback)) = self.cgroups.orphan_owner(&orphan) else {
                 continue;
             };
             if !sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
-                let pid_only = self.cgroups.ending_command(&orphan) || self.rechecking_exit(&tid, &orphan);
+                let pid_only = fallback.is_some_and(|member| self.stopping_member(&tid, member));
                 self.waits.buffer_process_exit(
                     &tid,
                     orphan.pid,
@@ -658,12 +660,21 @@ impl Service {
                     pid_only,
                 );
             }
-            if self.cgroups.retired(&tid) {
-                retired.insert(tid);
+            if fallback.is_some() || self.cgroups.retired(&tid) {
+                exited.insert(tid);
             }
         }
-        for tid in retired {
-            self.retired_child_exited(&tid);
+        let empty = self.cgroups.empty_fallback_owners().collect::<Vec<_>>();
+        for (thread, group) in empty {
+            self.cgroups.prune_empty_fallback_group(&thread, group);
+            exited.insert(thread);
+        }
+        for tid in exited {
+            if self.cgroups.retired(&tid) {
+                self.retired_child_exited(&tid);
+            } else {
+                self.cgroups.prune_empty_fallback_groups(&tid, &[]);
+            }
         }
         self.finish_stop_harvest();
         self.cgroups.forget_reaped_groups();

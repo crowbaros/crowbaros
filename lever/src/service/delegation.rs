@@ -57,6 +57,21 @@ pub(super) struct DelegateSession<'a> {
     recovery: Option<&'a super::turns::RecoveryBinding>,
 }
 
+impl<'a> DelegateSession<'a> {
+    fn saved(meta: &'a ThreadMeta, turn: u64, assignment: u64) -> Self {
+        Self {
+            turn,
+            cwd: &meta.cwd,
+            mode: &meta.mode,
+            model: meta.model.as_deref(),
+            effort: meta.effort.as_deref(),
+            from_person: false,
+            paused_assignment: Some(assignment),
+            recovery: None,
+        }
+    }
+}
+
 impl<'a> From<&'a super::turns::WorkingTurn> for DelegateSession<'a> {
     fn from(active: &'a super::turns::WorkingTurn) -> Self {
         Self {
@@ -66,7 +81,7 @@ impl<'a> From<&'a super::turns::WorkingTurn> for DelegateSession<'a> {
             model: active.desired_model.as_deref(),
             effort: active.desired_effort.as_deref(),
             from_person: active.from_person,
-            paused_assignment: active.parked_assignment(),
+            paused_assignment: active.parked_assignment().filter(|&turn| turn != active.turn),
             recovery: active.recovery.as_deref(),
         }
     }
@@ -263,6 +278,10 @@ fn storage(err: String) -> RequestOutcome {
     error_outcome(ErrorCode::StorageError, &err)
 }
 
+fn session_error(error: ProjectError) -> RequestOutcome {
+    error_outcome(error.code(), error.message())
+}
+
 fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
 }
@@ -410,7 +429,7 @@ impl Service {
             };
             let saved = match record.limited_session(child, id) {
                 Ok(saved) => saved,
-                Err(err) => return storage(err),
+                Err(err) => return session_error(err),
             };
             if id != instance
                 || saved.as_ref() != Some(session)
@@ -436,7 +455,8 @@ impl Service {
         let promoted = match task {
             Some(expected) => self
                 .record()
-                .promote(child, expected, (mode != before).then_some(&mode), &over),
+                .promote(child, expected, (mode != before).then_some(mode.as_str()), &over)
+                .map(|changes| self.publish_group_changes(changes)),
             None => self.record().promote_side(child, &source, &mode, &over).map(|changed| {
                 if changed {
                     vec![thread_updated(child, ThreadChange::default())]
@@ -449,9 +469,18 @@ impl Service {
             Ok(broadcasts) if broadcasts.is_empty() => {
                 refused("Check the thread’s access and Stop status before making it independent.")
             }
-            Ok(broadcasts) => {
+            Ok(mut broadcasts) => {
                 if task.is_some() {
                     self.release_promoted_prompt(child);
+                    if mode != before {
+                        broadcasts.push(thread_updated(
+                            child,
+                            ThreadChange {
+                                mode: Some(mode),
+                                ..ThreadChange::default()
+                            },
+                        ));
+                    }
                 }
                 RequestOutcome {
                     reply: Some(Reply::Ok.into()),
@@ -876,29 +905,27 @@ impl Service {
         cwd: &'a str,
         result: &'a ProjectResult,
     ) -> Result<CatalogDirectory<'a>, RequestOutcome> {
+        let matches = |result: Result<bool, ProjectError>| match result {
+            Ok(matches) => Ok(matches),
+            Err(error @ ProjectError::Storage(_)) => Err(error_outcome(error.code(), error.message())),
+            Err(_) => Ok(false),
+        };
+        let record = self.recorded();
         let copy_matches = match thread {
-            Some(id) => match self.recorded().copy_for_thread(id) {
-                Ok(copy) => copy.as_ref() == result.checked_copy.as_ref(),
-                Err(error @ ProjectError::Storage(_)) => {
-                    return Err(error_outcome(error.code(), error.message()));
-                }
-                Err(_) => false,
-            },
+            Some(id) => matches(
+                record
+                    .copy_for_thread(id)
+                    .map(|copy| copy.as_ref() == result.checked_copy.as_ref()),
+            )?,
             None => true,
         };
         let copy_folder_ok = match &result.destination {
             Some(Ok(folders)) => {
-                match self.recorded().checked_copy_folder_matches(
-                    cwd,
-                    folders.projects(),
-                    result.checked_copy.is_some(),
-                ) {
-                    Ok(matches) => matches,
-                    Err(error @ ProjectError::Storage(_)) => {
-                        return Err(error_outcome(error.code(), error.message()));
+                matches(record.checked_copy_folder_matches(cwd, folders.projects(), result.checked_copy.is_some()))?
+                    && match thread {
+                        Some(id) => matches(record.check_catalog_folder(id, folders.projects()))?,
+                        None => true,
                     }
-                    Err(_) => false,
-                }
             }
             _ => true,
         };
@@ -906,7 +933,6 @@ impl Service {
             Some(Ok(folders))
                 if copy_matches
                     && copy_folder_ok
-                    && thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders.projects()))
                     && result.folder().is_none_or(|folder| {
                         folders.session.first().is_some_and(|checked| {
                             std::path::Path::new(&checked.path) == std::path::Path::new(&folder.cwd)
@@ -917,10 +943,11 @@ impl Service {
                 Some(folders)
             }
             None if copy_matches
-                && self
-                    .recorded()
-                    .reserved_project_folders()
-                    .is_ok_and(|roots| !self.catalog_needs_folder(&roots)) =>
+                && matches(
+                    record
+                        .reserved_project_folders()
+                        .map(|roots| !self.catalog_needs_folder(&roots)),
+                )? =>
             {
                 None
             }
@@ -951,7 +978,7 @@ impl Service {
             || record.being_deleted(child)
             || record.archived(child).map_err(storage)?
             || assigned_instance != instance
-            || record.limited_session(child, instance).map_err(storage)?.as_ref() != Some(session)
+            || record.limited_session(child, instance).map_err(session_error)?.as_ref() != Some(session)
         {
             return Err(refused(
                 "The thread or its harness changed before the message was sent.",
@@ -1063,7 +1090,7 @@ impl Service {
             return Err(invalid.into());
         }
         let pending = active.move_commit.as_ref().filter(|mc| !mc.committed);
-        if active.task_context == Some(super::turns::TaskContext::Handoff)
+        if active.is_handoff()
             && (pending.is_some() || active.carries_persons_goals() && active.handoff_pending)
             && record.has_open_goals(thread)?
         {

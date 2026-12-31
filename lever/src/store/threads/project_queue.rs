@@ -2,6 +2,7 @@ mod status;
 
 use super::Store;
 use super::order::{HELD_BACK, ready_to_start};
+use crate::project::ProjectError;
 use crowbar_protocol::lever::ProjectCapacity;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
@@ -51,7 +52,19 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
+    pub(crate) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), ProjectError> {
+        if !self
+            .assignment_project_matches(child, turn)
+            .map_err(ProjectError::Storage)?
+        {
+            return Err(ProjectError::Refused(
+                "The parent’s project changed. Give the work again.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn assignment_project_matches(&self, child: &str, turn: u64) -> Result<bool, String> {
         let binding: Option<(String, String)> = self
             .conn
             .prepare_cached(
@@ -66,12 +79,10 @@ impl Store {
                     .optional()
             })
             .map_err(failed)?;
-        if let Some((parent, project)) = binding
-            && self.delegation_project(&parent)?.as_ref() != Some(&project)
-        {
-            return Err("The parent’s project changed. Give the work again.".into());
+        match binding {
+            Some((parent, project)) => Ok(self.delegation_project(&parent)?.as_ref() == Some(&project)),
+            None => Ok(true),
         }
-        Ok(())
     }
 
     pub(super) fn group_project(&self, group: &str, parent: &str) -> Result<Option<String>, String> {

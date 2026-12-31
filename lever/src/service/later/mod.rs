@@ -42,7 +42,7 @@ use super::wire::{
     unix_now,
 };
 use crate::log::Log;
-use crate::store::{WaitPlanCheck, WaitRecord};
+use crate::store::{WaitLift, WaitPlanCheck, WaitRecord};
 use crate::sys::{self, PidFd, ProcessExitStatus};
 use crowbar_protocol::lever::{ErrorCode, Reply as WireReply, TaskChild, TurnState, WaitWire};
 use serde_json::{Value, json};
@@ -167,7 +167,7 @@ impl Service {
 
     pub(super) fn restore_queued_work(&mut self) {
         for thread in self.recorded().queued_threads().unwrap_or_default() {
-            if self.recorded().queue_held_by_pause(&thread) == Ok(true) {
+            if self.recorded().queue_needs_recovery(&thread) == Ok(true) {
                 self.rearm_thread_for_runnable_instance(&thread);
             } else {
                 self.rearm_queue_after_goal_stop(&thread, None);
@@ -779,7 +779,7 @@ impl Service {
     }
 
     fn ready_for_wait(&self, id: &str, thread: &str, retry: bool) -> bool {
-        self.ready_for_machine_turn(thread, retry) && self.store.wait_paused(id) == Ok(false)
+        self.ready_for_machine_turn(thread, retry) && self.recorded().wait_paused(id) == Ok(false)
     }
 
     fn wait_start_delayed(&self, id: &str) -> bool {
@@ -1383,22 +1383,19 @@ impl Service {
     /// The person's next message to a thread lifts the hold on its waits.
     /// A wait for once whose time passed, or whose process ended, while it
     /// was held stays held as `passed`: what came then starts no turn.
-    pub(super) fn lift_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn lift_waits(&mut self, thread_id: &str, lift: WaitLift, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         let now = unix_now();
         let mut broadcasts = self.refresh_wait_clock(now, log);
-        let mut held = match self.store.waits(Some(thread_id)) {
-            Ok(waits) => waits
-                .into_iter()
-                .filter(WaitRecord::lifts_on_message)
-                .collect::<Vec<_>>(),
+        let mut held = match self.store.waits_to_lift(thread_id, lift) {
+            Ok(waits) => waits,
             Err(err) => {
                 store_failed(log, &err);
                 return broadcasts;
             }
         };
         if !held.is_empty() {
-            let hidden = match self.record().recheck_wait_plans(WaitPlanCheck::Lift(thread_id)) {
+            let hidden = match self.record().recheck_wait_plans(WaitPlanCheck::Lift(thread_id, lift)) {
                 Ok(hidden) => hidden,
                 Err(err) => {
                     store_failed(log, &err);
@@ -1449,7 +1446,11 @@ impl Service {
                 }
             }
         }
-        let lifted = match self.store.lift_waits(thread_id, now) {
+        let result = match lift {
+            WaitLift::Message => self.store.lift_waits(thread_id, now),
+            WaitLift::DeferredSteer => self.store.lift_selected_waits(thread_id, now, lift),
+        };
+        let lifted = match result {
             Ok(lifted) => lifted,
             Err(err) => {
                 store_failed(log, &err);

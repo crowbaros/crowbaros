@@ -30,15 +30,16 @@ use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::AssignmentLimits;
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentProgress, CheckedFolder,
-    CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage,
-    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop, IncomingAssignment,
-    IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
-    NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
-    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
-    StandingChoice, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary,
-    TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignedTurn, AssignmentAnswer, AssignmentProgress,
+    CheckedFolder, CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread,
+    DiscussionPage, DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop,
+    IncomingAssignment, IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
+    NewThreadMove, NewVideo, NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult,
+    PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget,
+    SavedAccess, SideLink, Speaker, StandingChoice, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
@@ -94,6 +95,12 @@ pub(super) struct Recorder<'a> {
     store: &'a Store,
     journal: &'a mut WriteBehindJournal,
     turns: &'a mut TurnTracker,
+}
+
+pub(super) enum InputSource {
+    Withdrawn,
+    Personal,
+    Assigned(Vec<AssignedTurn>),
 }
 
 pub(super) struct ReadOnlyLink {
@@ -969,6 +976,21 @@ impl<'a> Recorded<'a> {
         self.journal.work_stop_pending(thread)
     }
 
+    pub(super) fn parent_stop_pending(&self, thread: &str, turn: Option<u64>) -> bool {
+        self.journal.work_stop_pending(thread)
+            || self.journal.stop_pending(Some(thread)) && self.store.has_deferred_steer(thread, None).unwrap_or(true)
+            || self
+                .journal
+                .stopping_groups()
+                .any(|id| self.store.thread_stop_includes_group(thread, turn, id).unwrap_or(true))
+    }
+
+    pub(super) fn group_work_stop_pending(&self, group: &str) -> bool {
+        self.journal
+            .stopping_groups()
+            .any(|id| self.store.group_stop_includes_group(group, id).unwrap_or(true))
+    }
+
     pub(super) fn task_pending(&self, thread: &str) -> bool {
         self.journal.task_pending(thread)
     }
@@ -989,7 +1011,11 @@ impl<'a> Recorded<'a> {
         self.store.allows_unreviewed(thread)
     }
 
-    pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
+    pub(super) fn assignment_project_matches(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.assignment_project_matches(child, turn)
+    }
+
+    pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), ProjectError> {
         self.store.check_assignment_project(child, turn)
     }
 
@@ -1373,6 +1399,39 @@ impl<'a> Recorded<'a> {
         match self.latest_turn(thread_id) {
             Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
             _ => None,
+        }
+    }
+
+    pub(super) fn settled_steers(&self) -> Result<Vec<String>, String> {
+        let mut ready = Vec::new();
+        for thread in self.store.settled_steers()? {
+            if self.journal.can_release_steer(self.store, &thread)? {
+                ready.push(thread);
+            }
+        }
+        Ok(ready)
+    }
+
+    pub(super) fn steer_acceptance(&self, thread: &str, turn: u64, log: &mut Log) -> crate::store::SteerAcceptance {
+        use crate::store::SteerAcceptance;
+        if let Some(prompt) = self.turns.working_prompt(thread, turn) {
+            return if prompt.stop_asked.is_some() {
+                SteerAcceptance::AfterTurn
+            } else {
+                SteerAcceptance::Immediate
+            };
+        }
+        if self.journal.turn_ending(thread, turn) == Some(&TurnState::Stopped) {
+            return SteerAcceptance::Stopped;
+        }
+        match self.store.turn_state(thread, turn) {
+            Ok(Some(TurnState::Working)) => SteerAcceptance::AfterTurn,
+            Ok(Some(TurnState::Stopped) | None) => SteerAcceptance::Stopped,
+            Ok(Some(_)) => SteerAcceptance::Immediate,
+            Err(error) => {
+                store_failed(log, &error);
+                SteerAcceptance::Stopped
+            }
         }
     }
 
@@ -1811,30 +1870,95 @@ impl<'a> Recorded<'a> {
         self.store.request_paused(thread, turn)
     }
 
+    pub(super) fn wait_paused(&self, id: &str) -> Result<bool, String> {
+        self.store.wait_paused(id)
+    }
+
     pub(super) fn queue_paused(&self, thread: &str) -> Result<bool, String> {
         self.store.queue_paused(thread)
     }
 
-    pub(super) fn queue_held_by_pause(&self, thread: &str) -> Result<bool, String> {
-        self.store.queue_held_by_pause(thread)
+    pub(super) fn queue_needs_recovery(&self, thread: &str) -> Result<bool, String> {
+        self.store.queue_needs_recovery(thread)
     }
 
     pub(super) fn input_assignment(&self, thread: &str, turn: u64) -> Result<Option<u64>, String> {
         self.store.input_assignment(thread, turn)
     }
 
+    fn input_owner_stopped(&self, owner: &crate::store::InputOwner) -> bool {
+        owner.stopped || self.journal.input_stop_pending(self.store, owner)
+    }
+
+    pub(super) fn desktop_stop_pending(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.work_stop_pending(thread)
+            || self.stop_pending(None)
+                && self
+                    .threads_above(thread)?
+                    .iter()
+                    .any(|parent| self.stop_pending(Some(parent))))
+    }
+
+    pub(super) fn input_source(&self, thread: &str, turn: u64) -> Result<InputSource, String> {
+        if self.archived(thread)?
+            || self.being_deleted(thread)
+            || matches!(self.turn_state(thread, turn)?, None | Some(TurnState::Stopped))
+            || self.turn_stop_asked(thread, turn)
+            || matches!(self.goal_turn(thread, turn)?, crate::store::GoalTurn::Closed)
+        {
+            return Ok(InputSource::Withdrawn);
+        }
+        let owners = self.store.authority_owners(thread, turn)?;
+        if owners.is_empty() {
+            return Ok(InputSource::Personal);
+        }
+        let mut assignments = Vec::with_capacity(owners.len());
+        for owner in owners {
+            if self.input_owner_stopped(&owner)
+                || !self.assignment_project_matches(&owner.child.thread, owner.child.turn)?
+            {
+                return Ok(InputSource::Withdrawn);
+            }
+            assignments.push(AssignedTurn {
+                task: owner.task,
+                child: owner.child,
+            });
+        }
+        assignments.sort_by(|a, b| a.child.thread.cmp(&b.child.thread));
+        if !assignments.iter().any(|owner| owner.child.thread == thread) {
+            return Ok(InputSource::Withdrawn);
+        }
+        Ok(InputSource::Assigned(assignments))
+    }
+
+    pub(super) fn assignment_parents(&self, thread: &str, turn: u64) -> Result<Vec<AssignedTurn>, ProjectError> {
+        let Some(assigned) = self
+            .turns
+            .working_turn(thread)
+            .filter(|active| active.turn == turn)
+            .and_then(super::turns::WorkingTurn::parked_assignment)
+        else {
+            return Ok(Vec::new());
+        };
+        let changed = || ProjectError::Refused("The assignment changed. Give the work again.");
+        let InputSource::Assigned(mut owners) = self.input_source(thread, turn).map_err(ProjectError::Storage)? else {
+            self.check_assignment_project(thread, assigned)?;
+            return Err(changed());
+        };
+        let leaf = owners
+            .iter()
+            .position(|owner| owner.child.thread == thread && owner.child.turn == assigned)
+            .ok_or_else(changed)?;
+        owners.remove(leaf);
+        Ok(owners)
+    }
+
     pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> bool {
         self.goal_closed(thread, turn)
             || match self.store.input_owners(thread, turn) {
-                Ok(owners) => owners
-                    .iter()
-                    .any(|owner| owner.stopped || self.journal.input_stop_pending(self.store, owner)),
+                Ok(owners) => owners.iter().any(|owner| self.input_owner_stopped(owner)),
                 Err(_) => true,
             }
-    }
-
-    pub(super) fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
-        self.store.report_assignment(group)
     }
 
     pub(super) fn parked_assignment(
@@ -2175,7 +2299,7 @@ impl<'a> Recorded<'a> {
         self.store.exchanges_messages(group)
     }
 
-    pub(super) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {
+    pub(super) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, ProjectError> {
         self.store.limited_session(thread, instance)
     }
 
@@ -2640,6 +2764,10 @@ impl<'a> Recorder<'a> {
         self.store.release_group_copy(owner, copy, kind)
     }
 
+    pub(super) fn save_vacant_group(&self, owner: &str, group: &crate::cgroup::SavedGroup) -> bool {
+        self.store.save_vacant_group(owner, group)
+    }
+
     pub(super) fn save_group(&self, owner: &str, group: Option<&crate::cgroup::SavedGroup>) -> Result<(), String> {
         self.store.save_group(owner, group)
     }
@@ -3018,6 +3146,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn retry_steers(&mut self, retry: bool) {
+        self.journal.retry_steers(retry);
+    }
+
     /// Tries again to save each end the store did not take.
     pub(super) fn save_endings(&mut self) {
         self.journal.flush(self.store);
@@ -3177,15 +3309,20 @@ impl<'a> Recorder<'a> {
                 .map(|(project, thread)| super::wire::goals_changed(project, thread)),
         );
         for broadcast in broadcasts {
-            if let EventFrame::Event(event) = &broadcast.message
-                && let WireEvent::ShareRequest { thread, request, .. } = event.as_ref()
+            let EventFrame::Event(event) = &broadcast.message else {
+                continue;
+            };
+            if let WireEvent::Wait { wait, .. } = event.as_ref()
+                && self.turns.attached_task_parent(&wait.thread).is_some()
+            {
+                self.turns.check_input_rows(&wait.thread);
+            }
+            if let WireEvent::ShareRequest { thread, request, .. } = event.as_ref()
                 && request.state == ShareRequestState::Waiting
             {
                 self.save_text(thread, log);
             }
-            if let EventFrame::Event(event) = &broadcast.message
-                && let WireEvent::Task { thread, task } = event.as_ref()
-            {
+            if let WireEvent::Task { thread, task } = event.as_ref() {
                 self.turns.row_told(thread, task);
                 if (task.ended.is_some() || task.independent)
                     && matches!(
@@ -3569,6 +3706,13 @@ impl<'a> Recorder<'a> {
         self.store.set_side_mode(side, mode, own, unix_now())
     }
 
+    pub(super) fn hold_assignment_return(&mut self, thread: &str, turn: u64) -> Result<Option<String>, String> {
+        Ok(self
+            .store
+            .pending_goal_return(thread, turn)?
+            .then(|| self.hold_goal_dispatch(thread, turn, "goal-access")))
+    }
+
     pub(super) fn hold_goal_dispatch(&mut self, thread: &str, turn: u64, fallback: &str) -> String {
         let reason = self
             .store
@@ -3666,32 +3810,14 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread: &str,
         task: &str,
-        mode: Option<&String>,
+        mode: Option<&str>,
         over: &[String],
-    ) -> Result<Vec<Broadcast>, String> {
-        let assignments = self.store.promote_in(thread, task, mode.map(String::as_str), over)?;
-        let lowered = mode.filter(|_| !assignments.is_empty()).map(|mode| {
-            thread_updated(
-                thread,
-                ThreadChange {
-                    mode: Some(mode.clone()),
-                    ..ThreadChange::default()
-                },
-            )
-        });
+    ) -> Result<Vec<(String, TaskSummary)>, String> {
+        let assignments = self.store.promote_in(thread, task, mode, over)?;
         if !assignments.is_empty() {
             self.turns.remember_parent(thread, None);
         }
-        for (parent, task) in &assignments {
-            if task.pause.is_some() && !task.group_paused() {
-                self.turns.look_for_notices(parent);
-            }
-        }
-        Ok(assignments
-            .into_iter()
-            .map(|(parent, summary)| task_event(parent, summary))
-            .chain(lowered)
-            .collect())
+        Ok(assignments)
     }
 
     pub(super) fn cancel_task(&mut self, stop: &TaskStop) -> Result<(), String> {
@@ -3736,15 +3862,19 @@ impl<'a> Recorder<'a> {
         self.store.set_group_pause(parent, group, pause)
     }
 
+    pub(super) fn drop_stopped_group_queue(&mut self, thread: &str) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.store.drop_stopped_group_queue(thread)
+    }
+
     pub(super) fn take_stopped_group_inputs(&mut self) -> Result<StoppedGroupInputs, String> {
         self.store.take_stopped_group_inputs()
     }
 
     pub(super) fn stop_group(&mut self, stop: &GroupStop) -> Result<Vec<Broadcast>, String> {
         self.journal.forget_group_return(&stop.group);
-        Ok(self
-            .store
-            .stop_group(stop, unix_now())?
+        let tasks = self.store.stop_group(stop, unix_now())?;
+        self.turns.check_input_rows(&stop.parent);
+        Ok(tasks
             .into_iter()
             .map(|task| task_event(stop.parent.clone(), task))
             .collect())
@@ -3813,7 +3943,7 @@ impl<'a> Recorder<'a> {
         message: &str,
         now: i64,
         inputs: &[NoteInput],
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<u64>), String> {
         self.turns
             .remember_parent(&target.parent, self.store.task_for_child(&target.parent)?.as_ref());
         let turn = self.store.begin_result_turn(target, message, now, inputs)?;
@@ -4153,8 +4283,18 @@ impl<'a> Recorder<'a> {
 
     /// Keeps a message the harness took into a turn with that turn and removes
     /// its steering reservation in one SQLite transaction.
-    pub(super) fn steer_taken(&mut self, queued_id: &str, steer: crate::store::NewSteer<'_>) -> Result<u64, String> {
-        self.store.accept_queued_steer(queued_id, steer)
+    pub(super) fn steer_taken(
+        &mut self,
+        queued_id: &str,
+        steer: crate::store::NewSteer<'_>,
+        acceptance: crate::store::SteerAcceptance,
+    ) -> Result<u64, String> {
+        let thread = steer.thread_id;
+        let seq = self.store.accept_queued_steer(queued_id, steer, acceptance)?;
+        if acceptance == crate::store::SteerAcceptance::AfterTurn && self.turns.attached_task_parent(thread).is_some() {
+            self.turns.check_input_rows(thread);
+        }
+        Ok(seq)
     }
 
     /// Keeps a wait that outlasts its turn.
@@ -4920,7 +5060,9 @@ impl<'a> Recorder<'a> {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         self.journal.save_incomplete(self.store);
-        if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
+        if self.journal.steer_stop_pending(self.store, thread_id, turn) {
+            self.journal.push_turn_ending(thread_id, turn, state, error);
+        } else if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
             if state == TurnState::Stopped {
                 self.save_turn_stop(thread_id, turn, log);
@@ -5032,7 +5174,7 @@ impl<'a> Recorder<'a> {
         } else {
             self.journal.clear_subagent_stop(subagent_id);
         }
-        self.check_paused_operation(thread_id, turn);
+        self.check_assignment_operation(thread_id, turn);
         broadcasts
     }
 
@@ -5224,7 +5366,7 @@ impl<'a> Recorder<'a> {
         } else {
             self.store.upsert_subagent(patch, now)?
         };
-        self.check_paused_operation(patch.thread_id, turn);
+        self.check_assignment_operation(patch.thread_id, turn);
         if let crate::store::SubagentOrigin::Pending(run) = patch.origin
             && !self.turns.is_working_subagent(&record.id)
         {
@@ -5313,7 +5455,7 @@ impl<'a> Recorder<'a> {
                 }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
                 if patch.state.is_some() {
-                    self.check_paused_operation(patch.thread_id, turn);
+                    self.check_assignment_operation(patch.thread_id, turn);
                 }
                 if check_changed {
                     self.turns.goal_work_changed(patch.thread_id, turn);
@@ -5331,8 +5473,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    fn check_paused_operation(&mut self, thread: &str, turn: u64) {
-        if self.turns.attached_task_parent(thread).is_some() && self.store.request_paused(thread, turn) == Ok(true) {
+    fn check_assignment_operation(&mut self, thread: &str, turn: u64) {
+        if self.turns.attached_task_parent(thread).is_some()
+            && self.store.operation_affects_rows(thread, turn) == Ok(true)
+        {
             self.turns.check_input_rows(thread);
         }
     }
@@ -5411,7 +5555,7 @@ impl<'a> Recorder<'a> {
         match self.store.upsert_subagent_act(&patch, unix_now()) {
             Ok(act) => {
                 if patch.state.is_some() {
-                    self.check_paused_operation(patch.thread_id, turn);
+                    self.check_assignment_operation(patch.thread_id, turn);
                 }
                 if act.state == ActState::Background {
                     self.turns.bind_command(
@@ -5839,7 +5983,7 @@ impl<'a> Recorder<'a> {
             };
             let saved = self.store.upsert_subagent_act(&patch, unix_now());
             let record = saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
-            self.check_paused_operation(thread_id, turn);
+            self.check_assignment_operation(thread_id, turn);
             let event = Broadcast {
                 thread_id: thread_id.to_string(),
                 message: subagent_act_event(thread_id, turn, sub_id, &record),
@@ -5860,7 +6004,7 @@ impl<'a> Recorder<'a> {
         let saved = self.store.record_act(&patch, unix_now());
         let (actual_turn, record, check_changed) =
             saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
-        self.check_paused_operation(thread_id, actual_turn);
+        self.check_assignment_operation(thread_id, actual_turn);
         if check_changed {
             self.turns.goal_work_changed(thread_id, actual_turn);
         }

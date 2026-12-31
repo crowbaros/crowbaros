@@ -365,6 +365,9 @@ pub struct TaskSummary {
     pub group: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub group_stopped: bool,
+    /// The group still has attached work to stop after its report was suppressed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub group_work_pending: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub stopping: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1208,7 +1211,8 @@ impl TaskSummary {
 
     pub fn can_stop_group(&self) -> bool {
         !self.group_stopped
-            && (self.active_and_attached()
+            && (self.group_work_pending
+                || self.active_and_attached()
                 || self.group_paused()
                 || self.return_pending
                 || self.recovery.is_some_and(|r| r.state.held()))
@@ -1410,7 +1414,7 @@ impl TaskSummary {
                         .is_none_or(|(now, old)| now.copy_id == old.copy_id))
             && (!previous.group_stopped || self.group_stopped)
             && (!previous.stopping || self.stopping || !self.state.is_active())
-            && !(self.group_stopped && self.return_pending)
+            && !(self.group_stopped && (self.return_pending || self.group_work_pending))
             && (self.child.is_none() || self.child == previous.child || resumed || went_on || previous.waits_to_start())
             && (!previous.independent || self.independent || self.child.is_none())
             && (previous.waits_to_start() || !self.waits_to_start())
@@ -1429,6 +1433,7 @@ impl TaskSummary {
                             || decision > prior_decision
                             || messages > prior_messages
                             || self.group_stopped != previous.group_stopped
+                            || self.group_work_pending != previous.group_work_pending
                             || self.return_pending != previous.return_pending
                             || arrival > prior_arrival
                             || self.changes != previous.changes
@@ -3050,6 +3055,7 @@ mod proofs {
             id: String::new(),
             group: String::new(),
             group_stopped: stopped,
+            group_work_pending: false,
             stopping: false,
             pause: None,
             return_pending: false,
@@ -3077,6 +3083,22 @@ mod proofs {
             project_limit: None,
             needs: None,
         }
+    }
+
+    /// For every local task state without a pause or recovery, Stop is
+    /// available exactly for attached active work, a pending group report
+    /// or other attached work. A recorded group Stop always takes priority.
+    /// Unwind 3 covers empty strings and lists.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn a_suppressed_report_can_leave_work_to_stop() {
+        let mut task = member(kani::any(), 0, kani::any());
+        task.independent = kani::any();
+        task.return_pending = kani::any();
+        task.group_work_pending = kani::any();
+        let active = matches!(task.state, TaskState::Starting | TaskState::Working) && !task.independent;
+        let pending = active || task.return_pending || task.group_work_pending;
+        assert_eq!(task.can_stop_group(), pending && !task.group_stopped);
     }
 
     /// For all access pairs, independent flags, child presence and combinations

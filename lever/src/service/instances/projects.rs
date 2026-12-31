@@ -20,7 +20,7 @@ use crate::project::{
     CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
     StartFolders, open_unfollowed,
 };
-use crate::store::{CheckedFolder, DelegateGroup, TaskResultPage};
+use crate::store::{AssignedTurn, CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
     ClientRequest, CopyFolder, DirectoryIdentity, ErrorCode, PendingWork, ProjectCapabilityPolicy, ProjectCopy,
     ProjectDelegation, RequestLink, SendDelegate, TaskChild,
@@ -296,6 +296,35 @@ pub(in super::super) struct StartCheck {
     pub(in super::super) copy: Option<Box<ProjectCopy>>,
 }
 
+struct AssignmentFolder {
+    owner: AssignedTurn,
+    folders: FolderRules,
+    process: Option<PathBuf>,
+    copy: Option<CheckedCopy>,
+}
+
+impl AssignmentFolder {
+    fn check(self, home: &Path, roots: Option<&[Folder]>) -> (AssignedTurn, FolderRules, ProjectResult) {
+        let rules: Vec<_> = self
+            .folders
+            .rules
+            .iter()
+            .map(|rule| PathBuf::from(&rule.folder))
+            .collect();
+        let cwd = &self.folders.cwd;
+        let mut resolved = resolve(Some(cwd.into()), &rules, true, self.process);
+        let destination = roots
+            .map(|reserved| destination_folders(cwd, home, reserved, self.copy.as_ref(), &rules, resolved.as_mut()));
+        let result = ProjectResult {
+            resolved,
+            destination,
+            checked_copy: self.copy,
+            ..ProjectResult::default()
+        };
+        (self.owner, self.folders, result)
+    }
+}
+
 struct ResumeFolder {
     folder: CheckedFolder,
     process: Option<PathBuf>,
@@ -315,6 +344,19 @@ impl ResumeFolder {
                 || destination_folders(path, home, roots, self.copy.as_ref(), &self.rules, Some(&mut found)).is_ok())
             && found.matches == self.matches
     }
+}
+
+pub(in super::super) enum AssignmentAccess {
+    Current,
+    Withdrawn,
+    Retry,
+}
+
+pub(in super::super) struct DesktopCheck {
+    pub(in super::super) id: String,
+    pub(in super::super) turn: u64,
+    pub(in super::super) next: Option<(AssignedTurn, FolderRules)>,
+    pub(in super::super) completed: Vec<(AssignedTurn, FolderRules, ProjectResult)>,
 }
 
 pub(in super::super) struct GroupResume {
@@ -461,6 +503,7 @@ pub(in super::super) enum ProjectCheck {
         folders: FolderRules,
         needs_checked_folder: bool,
     },
+    DesktopQuestion(DesktopCheck),
     ReleaseGroup(Box<GroupResume>),
     ResumeGroup {
         child: String,
@@ -575,6 +618,7 @@ impl ProjectCheck {
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
             Self::Prompt { child, .. } | Self::ResumeGroup { child, .. } => Some(child),
+            Self::DesktopQuestion(check) => Some(&check.next.as_ref()?.0.child.thread),
             Self::Discussion { call, .. } => Some(&call.scope.sender.thread),
             Self::Steer { request, .. } => request.thread.as_deref(),
             _ => None,
@@ -591,6 +635,7 @@ impl ProjectCheck {
             | Self::Automatic { .. }
             | Self::ReportFolder { .. }
             | Self::ReleaseGroup(_)
+            | Self::DesktopQuestion(DesktopCheck { next: None, .. })
             | Self::Capture { .. }
             | Self::Catalog { .. }
             | Self::Probe { .. }
@@ -610,6 +655,10 @@ impl ProjectCheck {
             | Self::Assign(AssignmentCheck { folders, .. })
             | Self::StartTask(StartCheck { folders, .. })
             | Self::Prompt { folders, .. }
+            | Self::DesktopQuestion(DesktopCheck {
+                next: Some((_, folders)),
+                ..
+            })
             | Self::ResumeGroup { folders, .. }
             | Self::Discussion { folders, .. }
             | Self::Steer { folders, .. }
@@ -889,6 +938,7 @@ pub(in super::super) struct ProjectResult {
     /// The check did not finish in time, or its worker ended without a result.
     pub(in super::super) unanswered: bool,
     pub(in super::super) resume_valid: bool,
+    pub(in super::super) parents: Vec<(AssignedTurn, FolderRules, ProjectResult)>,
     instances: Vec<CheckedInstance>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
@@ -992,6 +1042,14 @@ impl ProjectResult {
             .ok_or(COPY_CHANGED)?
             .as_ref()
             .map_err(|error| *error)
+    }
+
+    pub(in super::super) fn assignment_folder_unavailable(&self) -> bool {
+        self.matches().is_none()
+            || matches!(
+                &self.destination,
+                Some(Err(ProjectError::Filesystem(_) | ProjectError::MissingFolder(_)))
+            )
     }
 
     pub(in super::super) fn folder(&self) -> Option<&CheckedFolder> {
@@ -1289,6 +1347,23 @@ impl Service {
 
     pub(in super::super) fn check_project_folders(&mut self, peer: u64, check: ProjectCheck) -> RequestOutcome {
         self.start_project_check(Some(peer), check)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(in super::super) fn take_desktop_check_for_test(&mut self) -> Option<impl FnOnce(&mut Self) + use<>> {
+        let projects = &mut self.instances.projects;
+        let index = projects
+            .iter()
+            .position(|job| matches!(job.request, Some((_, ProjectCheck::DesktopQuestion(_)))))?;
+        let job = projects.remove(index);
+        Some(move |service: &mut Self| service.instances.projects.push(job))
+    }
+
+    pub(in super::super) fn checking_desktop_question(&self, id: &str) -> bool {
+        self.instances
+            .projects
+            .iter()
+            .any(|job| matches!(&job.request, Some((_, ProjectCheck::DesktopQuestion(check))) if check.id == id))
     }
 
     pub(in super::super) fn checking_automatic_start(&self, thread: &str) -> bool {
@@ -1892,6 +1967,7 @@ impl Service {
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::Side { .. }
+            | ProjectCheck::DesktopQuestion(_)
             | ProjectCheck::Discussion { .. }
             | ProjectCheck::Capability(_)
             | ProjectCheck::ThreadImage { .. }
@@ -1955,6 +2031,51 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (mut cwd, mut folders) = check.folders();
+        let mut parents = Vec::new();
+        if let ProjectCheck::Prompt { child, turn, .. }
+        | ProjectCheck::LaunchPrompt {
+            thread: child, turn, ..
+        } = &check
+        {
+            let record = self.recorded();
+            let owners = match record.assignment_parents(child, *turn) {
+                Ok(owners) => owners,
+                Err(ProjectError::Refused(message)) => {
+                    return match self.record().hold_assignment_return(child, *turn) {
+                        Ok(reason) => error_outcome(ErrorCode::Refused, reason.as_deref().unwrap_or(message)),
+                        Err(error) => error_outcome(ErrorCode::StorageError, &error),
+                    };
+                }
+                Err(error) => return error_outcome(error.code(), error.message()),
+            };
+            for owner in owners {
+                let meta = match record.meta(&owner.child.thread) {
+                    Ok(Some(meta)) => meta,
+                    Ok(None) => return failed(),
+                    Err(error) => return error_outcome(ErrorCode::StorageError, &error),
+                };
+                let copy = match record.copy_for_thread(&owner.child.thread) {
+                    Ok(copy) => copy,
+                    Err(error) => return error_outcome(error.code(), error.message()),
+                };
+                parents.push(AssignmentFolder {
+                    process: self
+                        .thread_harness(&owner.child.thread)
+                        .and_then(crate::harness::Harness::session_process_cwd),
+                    folders: self.folder_rules(meta.cwd),
+                    owner,
+                    copy,
+                });
+            }
+        }
+        let parent_roots = if parents.is_empty() {
+            None
+        } else {
+            let Ok(roots) = self.recorded().reserved_project_folders() else {
+                return failed();
+            };
+            self.catalog_needs_folder(&roots).then_some(roots)
+        };
         let image_folders = matches!(
             &check,
             ProjectCheck::Launch {
@@ -2041,6 +2162,10 @@ impl Service {
                 folders: FolderRules { cwd, .. },
                 ..
             })
+            | ProjectCheck::DesktopQuestion(DesktopCheck {
+                next: Some((_, FolderRules { cwd, .. })),
+                ..
+            })
             | ProjectCheck::ResumeGroup {
                 folders: FolderRules { cwd, .. },
                 ..
@@ -2058,12 +2183,31 @@ impl Service {
             },
             _ => None,
         };
-        let release = if let ProjectCheck::ReleaseGroup(resume) = &check {
+        let checked_folders: Option<Vec<_>> = match &check {
+            ProjectCheck::ReleaseGroup(resume) => Some(
+                resume
+                    .waiting
+                    .iter()
+                    .zip(&resume.checked)
+                    .map(|((child, _), (rules, result))| (child, rules, result))
+                    .collect(),
+            ),
+            ProjectCheck::DesktopQuestion(DesktopCheck {
+                next: None, completed, ..
+            }) => Some(
+                completed
+                    .iter()
+                    .map(|(owner, rules, result)| (&owner.child, rules, result))
+                    .collect(),
+            ),
+            _ => None,
+        };
+        let release = if let Some(checked_folders) = checked_folders {
             let Ok(roots) = self.recorded().reserved_project_folders() else {
                 return failed();
             };
             let mut pending = Vec::new();
-            for ((child, _), (rules, checked)) in resume.waiting.iter().zip(&resume.checked) {
+            for (child, rules, checked) in checked_folders {
                 let Some(folder) = checked.folder() else {
                     return failed();
                 };
@@ -2178,6 +2322,7 @@ impl Service {
                 | ProjectCheck::StartTask(_)
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::ResumeGroup { .. }
+                | ProjectCheck::DesktopQuestion(_)
                 | ProjectCheck::Discussion { .. }
                 | ProjectCheck::Steer { .. }
                 | ProjectCheck::Parent { .. }
@@ -2332,6 +2477,10 @@ impl Service {
                         .map(|(home, reads)| crate::agent_home::Roster::read(home.as_deref(), reads.as_deref())),
                     unanswered: false,
                     resume_valid,
+                    parents: parents
+                        .into_iter()
+                        .map(|parent| parent.check(&home, parent_roots.as_deref()))
+                        .collect(),
                     instances,
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),

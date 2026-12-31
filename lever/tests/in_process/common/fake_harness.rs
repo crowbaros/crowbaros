@@ -519,6 +519,7 @@ impl HarnessFactory for FakeHarnessFactory {
             session_continuation_key: self.session_continuation_key.clone(),
             owner: options.thread_id,
             loading_history: None,
+            scheduled: None,
             exited: false,
             deferred: false,
             initialized: false,
@@ -543,6 +544,7 @@ pub(crate) struct FakeHarness {
     session_continuation_key: Option<String>,
     owner: Option<String>,
     loading_history: Option<String>,
+    scheduled: Option<String>,
     exited: bool,
     deferred: bool,
     initialized: bool,
@@ -747,6 +749,12 @@ impl Harness for FakeHarness {
             if self.deferred {
                 return taken;
             }
+            self.scheduled = self
+                .owner
+                .as_ref()
+                .filter(|thread| g.pending_schedule.as_ref() == Some(thread))
+                .and_then(|thread| self.thread_to_session.get(thread))
+                .cloned();
             if let Some(event) = self.owner.as_deref().and_then(|id| g.buffered.get_mut(id)?.pop_front()) {
                 g.events.push_back(event);
             }
@@ -1039,6 +1047,10 @@ impl Harness for FakeHarness {
     fn stop_moved_command(&mut self, harness_call_id: &str) {
         let mut inner = self.handle.inner.lock().unwrap();
         inner.stopped_commands.push(harness_call_id.to_owned());
+    }
+
+    fn scheduled_session(&self) -> Option<&str> {
+        self.scheduled.as_deref()
     }
 
     fn scheduling(&self) -> bool {

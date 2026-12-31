@@ -71,7 +71,7 @@ fn lifting_a_hold_drops_a_match_even_if_the_wait_could_not_be_read() {
             let event = json!({"event":"notification_arrived", "title":"While held"});
             assert!(service.later_wait_has_event(id, event, log).is_empty());
             db.execute("UPDATE waits SET fired = '[]'", []).unwrap();
-            assert_eq!(service.lift_waits("thread", log).len(), 1);
+            assert_eq!(service.lift_waits("thread", WaitLift::Message, log).len(), 1);
             assert_eq!(service.later_wait_came(id, unix_now()), None, "{reason}");
         }
     });
@@ -164,7 +164,7 @@ fn goal_continuation_a_partial_wait_read_does_not_lift_passed_events() {
         service.later = LaterWaits::default();
         let db = rusqlite::Connection::open(service.store.path()).unwrap();
         db.execute("UPDATE waits SET fired=x'00' WHERE id=?1", [id]).unwrap();
-        service.lift_waits("other", log);
+        service.lift_waits("other", WaitLift::Message, log);
         db.execute("UPDATE waits SET fired='[]' WHERE id=?1", [id]).unwrap();
         let (_, pending) = service.look_at_later_waits(log);
         for id in ["exit", "once"] {
@@ -231,7 +231,7 @@ fn lifting_a_rate_hold_also_clears_the_recovered_delay_but_lifting_stop_keeps_it
             service.watch_later_wait(&record);
             let deadline = service.later.live[id].event_ready_at;
             assert!(deadline > Instant::now());
-            assert_eq!(service.lift_waits("thread", log).len(), 1);
+            assert_eq!(service.lift_waits("thread", WaitLift::Message, log).len(), 1);
             let ready = service.later.live[id].event_ready_at;
             let fired = service.store.wait(id).unwrap().unwrap().fired;
             if reason == HELD_FOR_TOO_OFTEN {
@@ -422,7 +422,7 @@ fn lifting_stop_discards_missed_calendar_days_and_keeps_the_same_note_and_weekda
         let next = held.next_at.unwrap();
         held.next_at = Some(next - 21 * 86_400);
         service.store.set_wait_schedule(&held).unwrap();
-        service.lift_waits("thread", log);
+        service.lift_waits("thread", WaitLift::Message, log);
         let lifted = service.store.wait(id).unwrap().unwrap();
         assert_eq!(lifted.next_at, Some(next));
         assert_eq!(lifted.turns, 0);
@@ -623,7 +623,7 @@ fn lifting_stop_with_an_unreadable_zone_keeps_the_first_local_time_after_the_mes
         service.store.set_wait_schedule(&held).unwrap();
         service.later = LaterWaits::default();
         service.later.clock.localtime = service.store.path().to_owned();
-        service.lift_waits("thread", log);
+        service.lift_waits("thread", WaitLift::Message, log);
         let lifted = service.store.wait(id).unwrap().unwrap();
         assert!(lifted.held.is_none());
         assert_eq!(lifted.spec, held.spec);
@@ -846,7 +846,7 @@ fn a_schedule_write_error_cannot_leave_the_thread_held_or_deliver_a_time_that_pa
                 db.execute_batch(
                     "CREATE TRIGGER refuse_next BEFORE UPDATE OF next_at ON waits BEGIN SELECT RAISE(ABORT, 'full'); END;",
                 ).unwrap();
-                service.lift_waits("thread", log);
+                service.lift_waits("thread", WaitLift::Message, log);
                 assert!(service.store.waits_allowed("thread").unwrap());
                 if restart {
                     service.later = LaterWaits::default();
@@ -879,7 +879,7 @@ fn a_failed_release_keeps_the_thread_and_its_waits_stopped_together() {
             "CREATE TRIGGER refuse_release BEFORE UPDATE OF lifted_at ON waits BEGIN SELECT RAISE(ABORT, 'full'); END;",
         )
         .unwrap();
-        assert!(service.lift_waits("thread", log).is_empty());
+        assert!(service.lift_waits("thread", WaitLift::Message, log).is_empty());
         assert_eq!(
             service.store.wait(id).unwrap().unwrap().held.as_deref(),
             Some(schedule::HELD_FOR_STOP)
@@ -887,7 +887,7 @@ fn a_failed_release_keeps_the_thread_and_its_waits_stopped_together() {
         assert!(!service.store.waits_allowed("thread").unwrap());
         assert!(service.later.stopped.contains("thread"));
         db.execute_batch("DROP TRIGGER refuse_release").unwrap();
-        assert_eq!(service.lift_waits("thread", log).len(), 1);
+        assert_eq!(service.lift_waits("thread", WaitLift::Message, log).len(), 1);
         assert!(service.store.waits_allowed("thread").unwrap());
         assert!(service.store.wait(id).unwrap().unwrap().held.is_none());
         assert!(!service.later.stopped.contains("thread"));
@@ -920,7 +920,7 @@ fn an_interrupted_release_does_not_delay_an_independent_calendar_match() {
             "CREATE TRIGGER refuse_next BEFORE UPDATE OF next_at ON waits BEGIN SELECT RAISE(ABORT, 'full'); END;",
         )
         .unwrap();
-        service.lift_waits("thread", log);
+        service.lift_waits("thread", WaitLift::Message, log);
         let (_, due) = service.look_at_later_waits(log);
         assert_eq!(due, [calendar]);
         assert!(service.store.wait(&interval).unwrap().unwrap().pending.is_none());
