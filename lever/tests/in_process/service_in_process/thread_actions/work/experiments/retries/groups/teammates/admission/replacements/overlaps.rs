@@ -299,3 +299,34 @@ fn withdrawing_one_twin_leaves_the_other_its_own_retry() {
         assert_eq!(pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
     }
 }
+
+#[test]
+fn a_second_approval_cannot_displace_a_retry_that_is_preparing_its_copy() {
+    let mut work = failed_group_in(&[asking::assign("fake")], true);
+    let pair = &mut work.pair;
+    std::fs::write(pair.project.join("text"), "original").unwrap();
+    copies::repository(&pair.project);
+    asking::ask_before(pair);
+    let copy = asking::request("copy", &[copies::copying(&json!({}))]);
+    let call = tool(pair, "main", "delegate", copy);
+    let outcome = pair
+        .service
+        .handle_request_from(TOOL + 1, false, true, Some(pair.peer), &call, &mut pair.log);
+    let first = outcome
+        .broadcasts
+        .into_iter()
+        .find(|event| event.message["event"] == "request")
+        .unwrap();
+    let second = asking::card(pair, asking::request("second", &[asking::assign("fake")]));
+    pair.service.hold_copies_for_test(true);
+    assert_eq!(pair.answer(&first.message, "once")["reply"], "ok");
+    assert!(
+        pair.until("the first copy begins", |p| !p.copies().is_empty())
+            .is_empty()
+    );
+    assert_eq!(pair.answer(&second, "once")["reply"], "ok");
+    assert!(pair.service.hold_assignment_for_test(TOOL, false).is_none());
+    refused(&pair.next(), "changed after the person allowed it");
+    pair.service.hold_copies_for_test(false);
+    asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL + 1));
+}
