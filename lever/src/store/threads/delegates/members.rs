@@ -242,6 +242,9 @@ impl Store {
 
     pub(super) fn message_members(&self, request: &DelegateGroup) -> Result<BTreeMap<usize, MessageMember>, String> {
         let Some((turn, target)) = &request.message_choice else {
+            for (task, limit) in &request.reassigned_limits {
+                self.save_message_member(task, &MessageMember::limit(limit))?;
+            }
             return Ok(request
                 .unapproved
                 .iter()

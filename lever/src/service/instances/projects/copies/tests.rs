@@ -2865,6 +2865,7 @@ fn group(key: &str) -> DelegateGroup {
         replacements: Default::default(),
         retries: Default::default(),
         unapproved: Default::default(),
+        reassigned_limits: Default::default(),
         message_choice: None,
     }
 }

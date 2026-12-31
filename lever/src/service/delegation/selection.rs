@@ -539,7 +539,25 @@ impl AssignmentChoices {
             }
             false
         });
-        self.check_refused_limits(request)
+        if !self.check_refused_limits(request) {
+            return false;
+        }
+        for (task, limit) in &self.limits.ordinary {
+            if let Some(source) = self.kept_choice(limit, &request.replaces)
+                && !source.replaced
+                && let Some(Replacement { in_place: false, .. }) = request.replacements.get(&source.task)
+                && let Some(held) = request.unapproved.values().flatten().find(|held| {
+                    held.target == limit.target
+                        && held
+                            .kept
+                            .as_ref()
+                            .is_some_and(|reader| !request.replaces.contains(reader))
+                })
+            {
+                request.reassigned_limits.push((task.clone(), held.clone()));
+            }
+        }
+        true
     }
 
     fn check_refused_limits(&self, request: &mut DelegateGroup) -> bool {

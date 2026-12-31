@@ -379,6 +379,8 @@ pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub unapproved: BTreeMap<usize, Option<RefusedLimit>>,
     #[serde(skip)]
+    pub reassigned_limits: Vec<(String, RefusedLimit)>,
+    #[serde(skip)]
     pub message_choice: Option<(u64, Box<TurnDelegate>)>,
 }
 
@@ -406,6 +408,7 @@ impl From<DelegateRequest> for DelegateGroup {
             replacements: BTreeMap::new(),
             retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
+            reassigned_limits: Vec::new(),
             message_choice: None,
         }
     }
@@ -495,6 +498,7 @@ impl DelegateGroup {
             replacements: BTreeMap::new(),
             retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
+            reassigned_limits: Vec::new(),
             message_choice: None,
         }
     }

@@ -3667,9 +3667,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   even if a teammate takes its place. If an extra refusal has no
   chain of its own, use the limit of a matching reader that still
   stands. Use a displaced reader only when none remains. When a
-  teammate displaces the reader before admission, keep the limit
-  with an identical ordinary choice that still stands. Match the
-  access as well as the target and role. Retire the choice and its
+  teammate displaces the reader, keep the limit with an identical
+  ordinary choice that still stands. If the refusal is already saved,
+  move its link when the teammate starts. Match the access as well
+  as the target and role. Retire the choice and its
   linked limits when a card names that choice and the
   person approves its replacement for the same member and placement.
   A replacement at the same access carries that limit in its own

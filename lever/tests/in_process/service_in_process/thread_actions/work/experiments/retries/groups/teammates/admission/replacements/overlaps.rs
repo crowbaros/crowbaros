@@ -576,7 +576,15 @@ fn a_refused_system_copy_cannot_borrow_a_reader_replaced_earlier_on_the_turn() {
     }
 }
 
-fn overlapping_refusals(has_role: bool, late: bool) {
+enum RefusalOrder {
+    DuringCopy,
+    TeammateFirst,
+    RefusalsFirst,
+    Sequential,
+}
+
+fn overlapping_refusals(has_role: bool, order: RefusalOrder) {
+    let late = matches!(order, RefusalOrder::DuringCopy);
     let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
     let mut work = failed_group_in(&[reader.clone(), reader], late);
     let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
@@ -601,39 +609,55 @@ fn overlapping_refusals(has_role: bool, late: bool) {
     };
     let other = named(asking::asks("opencode", "files-only"), "researcher");
     let pair = &mut work.pair;
-    let second = teammate_card(pair, &[other.clone(), missing]);
+    let assignments = [other.clone(), missing];
+    let second = (!matches!(order, RefusalOrder::Sequential)).then(|| teammate_card(pair, &assignments));
+    let first_receipt = matches!(order, RefusalOrder::RefusalsFirst | RefusalOrder::Sequential).then(|| {
+        assert_eq!(pair.answer(&first, "once")["reply"], "ok");
+        let given = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL));
+        assert_eq!(
+            pair.count(
+                "(SELECT DISTINCT value->>'$.kept' FROM meta
+                WHERE key GLOB 'message_member:*' AND value->>'$.claim'='limit' AND value->>'$.kept' IS NOT NULL)"
+            ),
+            2
+        );
+        given
+    });
+    let second = second.unwrap_or_else(|| teammate_card(pair, &assignments));
     if late {
         pair.service.hold_copies_for_test(true);
         assert_eq!(pair.answer(&first, "once")["reply"], "ok");
         assert!(pair.until("the copy begins", |p| !p.copies().is_empty()).is_empty());
     }
     assert_eq!(pair.answer(&second, "once")["reply"], "ok");
-    let early = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL + 1));
-    assert!(early["tasks"][1]["refusal"].is_string(), "{early}");
-    if late {
-        pair.service.hold_copies_for_test(false);
-    } else {
-        assert_eq!(pair.answer(&first, "once")["reply"], "ok");
-    }
-    let later = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL));
+    let teammate = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL + 1));
+    assert!(teammate["tasks"][1]["refusal"].is_string(), "{teammate}");
+    let refusals = first_receipt.unwrap_or_else(|| {
+        if late {
+            pair.service.hold_copies_for_test(false);
+        } else {
+            assert_eq!(pair.answer(&first, "once")["reply"], "ok");
+        }
+        asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL))
+    });
     let started = if late {
         assert!(
-            later["tasks"][0]["refusal"]
+            refusals["tasks"][0]["refusal"]
                 .as_str()
                 .unwrap()
                 .contains("Commit 0000000"),
-            "{later}"
+            "{refusals}"
         );
         1
     } else {
         for index in [1, 2] {
-            assert!(later["tasks"][index]["refusal"].is_string(), "{later}");
+            assert!(refusals["tasks"][index]["refusal"].is_string(), "{refusals}");
         }
         0
     };
     for (task, model) in [
-        (&early["tasks"][0], other["model"].as_str().unwrap()),
-        (&later["tasks"][started], MODEL),
+        (&teammate["tasks"][0], other["model"].as_str().unwrap()),
+        (&refusals["tasks"][started], MODEL),
     ] {
         let child = task["child"].as_str().unwrap();
         work.opens(child, 1, model);
@@ -641,7 +665,7 @@ fn overlapping_refusals(has_role: bool, late: bool) {
     }
     finish_report(&mut work, 2);
     assert_eq!(standing_limits(&work), 1);
-    for receipt in [&early, &later] {
+    for receipt in [&teammate, &refusals] {
         for task in receipt["tasks"].as_array().unwrap() {
             if task["refusal"].is_string() {
                 check_standing_reader(&work, task["task"].as_str().unwrap());
@@ -672,13 +696,22 @@ fn overlapping_refusals(has_role: bool, late: bool) {
 #[test]
 fn replacing_the_last_reader_clears_overlapping_refusals_after_a_copy_fails() {
     for has_role in [true, false] {
-        overlapping_refusals(has_role, true);
+        overlapping_refusals(has_role, RefusalOrder::DuringCopy);
     }
 }
 
 #[test]
 fn replacing_the_last_reader_clears_overlapping_refusals_after_a_teammate_starts() {
     for has_role in [true, false] {
-        overlapping_refusals(has_role, false);
+        overlapping_refusals(has_role, RefusalOrder::TeammateFirst);
+    }
+}
+
+#[test]
+fn a_teammate_displacing_a_reader_keeps_its_saved_refusals_with_the_remaining_twin() {
+    for has_role in [true, false] {
+        for order in [RefusalOrder::RefusalsFirst, RefusalOrder::Sequential] {
+            overlapping_refusals(has_role, order);
+        }
     }
 }
