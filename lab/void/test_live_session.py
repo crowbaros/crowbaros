@@ -1210,7 +1210,7 @@ class Clock(unittest.TestCase):
                 more.write('three\nfour\nno bus\nfive\nno bus\n')
             said = session.do_logs('3')
             self.assertIn('1 earlier lines', said[0])
-            self.assertEqual(said[1:], ['lever: four', 'lever: no bus (2 times)', 'lever: five'])
+            self.assertEqual(said[1:], ['lever: four', 'lever: five', 'lever: no bus (2 times)'])
             for wrong in ('0', '-2', 'all'):
                 with self.subTest(wrong), self.assertRaises(ValueError):
                     session.do_logs(wrong)

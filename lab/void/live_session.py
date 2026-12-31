@@ -793,9 +793,9 @@ class Session:
                 log.seek(self.read.get(path.name, 0))
                 fresh = log.read()
                 self.read[path.name] = log.tell()
-            times = Counter(line for line in fresh.decode(errors='replace').splitlines() if line)
+            times = Counter(line for line in reversed(fresh.decode(errors='replace').splitlines()) if line)
             fresh = [f'{path.stem}: {shortened(line, 300)}' + (f' ({count} times)' if count > 1 else '')
-                     for line, count in times.items()]
+                     for line, count in reversed(times.items())]
             said += [f'{path.stem}: {len(fresh) - int(lines)} earlier lines are in {path}'] if len(fresh) > int(lines) else []
             said += fresh[-int(lines):]
         return said or ['Nothing was logged']
