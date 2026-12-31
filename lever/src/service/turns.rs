@@ -3284,7 +3284,7 @@ impl Service {
             .or_else(|| self.turns.inherited_stop(thread, turn));
         let stopped = match helper {
             Some(id) => self.recorded().subagent_stop_asked(id) || self.turns.stopped_helper(thread, id),
-            None => launch_stop.is_some() || self.recorded().turn_stopped(thread, turn),
+            None => self.turns.launch_stop_time(thread, turn).is_some() || self.recorded().turn_stopped(thread, turn),
         };
         if (stopped
             || self.recorded().turn_stopping(thread, turn)
