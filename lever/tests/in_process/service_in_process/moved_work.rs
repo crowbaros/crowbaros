@@ -976,6 +976,8 @@ fn an_unrecorded_reports_children_are_distinct_from_an_independent_helper() {
             let record = rig.record();
             assert_eq!(record["turns"][2]["subagents"][0]["state"], "working", "{record}");
             assert_eq!(record["turns"][2]["acts"][0]["state"], "background", "{record}");
+            rig.harness.push_event(reader(&thread, "report-helper", "working"));
+            rig.act("background");
         }
         rig.harness.push_event(HarnessEvent::OwnTurnFinished {
             thread_id: thread.clone(),
@@ -1030,6 +1032,8 @@ fn an_unrecorded_report_applies_its_stop_to_a_helpers_command_once() {
         record["turns"][2]["subagents"][0]["acts"][0]["state"], "background",
         "{record}"
     );
+    rig.harness.push_event(command("background"));
+    rig.heard();
     assert!(task_cancellations(&rig.harness).is_empty());
     assert!(rig.harness.take_stopped_commands().is_empty());
 }

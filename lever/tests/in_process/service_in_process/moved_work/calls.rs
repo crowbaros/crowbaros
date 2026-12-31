@@ -81,11 +81,13 @@ fn a_report_does_not_claim_an_earlier_command_during_a_failed_read() {
     let db = begin_held_report(&mut rig, HeldReportFailure::Insert);
     db.execute_batch("ALTER TABLE acts RENAME TO offline_acts").unwrap();
     rig.act("background");
-    db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
-    restore_held_report_db(&db, HeldReportFailure::Insert);
-    assert!(rig.harness.take_stopped_commands().is_empty());
     rig.harness.push_event(reader(&rig.thread, "fresh", "done"));
     rig.heard();
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
+    assert!(rig.harness.take_stopped_commands().is_empty());
+    db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
+    restore_held_report_db(&db, HeldReportFailure::Insert);
     rig.svc.on_wake(&mut rig.log);
     assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
     assert!(rig.harness.take_stopped_commands().is_empty());
