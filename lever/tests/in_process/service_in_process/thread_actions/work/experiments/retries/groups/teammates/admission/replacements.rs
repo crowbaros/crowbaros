@@ -598,6 +598,22 @@ fn kept_beside(has_role: bool, second: Value) -> Working {
     work
 }
 
+fn approve_writers(work: &mut Working, card: &Value, writers: &[Value]) {
+    assert!(
+        card["detail"]
+            .as_str()
+            .unwrap()
+            .contains("more than you chose for it: Files only"),
+        "{card}"
+    );
+    let given = allow_group(work, card);
+    for (task, choice) in given["tasks"].as_array().unwrap().iter().zip(writers) {
+        let child = task["child"].as_str().unwrap();
+        work.opens(child, 1, choice["model"].as_str().unwrap());
+        work.finishes(child, 1);
+    }
+}
+
 fn check_reader_replaced(work: &mut Working, writer: Value) {
     finish_report(work, 3);
     assert_eq!(standing_limits(work), 0);
@@ -665,12 +681,7 @@ fn replacing_a_kept_reader_after_a_teammate_starts_still_clears_the_limit() {
     let child = other["tasks"][0]["child"].as_str().unwrap();
     work.opens(child, 1, MODEL);
     work.finishes(child, 1);
-    let given = allow_group(&mut work, &card);
-    for (task, choice) in given["tasks"].as_array().unwrap().iter().zip(writers) {
-        let child = task["child"].as_str().unwrap();
-        work.opens(child, 1, choice["model"].as_str().unwrap());
-        work.finishes(child, 1);
-    }
+    approve_writers(&mut work, &card, &writers);
     check_reader_replaced(&mut work, writer);
 }
 
@@ -792,4 +803,53 @@ fn two_refused_researchers_keep_both_chains_beside_a_new_role() {
     let given = asking::receipt(&asking::reply(&mut work.pair, retry));
     assert_eq!(given["tasks"].as_array().unwrap().len(), 2, "{given}");
     assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 2);
+}
+
+#[test]
+fn replacing_a_kept_reader_at_the_same_access_carries_the_limit_to_the_new_choice() {
+    for (has_role, revised) in [(false, false), (true, false), (true, true)] {
+        let mut work = kept_reader(has_role);
+        let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+        let mut choices = vec![reader];
+        if revised {
+            roles::use_home(&mut work.pair);
+            roles::save(
+                &mut work.pair,
+                "global/roles/reviewer.md",
+                "Check every number carefully.",
+                None,
+            );
+        } else {
+            choices.push(asking::assign("fake"));
+        }
+        let card = group_card(&mut work, "read", &choices);
+        let given = allow_group(&mut work, &card);
+        assert_eq!(given["tasks"][0]["access"], "files-only");
+        fail(&mut work, &given["tasks"][0], choices[0]["model"].as_str().unwrap());
+        if !revised {
+            let child = given["tasks"][1]["child"].as_str().unwrap();
+            work.opens(child, 1, MODEL);
+            work.finishes(child, 1);
+        }
+        finish_report(&mut work, 3);
+        assert_eq!(standing_limits(&work), 1);
+        let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+        let mut wider = vec![writer.clone()];
+        if !has_role {
+            wider.push(asking::assign("fake"));
+        }
+        let card = group_card(&mut work, "write", &wider);
+        approve_writers(&mut work, &card, &wider);
+        finish_report(&mut work, 4);
+        assert_eq!(standing_limits(&work), 0);
+        assert_eq!(
+            work.pair.count(
+                "tasks held JOIN meta m ON m.key='message_member:'||held.id
+             WHERE m.value->>'$.claim'='limit' AND held.replaced_turn IS NULL"
+            ),
+            0
+        );
+        let reply = asking::reply(&mut work.pair, asking::request("after-approval", &[writer]));
+        assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], "parent", "{reply}");
+    }
 }

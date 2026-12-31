@@ -3661,7 +3661,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   to later work. Access limits from the message or report always apply.
   If the refused member keeps its ordinary choice, save its task ID
   with the limit. Retire both when a card names that choice and the
-  person approves wider access for that member in the same placement.
+  person approves its replacement for the same member and placement.
+  A replacement at the same access carries that limit in its own
+  assignment. Widening it still requires a fresh decision.
   Two approvals can overlap on one turn. A choice already replaced
   on that turn can still identify the limit the person reviewed.
   It cannot authorize another retry.

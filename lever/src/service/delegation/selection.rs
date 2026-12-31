@@ -452,9 +452,8 @@ impl AssignmentChoices {
             for (task, limit) in &self.limits.ordinary {
                 if let Some(choice) = self.kept_choice(limit, &request.replaces)
                     && starts.iter().any(|&index| {
-                        let member = &members[index];
-                        matches!(member, Proposed::Start { chosen: Some(access), .. } if *access == limit.target.access)
-                            && choice_match(choice, &request.assignments[index], member) == Some(ChoiceMatch::Placement)
+                        choice_match(choice, &request.assignments[index], &members[index])
+                            == Some(ChoiceMatch::Placement)
                     })
                 {
                     request.replaces.push(task.clone());
