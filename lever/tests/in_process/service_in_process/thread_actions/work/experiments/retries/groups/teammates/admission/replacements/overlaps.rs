@@ -641,6 +641,13 @@ fn overlapping_refusals(has_role: bool, late: bool) {
     }
     finish_report(&mut work, 2);
     assert_eq!(standing_limits(&work), 1);
+    for receipt in [&early, &later] {
+        for task in receipt["tasks"].as_array().unwrap() {
+            if task["refusal"].is_string() {
+                check_standing_reader(&work, task["task"].as_str().unwrap());
+            }
+        }
+    }
     let mut choices = vec![writer];
     if !has_role {
         choices.push(asking::assign("fake"));
