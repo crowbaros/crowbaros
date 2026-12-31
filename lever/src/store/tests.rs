@@ -3672,6 +3672,51 @@ fn defer_steer(store: &Store, turn: u64) {
 }
 
 #[test]
+fn a_suppressed_outer_group_can_revoke_only_its_attached_deferred_hold() {
+    for promoted in [false, true] {
+        let store = three_assignments_with_queued_questions();
+        store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "DELETE FROM queued;
+             UPDATE task_groups SET delivery='suppressed',report_only_stop=1;
+             INSERT INTO task_groups(id,folder_id,parent_thread,parent_turn,caller_key,request_hash,
+                                     delivery,created_at,within_task,report_only_stop)
+             VALUES ('nested','folder','two',1,'next','hash','suppressed',11,'second',1);
+             UPDATE tasks SET state='done',ended_at=12;
+             UPDATE tasks SET group_id='nested' WHERE id='first';
+             INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
+             VALUES ('owned','one','time','{}','Read again','stop',12,12),
+                    ('independent','one','time','{}','Another chapter','stop',12,12);
+             INSERT INTO meta(key,value) VALUES ('wait_source:owned','first');",
+            )
+            .unwrap();
+        let turn = store.begin_turn("one", None, "Read", None, 13).unwrap();
+        assert!(store.group_to_stop("parent", "group", true).unwrap().is_none());
+        defer_steer(&store, turn);
+        assert!(store.group_to_stop("parent", "group", false).unwrap().is_none());
+        if promoted {
+            store.conn.execute_batch(
+                "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,
+                                        effort,cwd,access,limited_to,child_turn,folder_id)
+                 SELECT child_thread,'parent',1,group_id,id,instance,model,effort,cwd,access,limited_to,child_turn,'folder'
+                 FROM tasks WHERE id='second';"
+            ).unwrap();
+            assert!(store.group_to_stop("parent", "group", true).unwrap().is_none());
+        } else {
+            let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+            store.stop_group(&stop, 14).unwrap();
+        }
+        store.finish_turn("one", turn, &TurnState::Done, None, 15).unwrap();
+        let lifted = store.lift_selected_waits("one", 16, WaitLift::DeferredSteer).unwrap();
+        assert!(lifted.iter().any(|w| w.id == "independent"));
+        assert_eq!(lifted.iter().any(|w| w.id == "owned"), promoted);
+        discard(store);
+    }
+}
+
+#[test]
 fn stopping_an_input_turn_supersedes_its_deferred_steer() {
     for group in [true, false] {
         let store = three_assignments_with_queued_questions();

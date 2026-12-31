@@ -101,6 +101,18 @@ impl PendingStop {
         matches!(self, Self::Turn {thread, turn, ..} if thread == id && *turn == number)
     }
 
+    fn supersedes_steer(&self, thread: &str, turn: u64) -> bool {
+        let selected = |input: &TaskChild| input.thread == thread && input.turn == turn;
+        match self {
+            Self::Group(stop) => {
+                stop.by_person && (stop.whole_threads().any(|id| id == thread) || stop.input_turns.iter().any(selected))
+            }
+            Self::Tasks { input_turns, .. } => input_turns.iter().any(selected),
+            Self::NewWaits(scope) => scope.as_deref().is_none_or(|id| id == thread),
+            _ => false,
+        }
+    }
+
     fn covers(&self, id: &str) -> bool {
         match self {
             Self::AllQueues => true,
@@ -362,6 +374,11 @@ impl WriteBehindJournal {
         self.stops.iter().any(|s| thread.is_none_or(|t| s.covers(t)))
     }
 
+    pub(super) fn steer_stop_pending(&self, store: &Store, thread: &str, turn: u64) -> bool {
+        self.stops.iter().any(|stop| stop.supersedes_steer(thread, turn))
+            && store.has_deferred_steer(thread, turn).unwrap_or(true)
+    }
+
     pub(super) fn finding_desktop_asks(&self, thread: &str) -> bool {
         self.stops
             .iter()
@@ -530,8 +547,11 @@ impl WriteBehindJournal {
         if self.unsaved_endings.is_empty() {
             return;
         }
-        self.unsaved_endings.retain_mut(|ending| {
-            if ending.retried && store.retrying_text(&ending.thread_id) {
+        let mut endings = std::mem::take(&mut self.unsaved_endings);
+        endings.retain_mut(|ending| {
+            if self.steer_stop_pending(store, &ending.thread_id, ending.turn)
+                || ending.retried && store.retrying_text(&ending.thread_id)
+            {
                 return true;
             }
             ending.retried = true;
@@ -550,6 +570,7 @@ impl WriteBehindJournal {
             self.stops.retain(|stop| !stop.is_turn(&ending.thread_id, ending.turn));
             false
         });
+        self.unsaved_endings = endings;
     }
 
     /// Overlays unsaved turn/subagent endings onto a `ThreadSummary` for `list`.

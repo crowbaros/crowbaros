@@ -895,6 +895,13 @@ impl Store {
         })
     }
 
+    pub(crate) fn has_deferred_steer(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM deferred_steers WHERE thread_id=?1 AND turn_number=?2")
+            .and_then(|mut query| query.exists(params![thread, turn as i64]))
+            .map_err(|e| format!("could not check the pending message: {e}"))
+    }
+
     pub(crate) fn settled_steers(&self) -> Result<Vec<String>, String> {
         let failed = |e| format!("could not check the accepted messages: {e}");
         self.conn

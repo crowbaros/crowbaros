@@ -315,6 +315,7 @@ impl Store {
                     OR g.report_only_stop AND EXISTS (
                         SELECT 1 FROM active
                         UNION ALL SELECT 1 FROM group_inputs WHERE group_id IN (SELECT id FROM attached)
+                        UNION ALL SELECT 1 FROM deferred_group_holds WHERE ?3 AND group_id IN (SELECT id FROM attached)
                         UNION ALL SELECT 1 FROM task_groups WHERE id IN (SELECT id FROM attached)
                           AND (delivery IN ('collecting','ready','held') OR id IN (SELECT id FROM paused_groups))))
                AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))

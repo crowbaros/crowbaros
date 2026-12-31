@@ -961,7 +961,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn parent_stop_pending(&self, thread: &str, turn: Option<u64>) -> bool {
-        self.journal.work_stop_pending(thread)
+        self.journal.stop_pending(Some(thread))
             || self
                 .journal
                 .stopping_groups()
@@ -4969,7 +4969,9 @@ impl<'a> Recorder<'a> {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         self.journal.save_incomplete(self.store);
-        if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
+        if self.journal.steer_stop_pending(self.store, thread_id, turn) {
+            self.journal.push_turn_ending(thread_id, turn, state, error);
+        } else if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
             if state == TurnState::Stopped {
                 self.save_turn_stop(thread_id, turn, log);

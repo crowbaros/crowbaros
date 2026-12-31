@@ -1,5 +1,7 @@
 use super::*;
 
+mod stop;
+
 #[test]
 fn ownership_a_late_steer_releases_the_reminder_if_the_turn_finishes_or_fails() {
     for (outcome, state) in [

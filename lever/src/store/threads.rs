@@ -964,8 +964,7 @@ impl Store {
     fn stop_deferred_steer(&self, thread: &str, turn: Option<u64>) -> Result<(), String> {
         self.conn
             .execute(
-                "DELETE FROM meta WHERE key IN (SELECT key FROM deferred_steers
-                     WHERE thread_id=?1 AND (?2 IS NULL OR turn_number=?2))",
+                "DELETE FROM deferred_steers WHERE thread_id=?1 AND (?2 IS NULL OR turn_number=?2)",
                 params![thread, turn.map(|n| n as i64)],
             )
             .map(drop)
