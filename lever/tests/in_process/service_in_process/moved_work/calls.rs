@@ -466,27 +466,65 @@ fn a_thread_stop_during_a_failed_command_read_still_stops_a_later_callback() {
 }
 
 #[test]
-fn a_scoped_stop_during_a_failed_command_read_spares_another_turns_command() {
+fn a_thread_stop_covers_a_later_unreadable_command_from_an_earlier_turn() {
     let mut rig = Rig::new(Duration::ZERO);
     let thread = rig.thread.clone();
-    rig.harness.push_event(reader(&thread, "reader", "working"));
+    rig.act("working");
     finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
     assert_eq!(
         rig.ask(&json!({"op":"send","thread":thread,"text":"Next."}))["reply"],
         "sent"
     );
-    rig.act("working");
-    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
+    assert_eq!(rig.ask(&json!({"op":"stop","thread":thread}))["reply"], "ok");
     let db = rusqlite::Connection::open(&rig.db).unwrap();
     db.execute_batch("ALTER TABLE acts RENAME TO offline_acts").unwrap();
     rig.act("background");
-    rig.harness.take_calls();
-    let stopped = rig.ask(&json!({"op":"stop","thread":thread,"turn":1}));
-    assert_eq!(stopped["code"], "storage-error", "{stopped}");
-    assert_eq!(task_cancellations(&rig.harness), ["reader"]);
     db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
     rig.svc.on_wake(&mut rig.log);
-    assert!(rig.harness.take_stopped_commands().is_empty());
-    assert_eq!(rig.record()["turns"][1]["acts"][0]["state"], "background");
-    assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
+    assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
+    assert_eq!(rig.record()["turns"][0]["acts"][0]["state"], "stopped");
+    assert!(!rig.works());
+}
+
+#[test]
+fn a_scoped_stop_spares_another_turns_command_across_a_failed_read() {
+    for late in [false, true] {
+        let mut rig = Rig::new(Duration::ZERO);
+        let thread = rig.thread.clone();
+        rig.harness.push_event(reader(&thread, "reader", "working"));
+        finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
+        assert_eq!(
+            rig.ask(&json!({"op":"send","thread":thread,"text":"Next."}))["reply"],
+            "sent"
+        );
+        rig.act("working");
+        finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
+        if late {
+            assert_eq!(
+                rig.ask(&json!({"op":"send","thread":thread,"text":"One more."}))["reply"],
+                "sent"
+            );
+            finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 3);
+        }
+        let db = rusqlite::Connection::open(&rig.db).unwrap();
+        db.execute_batch("ALTER TABLE acts RENAME TO offline_acts").unwrap();
+        if !late {
+            rig.act("background");
+        }
+        rig.harness.take_calls();
+        let stopped = rig.ask(&json!({"op":"stop","thread":thread,"turn":1}));
+        assert_eq!(stopped["code"], "storage-error", "{stopped}");
+        let cancelled = task_cancellations(&rig.harness);
+        assert!(cancelled.contains(&"reader".to_owned()), "{cancelled:?}");
+        if late {
+            rig.act("background");
+        } else {
+            assert_eq!(cancelled, ["reader"]);
+        }
+        db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
+        rig.svc.on_wake(&mut rig.log);
+        assert!(rig.harness.take_stopped_commands().is_empty(), "{late}");
+        assert_eq!(rig.record()["turns"][1]["acts"][0]["state"], "background");
+        assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
+    }
 }

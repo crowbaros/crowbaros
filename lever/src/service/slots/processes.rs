@@ -30,19 +30,14 @@ pub(in crate::service) struct Owner {
 }
 
 struct Prompt {
-    owner: Owner,
-    began: u64,
-}
-
-struct PendingReport {
-    position: usize,
+    owner: Option<Owner>,
     began: u64,
 }
 
 #[derive(Default)]
 pub(super) struct Processes {
     prompts: Vec<Prompt>,
-    unrecorded_report: Option<PendingReport>,
+    unrecorded_report: Option<usize>,
     commands: HashSet<Owner>,
     group_stop: GroupStop,
     checked_idle: Option<Instant>,
@@ -166,32 +161,35 @@ impl Processes {
     }
 
     pub(super) fn await_report(&mut self) {
-        self.unrecorded_report = Some(PendingReport {
-            position: self.prompts.len(),
+        if self.prompts.last().is_some_and(|prompt| prompt.owner.is_none()) {
+            return;
+        }
+        self.unrecorded_report.get_or_insert(self.prompts.len());
+        self.prompts.push(Prompt {
+            owner: None,
             began: sys::boot_ticks(),
         });
     }
 
     pub(super) fn forget_report(&mut self) {
-        self.unrecorded_report = None;
+        if self.unrecorded_report.take().is_some() {
+            self.prompts.retain(|prompt| prompt.owner.is_some());
+        }
     }
 
     pub(super) fn track_report(&mut self, turn: u64, recovered: bool) {
         let owner = Owner { turn, helper: None };
-        if let Some(report) = self.unrecorded_report.take().filter(|_| recovered) {
-            self.prompts.insert(
-                report.position,
-                Prompt {
-                    owner,
-                    began: report.began,
-                },
-            );
-        } else {
-            self.prompts.push(Prompt {
-                owner,
-                began: sys::boot_ticks(),
-            });
+        if recovered && let Some(start) = self.unrecorded_report.take() {
+            for prompt in &mut self.prompts[start..] {
+                prompt.owner.get_or_insert_with(|| owner.clone());
+            }
+            return;
         }
+        self.forget_report();
+        self.prompts.push(Prompt {
+            owner: Some(owner),
+            began: sys::boot_ticks(),
+        });
     }
 
     pub(super) fn command(&mut self, turn: u64, helper: Option<&str>) {
@@ -199,29 +197,27 @@ impl Processes {
             turn,
             helper: helper.map(str::to_owned),
         };
-        if !self.prompts.iter().any(|prompt| prompt.owner.turn == turn) {
+        if !self
+            .prompts
+            .iter()
+            .any(|prompt| prompt.owner.as_ref().is_some_and(|owner| owner.turn == turn))
+        {
             return;
         }
-        let follows_report = self
-            .unrecorded_report
-            .as_ref()
-            .is_some_and(|report| report.position == self.prompts.len());
-        if let Some(last) = self.prompts.last_mut()
-            && (follows_report || last.owner != owner)
-        {
-            if !follows_report && last.owner.turn == turn && !self.commands.contains(&last.owner) {
+        match self.prompts.last_mut().and_then(|prompt| prompt.owner.as_mut()) {
+            Some(previous) if *previous == owner => {}
+            Some(previous) if previous.turn == turn && !self.commands.contains(previous) => {
                 for candidate in self.candidates.values_mut() {
-                    if *candidate == last.owner {
+                    if *candidate == *previous {
                         *candidate = owner.clone();
                     }
                 }
-                last.owner = owner.clone();
-            } else {
-                self.prompts.push(Prompt {
-                    owner: owner.clone(),
-                    began: sys::boot_ticks(),
-                });
+                *previous = owner.clone();
             }
+            _ => self.prompts.push(Prompt {
+                owner: Some(owner.clone()),
+                began: sys::boot_ticks(),
+            }),
         }
         self.commands.insert(owner);
     }
@@ -526,10 +522,7 @@ impl Processes {
     fn owners(&mut self, children: &[Child]) -> HashMap<ProcessId, Owner> {
         let mut owners = HashMap::new();
         let mut by_pid = HashMap::new();
-        let pending = self
-            .unrecorded_report
-            .as_ref()
-            .map(|report| (report.began, self.reported_roots()));
+        let reported = self.unrecorded_report.map(|_| self.reported_roots());
         for child in children {
             let id = child.process.id;
             let parent = child.parent.and_then(|pid| by_pid.get(&pid));
@@ -538,17 +531,12 @@ impl Processes {
                 .get(&id)
                 .or_else(|| parent.and_then(|key| owners.get(key)))
                 .or_else(|| {
-                    if let Some((start, reported)) = &pending
-                        && id.started >= *start
-                        && !reported.contains(&id)
-                    {
-                        return None;
-                    }
+                    let known = reported.as_ref().is_some_and(|roots| roots.contains(&id));
                     self.prompts
                         .iter()
                         .rev()
-                        .find(|p| p.began <= id.started)
-                        .map(|p| &p.owner)
+                        .find(|p| p.began <= id.started && (p.owner.is_some() || !known))
+                        .and_then(|p| p.owner.as_ref())
                 });
             if let Some(owner) = owner {
                 owners.insert(id, owner.clone());
@@ -1551,7 +1539,7 @@ else:
             let pid = child.id();
             let started = sys::start_time(pid).unwrap();
             processes.prompts.first_mut().unwrap().began = started - 2;
-            processes.unrecorded_report.as_mut().unwrap().began = started - u64::from(!same_tick);
+            processes.prompts[1].began = started - u64::from(!same_tick);
             processes.prompts.last_mut().unwrap().began = started;
             let owner = Owner {
                 turn: 1,
@@ -1574,6 +1562,84 @@ else:
             );
             assert_eq!(processes.running["independent"].owner, owner);
         }
+    }
+
+    #[test]
+    fn an_independent_helpers_server_stays_visible_while_a_report_waits_to_be_saved() {
+        use std::process::{Command, Stdio};
+
+        for scan_first in [true, false] {
+            let mut processes = Processes::default();
+            processes.begin(1);
+            processes.await_report();
+            processes.command(1, Some("independent"));
+            let mut server = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+            let pid = server.id();
+            let started = sys::start_time(pid).unwrap();
+            let scan = || {
+                let mut found = children(vec![pid], &[]);
+                found[0].sockets.insert(1, Listener::Tcp(8080));
+                found
+            };
+            let owner = (1, Some("independent".into()));
+            if scan_first {
+                checked(&mut processes, scan());
+                let changes = processes.changes();
+                assert_eq!(changes.len(), 1);
+                assert_eq!(processes.command_owners().get(&(pid, started)), Some(&owner));
+            }
+            processes.track_report(2, true);
+            checked(&mut processes, scan());
+            let changes = processes.changes();
+            assert!(server.wait().unwrap().success());
+            assert_eq!(changes.len(), usize::from(!scan_first));
+            assert_eq!(processes.command_owners().get(&(pid, started)), Some(&owner));
+        }
+    }
+
+    #[test]
+    fn a_later_report_command_cannot_claim_an_independent_helpers_earlier_server() {
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        processes.await_report();
+        processes.command(1, Some("independent"));
+        let mut server = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = server.id();
+        let started = sys::start_time(pid).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while sys::boot_ticks() <= started {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        processes.await_report();
+        let mut later = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let other = later.id();
+        let other_started = sys::start_time(other).unwrap();
+        let scan = || {
+            let mut found = children(vec![pid, other], &[]);
+            for child in &mut found {
+                child.sockets.insert(u64::from(child.process.id.pid), Listener::Local);
+            }
+            found
+        };
+        checked(&mut processes, scan());
+        let initial = processes.changes();
+        let before = processes.command_owners();
+        processes.track_report(2, true);
+        checked(&mut processes, scan());
+        let recovered = processes.changes();
+        let after = processes.command_owners();
+        assert!(server.wait().unwrap().success());
+        assert!(later.wait().unwrap().success());
+        assert_eq!(initial.len(), 1);
+        assert_eq!(recovered.len(), 1);
+        let helper = (1, Some("independent".into()));
+        assert_eq!(before.get(&(pid, started)), Some(&helper));
+        assert!(!before.contains_key(&(other, other_started)));
+        assert_eq!(after.get(&(pid, started)), Some(&helper));
+        assert_eq!(after.get(&(other, other_started)), Some(&(2, None)));
     }
 
     #[test]
