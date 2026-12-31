@@ -125,12 +125,21 @@ fn a_refused_individual_stop_is_cleared_even_while_helper_status_writes_fail() {
     std::fs::write(dir.0.join("unsupported"), "turn/interrupt\n").unwrap();
     let stop =
         json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":helper["controls"]["run"]});
-    let reply = call(&mut peer, stop);
+    let mut other = handshake(&lever.surface);
+    let reply = call(&mut other, stop);
     assert_eq!(reply["reply"], "ok", "{reply}");
     wait_until("the helper to decline Stop", || {
-        let live = resume(&mut peer, &thread);
+        let live = resume(&mut other, &thread);
         let controls = &live["turns"][0]["subagents"][0]["controls"];
         controls["stop"] == false && controls["stopping"] != true && controls["reason"].is_string()
+    });
+    write_frame(&mut peer, &json!({"op":"resume","thread":thread})).unwrap();
+    let mut changes = Vec::new();
+    read_until(&mut peer, |frame| {
+        if frame["event"] == "subagent" && frame["subagent"] == helper["subagent"] {
+            changes.push(frame["controls"].clone());
+        }
+        frame.get("reply").is_some()
     });
     db.execute_batch("DROP TRIGGER untouchable").unwrap();
     lever.kill_and_wait();
@@ -138,6 +147,10 @@ fn a_refused_individual_stop_is_cleared_even_while_helper_status_writes_fail() {
     let after = resume(&mut handshake(&restarted.surface), &thread);
     let turn = &after["turns"][0];
     assert_eq!(turn["state"], "interrupted");
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_eq!(changes[0]["stopping"], true);
+    assert_eq!(changes[1]["stop"], false);
+    assert_ne!(changes[1]["stopping"], true);
     assert_eq!(turn["subagents"][0]["state"], "interrupted");
 }
 
