@@ -231,11 +231,7 @@ impl HarnessImageCoordinator {
     pub(super) fn run_pids(&self) -> Vec<u32> {
         self.runs
             .values()
-            .filter_map(|run| {
-                run.harness
-                    .as_deref()
-                    .and_then(crate::service::slots::protected_harness_pid)
-            })
+            .filter_map(|run| run.harness.as_deref().and_then(crate::harness::protected_harness_pid))
             .collect()
     }
 

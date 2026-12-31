@@ -11,7 +11,7 @@ use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
 use crate::harness::{
     Departing, Failure, Harness, HarnessCommand, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError,
-    LimitedSession, OffProtocol, OffProtocolTail,
+    LimitedSession, OffProtocol, OffProtocolTail, protected_harness_pid,
 };
 use crate::log::{Event, Log};
 use crowbar_protocol::lever::WaitWire;
@@ -213,15 +213,6 @@ pub(super) struct HarnessSlots {
     disputed_sessions: HashSet<(String, String)>,
     pending_orphan_archives: Vec<PendingOrphanArchive>,
     orphan_archive_attempts: Vec<OrphanArchiveAttempt>,
-}
-
-pub(super) fn protected_harness_pid(harness: &dyn Harness) -> Option<u32> {
-    let pid = harness.pid()?;
-    let ended = match harness.start_time() {
-        None | Some(0) => crate::sys::pid_is_dead(pid),
-        Some(birth) => crate::sys::identity_ended(pid, birth),
-    };
-    (!ended).then_some(pid)
 }
 
 impl HarnessSlots {

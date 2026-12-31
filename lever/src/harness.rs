@@ -1215,6 +1215,15 @@ impl OffProtocolTail {
     }
 }
 
+pub(crate) fn protected_harness_pid(harness: &dyn Harness) -> Option<u32> {
+    let pid = harness.pid()?;
+    let ended = match harness.start_time() {
+        None | Some(0) => crate::sys::pid_is_dead(pid),
+        Some(birth) => crate::sys::identity_ended(pid, birth),
+    };
+    (!ended).then_some(pid)
+}
+
 /// Narrow, protocol-agnostic port for a live harness connection driven by
 /// Lever's single-threaded `poll(2)` loop.
 pub trait Harness {

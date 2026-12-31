@@ -572,7 +572,7 @@ impl Service {
         let key = super::HarnessKey::Thread(thread_id.to_string());
         let harness_pid = self
             .thread_harness(thread_id)
-            .and_then(super::slots::protected_harness_pid);
+            .and_then(crate::harness::protected_harness_pid);
         let mut other_harnesses = self.active_harness_pids(Some(&key));
         other_harnesses.extend(self.departing_pids_of(&key));
         (harness_pid, other_harnesses)

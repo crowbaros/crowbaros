@@ -3569,7 +3569,8 @@ Apply these rules at each step of a
   and its group leader has exited. A departed leader can leave
   members behind. Check for an empty group even when the adapter
   reaped its own transport or another thread received the exit.
-  Remove the registration when the last member exits. An unreadable leader cannot confirm membership.
+  Remove the registration when the last member exits. An unreadable
+  leader cannot confirm membership.
   A verified control group determines the owner of an exit and takes
   precedence over a pending fallback Stop.
 - **Check what the operating system can confirm.** Activity,
