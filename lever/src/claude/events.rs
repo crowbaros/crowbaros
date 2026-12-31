@@ -2262,7 +2262,7 @@ impl ClaudeHarness {
             .as_ref()
             .map(|(_, thread, _)| thread.as_str())
             .or_else(|| self.active_thread_id())?;
-        self.session_for_thread(thread)
+        self.thread_to_session.get(thread).map(String::as_str)
     }
 
     fn matches_steer_session(&self, value: &Value) -> bool {
