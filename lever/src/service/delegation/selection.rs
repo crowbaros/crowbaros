@@ -450,8 +450,9 @@ fn keep_unassigned_choices(
         let shared = started
             .iter()
             .filter(|(start, item, _)| same_role(item, index) && !same_role(item, *start));
-        if let Some((_, limit, _)) = shared
-            .chain(&kept)
+        if let Some((_, limit, _)) = kept
+            .iter()
+            .chain(shared)
             .filter(|(_, item, _)| same_role(item, index) && item.target.access.limited())
             .min_by_key(|(owner, _, _)| *owner != index)
         {
@@ -480,6 +481,9 @@ impl AssignmentChoices {
             return BTreeMap::new();
         }
         let mut remaining = self.retry_candidates();
+        if !request.replaces.is_empty() {
+            remaining.sort_by_key(|choice| !request.replaces.contains(&choice.task));
+        }
         let mut retries = BTreeMap::new();
         let (starts, refused) = starts_and_refusals(members);
         for index in starts.into_iter().chain(refused) {

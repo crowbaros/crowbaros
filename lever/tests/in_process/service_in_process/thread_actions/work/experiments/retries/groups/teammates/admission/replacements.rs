@@ -810,6 +810,13 @@ fn two_refused_researchers_keep_both_chains_beside_a_new_role() {
     work.finishes(child, 1);
     finish_report(&mut work, 2);
     assert_eq!(standing_limits(&work), 2);
+    assert_eq!(
+        work.pair.count(
+            "(SELECT DISTINCT value->>'$.kept' FROM meta
+              WHERE key GLOB 'message_member:*' AND value->>'$.claim'='limit' AND value->>'$.kept' IS NOT NULL)"
+        ),
+        2
+    );
     let retry = asking::request("retry", &[reader.clone(), reader]);
     let given = asking::receipt(&asking::reply(&mut work.pair, retry));
     assert_eq!(given["tasks"].as_array().unwrap().len(), 2, "{given}");
@@ -868,25 +875,22 @@ fn replacing_a_kept_reader_at_the_same_access_carries_the_limit_to_the_new_choic
 #[test]
 fn replacing_one_kept_reader_clears_the_limits_of_both_refused_members() {
     for has_role in [true, false] {
-        for dependent_copy in [false, true] {
-            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
-            let copy = as_reviewer(experiment(), has_role);
-            let mut initial = vec![reader, copy.clone()];
-            let missing = as_reviewer(
-                with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}})),
-                has_role,
-            );
-            let second = if dependent_copy {
-                initial.push(copy.clone());
-                let mut dependent = copy;
-                dependent["after"] = json!([2]);
-                dependent
-            } else {
-                missing.clone()
-            };
+        let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+        let copy = as_reviewer(experiment(), has_role);
+        let missing = as_reviewer(
+            with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}})),
+            has_role,
+        );
+        let mut dependent = copy.clone();
+        dependent["after"] = json!([2]);
+        for (initial, second) in [
+            (vec![reader.clone(), reader.clone()], missing.clone()),
+            (vec![reader.clone(), copy.clone()], missing.clone()),
+            (vec![reader, copy.clone(), copy], dependent),
+        ] {
             let mut work = failed_group(&initial);
             let other = named(asking::asks("opencode", "files-only"), "researcher");
-            let card = group_card(&mut work, "partial", &[other.clone(), missing, second]);
+            let card = group_card(&mut work, "partial", &[other.clone(), missing.clone(), second]);
             let given = allow_group(&mut work, &card);
             assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
             assert!(given["tasks"][2]["refusal"].is_string(), "{given}");

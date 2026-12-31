@@ -428,3 +428,56 @@ fn a_late_copy_refusal_keeps_the_reader_displaced_by_a_teammate() {
     let given = asking::receipt(&asking::reply(&mut work.pair, asking::request("default", &[choice])));
     assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
 }
+
+#[test]
+fn an_approved_pair_replaces_the_same_two_choices_only_if_the_competing_retries_withdraw() {
+    for withdraw in [true, false] {
+        let mut work = failed_group_in(
+            &[asking::assign("fake"), asking::assign("fake"), asking::assign("fake")],
+            true,
+        );
+        let pair = &mut work.pair;
+        std::fs::write(pair.project.join("text"), "original").unwrap();
+        copies::repository(&pair.project);
+        pair.service.hold_copies_for_test(true);
+        let copy = copies::copying(&json!({}));
+        let call = tool(
+            pair,
+            "main",
+            "delegate",
+            asking::request("retry", &[copy.clone(), copy]),
+        );
+        let peer = TOOL + 1;
+        let outcome = pair
+            .service
+            .handle_request_from(peer, false, true, Some(pair.peer), &call, &mut pair.log);
+        assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+        assert!(pair.until("the retries begin", |p| !p.copies().is_empty()).is_empty());
+        let card = asking::card(
+            pair,
+            asking::request("other", &[asking::assign("fake"), asking::assign("fake")]),
+        );
+        assert!(card["detail"].as_str().unwrap().starts_with("Requested:"), "{card}");
+        let release = hold_approval(pair, TOOL, &card);
+        if withdraw {
+            pair.service.end_copies_as_changing_for_test();
+        }
+        pair.service.hold_copies_for_test(false);
+        let first = project_reply(&mut pair.service, &mut pair.log, peer);
+        release(&mut pair.service);
+        let second = pair.next();
+        let (started, refused) = if withdraw { (second, first) } else { (first, second) };
+        assert_eq!(refused["ok"], false, "{refused}");
+        let given = asking::receipt(&started);
+        assert_eq!(given["tasks"].as_array().unwrap().len(), 2, "{given}");
+        assert!(
+            given["tasks"][0]["child"].is_string() && given["tasks"][1]["child"].is_string(),
+            "{given}"
+        );
+        assert_eq!(pair.count("tasks WHERE replaced_turn=2"), if withdraw { 2 } else { 0 });
+        assert_eq!(
+            pair.count("meta WHERE key GLOB 'task_retry:*'"),
+            if withdraw { 0 } else { 2 }
+        );
+    }
+}
