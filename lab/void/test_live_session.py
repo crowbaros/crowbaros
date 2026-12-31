@@ -1,4 +1,5 @@
 import contextlib
+from dataclasses import replace
 import io
 import json
 import os
@@ -989,6 +990,26 @@ class Driving(unittest.TestCase):
         with patch.object(session, 'drawer', return_value=(60, 0, 400, 800)), self.assertRaisesRegex(LookupError, 'under the drawer'):
             session.do_press('Save')
         session.input.click.assert_not_called()
+
+    def test_a_heading_takes_no_press(self):
+        session = self.app('Open')
+        session.in_front()[1:] = [replace(session.in_front()[1], role='heading', clicks=False)]
+        with self.assertRaisesRegex(LookupError, "'Open' is a heading, which takes no press"):
+            session.do_press('Open')
+        session.input.click.assert_not_called()
+        session.do_hover('Open')
+        session.input.move.assert_called_once()
+
+    def test_a_window_is_placed_by_the_room_the_shell_keeps_once_fulcrum_agrees(self):
+        session = self.session(drawer())
+        session.trusted, place = Path('trusted'), live_tree.Place(148, -4, 984, 726, 'Mine')
+        session.apps.room.side_effect = [(36, 48, 0, 0), (24, 48, 10, 0)]
+        with patch.object(live_tree, 'focused_window', return_value=(place, (1270, 728))) as asked:
+            self.assertEqual(session.frame(), live_tree.Place(158, 20, 984, 726, 'Mine', top=24, bottom=752))
+            self.assertEqual(asked.call_count, 2)
+            session.apps.room.side_effect, session.apps.room.return_value = None, (0, 0, 0, 0)
+            with patch.object(live_session, 'APPEAR_LIMIT', 0.1), self.assertRaisesRegex(LookupError, 'not what Fulcrum leaves out'):
+                session.frame()
 
     def test_a_control_that_a_press_would_miss_is_marked(self):
         session = self.app('Open', 'Save')

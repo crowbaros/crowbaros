@@ -17,7 +17,6 @@ ROUNDEST = 16
 TITLEBAR = 30
 SMALLEST_WINDOW = 200
 STRIP = 100
-SMALLEST_SPAN = 60
 
 
 def ppm_rows(data):
@@ -150,31 +149,6 @@ def long_run(line, at):
     while last + 1 < len(line) and line[last + 1] == color:
         last += 1
     return first, last
-
-
-def lowered(rows, left, top, width, height, most, until=None):
-    """How far below `top` a window's frame is in the picture, up to `most`, or None if its lines do not say.
-
-    The line along its bottom decides, or the one along its top where something covers the bottom. Nothing from `until`
-    to the right is looked at, where something else covers the window.
-    """
-    middle = slice((left + ROUNDEST) * 3, min(left + width - ROUNDEST, until or left + width) * 3)
-    if middle.stop - middle.start < SMALLEST_SPAN * 3:
-        return None
-
-    def is_line(y):
-        if not 0 <= y < len(rows):
-            return False
-        line = rows[y][middle]
-        color = line[:3]
-        return line == color * (len(line) // 3) and all(
-            0 <= near < len(rows) and rows[near][middle][:3] != color for near in (y - THICKEST_FRAME, y + THICKEST_FRAME))
-
-    for edge in (top + height - 1, top):
-        for down in range(most + 1):
-            if is_line(edge + down) and not is_line(edge + down + (1 if edge != top else -1)):
-                return down
-    return None
 
 
 def window_place(rows):

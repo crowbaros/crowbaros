@@ -1,6 +1,7 @@
 import array
 import contextlib
 import io
+import itertools
 import os
 from pathlib import Path
 import random
@@ -12,7 +13,6 @@ import time
 import unittest
 from unittest.mock import patch
 
-import live_picture
 import live_tree
 import live_wire
 
@@ -104,6 +104,37 @@ class Reading(unittest.TestCase):
         reader.feed(node(20, 2, 1, 0, 'group', 'new') + COMMIT + node(20, 3, 2, 0, 'group', 'inner') + COMMIT)
         self.assertEqual(self.names(reader), ['root', 'new', 'inner', 'moved'])
 
+    def test_an_id_used_again_for_something_else_is_not_read_as_what_it_was(self):
+        first = opened() + node(20, 1, 0, 0, 'window', 'root') + COMMIT
+        for gone, later in ((21, message(21, 1, 9, 0, 100, 100)), (22, message(22, 3)), (22, message(22, 2)),
+                            (5, message(5, 2, 9, 20))):
+            with self.subTest(gone=gone):
+                reader = self.read(first + message(gone, 0) + later)
+                self.assertEqual(reader.kinds[9], 'crowbar_app_tree_v1')
+        reader = self.read(first + message(9, 5) + message(9, 4, 20) + COMMIT)
+        self.assertEqual(self.names(reader), ['root'])
+        self.assertEqual(self.read(first + message(22, 0)).windows, {})
+
+    def test_the_room_a_layer_keeps_is_what_fulcrum_takes_for_it(self):
+        edges = {1: 0, 13: 0, 2: 1, 14: 1, 4: 2, 7: 2, 8: 3, 11: 3}
+        margin = (0, 2, 3, 1)
+        shell = (message(1, 1, 2) + message(2, 0, 1, text('zwlr_layer_shell_v1'), 4, 4)
+                 + message(4, 0, 30, 20, 0, 2, text('crowbaros-bar')))
+        with patch.object(live_tree.Relay, '__init__', lambda _: None):
+            relay = live_tree.Relay()
+        relay.lock = threading.Lock()
+        for anchor in range(16):
+            for zone in (-1, 0, 24):
+                reader = self.read(shell + message(30, 1, anchor) + message(30, 2, zone) + message(30, 3, 5, -6, 7, 8))
+                relay.readers = [reader]
+                room = [0, 0, 0, 0]
+                if zone > 0 and anchor in edges:
+                    room[edges[anchor]] = zone + (5, -6, 7, 8)[margin[edges[anchor]]]
+                with self.subTest(anchor=anchor, zone=zone):
+                    self.assertEqual(relay.room(), tuple(room))
+        reader.feed(message(30, 7) + message(30, 2, 50))
+        self.assertEqual(relay.room(), (0, 0, 0, 0))
+
     def test_what_is_not_about_windows_is_passed_over(self):
         reader = self.read(opened() + message(77, 3, 1, 2, 3) + message(4, 1, 30) + message(5, 0) + COMMIT)
         self.assertEqual(list(reader.windows), [20])
@@ -112,8 +143,11 @@ class Reading(unittest.TestCase):
 
 
 class Naming(unittest.TestCase):
+    def setUp(self):
+        self.numbers = itertools.count(1)
+
     def control(self, name, role='button', value='', states=(), size=10):
-        return live_tree.Control(1, 1, 0, role, name, value, frozenset(states), True, 0, 0, size, size)
+        return live_tree.Control(next(self.numbers), 1, 0, role, name, value, frozenset(states), True, 0, 0, size, size)
 
     def test_controls_that_share_a_name_are_told_apart_and_those_out_of_view_left_out(self):
         controls = [self.control('App', 'window'), self.control('Save'), self.control(''), self.control('Gone', size=0),
@@ -121,6 +155,21 @@ class Naming(unittest.TestCase):
         found = live_tree.named(controls)
         self.assertEqual(list(found), ['Save', 'Save#2', 'Undo', 'Save#3'])
         self.assertIs(found['Save#2'], controls[4])
+
+    def test_the_plain_name_goes_to_what_a_person_would_press(self):
+        def control(number, parent, role, name, clicks=True):
+            return live_tree.Control(number, parent, number, role, name, '', frozenset(), clicks, 0, 0, 9, 9)
+
+        page = [control(1, 0, 'window', 'App'), control(2, 1, 'group', 'Add', False), control(3, 2, 'heading', 'Add', False),
+                control(4, 2, 'button', 'Add'), control(5, 1, 'button', 'Remove')]
+        asked = [control(6, 1, 'alert_dialog', 'Remove', False), control(7, 6, 'status', 'Remove', False),
+                 control(8, 6, 'button', 'Remove')]
+        for controls, expected in ((page, {2: 'Add#2', 3: 'Add#3', 4: 'Add', 5: 'Remove'}),
+                                   (page + asked, {2: 'Add#2', 3: 'Add#3', 4: 'Add', 5: 'Remove#2', 6: 'Remove#3',
+                                                   7: 'Remove#4', 8: 'Remove'})):
+            found = {control.number: name for name, control in live_tree.named(controls).items()}
+            self.assertEqual(found, expected)
+            self.assertEqual(list(found), sorted(found))
 
     def test_a_control_is_described_by_what_a_person_would_see(self):
         for control, said in ((self.control('Save', states=('disabled', 'focusable')), "button 'Save' (disabled)"),
@@ -173,6 +222,34 @@ class Carrying(unittest.TestCase):
             got += data
         writer.join()
         self.assertEqual(got, sent)
+
+    def test_descriptors_sent_all_at_once_all_arrive(self):
+        app, there = self.app()
+        with tempfile.TemporaryFile() as file:
+            socket.send_fds(app, [b'many'], [file.fileno()] * 253)
+        _, descriptors, flags, _ = socket.recv_fds(there, 4096, 253)
+        for descriptor in descriptors:
+            os.close(descriptor)
+        self.assertEqual((len(descriptors), flags & socket.MSG_CTRUNC), (253, 0))
+
+    def test_an_app_that_has_said_all_still_hears_the_answer(self):
+        app, there = self.app()
+        app.sendall(b'the last')
+        app.shutdown(socket.SHUT_WR)
+        self.assertEqual((there.recv(100), there.recv(100)), (b'the last', b''))
+        there.sendall(b'an answer')
+        there.close()
+        self.assertEqual((app.recv(100), app.recv(100)), (b'an answer', b''))
+
+    def test_a_program_with_its_own_connection_is_carried_and_read(self):
+        (program, ours), (link, there) = socket.socketpair(), socket.socketpair()
+        self.relay.join(ours, link)
+        with program, there:
+            there.settimeout(5)
+            said = opened() + node(20, 1, 0, 0, 'window', 'root') + COMMIT
+            program.sendall(said)
+            self.assertEqual(there.recv(4096), said)
+            self.until(lambda: self.relay.controls('org.example.App', 'One'))
 
     def test_an_app_that_ends_is_forgotten_and_leaves_no_descriptor(self):
         before = len(os.listdir('/proc/self/fd'))
@@ -250,35 +327,9 @@ class Placing(unittest.TestCase):
 
         with patch.object(live_tree, 'Connection', Fake):
             place, usable = live_tree.focused_window('path')
-        self.assertEqual((place, usable), (live_tree.Place(148, -4, 984, 726, 'Mine'), 728))
+        self.assertEqual((place, usable), (live_tree.Place(148, -4, 984, 726, 'Mine'), (1280, 728)))
         root = live_tree.Control(1, 0, 0, 'window', '', '', frozenset(), False, 0, 0, 980, 694)
         self.assertEqual(place.inside(root), (150, -4 + 726 - 2 - 694))
-
-    def test_how_far_the_bar_pushed_a_window_down_is_seen_in_the_picture(self):
-        for seed in range(30):
-            source = random.Random(seed)
-            down, thick, corner = source.randint(0, 60), source.choice((1, 2)), source.choice((0, 9))
-            left, top, width, height = source.randint(0, 40), source.randint(0, 20), 300, 200
-            rows = [[source.randbytes(3) for _ in range(400)] for _ in range(400)]
-            frame, inside = b'\x49\xd7\xe8', b'\x01\x02\x03'
-            covered = source.choice((None, 'top', 'bottom', 'right'))
-            for y in range(height):
-                for x in range(width):
-                    edge = min(x, y, width - 1 - x, height - 1 - y)
-                    if min(x, width - 1 - x) + min(y, height - 1 - y) >= corner:
-                        rows[top + down + y][left + x] = frame if edge < thick else inside
-            if covered == 'right':
-                for row in rows:
-                    row[left + 180:] = [source.randbytes(3)] * (220 - left)
-            elif covered:
-                over = top + down if covered == 'top' else top + down + height - 1
-                for y in range(max(0, over - 4), over + 5):
-                    rows[y] = [source.randbytes(3) for _ in range(400)]
-            with self.subTest(seed=seed, covered=covered):
-                self.assertEqual(live_picture.lowered([b''.join(row) for row in rows], left, top, width, height, 72,
-                                                      left + 180 if covered == 'right' else None), down)
-        self.assertIsNone(live_picture.lowered([bytes(1200)] * 400, 10, 10, 300, 200, 72))
-        self.assertIsNone(live_picture.lowered([bytes(1200)] * 400, 10, 10, 300, 200, 72, until=60))
 
 
 class Asking(unittest.TestCase):

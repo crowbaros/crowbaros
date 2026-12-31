@@ -73,7 +73,6 @@ LAUNCHER = Path(__file__).with_name('live_launcher.c')
 STUB = 'stub'
 AGENT_WINDOW = 'com.crowbaros.Agent'
 SHOWN = 'agent surface shown '
-DRAWER_EDGE = 16
 THEMED = 'SHELL theme='
 WATCHED = {'fulcrum': FULCRUM / 'crowbar-compositor', 'launcher': PROGRAMS / 'crowbar-launcher',
            'lever': PROGRAMS / 'crowbar-lever',
@@ -115,7 +114,7 @@ STEPS = (
     ('type', 'text', 'type on the keyboard; \\n is a line break, typed as Shift+Enter'),
     ('new', '', 'open the drawer at an empty new thread'),
     ('send', 'text', 'type a message, press Enter and wait until Lever has it'),
-    ('wait', 'what *value', 'wait for the last turn: idle, request or text <words>; or for control <id>, gone <id>, window <app id> or state <field> <value>'),
+    ('wait', 'what *value', 'wait for the last turn: idle, request or text <words>; or for control <id or name>, gone <id or name>, window <app id> or state <field> <value>'),
     ('motion', 'seconds *then', 'take a step, and say how content moved from its start until these seconds after it'),
     ('clock', 'ahead', "move a scripted session's clock ahead, as in 90s, 30m, 1h or 2d"),
     ('theme', 'name', "use a theme, such as nullkeel-light, in the shell and the apps"),
@@ -364,6 +363,9 @@ class Session:
             for name in ('shell', 'shell-control'):
                 links.append(socket.socket(socket.AF_UNIX))
                 links[-1].connect(str(self.trusted / name))
+            theirs, ours = socket.socketpair()
+            self.apps.join(ours, links[0])
+            links[0] = theirs
             wayland, control = (link.fileno() for link in links)
             env = dict(self.env, WAYLAND_DISPLAY='unused', WAYLAND_SOCKET=str(wayland),
                        CROWBAR_SHELL_CONTROL_FD=str(control), CROWBAR_LEVER_SOCKET=str(self.surface),
@@ -459,17 +461,22 @@ class Session:
         return self.apps.controls(front, place.title) if place else []
 
     def frame(self):
-        """Where the frame of the app window that has the keyboard is."""
-        place, usable = live_tree.focused_window(self.trusted / 'person-actions')
-        if not place:
-            raise LookupError('Fulcrum does not say where the window in front is')
-        rows, view = live_picture.ppm_rows(self.grab('-t', 'ppm', '-')), self.view()
-        docked = view['drawer_up'] and not view.get('popped_out')
-        down = live_picture.lowered(rows, place.x, place.y, place.width, place.height, len(rows) - usable,
-                                    self.drawer(view)[0] - DRAWER_EDGE if docked else None)
-        if down is None:
-            raise LookupError("The frame of the window in front is not in view. Use click with a point from a shot")
-        return replace(place, y=place.y + down, top=down, bottom=down + usable)
+        """Where the frame of the app window that has the keyboard is.
+
+        Fulcrum counts from inside the room the bar and the dock keep. The shell says how much that is, and the area
+        Fulcrum tells of has to be what is left.
+        """
+        until = time.monotonic() + APPEAR_LIMIT
+        while time.monotonic() < until:
+            place, usable = live_tree.focused_window(self.trusted / 'person-actions')
+            if not place:
+                raise LookupError('Fulcrum does not say where the window in front is')
+            top, bottom, left, right = self.apps.room()
+            if usable == (self.input.size[0] - left - right, self.input.size[1] - top - bottom):
+                return replace(place, x=place.x + left, y=place.y + top, top=top, bottom=top + usable[1])
+            time.sleep(0.05)
+        raise LookupError('The room the bar and the dock keep is not what Fulcrum leaves out. '
+                          'Use click with a point from a shot')
 
     def unseen(self, x, y, frame=None):
         """Why a press at this point would miss a control, of the app with this frame or of the drawer, or None."""
@@ -601,6 +608,9 @@ class Session:
 
     def do_press(self, control):
         place = self.find(control)
+        found = live_tree.named(self.in_front()).get(control)
+        if found and not found.takes_a_press:
+            raise LookupError(f'{control!r} is a {found.role}, which takes no press. Use click with a point from a shot')
         before, said = self.times_shown(), self.disabled(control)
         self.input.click(*place)
         if control in ('dock', 'pop-out'):
