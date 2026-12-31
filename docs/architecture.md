@@ -3442,8 +3442,10 @@ Apply these rules at each step of a
   [control group manager](../lever/src/cgroup.rs) owns placement.
   Before launch, have `Recorder` save the owner, project and verified
   control group identity in the thread store. A thread move changes the
-  project for new work. Leave the old placement intact. With only a
-  POSIX process group, the manager tracks surviving processes by PID,
+  project for new work. Leave the old placement intact. A control
+  group holds work for one project at a time. After a move, new work
+  waits until Lever confirms that the old control group is empty.
+  With only a POSIX process group, the manager tracks survivors by PID,
   start time and project at the move. A command and its later children
   count once against the original project. If that evidence is lost,
   show the project as unknown.
