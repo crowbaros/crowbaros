@@ -330,9 +330,16 @@ enum OwnTurn {
     None,
     /// Its run has no turn yet, because a message's turn has still to end.
     Starting,
+    Unattributed,
     Working,
     /// Lever told it to stop then and shows nothing more of it.
     Abandoned(std::time::Instant),
+}
+
+impl OwnTurn {
+    fn starting(self) -> bool {
+        matches!(self, Self::Starting | Self::Unattributed)
+    }
 }
 
 struct PendingSteer {
@@ -342,8 +349,15 @@ struct PendingSteer {
     hurried: bool,
 }
 
+struct LateSteers {
+    prior: TurnOutcome,
+    commands: HashSet<String>,
+    joined_callback: bool,
+}
+
 #[derive(Default)]
 struct PendingPrompt {
+    late_steers: Option<LateSteers>,
     behind_report: Option<(u64, String)>,
     request: Option<crate::harness::BackgroundRequest>,
     stopping: bool,
@@ -449,6 +463,7 @@ pub(crate) struct ClaudeHarness {
     deferred_turn_finish: Option<(u64, String, TurnOutcome)>,
     stop_requested: bool,
     api_failure: failure::ApiFailure,
+    main_stream_session: Option<String>,
     main_stream_saw_text: bool,
     main_stream_saw_thinking: bool,
     main_thought_seq: u64,
@@ -563,6 +578,7 @@ impl ClaudeHarness {
             deferred_turn_finish: None,
             stop_requested: false,
             api_failure: failure::ApiFailure::default(),
+            main_stream_session: None,
             main_stream_saw_text: false,
             main_stream_saw_thinking: false,
             main_thought_seq: 0,
@@ -708,6 +724,12 @@ impl Harness for ClaudeHarness {
                     steer: steer.steer_id,
                     taken: false,
                 });
+            }
+            if self.pending_prompt.late_steers.is_some()
+                && let Some(outcome) = self.take_stop_or_failure()
+                && let Some((turn, thread)) = self.active_turn.take()
+            {
+                self.deferred_turn_finish = Some((turn, thread, outcome));
             }
             self.flush_deferred_turn_finish(&mut events);
             if self.is_probe_slot && !self.initialized {
@@ -971,14 +993,14 @@ impl Harness for ClaudeHarness {
 
     fn starting_own_turn(&self) -> bool {
         self.active_turn.is_none()
-            && (self.own_turn == OwnTurn::Starting
+            && (self.own_turn.starting()
                 || self.caller.submitted_report()
                 || self.schedule.delivering()
                 || self.caller.report_announced().is_some())
     }
 
     fn own_turn_announced(&self) -> Option<std::time::Instant> {
-        if self.own_turn == OwnTurn::Starting || self.caller.submitted_report() || self.schedule.delivering() {
+        if self.own_turn.starting() || self.caller.submitted_report() || self.schedule.delivering() {
             return None;
         }
         self.caller.report_announced()
@@ -1251,6 +1273,11 @@ impl Harness for ClaudeHarness {
         self.options.limited.is_none()
             && self.active_turn.is_some()
             && self.deferred_turn_finish.is_none()
+            && self
+                .pending_prompt
+                .late_steers
+                .as_ref()
+                .is_none_or(|late| late.prior == TurnOutcome::Done)
             && !self.stop_requested
             && self.session_to_thread.contains_key(session_id)
     }
@@ -1290,8 +1317,12 @@ impl Harness for ClaudeHarness {
         self.send_json(&line);
     }
 
-    fn cancel_prompt(&mut self, _session_id: &str, turn: Option<u64>) {
+    fn cancel_prompt(&mut self, session_id: &str, turn: Option<u64>) {
+        if self.main_session_id() != Some(session_id) {
+            return;
+        }
         if let Some(turn) = turn {
+            self.stop_deferred_prompt(Some(turn));
             let pending = self
                 .pending_prompt
                 .behind_report
@@ -1377,6 +1408,10 @@ impl Harness for ClaudeHarness {
 
     fn cancel_session(&mut self, session_id: &str) {
         let Some(owner) = self.task_to_thread.get_mut(session_id) else {
+            if self.main_session_id() != Some(session_id) {
+                return;
+            }
+            self.stop_deferred_prompt(None);
             self.revoke_background_request(None);
             self.stop_main_run(true);
             self.stop_moved_tasks(None);
