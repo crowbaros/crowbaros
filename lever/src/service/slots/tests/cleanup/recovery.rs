@@ -864,13 +864,15 @@ fn machine_activity_cleanup_removes_only_the_original_vacant_group() {
 
 #[test]
 fn machine_activity_a_replacement_after_a_group_drained_cannot_revive_it() {
-    for restart in [false, true] {
+    for (restart, refuse) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut service, dir, mut log, group) = drained_project_leaf();
         replace(&dir, &group, true);
         let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
-        refuse_group_writes(&db);
+        if refuse {
+            refuse_group_writes(&db);
+        }
         check_finished(&mut service, &mut log);
-        db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+        db.execute_batch("DROP TRIGGER IF EXISTS refuse_save").unwrap();
         if restart {
             check_finished(&mut service, &mut log);
             recover(&mut service, dir.join("groups"), &mut log);

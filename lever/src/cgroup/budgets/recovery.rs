@@ -502,15 +502,13 @@ impl CgroupManager {
             } else {
                 group.identity.after(group.observation(&threads, id))
             };
-            if (group.identity == SavedIdentity::Drained && identity != group.identity)
-                || (group.pending_observation && identity == group.identity)
-            {
+            if identity == group.identity && !group.pending_observation {
+                continue;
+            }
+            if !identity.vacant() || group.identity.vacant() {
                 group.identity = identity;
                 group.pending_observation = !save(id, group);
                 self.groups.placements.invalidate();
-                continue;
-            }
-            if identity == group.identity {
                 continue;
             }
             let reservation = self.groups.reserved_copies.iter_mut().find(|copy| copy.owner == *id);
