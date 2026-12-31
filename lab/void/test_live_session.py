@@ -754,7 +754,8 @@ class Driving(unittest.TestCase):
         session.input.chord.side_effect = chord
         session.view = lambda: waiting.pop(0) if len(waiting) > 1 else waiting[0]
         session.windows = lambda: ('', [])
-        session.apps = Mock(**{'controls.return_value': []})
+        session.apps = Mock(**{'open_windows.return_value': []})
+        session.input.size = 1280, 800
         session.focus_drawer = Mock()
         session.times_shown = lambda: 0
         return session
@@ -796,6 +797,7 @@ class Driving(unittest.TestCase):
         session = self.session(drawer(controls=['dock']) | dict(popped_out=True))
         session.input.size = 1280, 800
         session.windows = lambda: ('foot', ['foot', live_session.AGENT_WINDOW])
+        session.in_front = lambda: []
         with self.assertRaisesRegex(LookupError, 'beside foot'):
             session.do_press('dock')
         session.input.click.assert_not_called()
@@ -839,7 +841,7 @@ class Driving(unittest.TestCase):
             return drawer() | dict(controls=[dict(id='send', x=x, y=10, w=20, h=20)])
 
         session = self.session(drawer(), at(500), at(400), at(300), at(300))
-        session.do_press('send')
+        self.assertEqual(session.do_press('send'), [])
         session.input.click.assert_called_once_with(310, 20)
 
     def test_waiting_for_idle_says_how_the_turn_ended(self):
@@ -941,16 +943,18 @@ class Driving(unittest.TestCase):
         session.do_wait('window', 'viewer')
         self.assertEqual(seen, [['foot', 'viewer']])
 
-    def app(self, *names):
+    def app(self, *names, **states):
         """A session with an app in front that has these controls, 100 px apart, in a frame at 50, 30."""
         def control(at, name, role='button'):
-            return live_tree.Control(1, at, role, name, '', frozenset(), True, 0, at * 100, 40, 20)
+            return live_tree.Control(at + 2, 1, at, role, name, '', frozenset(states.get(name, ())), True, 0, at * 100, 40, 20)
 
         session = self.session(drawer(controls=['threads', 'close']))
         session.windows = lambda: ('org.example.App', ['org.example.App'])
-        session.apps.controls.return_value = [
-            live_tree.Control(0, 0, 'window', 'Example', '', frozenset(), False, 0, 0, 400, 300),
-            *(control(at, name) for at, name in enumerate(names))]
+        controls = [live_tree.Control(1, 0, 0, 'window', 'Example', '', frozenset(), False, 0, 0, 400, 300),
+                    *(control(at, name) for at, name in enumerate(names))]
+        session.in_front = lambda: controls if session.windows()[0] else []
+        session.apps.open_windows.return_value = [('org.example.App', 'Example', controls)]
+        session.input.size = 1280, 800
         session.frame = lambda: live_tree.Place(50, 30, 402, 332)
         return session
 
@@ -964,6 +968,35 @@ class Driving(unittest.TestCase):
         self.assertEqual(session.find('close'), (910, 20))
         with patch.object(live_session, 'APPEAR_LIMIT', 0.1), self.assertRaisesRegex(LookupError, "In view: 'threads' 'close'"):
             session.find('Open')
+
+    def test_a_press_that_would_land_on_something_else_is_refused(self):
+        session = self.app('Open', 'Save', Save=['disabled'])
+        self.assertEqual(session.do_press('Save'), ["'Save' is disabled"])
+        for size, words in (((1280, 150), 'past the edge'), ((60, 800), 'past the edge')):
+            session.input.click.reset_mock()
+            session.input.size = size
+            with self.subTest(size=size), self.assertRaisesRegex(LookupError, words):
+                session.do_press('Save')
+            session.input.click.assert_not_called()
+        session.input.size = 1280, 800
+        with patch.object(live_tree, 'over', return_value='Last picked'), self.assertRaisesRegex(LookupError, 'Last picked'):
+            session.do_press('Save')
+        with patch.object(session, 'drawer', return_value=(60, 0, 400, 800)), self.assertRaisesRegex(LookupError, 'under the drawer'):
+            session.do_press('Save')
+        session.input.click.assert_not_called()
+
+    def test_a_control_past_the_edge_of_the_display_is_marked(self):
+        session = self.app('Open', 'Save')
+        session.listed, session.input.size = None, (1280, 150)
+        self.assertEqual(session.shown(session.frame())[1:], ["button 'Open'", "button 'Save', past the edge of the display"])
+
+    def test_what_an_app_behind_another_still_shows_is_not_gone(self):
+        session = self.app('Unsaved fields')
+        session.windows = lambda: ('', ['org.example.App'])
+        self.assertFalse(session.reached('gone', 'Unsaved fields'))
+        self.assertFalse(session.reached('control', 'Unsaved fields'))
+        session.apps.open_windows.return_value = []
+        self.assertTrue(session.reached('gone', 'Unsaved fields'))
 
     def test_wait_knows_controls_wherever_they_are(self):
         session = self.app('Open')

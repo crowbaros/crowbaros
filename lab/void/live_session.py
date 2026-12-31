@@ -450,12 +450,15 @@ class Session:
             time.sleep(0.02)
 
     def in_front(self):
-        """The controls of the app that has the keyboard, from the root of its window down, if it tells of any."""
+        """The controls of the app window that has the keyboard, from its root down, if it tells of any."""
         front = self.windows()[0]
-        return self.apps.controls(front) if front not in ('', AGENT_WINDOW) else []
+        if front in ('', AGENT_WINDOW):
+            return []
+        place, _ = live_tree.focused_window(self.trusted / 'person-actions')
+        return self.apps.controls(front, place.title) if place else []
 
     def frame(self):
-        """Where the frame of the app that has the keyboard is."""
+        """Where the frame of the app window that has the keyboard is."""
         place, usable = live_tree.focused_window(self.trusted / 'person-actions')
         if not place:
             raise LookupError('Fulcrum does not say where the window in front is')
@@ -465,30 +468,48 @@ class Session:
             raise LookupError("The frame of the window in front is not in view. Use click with a point from a shot")
         return replace(place, y=place.y + down)
 
-    def spot(self, control):
+    def on_display(self, x, y):
+        return 0 <= x < self.input.size[0] and 0 <= y < self.input.size[1]
+
+    def spot(self, name):
         """The middle of a control: of the app in front by its name, or of the drawer by its ID. None if out of view."""
         app = self.in_front()
-        if found := live_tree.named(app).get(control):
+        if control := live_tree.named(app).get(name):
             left, top = self.frame().inside(app[0])
-            return left + found.x + found.width / 2, top + found.y + found.height / 2
+            return left + control.middle[0], top + control.middle[1]
         view = self.view()
-        found = next((entry for entry in view['controls'] if entry['id'] == control), None)
+        found = next((entry for entry in view['controls'] if entry['id'] == name), None)
         if not found:
             return None
         left, top = self.drawer(view)[:2] if view.get('popped_out') else (0, 0)
         return left + found['x'] + found['w'] / 2, top + found['y'] + found['h'] / 2
 
-    def find(self, control):
-        """The middle of a control on the display, once it is in view and has stopped moving."""
+    def find(self, name):
+        """The middle of a control on the display, once it is in view and has stopped moving, with nothing over it."""
         until = time.monotonic() + APPEAR_LIMIT
         last = None
         while time.monotonic() < until:
-            spot = self.spot(control)
+            spot = self.spot(name)
             if spot and spot == last:
-                return spot
+                break
             last = spot
             time.sleep(0.04)
-        raise LookupError(f"No control {control!r} in view. In view: {' '.join(map(repr, self.controls()))}")
+        else:
+            raise LookupError(f"No control {name!r} in view. In view: {' '.join(map(repr, self.controls()))}")
+        if not self.on_display(*spot):
+            raise LookupError(f'{name!r} is past the edge of the display. Scroll to it, or start with a larger --size')
+        app = self.in_front()
+        control = live_tree.named(app).get(name)
+        if control and (cover := live_tree.over(app, control)):
+            raise LookupError(f'{name!r} is under {cover!r}. Close what is over it first, as with: key escape')
+        view = self.view()
+        if control and view['drawer_up'] and not view.get('popped_out') and spot[0] >= self.drawer(view)[0]:
+            raise LookupError(f'{name!r} is under the drawer. Close it first, with: press close')
+        return spot
+
+    def disabled(self, name):
+        control = live_tree.named(self.in_front()).get(name)
+        return [f'{name!r} is disabled'] if control and 'disabled' in control.states else []
 
     def controls(self):
         """The names in the app in front, then the IDs in the drawer."""
@@ -510,19 +531,25 @@ class Session:
     def do_look(self, name=None):
         self.settled()
         app = self.in_front()
+        frame = None
         try:
-            place, whole = self.clipped(self.frame()) if app else self.drawer(self.view()), []
+            frame = self.frame() if app else None
+            place, whole = self.clipped(frame) if app else self.drawer(self.view()), []
         except LookupError as error:
             place, whole = None, [f'The picture is the whole display: {error}']
         area = ('-g', '{},{} {}x{}'.format(*place)) if place else ()
         path = self.take(name, *area)
-        return [*self.shown(), *whole, path]
+        return [*self.shown(frame), *whole, path]
 
-    def shown(self):
+    def shown(self, frame=None):
         """What is in front, in lines: an app with its controls, or the drawer. Controls it said last time are not repeated."""
         view, app = self.view(), self.in_front()
-        controls = [live_tree.described(*entry) for entry in live_tree.named(app).items()] if app else [
-            control['id'] for control in view['controls']]
+        controls = [control['id'] for control in view['controls']]
+        if app:
+            left, top = frame.inside(app[0]) if frame else (0, 0)
+            controls = [live_tree.described(name, control) + (
+                '' if not frame or self.on_display(left + control.middle[0], top + control.middle[1]) else
+                ', past the edge of the display') for name, control in live_tree.named(app).items()]
         before, self.listed = self.listed, controls
         if app:
             return [f'{app[0].name} is in front, a window', *(['controls as before'] if controls == before else controls)]
@@ -567,7 +594,7 @@ class Session:
 
     def do_press(self, control):
         place = self.find(control)
-        before = self.times_shown()
+        before, said = self.times_shown(), self.disabled(control)
         self.input.click(*place)
         if control in ('dock', 'pop-out'):
             self.drawn_since(before)
@@ -577,6 +604,7 @@ class Session:
         if control == 'close':
             while self.view()['drawer_up']:
                 time.sleep(0.02)
+        return said
 
     def do_hover(self, control):
         self.input.move(*self.find(control))
@@ -684,8 +712,11 @@ class Session:
     def reached(self, what, *value):
         if what == 'window':
             return value[0] in self.windows()[1]
-        if what in ('control', 'gone'):
-            return (value[0] in self.controls()) == (what == 'control')
+        if what == 'control':
+            return value[0] in self.controls()
+        if what == 'gone':
+            return value[0] not in self.controls() and not any(
+                value[0] in live_tree.named(controls) for _, _, controls in self.apps.open_windows())
         return reached(self.view(), what, *value)
 
     def do_wait(self, what, *value):

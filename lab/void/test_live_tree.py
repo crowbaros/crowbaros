@@ -36,12 +36,13 @@ def node(surface, ident, parent, index, role, name, value='', states=(), clicks=
     return message(9, 0, surface, ident, parent, index, text(role), text(name), text(value), bits, int(clicks), *place)
 
 
-def opened(surface=20, app='org.example.App'):
+def opened(surface=20, app='org.example.App', title='One'):
     """What an app says to have a window with a tree: its globals, a surface, its role and its ID."""
     return b''.join((
         message(1, 1, 2), message(2, 0, 1, text('wl_compositor'), 6, 4), message(2, 0, 2, text('xdg_wm_base'), 6, 5),
         message(2, 0, 3, text('crowbar_app_tree_v1'), 2, 9), message(4, 0, surface), message(5, 2, surface + 1, surface),
-        message(surface + 1, 1, surface + 2), message(surface + 2, 3, text(app))))
+        message(surface + 1, 1, surface + 2), message(surface + 2, 3, text(app)),
+        message(surface + 2, 2, text(title))))
 
 
 COMMIT = message(20, 6)
@@ -69,7 +70,7 @@ class Reading(unittest.TestCase):
             with self.subTest(seed=seed):
                 reader = self.read(data, source)
                 self.assertEqual(self.names(reader), ['App', *names])
-                self.assertEqual(reader.windows[20].app, 'org.example.App')
+                self.assertEqual((reader.windows[20].app, reader.windows[20].title), ('org.example.App', 'One'))
                 last = reader.windows[20].controls()[-1]
                 self.assertEqual((last.x, last.y, last.width, last.height), (1 - count, count - 1, 5, 6))
 
@@ -103,7 +104,7 @@ class Reading(unittest.TestCase):
 
 class Naming(unittest.TestCase):
     def control(self, name, role='button', value='', states=(), size=10):
-        return live_tree.Control(1, 0, role, name, value, frozenset(states), True, 0, 0, size, size)
+        return live_tree.Control(1, 1, 0, role, name, value, frozenset(states), True, 0, 0, size, size)
 
     def test_controls_that_share_a_name_are_told_apart_and_those_out_of_view_left_out(self):
         controls = [self.control('App', 'window'), self.control('Save'), self.control(''), self.control('Gone', size=0),
@@ -171,12 +172,12 @@ class Carrying(unittest.TestCase):
             app.connect(str(self.folder / 'apps'))
             there, _ = self.fulcrum.accept()
             app.sendall(opened() + node(20, 1, 0, 0, 'window', 'root') + COMMIT)
-            self.until(lambda: self.relay.controls('org.example.App'))
+            self.until(lambda: self.relay.controls('org.example.App', 'One'))
             app.close()
             while there.recv(65536):
                 continue
             there.close()
-            self.until(lambda: not self.relay.controls('org.example.App'))
+            self.until(lambda: not self.relay.controls('org.example.App', 'One'))
         self.until(lambda: len(os.listdir('/proc/self/fd')) <= before)
 
     def test_an_app_that_says_something_wrong_still_reaches_fulcrum(self):
@@ -189,20 +190,45 @@ class Carrying(unittest.TestCase):
         self.assertIn('only carried', said.getvalue())
         self.assertEqual(self.relay.readers, [])
 
-    def test_the_window_with_the_keyboard_is_the_one_read(self):
-        for states in ((), ('focused',), ()):
+    def test_a_window_is_read_by_its_title_and_not_guessed_at(self):
+        for count, title in enumerate(('One', 'Two', 'Two'), 1):
             app, _ = self.app()
-            app.sendall(opened() + node(20, 1, 0, 0, 'window', f'{states}', states=states) + COMMIT)
-            self.until(lambda count=len(self.relay.readers): sum(bool(reader.windows) for reader in self.relay.readers) >= count)
-        self.assertEqual(self.relay.controls('org.example.App')[0].name, "('focused',)")
-        self.assertEqual(self.relay.controls('another'), [])
+            app.sendall(opened(title=title) + node(20, 1, 0, 0, 'window', title) + node(20, 2, 1, 0, 'button', title) + COMMIT)
+            self.until(lambda count=count: len(self.relay.open_windows()) == count)
+        self.assertEqual([control.name for control in self.relay.controls('org.example.App', 'One')], ['One', 'One'])
+        self.assertEqual(self.relay.controls('org.example.App', 'Three'), [])
+        self.assertEqual(self.relay.controls('another', 'One'), [])
+        with self.assertRaisesRegex(LookupError, '2 windows'):
+            self.relay.controls('org.example.App', 'Two')
+
+
+class Covering(unittest.TestCase):
+    def tree(self, *controls):
+        return [live_tree.Control(number, parent, 0, role, name, '', frozenset(), clicks, *place)
+                for number, (parent, role, name, clicks, place) in enumerate(controls, 1)]
+
+    def test_only_what_is_drawn_later_over_the_middle_of_a_control_covers_it(self):
+        controls = self.tree(
+            (0, 'window', 'root', False, (0, 0, 400, 400)), (1, 'button', 'before', True, (0, 0, 400, 400)),
+            (1, 'combo_box', 'harness', True, (100, 100, 200, 30)), (1, 'combo_box', 'model', True, (100, 150, 200, 30)),
+            (1, 'combo_box', 'mode', True, (100, 300, 200, 30)), (1, 'list_item', 'row', True, (0, 340, 300, 40)),
+            (6, 'button', 'in the row', True, (140, 350, 20, 20)), (1, 'status', 'text', False, (100, 300, 200, 30)),
+            (1, 'list_box_option', 'first', True, (105, 140, 190, 22)), (1, 'list_box_option', 'second', True, (105, 170, 190, 22)))
+        covers = {control.name: live_tree.over(controls, control) for control in controls[1:]}
+        self.assertEqual(covers, {'before': None, 'harness': None, 'model': 'first', 'mode': None, 'row': None,
+                                  'in the row': None, 'text': None, 'first': None, 'second': None})
+
+    def test_a_point_between_two_entries_of_a_menu_is_the_menus(self):
+        controls = self.tree((0, 'window', 'root', False, (0, 0, 400, 400)), (1, 'button', 'under', True, (100, 158, 200, 6)),
+                             (1, 'menu_item', 'first', True, (100, 130, 200, 28)), (1, 'menu_item', 'second', True, (100, 164, 200, 28)))
+        self.assertEqual(live_tree.over(controls, controls[1]), 'first')
 
 
 class Placing(unittest.TestCase):
     def test_a_windows_place_is_read_from_fulcrums_list(self):
-        events = [(5, 3, text('w1') + number(0)), (5, 0, text('w1') + text('a') + text('') + number(1) + text('D') + number(0)),
+        events = [(5, 3, text('w1') + number(0)), (5, 0, text('w1') + text('a') + text('Other') + number(1) + text('D') + number(0)),
                   (5, 5, text('w1') + b''.join(map(number, (0, 9, 9, 9, 9, 1280, 728, 0, 0, 0, 0)))),
-                  (7, 0, b''), (5, 0, text('w2') + text('b') + text('') + number(1) + text('D') + number(1)),
+                  (7, 0, b''), (5, 0, text('w2') + text('b') + text('Mine') + number(1) + text('D') + number(1)),
                   (5, 5, text('w2') + b''.join(map(number, (0, 148, -4, 984, 726, 1280, 728, 0, 0, 0, 0)))), (5, 4, text('w2')),
                   (5, 1, number(1))]
 
@@ -215,8 +241,8 @@ class Placing(unittest.TestCase):
 
         with patch.object(live_tree, 'Connection', Fake):
             place, usable = live_tree.focused_window('path')
-        self.assertEqual((place, usable), (live_tree.Place(148, -4, 984, 726), 728))
-        root = live_tree.Control(0, 0, 'window', '', '', frozenset(), False, 0, 0, 980, 694)
+        self.assertEqual((place, usable), (live_tree.Place(148, -4, 984, 726, 'Mine'), 728))
+        root = live_tree.Control(1, 0, 0, 'window', '', '', frozenset(), False, 0, 0, 980, 694)
         self.assertEqual(place.inside(root), (150, -4 + 726 - 2 - 694))
 
     def test_how_far_the_bar_pushed_a_window_down_is_seen_in_the_picture(self):

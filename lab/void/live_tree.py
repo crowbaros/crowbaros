@@ -14,10 +14,13 @@ SAID = {'disabled', 'focused', 'checked', 'mixed', 'selected', 'expanded', 'coll
 CLICK = 1
 CHUNK = 65536
 MOST_DESCRIPTORS = 28
+CHOICES = {'list_box_option', 'menu_item', 'menu_item_check_box', 'menu_item_radio', 'menu_list_option'}
+MENU_EDGE = 6
 
 
 @dataclass(frozen=True)
 class Control:
+    number: int
     parent: int
     index: int
     role: str
@@ -30,17 +33,25 @@ class Control:
     width: int
     height: int
 
+    @property
+    def middle(self):
+        return self.x + self.width / 2, self.y + self.height / 2
+
+    def holds(self, x, y, around=0):
+        return self.x - around <= x < self.x + self.width + around and self.y - around <= y < self.y + self.height + around
+
 
 @dataclass(eq=False)
 class Window:
     """What an app said of one surface: the tree as it stands and the changes its next commit brings."""
     app: str = ''
+    title: str = ''
     current: dict = field(default_factory=dict)
     pending: dict = field(default_factory=dict)
     focus: int = 0
 
     def controls(self):
-        """The controls from the root down, each parent's in their order."""
+        """The controls from the root down, each parent's in their order, which is the order they are drawn in."""
         children = {}
         for number, control in self.current.items():
             children.setdefault(control.parent, []).append((control.index, number))
@@ -105,6 +116,9 @@ class Reader:
         self.kinds[toplevel] = 'xdg_toplevel'
         self.toplevels[toplevel] = self.surfaces[role]
 
+    def xdg_toplevel_2(self, toplevel, given):
+        self.window(self.toplevels[toplevel]).title = given.text()
+
     def xdg_toplevel_3(self, toplevel, given):
         self.window(self.toplevels[toplevel]).app = given.text()
 
@@ -117,7 +131,7 @@ class Reader:
         role, name, value = given.text(), given.text(), given.text()
         states, actions = given.number(), given.number()
         window.pending[number] = Control(
-            parent, index, role, name, value,
+            number, parent, index, role, name, value,
             frozenset(state for bit, state in enumerate(STATES) if states >> bit & 1), bool(actions & CLICK),
             *(given.number(signed=True) for _ in range(4)))
 
@@ -195,12 +209,18 @@ class Relay:
         app.close()
         fulcrum.close()
 
-    def controls(self, app):
-        """The controls of the app's window that has the keyboard, or else of its newest, from the root down."""
+    def open_windows(self):
+        """Each window that has given controls: its app, its title and its controls from the root down."""
         with self.lock:
-            found = [window.controls() for reader in self.readers for window in reader.windows.values()
-                     if window.app == app and window.current]
-        return max(reversed(found), key=lambda controls: 'focused' in controls[0].states, default=[])
+            return [(window.app, window.title, window.controls()) for reader in self.readers
+                    for window in reader.windows.values() if window.current]
+
+    def controls(self, app, title):
+        """The controls of the app's window with this title, from the root down. Raises LookupError if two have it."""
+        found = [controls for owner, name, controls in self.open_windows() if (owner, name) == (app, title)]
+        if len(found) > 1:
+            raise LookupError(f'{app} has {len(found)} windows called {title!r}, and their controls cannot be told apart')
+        return found[0] if found else []
 
 
 def named(controls):
@@ -212,6 +232,24 @@ def named(controls):
             count = times[control.name]
             found[control.name if count == 1 else f'{control.name}#{count}'] = control
     return found
+
+
+def over(controls, target):
+    """What is drawn over the middle of a control, by name, or None: something later in the tree, or a menu's edge."""
+    x, y = target.middle
+    later = controls[controls.index(target) + 1:]
+    return next((control.name or control.role for control in later
+                 if not below(controls, control, target) and (control.clicks or control.role in CHOICES)
+                 and control.holds(x, y, MENU_EDGE if control.role in CHOICES else 0)), None)
+
+
+def below(controls, control, target):
+    """Whether `control` is somewhere inside `target` in the tree."""
+    numbers = {control.number: control for control in controls}
+    while control := numbers.get(control.parent):
+        if control is target:
+            return True
+    return False
 
 
 def described(name, control):
@@ -227,6 +265,7 @@ class Place:
     y: int
     width: int
     height: int
+    title: str = ''
 
     def inside(self, root):
         """The left and top of what the frame holds, whose size the root of its controls has."""
@@ -243,22 +282,23 @@ def focused_window(path):
     try:
         connection.bind('crowbar_windows_v1', 4, version=7)
         connection.send(4, 0, struct.pack('=I', 5))
-        focused, place = None, (None, 0)
+        focused, title, place = None, '', (None, 0)
         while True:
             sender, event, body = connection.read()
             given = Arguments(body)
             if sender != 5:
                 continue
             if event == 0:
-                window, _, _ = given.text(), given.text(), given.text()
+                window, _, name = given.text(), given.text(), given.text()
                 given.number()
                 given.text()
-                focused = window if given.number() else focused
+                if given.number():
+                    focused, title = window, name
             elif event == 5:
                 window, _ = given.text(), given.number()
                 x, y, width, height, _, usable = (given.number(signed=True) for _ in range(6))
                 if window == focused:
-                    place = Place(x, y, width, height), usable
+                    place = Place(x, y, width, height, title), usable
             elif event in (1, 2):
                 return place
     finally:

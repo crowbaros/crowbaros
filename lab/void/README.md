@@ -114,9 +114,11 @@ Open the picture: the text says what the program holds, and only the picture
 shows how it looks. When the drawer is closed, or is a window beside others, it
 is of the whole display. `press` takes an ID of the drawer's or a name of the
 app's, as in `press "Add harness"`, and `press "Remove#2"` the second of that
-name. Items of an open menu in the drawer have no ID, so use `click` with a
-point from `shot`, or the keyboard. `reload` builds, restarts what changed and
-shows the same thread again. `--help` lists every step.
+name. It says why when the control is past the edge of the display or under
+something else. A control scrolled out of its window is not listed: `scroll`,
+then `look`. Items of an open menu in the drawer have no ID, so use `click`
+with a point from `shot`, or the keyboard. `reload` builds, restarts what
+changed and shows the same thread again. `--help` lists every step.
 
 | To try | Steps |
 | --- | --- |
@@ -128,6 +130,7 @@ shows the same thread again. `--help` lists every step.
 | Light, and larger text | `do 'theme nullkeel-light' look 'text-size 20' look` |
 | A wider drawer, on the usual display | `do new 'drag 854 400 500 400' look` |
 | Lever Settings | `do 'key super+l' 'press list-settings' 'wait control "Add harness"' look 'press Models' look` |
+| Further down a page of it | `do 'scroll 640 500 5' look` |
 | A field in it | `do 'press "Display name"' 'key ctrl+a' 'type "Mine"' 'press Save' 'wait gone "Unsaved fields"'` |
 
 `send` types a message, presses Enter and says whether it started a turn,
