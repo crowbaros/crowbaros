@@ -117,7 +117,8 @@ app's, as in `press "Add harness"`. Where several share a name, the plain one is
 an open question's button, or else the first that takes a press, and
 `press "Remove#2"` is the next. A press that would miss is refused with the
 reason: past the edge of the display, level with the bar or the dock, or under
-something else. A control scrolled out of its window is not listed: `scroll`,
+something else. That goes for the whole drawer while a menu is open that takes
+every press: close it with `key escape`. A control scrolled out of its window is not listed: `scroll`,
 then `look`. An open menu or picker in the drawer lists its items too, as in
 `press picker-mode:plan`. `reload` builds, restarts what changed and shows the
 same thread again. `--help` lists every step.

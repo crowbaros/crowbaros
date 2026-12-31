@@ -756,7 +756,7 @@ class Driving(unittest.TestCase):
         session.view = lambda: waiting.pop(0) if len(waiting) > 1 else waiting[0]
         session.windows = lambda: ('', [])
         session.apps = Mock(**{'open_windows.return_value': []})
-        session.input.size, session.input.used, session.unread = (1280, 800), 0, ''
+        session.input.size, session.input.used, session.unread, session.pressed = (1280, 800), 0, '', (None, 0)
         session.focus_drawer = Mock()
         session.times_shown = lambda: 0
         return session
@@ -1020,6 +1020,28 @@ class Driving(unittest.TestCase):
                  at('thread-menu:copy', 100, 90, 100, 40), at('thread-menu:edit', 100, 130, 100, 40)]
         expected = {name['id']: None for name in shown} | {'burst:1': 'thread-menu:copy'}
         self.assertEqual({control['id']: live_session.covering(shown, control) for control in shown}, expected)
+        self.assertIsNone(live_session.covering([shown[0], at('thread:1', 0, 0, 300, 40)], shown[0]))
+
+    def test_an_open_menu_takes_every_press_on_the_drawer(self):
+        for strip in ('resize', 'resize-threads'):
+            view = drawer(controls=['send', 'pop-out', strip, 'thread-menu:copy', 'thread-menu:edit'])
+            session = self.session(view)
+            for name in ('send', 'pop-out', strip):
+                with self.subTest(name), self.assertRaisesRegex(LookupError, f"'{name}' is under 'thread-menu:copy'"):
+                    session.do_press(name)
+            session.input.click.assert_not_called()
+            session.do_press('thread-menu:edit')
+            session.input.click.assert_called_once()
+            view['controls'][3:] = []
+            session.do_press('send')
+
+    def test_a_second_press_on_one_place_is_no_double_click(self):
+        session, clicks = self.session(drawer(controls=['send', 'mode'])), []
+        session.input.click.side_effect = lambda *_: clicks.append(time.monotonic())
+        for name in ('send', 'send', 'mode'):
+            session.do_press(name)
+        self.assertGreaterEqual(clicks[1] - clicks[0], live_session.DOUBLE_CLICK)
+        self.assertLess(clicks[2] - clicks[1], live_session.DOUBLE_CLICK)
 
     def test_windows_that_cannot_be_told_apart_leave_the_drawer_and_the_whole_display(self):
         session = self.session(drawer(controls=['threads', 'close']))
@@ -1083,7 +1105,7 @@ class Driving(unittest.TestCase):
             self.assertEqual(session.shown(session.frame())[1:], ["button 'Open'", "button 'Save', under 'Copy'"])
         with patch.object(session, 'windows', return_value=('', [])), \
                 patch.object(live_session, 'covering', side_effect=[None, 'thread-menu:copy']):
-            self.assertIn('controls: threads close (under thread-menu:copy)', session.shown())
+            self.assertIn('controls: threads\nunder thread-menu:copy: close', session.shown())
         session.listed, session.input.size = None, (1280, 150)
         self.assertEqual(session.shown(session.frame())[1:], ["button 'Open'", "button 'Save', past the edge of the display"])
 

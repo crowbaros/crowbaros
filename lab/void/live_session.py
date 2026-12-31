@@ -84,7 +84,9 @@ STEP_LIMIT = 20
 START_LIMIT = 60
 APPEAR_LIMIT = 3
 STILL = 0.25
-HOLD_OTHERS = 'filter', 'share-target:'
+HOLD_OTHERS = 'filter', 'share-target:', 'thread:'
+STRIPS = 'resize', 'resize-threads'
+DOUBLE_CLICK = 0.45
 SCROLL = 'Scroll to it, or start with a larger --size'
 UNCOVER = 'Close what is over it first, as with: key escape'
 BAR = 12
@@ -186,10 +188,17 @@ def shortened(text, limit):
 
 
 def covering(controls, target):
-    """The ID of what the drawer draws over the middle of a control, or None. It lists them in the order it draws them."""
+    """The ID of what would take a press on a control of the drawer in its place, or None.
+
+    The drawer lists its controls in the order it draws them. Its last own one is the strip that resizes it. What comes
+    after belongs to a menu or panel that takes every press on the drawer, also beside itself.
+    """
+    at = controls.index(target)
+    strip = max((place for place, control in enumerate(controls) if control['id'] in STRIPS), default=len(controls))
+    if at <= strip < len(controls) - 1:
+        return controls[strip + 1]['id']
     x, y = target['x'] + target['w'] / 2, target['y'] + target['h'] / 2
-    return next((control['id'] for control in controls[controls.index(target) + 1:]
-                 if not control['id'].startswith(HOLD_OTHERS)
+    return next((control['id'] for control in controls[at + 1:] if not control['id'].startswith(HOLD_OTHERS)
                  and control['x'] <= x < control['x'] + control['w'] and control['y'] <= y < control['y'] + control['h']), None)
 
 
@@ -272,6 +281,7 @@ class Session:
         self.shots = 0
         self.listed = None
         self.unread = ''
+        self.pressed = None, 0
         self.read = {}
         self.started = dict(settings=digest(SETTINGS))
         self.input = None
@@ -619,13 +629,15 @@ class Session:
                 missed = frame and self.app_missed(app, control, frame, view)
                 controls.append(live_tree.described(name, control) + (f', {missed[0]}' if missed else ''))
         else:
-            covers = {control['id']: covering(view['controls'], control) for control in view['controls']}
-            controls = [name + (f' (under {cover})' if cover else '') for name, cover in covers.items()]
+            under = {}
+            for control in view['controls']:
+                under.setdefault(covering(view['controls'], control), []).append(control['id'])
+            controls = [*under.pop(None, ()), *(f"\nunder {cover}: {' '.join(names)}" for cover, names in under.items())]
         before, self.listed = self.listed, controls
         if app:
             return [f'{app[0].name} is in front, a window', *(['controls as before'] if controls == before else controls)]
         return [*summary(view), 'controls: ' + (
-            'as before' if controls and controls == before else ' '.join(controls) or 'none')]
+            'as before' if controls and controls == before else ' '.join(controls).replace(' \n', '\n') or 'none')]
 
     def clipped(self, place):
         width, height = self.input.size
@@ -669,7 +681,10 @@ class Session:
         if found and not found.takes_a_press:
             raise LookupError(f'{control!r} is a {found.role}, which takes no press. Use click with a point from a shot')
         before, said = self.times_shown(), self.disabled(control)
+        if place == self.pressed[0]:
+            time.sleep(max(0, self.pressed[1] + DOUBLE_CLICK - time.monotonic()))
         self.input.click(*place)
+        self.pressed = place, time.monotonic()
         if not found and control in ('dock', 'pop-out'):
             self.drawn_since(before)
             if control == 'pop-out':
