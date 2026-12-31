@@ -1825,7 +1825,9 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn desktop_source(&self, thread: &str, turn: u64) -> Result<DesktopSource, String> {
-        if matches!(self.turn_state(thread, turn)?, None | Some(TurnState::Stopped))
+        if self.archived(thread)?
+            || self.being_deleted(thread)
+            || matches!(self.turn_state(thread, turn)?, None | Some(TurnState::Stopped))
             || self.turn_stop_asked(thread, turn)
             || matches!(self.goal_turn(thread, turn)?, crate::store::GoalTurn::Closed)
         {

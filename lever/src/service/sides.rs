@@ -522,6 +522,19 @@ impl Service {
         .collect()
     }
 
+    pub(super) fn desktop_side_allowed(&self, thread: &str) -> Result<bool, String> {
+        let record = self.recorded();
+        let Some(link) = record.side_link(thread)?.filter(|link| !link.independent) else {
+            return Ok(true);
+        };
+        if record.work_stop_pending(&link.parent) {
+            return Err("A Stop for the parent is still being saved.".into());
+        }
+        let mut judged = Judged::default();
+        judged.remember(link);
+        Ok(self.troubles_from(thread, &mut judged).is_empty())
+    }
+
     pub(super) fn stands_under_parents(&self, thread: &str) -> Result<bool, String> {
         let record = self.recorded();
         if let Some(link) = record.delegate_link(thread)?

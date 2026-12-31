@@ -4,6 +4,8 @@
 //! answer, parks them past that, sends them again after its restart, and
 //! withdraws them on a Stop.
 
+mod recovery;
+
 use crate::common;
 
 use common::fake_harness::FakeHarnessHandle;

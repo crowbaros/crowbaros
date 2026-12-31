@@ -848,7 +848,10 @@ impl Service {
         let thread = &record.thread_id;
         let saved = self.recorded();
         let source = saved.desktop_source(thread, record.turn)?;
-        if !self.stands_under_parents(thread)? || matches!(source, DesktopSource::Withdrawn) {
+        if matches!(source, DesktopSource::Withdrawn)
+            || !self.stands_under_parents(thread)?
+            || matches!(source, DesktopSource::Personal) && !self.desktop_side_allowed(thread)?
+        {
             self.retire_desktop_question(&record);
             return Ok(());
         }
