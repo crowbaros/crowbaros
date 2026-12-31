@@ -1382,7 +1382,13 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn settled_steers(&self) -> Result<Vec<String>, String> {
-        self.store.settled_steers()
+        let mut ready = Vec::new();
+        for thread in self.store.settled_steers()? {
+            if self.journal.can_release_steer(self.store, &thread)? {
+                ready.push(thread);
+            }
+        }
+        Ok(ready)
     }
 
     pub(super) fn steer_acceptance(&self, thread: &str, turn: u64, log: &mut Log) -> crate::store::SteerAcceptance {

@@ -144,3 +144,52 @@ fn ownership_a_thread_stop_is_unsaved_while_the_deferred_steer_remains() {
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'personal_steer:*'"), 0);
     check_no_reminder_turn(plan, &child, 3);
 }
+
+fn fail_while_saving_stop(plan: &mut Plan, stop: &Value) {
+    plan.working
+        .pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER refuse_stop BEFORE UPDATE OF delivery ON task_groups
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let failed = by_person(&mut plan.working.pair, stop);
+    assert_eq!(failed["code"], "storage-error", "{failed}");
+}
+
+#[test]
+fn ownership_an_unsaved_stop_keeps_a_finished_assignments_reminder_held() {
+    for parent in [true, false] {
+        let (mut plan, child) = steered_after_reassignment(false);
+        let stop = if parent {
+            json!({"op":"stop","thread":plan.working.parent,"turn":1})
+        } else {
+            json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]})
+        };
+        fail_while_saving_stop(&mut plan, &stop);
+        plan.working.finishes(&child, 2);
+        plan.rest();
+        check_stopped_reminder(&plan, &child);
+        plan.working.pair.db.execute_batch("DROP TRIGGER refuse_stop").unwrap();
+        plan.rest();
+        check_no_reminder_turn(plan, &child, 3);
+    }
+}
+
+#[test]
+fn ownership_an_unsaved_stop_leaves_another_groups_reminder_free_to_resume() {
+    let (mut plan, child) = steered_after_reassignment(false);
+    let parent = plan.working.parent.clone();
+    let other = receipt(&plan.working.passes_on(&parent, "other", &assign("fake")));
+    assert_ne!(other["group"], plan.row(0)["group"]);
+    let stop = json!({"op":"stop-group","thread":parent,"group":other["group"]});
+    fail_while_saving_stop(&mut plan, &stop);
+    plan.working.finishes(&child, 2);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_*'"), 0);
+    plan.working.pair.db.execute_batch("DROP TRIGGER refuse_stop").unwrap();
+    plan.rest();
+    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+}

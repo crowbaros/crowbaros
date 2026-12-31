@@ -291,7 +291,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHERE d.state NOT IN ('working','stopped')
            AND EXISTS (SELECT 1 FROM meta WHERE key='deferred_wait:'||d.id||':'||w.seq AND value=w.seq);
          CREATE TEMP VIEW deferred_group_holds AS
-         SELECT m.key,a.group_id FROM meta m CROSS JOIN waits w ON w.seq=m.value
+         SELECT m.key,a.group_id,a.thread_id FROM meta m CROSS JOIN waits w ON w.seq=m.value
              JOIN assignment_waits a ON a.id=w.id
          WHERE m.key GLOB 'deferred_wait:*' AND a.held IS NOT NULL;
          CREATE TEMP TRIGGER forget_steer_waits INSTEAD OF DELETE ON deferred_steers BEGIN

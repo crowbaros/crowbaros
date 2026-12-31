@@ -4228,8 +4228,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   for the turns it covers. A new hold on a reminder supersedes the
   earlier release for that reminder alone.
   The saved ending determines whether the message counts. If it does,
-  keep the marker until the store releases the eligible holds. Keep a
-  held reminder with its owner until the hold lifts.
+  keep the marker until the store ends the scheduled retry and releases
+  the eligible holds. Keep a held reminder with its owner until the
+  hold lifts. If a Stop for that group or parent turn is waiting to be
+  saved, settle it before lifting the hold, even after the task ends.
   Record which assignment requested private input when the request opens.
   Keep pending delivery in the scope of Stop and recheck the assignment
   even after its turn ends. A person's own turn between

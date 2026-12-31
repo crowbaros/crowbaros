@@ -271,6 +271,9 @@ impl Store {
             .conn
             .execute("DELETE FROM waits WHERE id = ?1", params![id])
             .map_err(|e| format!("could not end the wait: {e}"))?;
+        if n == 0 && self.wait(id)?.is_some() {
+            return Err("could not end the wait".into());
+        }
         Ok(n > 0)
     }
 

@@ -3717,6 +3717,39 @@ fn a_suppressed_outer_group_can_revoke_only_its_attached_deferred_hold() {
 }
 
 #[test]
+fn stopping_an_attached_thread_revokes_its_older_groups_deferred_hold() {
+    let store = three_assignments_with_queued_questions();
+    store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "DELETE FROM queued;
+         INSERT INTO task_groups(id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+         VALUES ('older','folder','two',1,'next','hash','suppressed',11);
+         UPDATE tasks SET group_id='older',state='done',ended_at=12 WHERE id='first';
+         INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
+         VALUES ('owned','one','time','{}','Read again','moved',12,12);
+         INSERT INTO meta(key,value) VALUES ('wait_source:owned','first');",
+        )
+        .unwrap();
+    let turn = store.begin_turn("one", None, "Read", None, 13).unwrap();
+    defer_steer(&store, turn);
+    let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+    assert!(stop.whole_threads().any(|child| child == "one"));
+    store.stop_group(&stop, 14).unwrap();
+    store.finish_turn("one", turn, &TurnState::Done, None, 15).unwrap();
+    assert!(store.settled_steers().unwrap().is_empty());
+    assert!(
+        store
+            .lift_selected_waits("one", 16, WaitLift::DeferredSteer)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.wait("owned").unwrap().unwrap().held.as_deref(), Some("moved"));
+    discard(store);
+}
+
+#[test]
 fn stopping_an_input_turn_supersedes_its_deferred_steer() {
     for group in [true, false] {
         let store = three_assignments_with_queued_questions();

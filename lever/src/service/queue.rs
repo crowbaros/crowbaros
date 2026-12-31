@@ -72,9 +72,7 @@ impl Service {
         match self.recorded().settled_steers() {
             Ok(threads) => {
                 for thread in threads {
-                    if !self.recorded().stop_pending(Some(&thread)) {
-                        events.extend(self.accept_personal_message(&thread, WaitLift::DeferredSteer, log));
-                    }
+                    events.extend(self.accept_personal_message(&thread, WaitLift::DeferredSteer, log));
                 }
             }
             Err(error) => store_failed(log, &error),
@@ -84,7 +82,11 @@ impl Service {
 
     fn accept_personal_message(&mut self, thread_id: &str, lift: WaitLift, log: &mut Log) -> Vec<Broadcast> {
         self.turns.personal_message_accepted(thread_id);
-        let mut events = self.end_selected_retries(thread_id, lift, log);
+        let mut events = match self.end_selected_retries(thread_id, lift, log) {
+            Ok(events) => events,
+            Err(_) if lift == WaitLift::DeferredSteer => return Vec::new(),
+            Err(_) => Vec::new(),
+        };
         events.extend(self.lift_waits(thread_id, lift, log));
         events
     }

@@ -180,6 +180,7 @@ impl Service {
 
     pub(in crate::service) fn end_scheduled_retries(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
         self.end_selected_retries(thread, WaitLift::Message, log)
+            .unwrap_or_default()
     }
 
     pub(in crate::service) fn end_selected_retries(
@@ -187,14 +188,14 @@ impl Service {
         thread: &str,
         lift: WaitLift,
         log: &mut Log,
-    ) -> Vec<Broadcast> {
-        match self.store.scheduled_retry(thread, lift) {
-            Ok(Some(wait)) => self.end_later_wait(wait, "superseded", log).unwrap_or_default(),
-            Ok(None) => Vec::new(),
-            Err(error) => {
-                store_failed(log, &error);
-                Vec::new()
-            }
+    ) -> Result<Vec<Broadcast>, String> {
+        match self
+            .store
+            .scheduled_retry(thread, lift)
+            .inspect_err(|error| store_failed(log, error))?
+        {
+            Some(wait) => self.end_later_wait(wait, "superseded", log),
+            None => Ok(Vec::new()),
         }
     }
 

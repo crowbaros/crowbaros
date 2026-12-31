@@ -395,3 +395,41 @@ fn ownership_an_agents_later_cancellation_holds_due_reminders_after_a_steer() {
         check_no_reminder_turn(plan, &child, 2);
     }
 }
+
+#[test]
+fn ownership_a_deferred_steer_retries_superseding_a_scheduled_retry() {
+    for failure in ["IGNORE", "ABORT,'full'"] {
+        let (mut plan, child, steer) = cancelled_during_steer();
+        plan.working
+            .pair
+            .db
+            .execute(
+                "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at,retry_after_stop)
+                 VALUES ('retry-wait',?1,'time','{\"kind\":\"time\",\"at\":9999999999}','Retry',0,9999999999,11,0)",
+                [&child],
+            )
+            .unwrap();
+        acknowledge_steer(&mut plan, steer);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_wait:*'"), 1);
+        plan.working
+            .pair
+            .db
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse_retry_end BEFORE DELETE ON waits WHEN OLD.id='retry-wait'
+                 BEGIN SELECT RAISE({failure}); END;"
+            ))
+            .unwrap();
+        plan.working.finishes(&child, 2);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("waits WHERE id='retry-wait'"), 1);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_steer:*'"), 1);
+        plan.working
+            .pair
+            .db
+            .execute_batch("DROP TRIGGER refuse_retry_end")
+            .unwrap();
+        plan.rest();
+        assert_eq!(plan.working.pair.count("waits WHERE id='retry-wait'"), 0);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_*'"), 0);
+    }
+}

@@ -374,6 +374,34 @@ impl WriteBehindJournal {
         self.stops.iter().any(|s| thread.is_none_or(|t| s.covers(t)))
     }
 
+    pub(super) fn can_release_steer(&self, store: &Store, thread: &str) -> Result<bool, String> {
+        if self.stops.is_empty() {
+            return Ok(true);
+        }
+        if self.stop_pending(Some(thread)) {
+            return Ok(false);
+        }
+        for group in store.deferred_hold_groups(thread)? {
+            for stop in &self.stops {
+                let covered = match stop {
+                    PendingStop::Group(stop) if stop.by_person => {
+                        store.group_stop_includes_group(&stop.group, &group)?
+                    }
+                    PendingStop::Tasks {
+                        thread: Some(parent),
+                        turn,
+                        ..
+                    } => store.thread_stop_includes_group(parent, *turn, &group)?,
+                    _ => false,
+                };
+                if covered {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn steer_stop_pending(&self, store: &Store, thread: &str, turn: u64) -> bool {
         self.stops.iter().any(|stop| stop.supersedes_steer(thread, turn))
             && store.has_deferred_steer(thread, turn).unwrap_or(true)
