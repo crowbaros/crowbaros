@@ -330,22 +330,34 @@ enum OwnTurn {
     None,
     /// Its run has no turn yet, because a message's turn has still to end.
     Starting,
+    Unattributed,
     Working,
     /// Lever told it to stop then and shows nothing more of it.
     Abandoned(std::time::Instant),
 }
 
+impl OwnTurn {
+    fn starting(self) -> bool {
+        matches!(self, Self::Starting | Self::Unattributed)
+    }
+}
+
 struct PendingSteer {
     steer_id: u64,
     uuid: String,
-    initialized: bool,
     cancel_sent: bool,
     hurried: bool,
 }
 
+struct LateSteers {
+    prior: TurnOutcome,
+    commands: HashSet<String>,
+    reset_command: Option<String>,
+}
+
 #[derive(Default)]
 struct PendingPrompt {
-    before_steer: Option<TurnOutcome>,
+    late_steers: Option<LateSteers>,
     behind_report: Option<(u64, String)>,
     request: Option<crate::harness::BackgroundRequest>,
     stopping: bool,
@@ -713,7 +725,7 @@ impl Harness for ClaudeHarness {
                     taken: false,
                 });
             }
-            if self.pending_prompt.before_steer.is_some()
+            if self.pending_prompt.late_steers.is_some()
                 && let Some(outcome) = self.take_stop_or_failure()
                 && let Some((turn, thread)) = self.active_turn.take()
             {
@@ -981,14 +993,14 @@ impl Harness for ClaudeHarness {
 
     fn starting_own_turn(&self) -> bool {
         self.active_turn.is_none()
-            && (self.own_turn == OwnTurn::Starting
+            && (self.own_turn.starting()
                 || self.caller.submitted_report()
                 || self.schedule.delivering()
                 || self.caller.report_announced().is_some())
     }
 
     fn own_turn_announced(&self) -> Option<std::time::Instant> {
-        if self.own_turn == OwnTurn::Starting || self.caller.submitted_report() || self.schedule.delivering() {
+        if self.own_turn.starting() || self.caller.submitted_report() || self.schedule.delivering() {
             return None;
         }
         self.caller.report_announced()
@@ -1261,7 +1273,11 @@ impl Harness for ClaudeHarness {
         self.options.limited.is_none()
             && self.active_turn.is_some()
             && self.deferred_turn_finish.is_none()
-            && matches!(self.pending_prompt.before_steer, None | Some(TurnOutcome::Done))
+            && self
+                .pending_prompt
+                .late_steers
+                .as_ref()
+                .is_none_or(|late| late.prior == TurnOutcome::Done)
             && !self.stop_requested
             && self.session_to_thread.contains_key(session_id)
     }
@@ -1287,7 +1303,6 @@ impl Harness for ClaudeHarness {
         self.pending_steers.push(PendingSteer {
             steer_id: steer,
             uuid: steer_uuid.clone(),
-            initialized: false,
             cancel_sent: false,
             hurried: false,
         });

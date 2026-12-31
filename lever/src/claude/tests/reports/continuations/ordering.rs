@@ -608,7 +608,7 @@ fn a_late_steer_can_initialize_before_either_acknowledgement_without_losing_stop
                 assert!(heard(&mut h, other).is_empty());
                 assert!(heard(&mut h, crate::claude::tests::spoken()).is_empty());
             }
-            assert!(heard(&mut h, begin).is_empty());
+            accept_steer(&mut h, begin);
             if stop == "after" {
                 h.cancel_prompt("s", Some(7));
             }
@@ -621,7 +621,7 @@ fn a_late_steer_can_initialize_before_either_acknowledgement_without_losing_stop
             } else {
                 lifecycle(&uuid, "started")
             };
-            accept_steer(&mut h, accepted);
+            assert!(heard(&mut h, accepted).is_empty());
             assert_eq!(h.stop_requested, stop != "never");
             let outcome = if stop == "never" {
                 TurnOutcome::Done
@@ -785,7 +785,7 @@ fn initializing_steer() -> (ClaudeHarness, String) {
     assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
     let mut begin = init();
     begin["user_message_uuids"] = json!([uuid]);
-    assert!(heard(&mut h, begin).is_empty());
+    accept_steer(&mut h, begin);
     (h, uuid)
 }
 
@@ -806,8 +806,28 @@ fn cancel_steer_reply(h: &mut ClaudeHarness, uuid: &str, subtype: &str, cancelle
 }
 
 #[test]
-fn a_confirmed_cancellation_releases_an_initialized_steer() {
-    let (mut h, uuid) = initializing_steer();
+fn an_in_flight_cancellation_cannot_reverse_an_acknowledged_steer() {
+    for stop in [false, true] {
+        for (subtype, cancelled) in [("success", false), ("error", false), ("success", true)] {
+            let (mut h, uuid) = initializing_steer();
+            if stop {
+                h.cancel_prompt("s", Some(7));
+            }
+            assert!(cancel_steer_reply(&mut h, &uuid, subtype, cancelled).is_empty());
+            assert!(heard(&mut h, lifecycle(&uuid, "started")).is_empty());
+            assert!(heard(&mut h, user_steer(&uuid)).is_empty());
+            assert_eq!(h.stop_requested, stop);
+            let expected = if stop { TurnOutcome::Stopped } else { TurnOutcome::Done };
+            steering_result(&mut h, &uuid, expected);
+            next_prompt(&mut h);
+        }
+    }
+}
+
+#[test]
+fn a_confirmed_cancellation_before_initialization_releases_the_turn() {
+    let (mut h, command, uuid) = steering();
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
     let events = cancel_steer_reply(&mut h, &uuid, "success", true);
     assert!(
         matches!(
@@ -830,35 +850,10 @@ fn a_confirmed_cancellation_releases_an_initialized_steer() {
 }
 
 #[test]
-fn an_unsuccessful_cancellation_cannot_release_an_initialized_steer() {
-    for echo in [false, true] {
-        for stop in [false, true] {
-            for subtype in ["success", "error"] {
-                let (mut h, uuid) = initializing_steer();
-                if stop {
-                    h.cancel_prompt("s", Some(7));
-                }
-                let events = cancel_steer_reply(&mut h, &uuid, subtype, false);
-                assert!(events.is_empty(), "{events:?}");
-                let accepted = if echo {
-                    user_steer(&uuid)
-                } else {
-                    lifecycle(&uuid, "started")
-                };
-                accept_steer(&mut h, accepted);
-                assert_eq!(h.stop_requested, stop);
-                let expected = if stop { TurnOutcome::Stopped } else { TurnOutcome::Done };
-                steering_result(&mut h, &uuid, expected);
-                next_prompt(&mut h);
-            }
-        }
-    }
-}
-
-#[test]
 fn another_sessions_init_cannot_redirect_a_late_steers_result() {
     for accepted in [true, false] {
-        let (mut h, uuid) = initializing_steer();
+        let (mut h, command, uuid) = steering();
+        assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
         if accepted {
             start_steer(&mut h, &uuid);
         }
@@ -879,11 +874,15 @@ fn another_sessions_init_cannot_redirect_a_late_steers_result() {
 }
 
 fn check_steer_reply(frame: Value) {
-    for accepted in [false, true] {
-        let (mut h, uuid) = initializing_steer();
-        if accepted {
+    for explicit in [false, true] {
+        let (mut h, uuid) = if explicit {
+            let (mut h, command, uuid) = steering();
+            assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
             start_steer(&mut h, &uuid);
-        }
+            (h, uuid)
+        } else {
+            initializing_steer()
+        };
         let mut other = frame.clone();
         other["session_id"] = json!("other");
         let events = heard(&mut h, other);
@@ -902,9 +901,6 @@ fn check_steer_reply(frame: Value) {
                 "{events:?}"
             );
         }
-        if !accepted {
-            start_steer(&mut h, &uuid);
-        }
         steering_result(&mut h, &uuid, TurnOutcome::Done);
     }
 }
@@ -918,4 +914,292 @@ fn another_sessions_assistant_reply_cannot_reach_a_late_steer() {
 fn another_sessions_stream_cannot_reach_or_suppress_a_late_steers_reply() {
     check_steer_reply(json!({"type":"stream_event","event":{"type":"content_block_delta",
         "delta":{"type":"text_delta","text":"Unrelated."}}}));
+}
+
+fn combined_reply(joined: bool, stop: bool) {
+    let (mut h, command, first) = steering();
+    let second = |h: &mut ClaudeHarness| {
+        assert!(h.can_steer("s"));
+        h.steer("t", 2, "s", None, Default::default(), "And another.");
+        h.pending_steers.last().unwrap().uuid.clone()
+    };
+    let pending = (!joined).then(|| second(&mut h));
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+    start_steer(&mut h, &first);
+    let mut begin = init();
+    if joined {
+        begin["user_message_uuids"] = json!([first]);
+        assert!(heard(&mut h, begin.clone()).is_empty());
+    }
+    let second = pending.unwrap_or_else(|| second(&mut h));
+    let mut result = finish(if joined { &first } else { &second }, json!([]))[1].clone();
+    result["user_message_uuids"] = json!([first, second]);
+    assert!(heard(&mut h, result.clone()).is_empty());
+    let events = heard(&mut h, lifecycle(&second, "started"));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [HarnessEvent::SteerAnswered {
+                steer: 2,
+                taken: Ok(())
+            }]
+        ),
+        "{events:?}"
+    );
+    if !joined {
+        begin["user_message_uuids"] = json!([first, second]);
+        assert!(heard(&mut h, begin).is_empty());
+    }
+    for (key, value) in [
+        ("user_message_uuid", json!(command)),
+        ("user_message_uuids", json!([])),
+        ("user_message_uuids", json!([command, second])),
+        ("user_message_uuids", json!([first, second, command])),
+        ("user_message_uuids", json!([first, null])),
+    ] {
+        let mut unrelated = result.clone();
+        unrelated[key] = value;
+        let events = heard(&mut h, unrelated);
+        assert!(events.is_empty(), "{key}: {events:?}");
+    }
+    if stop {
+        h.cancel_prompt("s", Some(7));
+    }
+    let expected = if stop { TurnOutcome::Stopped } else { TurnOutcome::Done };
+    end_steer(&mut h, result, expected);
+    next_prompt(&mut h);
+}
+
+#[test]
+fn two_waiting_steers_can_share_a_late_result() {
+    for stop in [false, true] {
+        combined_reply(false, stop);
+    }
+}
+
+#[test]
+fn another_message_can_join_a_late_steers_result() {
+    for stop in [false, true] {
+        combined_reply(true, stop);
+    }
+}
+
+#[test]
+fn a_late_clear_can_change_sessions_when_claude_reports_the_reset() {
+    let (mut h, command) = person();
+    h.session_to_thread.insert("s".into(), "t".into());
+    h.steer("t", 1, "s", None, Default::default(), "/clear");
+    let uuid = h.pending_steers[0].uuid.clone();
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+    start_steer(&mut h, &uuid);
+    let reset = json!({"type":"conversation_reset", "session_id":"s", "user_message_uuid":uuid,
+        "new_conversation_id":"after-clear"});
+    let mut begin = cleared(init());
+    begin["user_message_uuids"] = json!([uuid]);
+    let result = finish(&uuid, json!([]))[1].clone();
+    for (key, value) in [
+        ("session_id", json!("other")),
+        ("user_message_uuid", json!(command)),
+        ("isReplay", json!(true)),
+        ("parent_tool_use_id", json!("child")),
+        ("new_conversation_id", json!("")),
+    ] {
+        let mut unrelated = reset.clone();
+        unrelated[key] = value;
+        assert!(heard(&mut h, unrelated).is_empty());
+        assert!(heard(&mut h, begin.clone()).is_empty());
+        assert!(heard(&mut h, cleared(result.clone())).is_empty());
+    }
+    assert!(heard(&mut h, reset).is_empty());
+    assert!(heard(&mut h, begin.clone()).is_empty());
+    begin["session_id"] = json!("s");
+    assert!(heard(&mut h, begin).is_empty());
+    assert!(heard(&mut h, result.clone()).is_empty());
+    end_steer(&mut h, cleared(result), TurnOutcome::Done);
+}
+
+fn initialized_without_ack(h: &mut ClaudeHarness, uuid: &str) -> Vec<HarnessEvent> {
+    let mut begin = init();
+    begin["user_message_uuids"] = json!([uuid]);
+    heard(h, begin)
+}
+
+#[test]
+fn an_initialized_steer_can_finish_without_a_separate_start_or_echo() {
+    let (mut h, command, uuid) = steering();
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+    let mut events = initialized_without_ack(&mut h, &uuid);
+    events.extend(heard(&mut h, crate::claude::tests::spoken()));
+    events.extend(heard(&mut h, finish(&uuid, json!([]))[1].clone()));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                HarnessEvent::SteerAnswered {
+                    steer: 1,
+                    taken: Ok(())
+                },
+                HarnessEvent::TextChunk { .. },
+                HarnessEvent::PromptFinished {
+                    turn: 7,
+                    outcome: TurnOutcome::Done,
+                    ..
+                }
+            ]
+        ),
+        "{events:?}"
+    );
+    next_prompt(&mut h);
+}
+
+#[test]
+fn stop_reaches_an_initialized_steer_without_waiting_for_a_separate_start_or_echo() {
+    for before in [false, true] {
+        let (mut h, command, uuid) = steering();
+        assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+        if before {
+            h.cancel_prompt("s", Some(7));
+        }
+        let events = initialized_without_ack(&mut h, &uuid);
+        if !before {
+            h.cancel_prompt("s", Some(7));
+        }
+        assert!(h.stop_requested, "{events:?}");
+        steering_result(&mut h, &uuid, TurnOutcome::Stopped);
+    }
+}
+
+#[test]
+fn exit_after_steer_init_cannot_report_the_steer_as_untaken() {
+    let (mut h, command, uuid) = steering();
+    let mut result = finish(&command, json!([]))[1].clone();
+    result["is_error"] = json!(true);
+    result["errors"] = json!(["Original failure."]);
+    assert!(heard(&mut h, result).is_empty());
+    let mut events = initialized_without_ack(&mut h, &uuid);
+    events.extend(until_exit(&mut h));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                HarnessEvent::SteerAnswered {
+                    steer: 1,
+                    taken: Ok(())
+                },
+                HarnessEvent::PromptFinished {
+                    turn: 7,
+                    outcome: TurnOutcome::Failed(_),
+                    ..
+                },
+                HarnessEvent::Exited
+            ]
+        ),
+        "{events:?}"
+    );
+}
+
+fn after_unattributed_init(begin: Value) {
+    for stop in [false, true] {
+        for echo in [false, true] {
+            let (mut h, command, uuid) = steering();
+            assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+            if stop {
+                h.cancel_prompt("s", Some(7));
+            }
+            assert!(heard(&mut h, begin.clone()).is_empty());
+            let accepted = if echo {
+                user_steer(&uuid)
+            } else {
+                lifecycle(&uuid, "started")
+            };
+            accept_steer(&mut h, accepted);
+            assert_eq!(h.stop_requested, stop);
+            let outcome = if stop { TurnOutcome::Stopped } else { TurnOutcome::Done };
+            steering_result(&mut h, &uuid, outcome);
+            next_prompt(&mut h);
+        }
+    }
+}
+
+#[test]
+fn a_bare_init_cannot_detach_a_late_steer() {
+    after_unattributed_init(init());
+}
+
+#[test]
+fn a_child_or_replay_init_cannot_detach_a_late_steer() {
+    for (key, value) in [
+        ("parent_tool_use_id", json!("child")),
+        ("agent_id", json!("agent")),
+        ("isReplay", json!(true)),
+        ("session_id", json!("other")),
+    ] {
+        let mut other = init();
+        other[key] = value;
+        after_unattributed_init(other);
+    }
+}
+
+#[test]
+fn a_bare_init_still_begins_a_callback_if_the_steer_is_cancelled() {
+    let (mut h, command, uuid) = steering();
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+    assert!(heard(&mut h, init()).is_empty());
+    let events = heard(&mut h, lifecycle(&uuid, "cancelled"));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                HarnessEvent::SteerAnswered {
+                    steer: 1,
+                    taken: Err(_)
+                },
+                HarnessEvent::PromptFinished {
+                    turn: 7,
+                    outcome: TurnOutcome::Done,
+                    ..
+                },
+                HarnessEvent::OwnTurnBegan {
+                    source: OwnTurnSource::Callback,
+                    ..
+                }
+            ]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_combined_init_can_acknowledge_only_messages_queued_for_this_turn() {
+    let (mut h, command, first) = steering();
+    h.steer("t", 2, "s", None, Default::default(), "And another.");
+    let second = h.pending_steers[1].uuid.clone();
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+    let mut begin = init();
+    begin["user_message_uuids"] = json!([first, command]);
+    assert!(heard(&mut h, begin.clone()).is_empty());
+    begin["user_message_uuids"] = json!([first, second]);
+    let events = heard(&mut h, begin);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                HarnessEvent::SteerAnswered {
+                    steer: 1,
+                    taken: Ok(())
+                },
+                HarnessEvent::SteerAnswered {
+                    steer: 2,
+                    taken: Ok(())
+                }
+            ]
+        ),
+        "{events:?}"
+    );
+    assert!(heard(&mut h, lifecycle(&first, "started")).is_empty());
+    assert!(heard(&mut h, user_steer(&second)).is_empty());
+    let mut result = finish(&second, json!([]))[1].clone();
+    result["user_message_uuids"] = json!([first, second]);
+    end_steer(&mut h, result, TurnOutcome::Done);
+    next_prompt(&mut h);
 }
