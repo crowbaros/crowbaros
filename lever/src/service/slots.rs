@@ -2000,7 +2000,6 @@ impl Service {
     /// at startup).
     pub fn set_cgroups(&mut self, cgroups: crate::cgroup::CgroupManager) {
         self.cgroups = cgroups;
-        self.confirm_group_vacancies();
         self.apply_project_budgets();
     }
 
