@@ -11,7 +11,7 @@ use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
 use crate::harness::{
     Departing, Failure, Harness, HarnessCommand, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError,
-    LimitedSession, OffProtocol, OffProtocolTail,
+    LimitedSession, OffProtocol, OffProtocolTail, protected_harness_pid,
 };
 use crate::log::{Event, Log};
 use crowbar_protocol::lever::WaitWire;
@@ -225,12 +225,6 @@ impl HarnessSlots {
 
     pub(super) fn rechecking_stops(&self) -> bool {
         !self.retired_stops.is_empty()
-    }
-
-    fn rechecking_member(&self, thread: &str, group: u32, started: u64) -> bool {
-        self.retired_stops
-            .iter()
-            .any(|(&(leader, birth), stop)| group == leader && started >= birth && stop.thread == thread)
     }
 
     /// The instance and the folder of a harness that runs a limited session.
@@ -698,8 +692,13 @@ impl HarnessSlots {
         self.slots
             .iter()
             .filter(move |(k, _)| exclude != Some(*k))
-            .filter_map(|(_, s)| s.harness.pid())
-            .chain(self.held_kills.iter().map(|tree| tree.root))
+            .filter_map(|(_, s)| protected_harness_pid(s.harness.as_ref()))
+            .chain(
+                self.held_kills
+                    .iter()
+                    .filter(|tree| !crate::sys::identity_ended(tree.root, tree.started))
+                    .map(|tree| tree.root),
+            )
             .chain(
                 self.departures
                     .iter()
@@ -752,11 +751,17 @@ impl Service {
         self.harnesses.retired_stops.retain(|_, stop| stop.next.is_some());
     }
 
-    pub(super) fn rechecking_exit(&self, thread: &str, orphan: &crate::sys::ReapedOrphan) -> bool {
-        orphan
-            .pgrp
-            .zip(orphan.start_time)
-            .is_some_and(|(group, started)| self.harnesses.rechecking_member(thread, group, started))
+    fn rechecking_groups(&self, thread: &str) -> impl Iterator<Item = (u32, u64)> {
+        self.harnesses.retired_stops.iter().filter_map(move |(&group, stop)| {
+            (stop.thread == thread && self.cgroups.tracks_fallback(thread, group)).then_some(group)
+        })
+    }
+
+    pub(super) fn stopping_member(&self, thread: &str, member: crate::sys::GroupMember) -> bool {
+        self.cgroups.ending_member(thread, member)
+            || self
+                .rechecking_groups(thread)
+                .any(|group| self.cgroups.member_of(member, group).unwrap_or(false))
     }
 
     pub(super) fn wait_processes(
@@ -769,7 +774,11 @@ impl Service {
         let pids = self
             .cgroups
             .thread_children(thread, harness, others, |pid, group, started| {
-                if self.harnesses.rechecking_member(thread, group, started)
+                if self
+                    .harnesses
+                    .retired_stops
+                    .get(&(group, started))
+                    .is_some_and(|stop| stop.thread == thread)
                     || self.cgroups.ending_group(thread, group, started)
                 {
                     stopping.insert(pid);
@@ -791,9 +800,10 @@ impl Service {
         }
         let mut next = crate::sys::LiveProcess::read(pid);
         if next.is_none() {
-            if self.harnesses.retired_stops.iter().any(|(&(group, birth), stop)| {
-                stop.thread == thread && crate::sys::pid_in_process_group_including_zombie(pid, group, birth)
-            }) || self.cgroups.ending_pid(thread, pid)
+            if self
+                .rechecking_groups(thread)
+                .any(|group| self.cgroups.member_including_zombie(pid, group))
+                || self.cgroups.ending_pid(thread, pid)
             {
                 return true;
             }
@@ -803,9 +813,7 @@ impl Service {
             let Some(process) = next else {
                 return false;
             };
-            if self.harnesses.rechecking_member(thread, process.group, process.started)
-                || self.cgroups.ending_member(thread, process)
-            {
+            if self.stopping_member(thread, process.member()) {
                 return true;
             }
             if process.parent <= 1 || process.parent == std::process::id() {
@@ -1980,7 +1988,7 @@ impl Service {
         let key = HarnessKey::Thread(thread.into());
         self.harnesses.departing(thread)
             || self.cgroups.ending_processes_for(thread)
-            || self.harnesses.retired_stops.values().any(|stop| stop.thread == thread)
+            || self.rechecking_groups(thread).next().is_some()
             || self
                 .harnesses
                 .slots
@@ -2131,7 +2139,7 @@ impl Service {
     fn keep_for_retired_group(&self, thread: &str) -> Vec<u32> {
         let key = HarnessKey::Thread(thread.to_owned());
         let mut keep = self.active_harness_pids(Some(&key));
-        keep.extend(self.thread_harness(thread).and_then(Harness::pid));
+        keep.extend(self.thread_harness(thread).and_then(protected_harness_pid));
         keep
     }
 
@@ -2789,10 +2797,14 @@ impl Service {
         let Some((pid, started)) = harness.pid().zip(harness.start_time()) else {
             return harness.kill_tree(keep);
         };
+        if self.cgroups.superseded((pid, started)) {
+            return harness.finish_kill(keep);
+        }
         let placed = placed.filter(|_| harness.is_in_cgroup());
-        if let Some(mut tree) =
-            crate::sys::HeldTree::begin(pid, started, keep, |child| self.cgroups.stop_target(child, placed))
-        {
+        if let Some(mut tree) = crate::sys::HeldTree::begin(pid, started, keep, |child| match placed {
+            Some(thread) => self.cgroups.stop_target(child, Some(thread)),
+            None => self.cgroups.claim_fallback(child, (pid, started)),
+        }) {
             if let Some(thread) = placed {
                 self.cgroups.kill_placed_harness(thread, &mut tree);
             } else {
@@ -2817,6 +2829,9 @@ impl Service {
 
     fn recheck_retired_stops(&mut self, began: Instant) {
         for (group, mut stop) in std::mem::take(&mut self.harnesses.retired_stops) {
+            if !self.cgroups.tracks_fallback(&stop.thread, group) {
+                continue;
+            }
             if stop.next.is_none_or(|at| at > began) {
                 self.harnesses.retired_stops.insert(group, stop);
                 continue;
@@ -2943,9 +2958,15 @@ impl Service {
     fn note_departed(&mut self, departed: Vec<Departed>, log: &mut Log) {
         let _cleanup = crate::sys::cleanup_pass();
         for d in departed {
-            let keep = self.active_harness_pids(Some(&d.key));
             if !self.harnesses.holds(&d.key) {
+                let keep = self.active_harness_pids(Some(&d.key));
                 self.forget_thread_group_if_gone(&d.key, &keep);
+            } else if let Some(thread) = d.key.thread_id() {
+                if self.cgroups.retired(thread) {
+                    self.retired_child_exited(thread);
+                } else {
+                    self.cgroups.prune_empty_fallback_groups(thread, &[]);
+                }
             }
             let who = self.harness_label(&d.key, Some(&d.instance_id), Some(d.pid));
             let _ = log.write(Event::Harness, &format!("{who} {}", d.ending.describe()));
@@ -3261,6 +3282,7 @@ mod tests {
         background: bool,
         background_work_changed_at: Option<Instant>,
         pid: Option<u32>,
+        started: Option<u64>,
         store: Option<String>,
         initialized: bool,
         probing: bool,
@@ -3299,6 +3321,7 @@ mod tests {
                     background: false,
                     background_work_changed_at: None,
                     pid: None,
+                    started: None,
                     store: store.map(str::to_string),
                     initialized: true,
                     probing: false,
@@ -3351,7 +3374,7 @@ mod tests {
             self.pid
         }
         fn start_time(&self) -> Option<u64> {
-            None
+            self.started
         }
         fn stdout_fd(&self) -> Option<RawFd> {
             None
@@ -3371,7 +3394,11 @@ mod tests {
         fn fault(&self) -> Option<&'static str> {
             None
         }
-        fn kill_tree(self: Box<Self>, _: &[u32]) {}
+        fn kill_tree(self: Box<Self>, keep: &[u32]) {
+            if let Some((pid, started)) = self.pid.zip(self.started) {
+                crate::sys::kill_all_of_harness(pid, started, keep);
+            }
+        }
         fn prepare_stop(&mut self) {
             *self.prepare_stop_called.lock().unwrap() = true;
             if self.stop_flushes_resolved {

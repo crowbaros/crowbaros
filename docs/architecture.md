@@ -3555,6 +3555,31 @@ Apply these rules at each step of a
   start time and project at the move. A command and its later children
   count once against the original project. If that evidence is lost,
   show the project as unknown.
+- **Keep one generation of each fallback group.** In memory, the control
+  group manager records the harness PID and its start time. A newer
+  launch with the same PID permanently ends discovery and retries
+  for the older group. Removing a registration invalidates pending
+  Activity reads. Before the first signal, verify that the process
+  still belongs to the group or descends from a verified member.
+  A child already held for cleanup keeps its own PID, start time and
+  original owner even if it changes groups. A new harness with the old
+  leader’s PID cannot cancel retries for that child. For live processes
+  and reaped exits, [Lever’s process checks](../lever/src/sys/process.rs)
+  require the recorded leader’s exact start time and a member born no
+  earlier. Apply the same check when excluding another harness’s
+  processes. A harness starts a private session. For a group in a
+  shared session, record the session ID with the verified leader.
+  Check that a member belongs to that session even after the leader
+  exits. A worker in another verified harness session stays with
+  that session even if its process group has the old number. A new
+  group leader within that session stays with its workers. A departed
+  leader can leave members behind. Check for an empty group even
+  when the adapter reaped its own transport or another thread
+  received the exit.
+  Remove the registration when the last member exits. An unreadable
+  leader cannot confirm membership.
+  A verified control group determines the owner of an exit and takes
+  precedence over a pending fallback Stop.
 - **Check what the operating system can confirm.** Activity,
   accounting, project budgets, Stop and copy cleanup must use the
   same observation. Verify each process and its start time or the

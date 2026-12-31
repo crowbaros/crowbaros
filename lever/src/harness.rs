@@ -1215,6 +1215,15 @@ impl OffProtocolTail {
     }
 }
 
+pub(crate) fn protected_harness_pid(harness: &dyn Harness) -> Option<u32> {
+    let pid = harness.pid()?;
+    let ended = match harness.start_time() {
+        None | Some(0) => crate::sys::pid_is_dead(pid),
+        Some(birth) => crate::sys::identity_ended(pid, birth),
+    };
+    (!ended).then_some(pid)
+}
+
 /// Narrow, protocol-agnostic port for a live harness connection driven by
 /// Lever's single-threaded `poll(2)` loop.
 pub trait Harness {
@@ -1267,9 +1276,8 @@ pub trait Harness {
     /// Ends the harness and every descendant process at once without touching
     /// PIDs in `keep_pids` (other active harnesses).
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]);
-    fn finish_kill(self: Box<Self>, keep_pids: &[u32]) {
-        self.kill_tree(keep_pids);
-    }
+    /// Releases the adapter after Lever has finished signalling the processes it owns.
+    fn finish_kill(self: Box<Self>, _keep_pids: &[u32]) {}
     /// Flushes eligible pending writes and closes stdin ahead of [`Self::stop`].
     fn prepare_stop(&mut self) {}
     /// Closes the harness's input and returns at once with what has yet to

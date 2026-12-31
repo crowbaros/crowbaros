@@ -146,7 +146,11 @@ impl TitleCoordinator {
     /// The harness process of each title's run. Lever's reaper of orphans
     /// leaves them alone, so that a run's own check sees its harness exit.
     pub(super) fn run_pids(&self) -> Vec<u32> {
-        let mut pids: Vec<u32> = self.runs.values().filter_map(|run| run.harness.pid()).collect();
+        let mut pids: Vec<u32> = self
+            .runs
+            .values()
+            .filter_map(|run| crate::harness::protected_harness_pid(run.harness.as_ref()))
+            .collect();
         pids.extend(self.image_gen.run_pids());
         pids
     }
