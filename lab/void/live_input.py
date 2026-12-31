@@ -18,6 +18,7 @@ SHIFTED = dict(zip('!@#$%^&*()_+{}:"~|<>?', "1234567890-=[];'`\\,./", strict=Tru
 WHITESPACE = {' ': 'space', '\t': 'tab'}
 LINE_BREAK = [KEYS['shift'], KEYS['enter']]
 LEFT_BUTTON = 0x110
+DRAG_STEPS = 12
 
 
 def chord_codes(chord):
@@ -43,8 +44,8 @@ def character_codes(character):
 
 
 class Input:
-    def __init__(self, path, size):
-        self.size = size
+    def __init__(self, path):
+        self.size = 1, 1
         self.at = 0, 0
         self.buffer = b''
         self.sock = socket.socket(socket.AF_UNIX)
@@ -128,6 +129,18 @@ class Input:
         try:
             self.button(1)
             time.sleep(0.03)
+        finally:
+            self.button(0)
+
+    def drag(self, x, y, to_x, to_y):
+        self.move(x, y)
+        time.sleep(0.03)
+        try:
+            self.button(1)
+            for step in range(1, DRAG_STEPS + 1):
+                time.sleep(0.016)
+                self.move(x + (to_x - x) * step / DRAG_STEPS, y + (to_y - y) * step / DRAG_STEPS)
+            time.sleep(0.05)
         finally:
             self.button(0)
 

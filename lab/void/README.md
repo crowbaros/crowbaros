@@ -13,7 +13,7 @@ Pick the quickest route that can show the change:
 | To see | Use | What it cannot show |
 | --- | --- | --- |
 | How the drawer looks in one state | The [drawer gallery](../../apps/shell/README.md), a named scene from fixed records | Anything that needs an answer from Lever |
-| How the drawer behaves, step by step | A [live session](#drive-a-live-session), with a scripted or a real harness | Accounts, the launcher, the portal, the lock, the keyring |
+| How the drawer behaves, step by step | A [live session](#drive-a-live-session), with a scripted or a real harness | Separate accounts, the portal, the lock, the keyring |
 | Those, a fixed path through a feature, or evidence for a pull request | The checks below | |
 
 From the repository root, run one check at a time. The
@@ -96,8 +96,9 @@ and a capture of its result.
 
 ### Drive a live session
 
-`live_session.py` runs the real drawer, Lever and Fulcrum on a private
-display, with no guest. You take one step at a time and see the result.
+`live_session.py` runs the real drawer, Lever, Lever Settings, launcher and
+Fulcrum on a private display, with no guest. You take one step at a time and
+see the result.
 
 ```sh
 lab/void/live_session.py up
@@ -121,14 +122,17 @@ what changed and shows the same thread again. `--help` lists every step.
 | Stop, after `up --held turn` | `do new 'send "hold"' 'wait text "Before the hold"' 'press stop' 'wait idle' look` |
 | The list of threads and back | `do 'press threads' look 'press list-back'` |
 | The drawer as a window and back | `do 'press pop-out' look 'press dock' look` |
+| Light, and larger text | `do 'theme nullkeel-light' look 'text-size 20' look` |
+| A wider drawer, on the usual display | `do new 'drag 854 400 500 400' look` |
+| Lever Settings | `do 'press threads' 'press list-settings' 'wait window com.crowbaros.LeverSettings' 'shot settings'` |
 
 `send` types a message, presses Enter and says whether it started a turn,
 joined one or waits behind one. `wait idle` then waits for the last turn to end
 and says how it did. For a command, `type` it, `look` at the list and use
-`key`. `do` reads all its steps before it takes the first.
-Each step has a time limit, which `--limit` changes, also inside a step of
-`do`, as in `'wait idle --limit 90'`. One that runs out prints
-and captures what the drawer shows. Interrupting the command cancels its step.
+`key`. `do` reads all its steps before it takes the first. Each step has a time
+limit, which `--limit` changes, also inside a step of `do`, as in
+`'wait idle --limit 90'`. One that runs out prints and captures what the drawer
+shows. Interrupting the command cancels its step.
 
 Several sessions can run at once: name each with `--session`. One ends after
 two hours without a step. Captures, logs and Lever's state stay in
@@ -136,12 +140,12 @@ two hours without a step. Captures, logs and Lever's state stay in
 aside.
 
 The scripted harness follows [`live_script.json`](live_script.json). A message
-with `ask`, `fail`, `crash`, `quick`, `long`, `hold` or `remind` in it gets that
-kind of turn, and any other gets a short answer. `up --held models` holds the list of
-Models, and `--held turn` holds the `hold` turn, until `release models` or
-`release turn`. Give `--script` a file of your own for anything else. It
-stands in for OpenCode, so the Model picker shows OpenCode's settings, and its
-modes are `ask-first`, `plan` and `full-access`.
+with `ask`, `fail`, `crash`, `quick`, `long`, `hold` or `remind` in it gets
+that kind of turn, and any other gets a short answer. `up --held models` holds
+the list of Models, and `--held turn` holds the `hold` turn, until
+`release models` or `release turn`. Give `--script` a file of your own for
+anything else. It stands in for OpenCode, so the Model picker shows OpenCode's
+settings, and its modes are `ask-first`, `plan` and `full-access`.
 
 `motion 2 send "A long one"` takes a step and watches the drawer until two
 seconds after it. It says when the drawer changed and how far content moved,
@@ -152,7 +156,8 @@ side in one picture. Use it for text that jumps, which a still cannot show.
 
 Save steps in a file, one a line, and play them. The first line can be `up`
 with its options. [`live_drawer.txt`](live_drawer.txt) takes the drawer through
-15 of its main states in about 15 seconds.
+15 of its main states in about 15 seconds, and
+[`live_settings.txt`](live_settings.txt) goes through Lever Settings.
 
 ```sh
 lab/void/live_session.py play lab/void/live_drawer.txt --session before
@@ -199,22 +204,23 @@ another.
 | `claude`, `codex` | Otherwise the gateway and key in the person's own CLI settings, if there is one. The key is handed over in memory, and hooks, servers and instructions in those settings stay behind. |
 | `opencode` | Free hosted Models, with no account |
 
-A session never uses the login that the person's own CLI refreshes, since
-using it in two places can end it in both.
+A session never uses the login that the person's own CLI refreshes, since using
+it in two places can end it in both.
 
 Everything runs in a bubblewrap sandbox with a home folder of its own and a
 sample project, `~/Projects/Reading`. The person's files, environment, session
 bus and keyring are out of reach. A scripted session has no network. A real
-harness has the host's, which reaches services on its loopback address too,
-and what it runs can read the key or login it was given. Keep raw captures and
+harness has the host's, which reaches services on its loopback address too, and
+what it runs can read the key or login it was given. Keep raw captures and
 transcripts out of Git.
 
 What a harness runs shares one user with the session's drawer and display, so
 it could answer its own permission requests. A session shows how a request
 looks and works, and proves nothing about who may answer it. The folder it
 worked in is as trustworthy as the Model: a Git repository there can name
-programs for Git to run. Look at it with `run`, as in `run 'git -C
-Projects/Reading diff'`, which stays in the sandbox, and not with Git outside.
+programs for Git to run. Look at it with `run`, as in
+`run 'git -C Projects/Reading diff'`, which stays in the sandbox, and not with
+Git outside.
 
 #### Watch it
 
@@ -224,11 +230,14 @@ window reaches that display, never the one the harness runs in.
 
 #### What it cannot show
 
-One user runs every program, so checks between accounts are not exercised.
-There is no launcher service, so saved themes, text size and starting apps are
-missing. Software draws the display, so use the [timing
-checks](#measure-interaction-performance) for any claim about speed. The host
-needs `bwrap`, `sway`, `grim` and `xkbcli`, and `cc` for a scripted session.
+One user runs every program, so checks between accounts are not exercised, and
+the launcher starts through a small library, `live_launcher.c`, that lets it go
+without root. No session or accessibility bus runs, so the portal, media
+controls and apps that need a bus do not work. Lever Settings is the one app
+installed. The drawer keeps its text at 13 px on a display under 560 px tall,
+as designed. `up --size 900x700` gives another display. Software draws it, so
+use the [timing checks](#measure-interaction-performance) for any claim about
+speed. The host needs `bwrap`, `sway`, `grim`, `xkbcli` and `cc`.
 
 ### Measure launch performance
 
@@ -1831,7 +1840,7 @@ tell us whether a live Model would notice or correct the defect.
 | Path | Contents |
 | --- | --- |
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
-| `live_session.py` | Runs and drives a [live session](#drive-a-live-session), with `live_input.py` for its keyboard and pointer, `live_picture.py` to read captured frames, `live_accounts.py` for sign-in, `live_compare.py` for pairs of pictures, `live_clock.c` for the time of day, `live_script.json` for the scripted harness and `live_drawer.txt` as steps to play |
+| `live_session.py` | Runs and drives a [live session](#drive-a-live-session), with `live_input.py` for its keyboard and pointer, `live_picture.py` to read captured frames, `live_accounts.py` for sign-in, `live_compare.py` for pairs of pictures, `live_clock.c` for the time of day, `live_launcher.c` to start the launcher, `live_script.json` for the scripted harness and `live_drawer.txt` and `live_settings.txt` as steps to play |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |

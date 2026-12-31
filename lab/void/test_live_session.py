@@ -180,22 +180,34 @@ class Pictures(unittest.TestCase):
                 self.assertTrue(rows[0].startswith(bytes(6)))
 
     def test_what_a_framed_window_holds_is_found_and_a_filled_area_is_not_a_window(self):
-        for seed in range(20):
+        for seed in range(24):
             source = random.Random(seed)
-            left, top = source.randint(0, 80), source.randint(0, 80)
-            width, height = source.randint(210, 300), source.randint(210, 300)
+            left, top, thick, corner = source.randint(0, 80), source.randint(1, 80), seed % 2 + 1, source.choice((0, 9, 14))
+            width, height = source.randint(250, 310), source.randint(250, 310)
             pixels = [[source.randbytes(3) for _ in range(400)] for _ in range(400)]
-            frame, inside = b'\x49\xd7\xe8', b'\x01\x02\x03'
+            frame, bar, inside = b'\x49\xd7\xe8', b'\x22\x22\x22', b'\x01\x02\x03'
             for y in range(top, top + height):
                 for x in range(left, left + width):
-                    edge = min(x - left, y - top, left + width - 1 - x, top + height - 1 - y) < 2
-                    pixels[y][x] = frame if edge else inside
+                    across, down = min(x - left, left + width - 1 - x), min(y - top, top + height - 1 - y)
+                    if across + down >= corner:
+                        pixels[y][x] = frame if min(across, down) < thick else bar if y < top + 30 else inside
             with self.subTest(seed=seed):
                 self.assertEqual(live_picture.window_place([b''.join(row) for row in pixels]),
-                                 (left + 2, top + 32, width - 4, height - 34))
+                                 (left + thick, top + thick + 30, width - 2 * thick, height - 2 * thick - 30))
                 for y in range(top, top + height):
                     pixels[y][left:left + width] = [inside] * width
                 self.assertIsNone(live_picture.window_place([b''.join(row) for row in pixels]))
+
+    def test_a_desktop_of_one_color_around_a_window_is_not_its_frame(self):
+        for thick in (1, 2):
+            black, line, frame, inside = b'\0\0\0', b'\x25\x27\x28', b'\x78\xe7\xf2', b'\x11\x11\x11'
+            pixels = [[line if y == 23 else black for _ in range(400)] for y in range(400)]
+            for y in range(25, 325):
+                for x in range(40, 340):
+                    pixels[y][x] = frame if min(x - 40, 339 - x, y - 25, 324 - y) < thick else inside
+            with self.subTest(thick=thick):
+                self.assertEqual(live_picture.window_place([b''.join(row) for row in pixels]),
+                                 (40 + thick, 55 + thick, 300 - 2 * thick, 270 - 2 * thick))
 
 
 class Accounts(unittest.TestCase):
@@ -378,8 +390,8 @@ class Sandbox(unittest.TestCase):
             with patch.object(live_session, 'start', start), patch.object(live_session, 'display_socket'), \
                     patch.object(live_session, 'leave_keyring'), patch.object(live_session.signal, 'signal'), \
                     patch.object(live_session.os, 'read'):
-                live_session.keep(dict(folder=str(folder), window=None, logins={}, files={}, network=False,
-                                       session={}) | request)
+                live_session.keep(dict(folder=str(folder), window=None, size='640x480', logins={}, files={},
+                                       network=False, session={}) | request)
             return str(folder), commands
 
     def test_a_session_that_ends_is_stopped_and_only_its_login_stays(self):
@@ -402,8 +414,8 @@ class Sandbox(unittest.TestCase):
             with patch.object(live_session, 'start', start), patch.object(live_session, 'display_socket'), \
                     patch.object(live_session, 'leave_keyring'), patch.object(live_session.signal, 'signal'), \
                     patch.object(live_session.os, 'read', side_effect=OSError), self.assertRaises(OSError):
-                live_session.keep(dict(folder=str(folder), window=None, logins=dict(codex=str(login)), files={},
-                                       network=True, session={}))
+                live_session.keep(dict(folder=str(folder), window=None, size='640x480', logins=dict(codex=str(login)),
+                                       files={}, network=True, session={}))
             self.assertEqual(os.listdir(login), ['auth.json'])
             self.assertEqual(len(children), 2)
             for child in children:
@@ -424,7 +436,8 @@ class Sandbox(unittest.TestCase):
                     patch.object(live_accounts, 'sign_in', return_value=signed), \
                     patch.object(live_accounts, 'lab_folder', return_value=Path(root) / 'accounts/codex'), \
                     patch.object(live_session.shutil, 'which', return_value='tool'), \
-                    patch.object(live_session, 'seed_home'), patch.object(live_session.subprocess, 'Popen', popen), \
+                    patch.object(live_session, 'seed_home'), patch.object(live_session, 'build_library'), \
+                    patch.object(live_session.subprocess, 'Popen', popen), \
                     contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
                 live_session.main(['up', '--harness', 'codex', '--no-build'])
             with patch.object(live_accounts, 'lab_folder', return_value=Path(root) / 'accounts/codex'), \
@@ -448,9 +461,9 @@ class Sandbox(unittest.TestCase):
     def test_a_session_binds_its_own_folder_and_the_programs_alone(self):
         folder, (_, session) = self.kept()
         bound = {session[at + 1] for at, word in enumerate(session) if word in ('--bind', '--ro-bind', '--ro-bind-try')}
-        ours = (folder, str(live_session.PROGRAMS), str(live_session.FULCRUM), str(live_session.SCRIPT.parent),
+        ours = ('/dev/null', folder, str(live_session.PROGRAMS), str(live_session.FULCRUM), str(live_session.SCRIPT.parent),
                 *map(str, live_session.ASSETS), '/usr', '/etc', '/opt', '/var/cache/fontconfig', '/run/systemd/resolve',
-                '/bin', '/sbin', '/lib')
+                '/bin', '/sbin', '/lib', str(live_session.LOCAL_PROGRAMS))
         self.assertEqual([source for source in bound if not source.startswith(ours)], [])
 
     def test_the_time_zone_is_the_only_part_of_etc_that_changes(self):
@@ -466,6 +479,30 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(said[1][at - 2:at], ['--symlink', '/usr/share/zoneinfo/UTC'])
         here = {str(entry) for entry in Path('/etc').iterdir()} - {'/etc/localtime', '/etc/passwd'}
         self.assertEqual(here - set(said[1]), set())
+
+    def test_no_bus_or_keyring_program_can_run_and_no_app_of_the_host_is_listed(self):
+        _, (_, session) = self.kept()
+        for program in map(Path, live_session.UNUSED):
+            if program.exists():
+                at = session.index(str(program.resolve()))
+                self.assertEqual(session[at - 2:at], ['--ro-bind', '/dev/null'])
+        at = session.index(str(live_session.APPS))
+        self.assertEqual(session[at - 1], '--tmpfs')
+        self.assertGreater(session.index(str(live_session.APPS / live_session.LEVER_SETTINGS.name)), at)
+
+    def test_programs_the_host_installed_for_itself_stay_beside_ours(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(live_session, 'LOCAL_PROGRAMS', Path(root)):
+            (Path(root) / 'claude').symlink_to('/opt/claude/bin/claude')
+            for name in ('codex', 'crowbar-launcher'):
+                (Path(root) / name).touch()
+            said = live_session.local_programs()
+        self.assertEqual(said[0], ('tmpfs', Path(root)))
+        self.assertIn(('symlink', '/opt/claude/bin/claude', Path(root) / 'claude'), said)
+        self.assertIn(('ro-bind', Path(root) / 'codex', Path(root) / 'codex'), said)
+        self.assertEqual([row[1] for row in said if row[-1].name == 'crowbar-launcher'],
+                         [live_session.PROGRAMS / 'crowbar-launcher'])
+        with patch.object(live_session, 'LOCAL_PROGRAMS', Path('/usr/local/none')):
+            self.assertEqual(live_session.local_programs()[0], ('tmpfs', Path('/usr/local')))
 
     def test_only_a_real_harness_has_the_network(self):
         self.assertIn('--unshare-net', self.kept()[1][1])
@@ -483,7 +520,7 @@ class Steps(unittest.TestCase):
     def test_every_step_reaches_its_handler_with_its_words(self):
         for name, words, _ in live_session.STEPS:
             with self.subTest(name):
-                self.assertTrue(callable(getattr(live_session.Session, f'do_{name}')))
+                self.assertTrue(callable(getattr(live_session.Session, f"do_{name.replace('-', '_')}")))
                 given = [str(at + 1) for at, _ in enumerate(words.split())]
                 self.assertEqual(live_session.step_words(self.parse(name, *given)), [name, *given])
 
@@ -516,6 +553,12 @@ class Steps(unittest.TestCase):
             pass
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
 
+    def test_a_display_has_a_size_that_can_be(self):
+        self.assertEqual(self.parse('up', '--size', '900x700').size, '900x700')
+        for wrong in ('900', '900x', '90x700', '0900x700', '900x700; exec sh', '99999x700'):
+            with self.subTest(wrong), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.parse('up', '--size', wrong)
+
     def test_a_limit_is_above_zero(self):
         with self.assertRaisesRegex(SystemExit, 'above 0'):
             live_session.main(['look', '--limit', '0'])
@@ -536,7 +579,7 @@ class Steps(unittest.TestCase):
 
     def test_the_clock_has_moved_though_the_drawers_place_cannot_be_told(self):
         session = live_session.Session.__new__(live_session.Session)
-        session.input, session.settled = Mock(at=(1, 2), size=live_session.SIZE), Mock()
+        session.input, session.settled = Mock(at=(1, 2), size=(1280, 800)), Mock()
         session.view = lambda: drawer(controls=['close'])
         session.do_hover = Mock(side_effect=LookupError)
         session.redraw()
@@ -575,7 +618,7 @@ class Steps(unittest.TestCase):
             keeper = MagicMock(**{'poll.return_value': None if error is KeyboardInterrupt else 1})
             with self.subTest(error=error), tempfile.TemporaryDirectory() as root, \
                     patch.object(live_session, 'SESSIONS', Path(root)), patch.object(live_session, 'seed_home'), \
-                    patch.object(live_session, 'build_clock'), patch.object(live_session.shutil, 'which', return_value='tool'), \
+                    patch.object(live_session, 'build_library'), patch.object(live_session.shutil, 'which', return_value='tool'), \
                     patch.object(live_session.subprocess, 'Popen', return_value=keeper), \
                     patch.object(live_session, 'alive', side_effect=alive), self.assertRaises(error):
                 live_session.main(['up', '--no-build'])
@@ -598,33 +641,42 @@ class Steps(unittest.TestCase):
             live_session.main(['up'])
         build.assert_not_called()
 
-    def test_only_a_scripted_session_needs_a_compiler(self):
-        for words, missing in ((['up'], 'cc'), (['up', '--harness', 'claude'], None)):
-            with self.subTest(words), patch.object(live_session.shutil, 'which', lambda name: name != 'cc'), \
-                    patch.object(live_session, 'lock_session', side_effect=KeyboardInterrupt), \
-                    self.assertRaises(SystemExit if missing else KeyboardInterrupt) as stopped:
-                live_session.main(words)
-            self.assertIn(missing or '', str(stopped.exception))
-
     def test_a_reload_restarts_what_differs_from_the_running_programs(self):
-        for changed, expected in ((['shell'], ['shell']), (['lever', 'shell'], ['lever', 'shell']), ([], None),
+        for changed, expected in ((['shell'], ['shell']), (['lever', 'shell'], ['lever', 'shell']), ([], []),
                                   (['fulcrum'], SystemExit)):
-            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as root:
-                watched = {name: Path(root) / name for name in live_session.WATCHED}
-                for path in watched.values():
-                    path.write_text('new')
-                started = {name: 'old' if name in changed else live_session.digest(path) for name, path in watched.items()}
-                Path(root, 'programs.json').write_text(json.dumps(started))
-                with patch.object(live_session, 'WATCHED', watched), patch.object(live_session, 'build'), \
-                        patch.object(live_session, 'drive', return_value=[]) as drive, \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    if expected is SystemExit:
-                        with self.assertRaisesRegex(SystemExit, 'Fulcrum'):
-                            live_session.reload(Path(root), 20)
-                    else:
-                        live_session.reload(Path(root), 20)
+            with self.subTest(changed=changed), self.reloading(changed) as (folder, drive):
+                if expected is SystemExit:
+                    with self.assertRaisesRegex(SystemExit, 'Fulcrum'):
+                        live_session.reload(folder, 20)
+                    drive.assert_not_called()
+                else:
+                    live_session.reload(folder, 20)
                     self.assertEqual([call.args[1] for call in drive.call_args_list],
-                                     [['restart', *expected], ['look']] if isinstance(expected, list) else [])
+                                     [*([['restart', *expected]] if expected else []), ['look']])
+
+    def test_a_change_to_lever_settings_is_said_once(self):
+        with self.reloading([]) as (folder, _):
+            for text, said in (('new', False), ('newer', True), ('newer', False), ('newest', True)):
+                live_session.SETTINGS.write_text(text)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    live_session.reload(folder, 20)
+                self.assertEqual('Lever Settings changed' in out.getvalue(), said)
+
+    @contextlib.contextmanager
+    def reloading(self, changed):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / 'one'
+            folder.mkdir()
+            paths = {name: Path(root) / name for name in (*live_session.WATCHED, 'settings')}
+            for path in paths.values():
+                path.write_text('new')
+            (folder / 'programs.json').write_text(json.dumps(
+                {name: 'old' if name in changed else live_session.digest(path) for name, path in paths.items()}))
+            settings = paths.pop('settings')
+            with patch.object(live_session, 'WATCHED', paths), patch.object(live_session, 'SETTINGS', settings), \
+                    patch.object(live_session, 'build'), patch.object(live_session, 'drive', return_value=[]) as drive, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                yield folder, drive
 
 
 class Requests(unittest.TestCase):
@@ -740,7 +792,7 @@ class Driving(unittest.TestCase):
 
     def test_a_drawer_among_other_windows_is_not_guessed_at(self):
         session = self.session(drawer(controls=['dock']) | dict(popped_out=True))
-        session.input.size = live_session.SIZE
+        session.input.size = 1280, 800
         session.windows = lambda: ('foot', ['foot', live_session.AGENT_WINDOW])
         with self.assertRaisesRegex(LookupError, 'beside foot'):
             session.do_press('dock')
@@ -829,9 +881,72 @@ class Driving(unittest.TestCase):
             session.children, session.env, session.trusted = {}, dict(PATH=os.environ['PATH']), Path('/run')
             with self.assertRaisesRegex(RuntimeError, '(?s)ended with 4 .*no display'):
                 session.do_app("sh -c 'echo no display; exit 4'")
+            self.assertIn('already open', session.do_app('true')[0])
             session.do_app('sleep 30')
             self.assertEqual(session.read, {'lever.log': 5})
             session.stop('app')
+
+    def test_a_theme_is_a_success_once_the_shell_draws_with_it_or_had_it(self):
+        for revision, themed, said in ((8, [1, 1, 1, 2], 'Now light'), (7, [1], 'It was light already')):
+            session = self.session(drawer())
+            session.settled = Mock()
+            session.times_logged = lambda *_, themed=themed: themed.pop(0) if len(themed) > 1 else themed[0]
+            known = dict(ok=True, revision=7, themes=[dict(id='light')])
+            answers = [known, known, dict(ok=True, revision=revision, theme_id='light')]
+            with self.subTest(revision=revision), live_session.time_limit(2, 'theme'), \
+                    patch.object(live_session, 'ask_launcher', side_effect=answers) as asked:
+                self.assertEqual(session.do_theme('light'), [said])
+                self.assertEqual(asked.call_args.args[0], dict(op='apply_theme', id='light'))
+                self.assertEqual((session.settled.called, themed), (revision == 8, [themed[-1]]))
+
+    def test_a_theme_that_does_not_exist_is_answered_with_those_that_do(self):
+        known = dict(ok=True, revision=7, themes=[dict(id='light'), dict(id='dark')])
+        with patch.object(live_session, 'ask_launcher', return_value=known), \
+                self.assertRaisesRegex(ValueError, 'Themes: light dark'):
+            self.session(drawer()).do_theme('lite')
+
+    def test_what_the_launcher_refuses_is_an_error(self):
+        link = MagicMock()
+        link.__enter__.return_value = link
+        link.makefile.return_value = contextlib.nullcontext(io.StringIO('{"ok": false, "error": "Theme not found."}\n'))
+        with patch.object(live_session.socket, 'socket', return_value=link), \
+                self.assertRaisesRegex(RuntimeError, 'Theme not found'):
+            live_session.ask_launcher(dict(op='apply_theme', id='nope'))
+
+    def test_a_pointer_over_the_frame_is_moved_away(self):
+        session = self.session(drawer() | dict(popped_out=True))
+        session.input.size = 900, 700
+        session.window_that_holds = lambda _: (10, 56, 880, 600) if session.input.move.called else None
+        with patch.object(live_session, 'APPEAR_LIMIT', 0.4):
+            self.assertEqual(session.drawer(session.view()), (10, 56, 880, 600))
+        session.input.move.assert_called_with(1, 699)
+
+    def test_a_point_off_the_display_moves_nothing(self):
+        session = self.session(drawer())
+        session.input.size = 900, 700
+        for step, given in ((session.do_drag, (500, 400, 5000, 50)), (session.do_drag, (500, 400, 50, -1)),
+                            (session.do_click, (900, 10)), (session.do_move, (10, 700)), (session.do_scroll, (-1, 10, 3))):
+            with self.subTest(given), self.assertRaisesRegex(ValueError, '900x700'):
+                step(*map(str, given))
+        self.assertEqual(session.input.method_calls, [])
+        session.do_drag('0', '0', '899', '699')
+        session.input.drag.assert_called_once_with(0, 0, 899, 699)
+
+    def test_wait_ends_when_the_window_it_names_is_in_view(self):
+        session = self.session(drawer())
+        session.settled, seen = Mock(), [[], ['foot'], ['foot', 'viewer']]
+        session.windows = lambda: ('', seen.pop(0) if len(seen) > 1 else seen[0])
+        session.do_wait('window', 'viewer')
+        self.assertEqual(seen, [['foot', 'viewer']])
+
+    def test_a_window_too_small_for_the_controls_is_not_the_drawers(self):
+        session = self.session(drawer())
+        session.grab = lambda *_: b''
+        controls = [dict(id='send', x=900, y=600, w=26, h=26)]
+        for place, expected in (((48, 56, 1040, 694), True), ((439, 149, 518, 447), False), (None, False)):
+            with self.subTest(place=place), patch.object(live_picture, 'ppm_rows'), \
+                    patch.object(live_picture, 'window_place', return_value=place):
+                self.assertEqual(session.window_that_holds(controls), place if expected else None)
 
     def test_a_second_app_takes_the_place_of_the_first(self):
         session = self.session(drawer())
@@ -1035,10 +1150,13 @@ class Playing(unittest.TestCase):
             self.assertEqual(code, expected)
 
     def test_the_saved_steps_can_be_read(self):
-        starts, _, steps = live_session.read_play(live_session.SCRIPT.with_name('live_drawer.txt'))
-        live_session.command_line().parse_args(['up', *starts])
-        names = [step[1] for step, _ in steps if step[0] == 'look']
-        self.assertEqual(len(names), len(set(names)))
+        for file in ('live_drawer.txt', 'live_settings.txt'):
+            starts, _, steps = live_session.read_play(live_session.SCRIPT.with_name(file))
+            live_session.command_line().parse_args(['up', *starts])
+            names = [step[1] for step, _ in steps if step[0] in ('look', 'shot')]
+            with self.subTest(file):
+                self.assertGreater(len(names), 8)
+                self.assertEqual(len(names), len(set(names)))
 
 
 class Clock(unittest.TestCase):
@@ -1052,7 +1170,7 @@ class Clock(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             session = self.session(folder)
             library = Path(folder) / 'clock.so'
-            subprocess.run(['cc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror', '-o', library, live_session.CLOCK], check=True)
+            live_session.build_library(live_session.CLOCK, library)
             script = 'import time; print(time.time(), time.monotonic(), time.localtime().tm_year)'
 
             def read():
@@ -1091,13 +1209,38 @@ class Clock(unittest.TestCase):
             self.assertEqual(session.do_logs(), ['lever: one', 'lever: two'])
             self.assertEqual(session.do_logs(), ['Nothing was logged'])
             with log.open('a') as more:
-                more.write('three\nfour\nfive\n')
-            said = session.do_logs('2')
+                more.write('three\nfour\nno bus\nfive\nno bus\n')
+            said = session.do_logs('3')
             self.assertIn('1 earlier lines', said[0])
-            self.assertEqual(said[1:], ['lever: four', 'lever: five'])
+            self.assertEqual(said[1:], ['lever: four', 'lever: five', 'lever: no bus (2 times)'])
             for wrong in ('0', '-2', 'all'):
                 with self.subTest(wrong), self.assertRaises(ValueError):
                     session.do_logs(wrong)
+
+
+class Launcher(unittest.TestCase):
+    def test_lever_settings_starts_on_the_clock_of_a_session_that_has_one(self):
+        with tempfile.TemporaryDirectory() as root:
+            for clock in (True, False):
+                live_session.write_entry(Path(root), clock)
+                lines = (Path(root) / 'lever-settings.desktop').read_text().splitlines()
+                starts = [line for line in lines if line.startswith('Exec=')]
+                self.assertTrue(starts)
+                for line in starts:
+                    self.assertEqual('LIVE_CLOCK=/session/clock' in line, clock)
+                    self.assertIn('crowbaros-lever-settings', line)
+
+    def test_its_library_answers_the_calls_only_root_may_make(self):
+        with tempfile.TemporaryDirectory() as folder:
+            library, file = Path(folder) / 'launcher.so', Path(folder) / 'file'
+            live_session.build_library(live_session.LAUNCHER, library)
+            file.touch()
+            script = 'import os, sys; os.chown(sys.argv[1], 0, 0); os.setgroups([0]); print(os.stat(sys.argv[1]).st_uid)'
+            for preload, expected in ((library, (0, str(os.getuid()))), ('', (1, ''))):
+                said = subprocess.run([sys.executable, '-c', script, file], env=dict(os.environ, LD_PRELOAD=str(preload)),
+                                      capture_output=True, text=True)
+                if os.getuid():
+                    self.assertEqual((said.returncode, said.stdout.strip()), expected)
 
 
 class Script(unittest.TestCase):
