@@ -2076,7 +2076,12 @@ impl Service {
                     log,
                 ) else {
                     if let Some(owner) = self.recorded().report_helper(thread_id, harness_subagent_id) {
-                        self.hold_report_command(thread_id, Some(harness_subagent_id), harness_call_id, state, owner);
+                        let helper = Some(harness_subagent_id);
+                        if kind == Some("command") {
+                            self.open_report_command(thread_id, helper, harness_call_id, state, owner);
+                        } else {
+                            self.hold_report_command(thread_id, helper, harness_call_id, state, owner);
+                        }
                     }
                     return Effects::default();
                 };
@@ -2317,10 +2322,11 @@ impl Service {
                 return Effects::default();
             }
             let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
-                if (kind == Some("command") || state == Some(&ActState::Background))
+                if is_new
+                    && (kind == Some("command") || state == Some(&ActState::Background))
                     && let Some(owner) = self.turns.unrecorded_report(thread_id)
                 {
-                    self.hold_report_command(thread_id, None, harness_call_id, state, owner);
+                    self.open_report_command(thread_id, None, harness_call_id, state, owner);
                 }
                 return Effects::default();
             };

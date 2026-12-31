@@ -3650,6 +3650,23 @@ impl Service {
         }
     }
 
+    pub(super) fn open_report_command(
+        &mut self,
+        thread: &str,
+        helper: Option<&str>,
+        call: &str,
+        state: Option<&ActState>,
+        source: Source,
+    ) {
+        if !matches!(state, Some(ActState::Done | ActState::Stopped | ActState::Failed))
+            && self.turns.unrecorded_report(thread) == Some(source)
+            && self.turns.report_command(thread, helper, call).is_none()
+        {
+            self.await_report_processes(thread);
+        }
+        self.hold_report_command(thread, helper, call, state, source);
+    }
+
     pub(super) fn hold_report_command(
         &mut self,
         thread: &str,
@@ -3658,12 +3675,6 @@ impl Service {
         state: Option<&ActState>,
         source: Source,
     ) {
-        if matches!(state, Some(ActState::Pending | ActState::Working))
-            && self.turns.unrecorded_report(thread) == Some(source)
-            && self.turns.report_command(thread, helper, call).is_none()
-        {
-            self.await_report_processes(thread);
-        }
         let can_stop = self.turns.command_owner(thread, call).is_none();
         if self
             .turns

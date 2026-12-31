@@ -4301,34 +4301,41 @@ mod tests {
 
     #[test]
     fn a_held_report_stops_a_process_reported_before_the_turn_can_be_saved() {
-        held_report_stops_process(ProcessArrival::Deferred, libc::SIGTERM);
+        check_held_report_process(ProcessArrival::Deferred, Some(libc::SIGTERM));
     }
 
     #[test]
     fn a_held_report_stops_a_process_reported_after_the_turn_is_saved() {
-        held_report_stops_process(ProcessArrival::Recovered, libc::SIGTERM);
+        check_held_report_process(ProcessArrival::Recovered, Some(libc::SIGTERM));
     }
 
     #[test]
     fn a_held_report_stops_a_process_first_reported_after_its_stop_deadline() {
-        held_report_stops_process(ProcessArrival::Overdue, libc::SIGKILL);
+        check_held_report_process(ProcessArrival::Overdue, Some(libc::SIGKILL));
     }
 
     #[test]
-    fn a_held_reports_pending_shell_keeps_its_process_after_an_independent_command() {
-        held_report_stops_process(ProcessArrival::PendingShell, libc::SIGTERM);
+    fn a_held_reports_shell_keeps_its_process_after_an_independent_command() {
+        for opening in [&[][..], &["pending"], &["pending", "working"], &["working"]] {
+            check_held_report_process(ProcessArrival::AfterHelper(opening), Some(libc::SIGTERM));
+        }
+    }
+
+    #[test]
+    fn an_update_without_a_command_opening_cannot_take_the_helpers_process() {
+        check_held_report_process(ProcessArrival::UpdateOnly, None);
     }
 
     #[test]
     fn a_held_reports_process_precedes_a_helper_starting_in_the_same_tick() {
         for scanned in [false, true] {
-            held_report_stops_process(ProcessArrival::BeforeHelper { scanned }, libc::SIGTERM);
+            check_held_report_process(ProcessArrival::BeforeHelper { scanned }, Some(libc::SIGTERM));
         }
     }
 
     #[test]
     fn a_held_reports_late_opening_event_keeps_the_process_that_started_during_the_report() {
-        held_report_stops_process(ProcessArrival::LateOpening, libc::SIGTERM);
+        check_held_report_process(ProcessArrival::LateOpening, Some(libc::SIGTERM));
     }
 
     enum ProcessArrival {
@@ -4336,11 +4343,12 @@ mod tests {
         Deferred,
         Recovered,
         Overdue,
-        PendingShell,
+        AfterHelper(&'static [&'static str]),
+        UpdateOnly,
         BeforeHelper { scanned: bool },
     }
 
-    fn held_report_stops_process(arrival: ProcessArrival, signal: i32) {
+    fn check_held_report_process(arrival: ProcessArrival, signal: Option<i32>) {
         use crate::service::TurnDispatch;
         use crate::service::turns::WorkingTurn;
         use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -4403,9 +4411,8 @@ mod tests {
             state: Some(state.into()),
             detail: None,
         };
-        let pending = matches!(arrival, ProcessArrival::PendingShell);
         let late_opening = matches!(arrival, ProcessArrival::LateOpening);
-        if pending || late_opening {
+        if late_opening || matches!(arrival, ProcessArrival::AfterHelper(_) | ProcessArrival::UpdateOnly) {
             assert_eq!(
                 service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
                 None
@@ -4417,17 +4424,29 @@ mod tests {
         }
         let group = pid.try_into().unwrap();
         let earlier = late_opening.then(|| cat(group));
-        if let Some(child) = &earlier {
-            let started = crate::sys::start_time(child.id()).unwrap();
-            service.apply_harness_event(&key, shell("working", true), &mut log);
-            service
-                .thread_processes(thread)
-                .unwrap()
-                .start_last_prompt_at_for_test(started + 1);
-        } else if pending {
-            service.apply_harness_event(&key, shell("pending", true), &mut log);
-        }
-        service.apply_harness_event(&key, shell("background", !pending && !late_opening), &mut log);
+        let opens = match arrival {
+            ProcessArrival::LateOpening => {
+                let started = crate::sys::start_time(earlier.as_ref().unwrap().id()).unwrap();
+                service.apply_harness_event(&key, shell("working", true), &mut log);
+                service
+                    .thread_processes(thread)
+                    .unwrap()
+                    .start_last_prompt_at_for_test(started + 1);
+                false
+            }
+            ProcessArrival::AfterHelper(opening) => {
+                for (index, state) in opening.iter().enumerate() {
+                    service.apply_harness_event(&key, shell(state, index == 0), &mut log);
+                }
+                opening.is_empty()
+            }
+            ProcessArrival::UpdateOnly => {
+                service.apply_harness_event(&key, shell("working", false), &mut log);
+                false
+            }
+            _ => true,
+        };
+        service.apply_harness_event(&key, shell("background", opens), &mut log);
         assert!(service.turns.has_unrecorded_report(thread));
         let mut child = earlier.unwrap_or_else(|| cat(group));
         let event = HarnessEvent::CommandProcess {
@@ -4470,14 +4489,22 @@ mod tests {
             service.apply_harness_event(&key, event, &mut log);
         }
         let deadline = Instant::now() + Duration::from_secs(3);
+        let mut rejected = false;
         while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
-            service.process_changes();
+            rejected = service
+                .process_changes()
+                .iter()
+                .any(|(_, change)| change.call == "check" && change.state == crowbar_protocol::lever::ActState::Failed);
+            if rejected {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         let exit = child.wait().unwrap();
         assert!(leader.wait().unwrap().success());
         std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(exit.signal(), Some(signal));
+        assert_eq!(rejected, signal.is_none());
+        assert_eq!(exit.signal(), signal);
     }
 
     #[test]
