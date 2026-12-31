@@ -42,6 +42,15 @@ struct RequestEnd {
 }
 
 #[derive(PartialEq, Eq)]
+pub(super) struct StoppedLaunch {
+    pub(super) thread: String,
+    pub(super) pending: u64,
+    pub(super) owner: Option<u64>,
+    pub(super) helpers: BTreeSet<String>,
+    pub(super) scope: HelperStop,
+}
+
+#[derive(PartialEq, Eq)]
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
@@ -54,13 +63,7 @@ pub(super) enum PendingStop {
         thread: Option<String>,
         id: String,
     },
-    SubagentLaunch {
-        thread: String,
-        pending: u64,
-        owner: Option<u64>,
-        helpers: BTreeSet<String>,
-        scope: HelperStop,
-    },
+    SubagentLaunch(StoppedLaunch),
     FindDesktopAsks(Option<String>),
     DesktopAsks {
         thread: String,
@@ -93,7 +96,7 @@ impl PendingStop {
             Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
             Self::Subagent { thread, .. } => thread.as_deref() == Some(id),
-            Self::SubagentLaunch { thread, scope, .. } => thread == id && matches!(scope, HelperStop::Thread(_)),
+            Self::SubagentLaunch(launch) => launch.thread == id && matches!(launch.scope, HelperStop::Thread(_)),
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
@@ -267,13 +270,9 @@ impl WriteBehindJournal {
 
     pub(super) fn stopped_launch(&self, thread: &str, id: &str) -> Option<(u64, HelperStop)> {
         self.stops.iter().find_map(|stop| match stop {
-            PendingStop::SubagentLaunch {
-                thread: on,
-                owner: Some(turn),
-                helpers,
-                scope,
-                ..
-            } if thread == on && helpers.contains(id) => Some((*turn, *scope)),
+            PendingStop::SubagentLaunch(launch) if launch.thread == thread && launch.helpers.contains(id) => {
+                Some((launch.owner?, launch.scope))
+            }
             _ => None,
         })
     }
@@ -281,19 +280,13 @@ impl WriteBehindJournal {
     pub(super) fn stop_launches(&mut self, thread: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
         let mut stopping = Vec::new();
         for stop in &mut self.stops {
-            if let PendingStop::SubagentLaunch {
-                thread: on,
-                owner,
-                helpers,
-                scope,
-                ..
-            } = stop
-                && on == thread
-                && (turn.is_none() || turn == *owner)
-                && matches!(scope, HelperStop::Individual)
+            if let PendingStop::SubagentLaunch(launch) = stop
+                && launch.thread == thread
+                && (turn.is_none() || turn == launch.owner)
+                && matches!(launch.scope, HelperStop::Individual)
             {
-                *scope = HelperStop::Thread(now);
-                stopping.extend(helpers.iter().cloned());
+                launch.scope = HelperStop::Thread(now);
+                stopping.extend(launch.helpers.iter().cloned());
             }
         }
         stopping
@@ -367,15 +360,10 @@ impl WriteBehindJournal {
 
     pub(super) fn standing_choices_wait_for_writes(&self) -> bool {
         !self.unsaved_endings.is_empty()
-            || self.stops.iter().any(|stop| {
-                !matches!(
-                    stop,
-                    PendingStop::Subagent { thread: None, .. }
-                        | PendingStop::SubagentLaunch {
-                            scope: HelperStop::Individual,
-                            ..
-                        }
-                )
+            || self.stops.iter().any(|stop| match stop {
+                PendingStop::Subagent { thread, .. } => thread.is_some(),
+                PendingStop::SubagentLaunch(launch) => matches!(launch.scope, HelperStop::Thread(_)),
+                _ => true,
             })
     }
 

@@ -1,6 +1,6 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
-use super::journal::PendingStop;
+use super::journal::{PendingStop, StoppedLaunch};
 use super::turns::{HelperStop, WorkingSubagent};
 use super::wire::{
     Broadcast, Effects, RequestOutcome, STOP_UNSAVED, UNFOLLOWED_MESSAGE, error_outcome, error_reply, ok_reply,
@@ -11,7 +11,7 @@ use crate::harness::SubagentLaunch;
 use crate::log::Log;
 use crate::store::{SubagentOrigin, SubagentPatch, SubagentRecord};
 use crowbar_protocol::lever::{ErrorCode, SubagentControls, SubagentState};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::time::Instant;
 
 pub(super) struct SubagentUpdate<'a> {
@@ -400,13 +400,13 @@ impl Service {
                         updates.extend(self.cancel_inherited_helper(thread, id, &session, log));
                     }
                 }
-                self.record().retry_stop(PendingStop::SubagentLaunch {
+                self.record().retry_stop(PendingStop::SubagentLaunch(StoppedLaunch {
                     thread: thread.into(),
                     pending,
                     owner,
                     helpers: stops.into_keys().collect(),
                     scope: HelperStop::Individual,
-                });
+                }));
                 updates
             }
             Err(error) => {
@@ -423,19 +423,22 @@ impl Service {
 
     pub(super) fn retry_stopped_launch(
         &mut self,
-        thread: &str,
-        pending: u64,
-        owner: Option<u64>,
-        helpers: &BTreeSet<String>,
-        scope: HelperStop,
+        launch: &StoppedLaunch,
         log: &mut Log,
     ) -> Result<Vec<Broadcast>, String> {
-        let stops = self.stops_for_launch(thread, pending, owner);
-        let stop_for = |id: &str| HelperStop::combine(stops.get(id).copied(), helpers.contains(id).then_some(scope));
+        let stops = self.stops_for_launch(&launch.thread, launch.pending, launch.owner);
+        let stop_for = |id: &str| {
+            HelperStop::combine(
+                stops.get(id).copied(),
+                launch.helpers.contains(id).then_some(launch.scope),
+            )
+        };
         let records = self
             .record()
-            .identify_launch(thread, pending, None, owner, |id| stop_for(id).is_some())?;
-        Ok(self.publish_launch(thread, records, stop_for, log))
+            .identify_launch(&launch.thread, launch.pending, None, launch.owner, |id| {
+                stop_for(id).is_some()
+            })?;
+        Ok(self.publish_launch(&launch.thread, records, stop_for, log))
     }
 
     fn publish_launch(
