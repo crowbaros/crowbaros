@@ -173,13 +173,17 @@ fn launch_with_actions(
     );
     assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
     let thread = receipt["thread_id"].as_str().unwrap();
-    simulated_action_group(&groups, thread);
+    simulated_action_group(&groups, id.as_str().unwrap(), thread);
     let request = json!({"op":"run-project-script","project":id,"script_id":"tests","thread_id":thread,"expected_revision":saved["revision"]});
     (lever, peer, thread.to_owned(), request)
 }
 
-pub(crate) fn simulated_action_group(groups: &Path, thread: &str) {
-    let owner = groups.join("threads").join(thread);
+pub(crate) fn simulated_action_group(groups: &Path, project: &str, thread: &str) {
+    let parent = groups.join("threads/.projects").join(project);
+    fs::create_dir_all(&parent).unwrap();
+    fs::write(parent.join("cgroup.procs"), "").unwrap();
+    fs::write(parent.join("cgroup.events"), "populated 0\n").unwrap();
+    let owner = parent.join(thread);
     let action = owner.join("project-action");
     fs::create_dir_all(&action).unwrap();
     for group in [&owner, &action] {
@@ -291,7 +295,7 @@ fn two_clients_that_start_the_same_action_at_once_each_follow_their_own_run() {
         "model":"sonnet","mode":"ask-first"});
     let launched = call(&mut person, launch);
     let beside = launched["thread_id"].as_str().unwrap();
-    simulated_action_group(&dir.0.join("groups"), beside);
+    simulated_action_group(&dir.0.join("groups"), request["project"].as_str().unwrap(), beside);
     let mut watcher = watch(&lever);
     let longest = "x".repeat(128);
     for (threads, end) in [
@@ -504,6 +508,56 @@ fn stopping_an_idle_thread_stops_the_persons_attached_project_action() {
 }
 
 #[test]
+fn machine_activity_cannot_confirm_stop_after_a_saved_action_starts_again() {
+    let dir = TempDir::new();
+    let (lever, mut peer, thread, request) =
+        launch_with_actions(&dir.0, "ask-first", json!([]), "printf ready; exec sleep 8");
+    let mut drawer = watch(&lever);
+    let mut person = handshake(&lever.person);
+    let inspect = |peer: &mut UnixStream, query: Value| {
+        call(peer, json!({"op":"inspect-activity","request":1,"query":query}))["report"].clone()
+    };
+    let preview = json!({"action":"preview","thread":thread});
+    let confirm = |report: &Value| json!({"action":"stop","thread":thread,"preview":report["preview"]});
+    write_frame(&mut peer, &request).unwrap();
+    let first = script_event(&mut drawer, "starting");
+    let before = inspect(&mut person, preview.clone());
+    assert_eq!(before["view"], "preview", "{before}");
+    assert_eq!(
+        call(
+            &mut person,
+            json!({"op":"cancel-project-script","run_id":first["run_id"]})
+        )["reply"],
+        "ok"
+    );
+    let stopped = read_until(&mut peer, |v| v["reply"] == "project-script");
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    write_frame(&mut peer, &request).unwrap();
+    let second = script_event(&mut drawer, "starting");
+    assert_ne!(first["run_id"], second["run_id"]);
+    let stale = inspect(&mut person, confirm(&before));
+    assert_eq!(stale["view"], "unavailable", "{stale}");
+    let after = inspect(&mut person, preview);
+    for (report, started) in [(&before, &first), (&after, &second)] {
+        assert_eq!(report["targets"][0]["thread"], thread);
+        assert_eq!(
+            report["targets"][0]["actions"],
+            json!([{"run":started["run_id"],"name":"Run tests"}])
+        );
+    }
+    assert_ne!(before["preview"], after["preview"]);
+    let machine = inspect(&mut person, json!({"action":"read"}));
+    assert_eq!(machine["threads"][0]["actions"], after["targets"][0]["actions"]);
+    assert_eq!(machine["threads"][0]["working"], true);
+    assert!(!machine.to_string().contains("exec sleep"));
+    let confirmed = inspect(&mut person, confirm(&after));
+    assert_eq!(confirmed["view"], "stopped", "{confirmed}");
+    let stopped = read_until(&mut peer, |v| v["reply"] == "project-script");
+    assert_eq!(stopped["run_id"], second["run_id"]);
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+}
+
+#[test]
 fn after_a_crash_lever_ends_the_persons_action_and_the_first_message_waits_for_an_empty_group() {
     let dir = TempDir::new();
     let (mut lever, mut peer, thread, request) =
@@ -515,15 +569,29 @@ fn after_a_crash_lever_ends_the_persons_action_and_the_first_message_waits_for_a
     });
     lever.kill_and_wait();
     let groups = dir.0.join("groups");
-    let events = groups
-        .join("threads")
-        .join(&thread)
-        .join("project-action/cgroup.events");
+    let project = request["project"].as_str().unwrap();
+    let parent = groups.join("threads/.projects").join(project);
+    let events = parent.join(&thread).join("project-action/cgroup.events");
     let kill = events.with_file_name("cgroup.kill");
     assert_eq!(fs::read(&kill).unwrap(), b"");
-    let harness = groups.join("threads").join(&thread).join("cgroup.kill");
-    simulated_action_group(&groups, "t-another-lever");
-    let other = groups.join("threads/t-another-lever/project-action/cgroup.kill");
+    let harness = parent.join(&thread).join("cgroup.kill");
+    simulated_action_group(&groups, project, "t-another-lever");
+    let other = parent.join("t-another-lever/project-action/cgroup.kill");
+    simulated_action_group(&groups, "unrelated", &thread);
+    let unrelated = groups
+        .join("threads/.projects/unrelated")
+        .join(&thread)
+        .join("project-action/cgroup.kill");
+    let occupied = |state| {
+        for path in [
+            &events,
+            &parent.join(&thread).join("cgroup.events"),
+            &parent.join("cgroup.events"),
+        ] {
+            fs::write(path, state).unwrap();
+        }
+    };
+    occupied("populated 1\n");
     let (_lever, mut person) = configured_parent_with_args(
         &dir.0,
         json!({"version":"2.1.345"}),
@@ -532,6 +600,7 @@ fn after_a_crash_lever_ends_the_persons_action_and_the_first_message_waits_for_a
     assert_eq!(fs::read(&kill).unwrap(), b"1\n");
     assert_eq!(fs::read(&harness).unwrap(), b"");
     assert_eq!(fs::read(&other).unwrap(), b"");
+    assert_eq!(fs::read(&unrelated).unwrap(), b"");
     let work = dir.0.join("work");
     let send = json!({"op":"send","thread":thread,"text":"Read the book","cwd":work});
     for status in [Some("populated 1\n"), Some("frozen 0\n"), None] {
@@ -550,7 +619,7 @@ fn after_a_crash_lever_ends_the_persons_action_and_the_first_message_waits_for_a
             "{refused}"
         );
     }
-    fs::write(&events, "populated 0\n").unwrap();
+    occupied("populated 0\n");
     let (sent, turn) = send_to(&mut person, Some(&thread), None, "Read the book", &work);
     assert_eq!((sent.as_str(), turn), (thread.as_str(), 1));
 }
@@ -567,7 +636,12 @@ fn a_clean_lever_shutdown_stops_an_action_before_the_first_turn_and_its_children
     });
     let child = common::read_pid_file(&dir.0.join("work/child"));
     assert!(common::alive(child));
-    let group = dir.0.join("groups/threads").join(thread).join("project-action");
+    let group = dir
+        .0
+        .join("groups/threads/.projects")
+        .join(request["project"].as_str().unwrap())
+        .join(thread)
+        .join("project-action");
     let events = group.join("cgroup.events");
     fs::write(&events, "populated 1\n").unwrap();
     lever.signal(libc::SIGTERM);
@@ -645,6 +719,82 @@ fn the_run_card_shows_the_saved_command_and_exact_folder_and_cannot_authorize_a_
 }
 
 #[test]
+fn a_refused_project_action_leaves_the_thread_placement_without_reserving_its_copy() {
+    let dir = TempDir::new();
+    let (lever, mut peer, _, request) = launch_with_actions(&dir.0, "ask-first", json!([]), "exec sleep 30");
+    let id = request["project"].clone();
+    let copy = call(
+        &mut peer,
+        json!({"op":"create-project-copy","project":id,"key":"draft"}),
+    );
+    let path = &copy["copy"]["working"]["path"];
+    assert!(path.is_string(), "{copy}");
+    let selected = call(
+        &mut peer,
+        json!({"op":"launch-thread","project":id,"instance":"claude-code","model":"sonnet","mode":"ask-first","workspace":{"type":"existing_copy","path":path}}),
+    );
+    assert_eq!(selected["reply"], "thread-launched", "{selected}");
+    let thread = selected["thread_id"].as_str().unwrap();
+    let groups = dir.0.join("groups");
+    simulated_action_group(&groups, id.as_str().unwrap(), thread);
+    let mut declined = request.clone();
+    declined["thread_id"] = json!(thread);
+    declined["copy_path"] = path.clone();
+    check_worker_refusal(&dir.0, &lever, &mut peer, request, declined, thread);
+}
+
+fn check_worker_refusal(
+    dir: &Path,
+    lever: &RunningLever,
+    peer: &mut UnixStream,
+    mut request: Value,
+    attempt: Value,
+    thread: &str,
+) {
+    let id = request["project"].clone();
+    let launch =
+        json!({"op":"launch-thread","project":id,"instance":"claude-code","model":"sonnet","mode":"ask-first"});
+    let groups = dir.join("groups");
+    let mut watcher = watch(lever);
+    let mut clients = Vec::new();
+    for index in 0..4 {
+        if index != 0 {
+            let other = call(peer, launch.clone());
+            assert_eq!(other["reply"], "thread-launched", "{other}");
+            request["thread_id"] = other["thread_id"].clone();
+            simulated_action_group(&groups, id.as_str().unwrap(), request["thread_id"].as_str().unwrap());
+        }
+        let mut client = handshake(&lever.person);
+        write_frame(&mut client, &request).unwrap();
+        let started = script_event(&mut watcher, "starting");
+        assert_eq!(started["thread_id"], request["thread_id"], "{started}");
+        clients.push((client, started["run_id"].clone()));
+    }
+    let declined = call(peer, attempt);
+    for (mut client, run) in clients {
+        let cancel = call(peer, json!({"op":"cancel-project-script","run_id":run}));
+        assert_eq!(cancel["reply"], "ok", "{cancel}");
+        let stopped = read_until(&mut client, |v| v.get("reply").is_some());
+        assert_eq!(stopped["status"], "stopped", "{stopped}");
+    }
+    assert_eq!(declined["code"], "refused", "{declined}");
+    assert!(
+        declined["message"].as_str().unwrap().contains("workers are busy"),
+        "{declined}"
+    );
+    let (saved_project, saved_copy) = rusqlite::Connection::open(lever.database())
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(value,'$.project'),json_extract(value,'$.copy') FROM meta WHERE key='process_group:'||?1",
+            [thread],
+            |row| Ok((row.get::<_,String>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(saved_project, id);
+    assert_eq!(saved_copy, None, "an action that never started left its copy reserved");
+}
+
+#[test]
 fn managed_copy_actions_check_the_source_and_never_retry_in_the_original() {
     let dir = TempDir::new();
     let command = "pwd; printf changed > page; printf error >&2; exit 6";
@@ -687,6 +837,15 @@ fn managed_copy_actions_check_the_source_and_never_retry_in_the_original() {
     let failed = script_event(&mut drawer, "failed");
     assert_eq!(failed["cwd"], json!(path));
     assert_eq!(failed["stdout"], format!("{}\n", path.display()));
+    let saved = rusqlite::Connection::open(lever.database())
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(value,'$.copy') FROM meta WHERE key='process_group:'||?1",
+            [&thread],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .unwrap();
+    assert_eq!(saved, None, "a completed command left its destination reserved");
     assert_eq!(failed["exit_code"], 6);
     assert_eq!(failed["stderr"], "error");
     assert_eq!(fs::read(path.join("page")).unwrap(), b"changed");
@@ -856,7 +1015,8 @@ fn a_stale_revision_an_unknown_action_and_a_missing_control_group_start_nothing(
     }
     fs::remove_file(
         dir.0
-            .join("groups/threads")
+            .join("groups/threads/.projects")
+            .join(request["project"].as_str().unwrap())
             .join(thread)
             .join("project-action/cgroup.procs"),
     )
@@ -889,7 +1049,7 @@ fn only_the_reviewed_copy_accepts_setup_in_its_fresh_threads_group_and_keeps_the
         assert_eq!(launch["reply"], "thread-launched", "{launch}");
         assert_eq!(launch["project_id"], *project_id, "{launch}");
         let thread = launch["thread_id"].as_str().unwrap();
-        simulated_action_group(&dir.0.join("groups"), thread);
+        simulated_action_group(&dir.0.join("groups"), project_id.as_str().unwrap(), thread);
         setups.push(json!({"op":"run-project-script","project":project_id,"script_id":"tests","thread_id":thread,"setup":true,"copy_path":path}));
     }
     let saved = project(&mut peer);
@@ -1018,7 +1178,7 @@ fn a_thread_working_in_a_copy_defaults_to_that_copy_and_never_runs_in_an_unrelat
         "mode":"full-access","workspace":{"type":"existing_copy","path":path}}),
     );
     let thread = launched["thread_id"].as_str().unwrap();
-    simulated_action_group(&dir.0.join("groups"), thread);
+    simulated_action_group(&dir.0.join("groups"), id.as_str().unwrap(), thread);
     let mut drawer = watch(&lever);
     let (_, turn) = send_to(&mut person, Some(thread), None, "Run the action", path);
     let events = turn_events(&mut person, thread, turn);
@@ -1035,4 +1195,30 @@ fn a_thread_working_in_a_copy_defaults_to_that_copy_and_never_runs_in_an_unrelat
     assert_eq!(outcome["cwd"], json!(path));
     assert_eq!(outcome["thread_id"], thread);
     assert_eq!(outcome["stdout"], format!("{}\n", path.display()));
+}
+
+#[test]
+fn a_second_project_action_in_the_same_thread_reports_the_busy_worker() {
+    let dir = TempDir::new();
+    let (lever, mut peer, _, request) = launch_with_actions(&dir.0, "ask-first", json!([]), "exec sleep 30");
+    let mut first = handshake(&lever.person);
+    let mut watcher = watch(&lever);
+    write_frame(&mut first, &request).unwrap();
+    let running = script_event(&mut watcher, "starting");
+    let refused = call(&mut peer, request);
+    let cancel = call(
+        &mut peer,
+        json!({"op":"cancel-project-script","run_id":running["run_id"]}),
+    );
+    assert_eq!(cancel["reply"], "ok", "{cancel}");
+    let stopped = read_until(&mut first, |v| v.get("reply").is_some());
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("Another action is running"),
+        "{refused}"
+    );
 }

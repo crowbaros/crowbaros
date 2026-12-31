@@ -590,6 +590,13 @@ class LeverCgroupAndStatusParsing(unittest.TestCase):
             crowbar_dev.detect_lever_thread("0::/crowbar-lever/threads/t-deadbeef0001 (deleted)\n"),
             "t-deadbeef0001",
         )
+        self.assertEqual(
+            crowbar_dev.detect_lever_thread("0::/crowbar-lever/threads/.projects/p-book/t-0123456789ab/job\n"),
+            "t-0123456789ab",
+        )
+        self.assertIsNone(crowbar_dev.detect_lever_thread("0::/crowbar-lever/threads/.projects/p-book\n"))
+        self.assertIsNone(crowbar_dev.detect_lever_thread("0::/crowbar-lever/threads/.projects/../t-bad\n"))
+        self.assertIsNone(crowbar_dev.detect_lever_thread("0::/user/crowbar-lever/threads/t-other\n"))
         self.assertIsNone(crowbar_dev.detect_lever_thread("0::/crowbar-lever/lever\n"))
         self.assertIsNone(crowbar_dev.detect_lever_thread("0::/crowbar-lever/threads/.probe-42\n"))
         self.assertIsNone(crowbar_dev.detect_lever_thread("0::/user.slice/session-1.scope\n"))

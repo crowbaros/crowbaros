@@ -188,6 +188,66 @@ fn shared_mcp_stop_and_archive_end_only_the_selected_threads_server() {
 }
 
 #[test]
+fn machine_activity_links_each_shared_mcp_process_to_its_thread_and_previews_only_that_stop() {
+    let dir = TempDir::new();
+    let (lever, mut person) = shared_threads(&dir.0, "60000");
+    let (one, first) = shared_thread(&dir.0, &mut person);
+    let (two, second) = shared_thread(&dir.0, &mut person);
+    let mut inspect = |query: Value| {
+        let reply = call(&mut person, json!({"op":"inspect-activity","request":5,"query":query}));
+        assert_eq!(reply["reply"], "activity-report", "{reply}");
+        reply["report"].clone()
+    };
+    let snapshot = inspect(json!({"action":"read"}));
+    let rows = snapshot["threads"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{snapshot}");
+    assert!(!snapshot.to_string().contains("shared_server.py"));
+    for (thread, pid) in [(&one, first), (&two, second)] {
+        let matches: Vec<_> = rows
+            .iter()
+            .flat_map(|row| {
+                row["processes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(move |process| (row, process))
+            })
+            .filter(|(_, process)| process["pid"] == pid)
+            .collect();
+        let [(owner, server)] = matches.as_slice() else {
+            panic!("{snapshot}")
+        };
+        assert_eq!(owner["thread"], *thread);
+        assert_eq!(server["role"], "mcp-server");
+        assert_eq!(owner["working"], false);
+    }
+    let review = inspect(json!({"action":"preview","thread":one}));
+    assert_eq!(review["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(review["targets"][0]["thread"], one);
+    assert!(crate::common::alive(first) && crate::common::alive(second));
+    let mut peer = handshake(&lever.person);
+    let renamed = call(&mut peer, json!({"op":"rename","thread":one,"title":"Library"}));
+    assert_eq!(renamed["reply"], "ok", "{renamed}");
+    assert_ne!(review["targets"][0]["title"], "Library");
+    assert_eq!(
+        inspect(json!({"action":"preview","thread":one}))["targets"][0]["title"],
+        "Library"
+    );
+    let stopped = inspect(json!({"action":"stop","thread":one,"preview":review["preview"]}));
+    assert_eq!(stopped["view"], "stopped", "{stopped}");
+    wait_for_shared_exit(first);
+    assert!(crate::common::alive(second));
+    let report = inspect(json!({"action":"read"}));
+    assert!(report["threads"].as_array().unwrap().iter().all(|row| {
+        row["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|process| process["pid"] != first)
+    }));
+}
+
+#[test]
 fn shared_mcp_stop_all_ends_both_servers_between_turns() {
     let dir = TempDir::new();
     let (_lever, mut person) = shared_threads(&dir.0, "60000");

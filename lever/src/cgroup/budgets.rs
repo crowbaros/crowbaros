@@ -1,0 +1,1020 @@
+use super::observation::number;
+use super::{CgroupManager, Directory, GroupState, ProcessOwners, create_cgroup_dir, enable_controllers, ipc_cgroup};
+use crate::sys;
+use crowbar_protocol::lever::{ProjectBudgets, ProjectResources, ResourceBudget, ResourceLimit};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+mod recovery;
+pub(crate) use recovery::{CopyRelease, SavedGroup};
+
+#[derive(Clone, Default)]
+pub(super) struct Groups {
+    projects: HashMap<String, Project>,
+    threads: HashMap<String, Leaf>,
+    unverified: HashSet<String>,
+    reserved_copies: Vec<recovery::ReservedCopy>,
+    assigned: HashMap<String, Placement>,
+    pub(super) placements: PlacementWatch,
+    actions: HashMap<String, ActionLeaf>,
+    interrupted: Vec<recovery::InterruptedAction>,
+    budget_retry: Option<(Instant, Duration)>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PlacementWatch(Arc<AtomicBool>);
+
+impl PlacementWatch {
+    pub(crate) fn current(&self) -> bool {
+        !self.0.load(Ordering::Acquire)
+    }
+
+    fn invalidate(&mut self) {
+        std::mem::take(&mut self.0).store(true, Ordering::Release);
+    }
+}
+
+impl Groups {
+    fn verified_project(&self, project: &str) -> Option<&Project> {
+        let group = self.projects.get(project)?;
+        let verified = group.dir.contains_only(|entry| {
+            let name = entry.file_name();
+            let Some(id) = name.to_str() else { return false };
+            self.threads
+                .get(id)
+                .is_some_and(|leaf| leaf.project.as_deref() == Some(project) && leaf.dir.current())
+                || self
+                    .actions
+                    .get(id)
+                    .is_some_and(|leaf| leaf.project == project && leaf.dir.current())
+        });
+        verified.then_some(group)
+    }
+
+    fn assign(&mut self, thread: &str, placement: Placement) {
+        if self
+            .assigned
+            .get(thread)
+            .is_some_and(|old| old.project != placement.project)
+        {
+            self.placements.invalidate();
+        }
+        self.assigned.insert(thread.into(), placement);
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct EndingGroup {
+    pub(super) thread: String,
+    root: Identity,
+    placement: Placement,
+}
+
+type Identity = (u32, u64);
+
+#[derive(Clone)]
+pub(super) enum Origin {
+    Known(Option<String>),
+    Unknown,
+}
+
+impl Origin {
+    pub(super) fn project(&self) -> Option<&str> {
+        match self {
+            Self::Known(project) => project.as_deref(),
+            Self::Unknown => None,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Placement {
+    project: Option<String>,
+    history: Option<Arc<History>>,
+}
+
+#[derive(Default)]
+struct History {
+    earlier: HashMap<Identity, EarlierProcess>,
+    observed: Mutex<HashMap<Identity, Origin>>,
+}
+
+struct EarlierProcess {
+    origin: Origin,
+    role: EarlierRole,
+}
+
+#[derive(Clone, Copy)]
+enum EarlierRole {
+    Launcher,
+    Worker,
+    Unverified,
+}
+
+impl History {
+    fn observed(&self) -> MutexGuard<'_, HashMap<Identity, Origin>> {
+        self.observed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn forget_exits(&self) {
+        let identities: Vec<_> = self.observed().keys().copied().collect();
+        let gone: Vec<_> = identities
+            .into_iter()
+            .filter(|&(pid, started)| sys::identity_ended(pid, started))
+            .collect();
+        if !gone.is_empty() {
+            let mut observed = self.observed();
+            for id in gone {
+                observed.remove(&id);
+            }
+        }
+    }
+
+    fn worker(&self, id: Identity) -> bool {
+        self.earlier
+            .get(&id)
+            .is_some_and(|p| matches!(p.role, EarlierRole::Worker))
+    }
+
+    fn inherited(&self, id: Identity, roots: &[Identity], selected: Option<&str>) -> Origin {
+        let Some(mut child) = sys::LiveProcess::read(id.0).filter(|p| p.started == id.1) else {
+            return Origin::Unknown;
+        };
+        while child.parent > 1 {
+            let adopted = child.parent == std::process::id();
+            let parent = if adopted {
+                child.verified_session_leader()
+            } else {
+                child.verified_parent()
+            };
+            let Some(parent) = parent else { break };
+            let key = (parent.pid, parent.started);
+            if let Some(process) = self.earlier.get(&key) {
+                return match process.role {
+                    EarlierRole::Worker => process.origin.clone(),
+                    EarlierRole::Launcher if !adopted => Origin::Known(selected.map(str::to_owned)),
+                    _ => Origin::Unknown,
+                };
+            }
+            if let Some(origin) = self.observed().get(&key) {
+                return origin.clone();
+            }
+            if adopted {
+                break;
+            }
+            if roots.contains(&key) {
+                return Origin::Known(selected.map(str::to_owned));
+            }
+            child = parent;
+        }
+        Origin::Unknown
+    }
+}
+
+impl Placement {
+    fn new(project: Option<&str>) -> Self {
+        Self {
+            project: project.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    fn projects(&self) -> impl Iterator<Item = &str> {
+        self.project.as_deref().into_iter().chain(
+            self.history
+                .iter()
+                .flat_map(|history| history.earlier.values().filter_map(|p| p.origin.project())),
+        )
+    }
+
+    fn origin(&self, id: Identity, roots: &[Identity]) -> Origin {
+        let Some(history) = &self.history else {
+            return Origin::Known(self.project.clone());
+        };
+        if let Some(process) = history.earlier.get(&id) {
+            return process.origin.clone();
+        }
+        if roots.contains(&id) {
+            return Origin::Known(self.project.clone());
+        }
+        if let Some(origin) = history.observed().get(&id) {
+            return origin.clone();
+        }
+        let origin = history.inherited(id, roots, self.project.as_deref());
+        if matches!(origin, Origin::Known(_)) {
+            history.observed().insert(id, origin.clone());
+        }
+        origin
+    }
+}
+
+#[derive(Clone)]
+struct ActionLeaf {
+    project: String,
+    copy: Option<Arc<ActionCopy>>,
+    dir: Directory,
+    placement: Weak<Directory>,
+}
+
+impl ActionLeaf {
+    fn in_use(&self) -> bool {
+        self.placement.strong_count() != 0
+            || self.copy.as_ref().map_or_else(
+                || !GroupState::verified(&self.dir).vacant(),
+                |copy| {
+                    !copy.removed.load(Ordering::Acquire)
+                        && copy
+                            .group
+                            .get()
+                            .map_or_else(|| !GroupState::verified(&self.dir).vacant(), |group| !group.vacant())
+                },
+            )
+    }
+}
+
+struct ActionCopy {
+    id: String,
+    group: OnceLock<Arc<super::OpenDirectory>>,
+    removed: Arc<AtomicBool>,
+}
+
+impl ActionCopy {
+    fn new(id: String) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            group: OnceLock::new(),
+            removed: Arc::new(AtomicBool::new(false)),
+        })
+    }
+}
+
+pub(crate) struct ActionPlacement {
+    owner: Arc<Directory>,
+    standalone: bool,
+    destination: Option<Arc<ActionCopy>>,
+}
+
+impl ActionPlacement {
+    #[cfg(test)]
+    pub(crate) fn thread(owner: PathBuf) -> io::Result<Self> {
+        Ok(Self {
+            owner: Arc::new(Directory::identify(owner)?),
+            standalone: false,
+            destination: None,
+        })
+    }
+
+    pub(crate) fn open(&self) -> io::Result<(super::ProjectActionGroup, fs::File)> {
+        let removed = self.destination.as_ref().map(|destination| destination.removed.clone());
+        let (group, members) = super::ProjectActionGroup::open(&self.owner, self.standalone, removed.clone())?;
+        if let Some(destination) = &self.destination {
+            destination
+                .group
+                .set(group.dir.clone())
+                .map_err(|_| io::Error::other("The action already has a control group."))?;
+        }
+        Ok((group, members))
+    }
+}
+
+impl Drop for ActionPlacement {
+    fn drop(&mut self) {
+        if self.standalone
+            && self.owner.current()
+            && fs::remove_dir(&self.owner.path).is_ok()
+            && let Some(destination) = &self.destination
+        {
+            destination.removed.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn confirmed_empty(path: &Path) -> bool {
+    GroupState::read(path) == GroupState::Empty
+}
+
+#[derive(Clone)]
+struct Leaf {
+    project: Option<String>,
+    dir: Directory,
+    action_copy: Option<Arc<ActionCopy>>,
+    action_placement: Weak<Directory>,
+}
+
+impl Leaf {
+    fn action_in_use(&self) -> bool {
+        self.action_placement.strong_count() != 0
+            || self.action_copy.as_ref().map_or_else(
+                || !self.dir.nested_action_vacant(),
+                |copy| {
+                    !copy.removed.load(Ordering::Acquire)
+                        && copy
+                            .group
+                            .get()
+                            .map_or_else(|| !self.dir.nested_action_vacant(), |group| !group.vacant())
+                },
+            )
+    }
+}
+
+#[derive(Clone)]
+struct Project {
+    dir: Directory,
+    pending: Option<ResourceBudget>,
+    cpu: Limit,
+    memory: Limit,
+}
+
+#[derive(Clone)]
+struct Limit {
+    control: &'static str,
+    counter: &'static str,
+    field: &'static str,
+    start: Option<(String, u64)>,
+}
+
+impl Limit {
+    fn new(control: &'static str, counter: &'static str, field: &'static str) -> Self {
+        Self {
+            control,
+            counter,
+            field,
+            start: None,
+        }
+    }
+
+    fn apply(&mut self, dir: &Path, desired: String) {
+        let applied = matches_limit(dir, self.control, &desired) == Some(true);
+        if applied && self.start.as_ref().is_some_and(|(value, _)| *value == desired) {
+            return;
+        }
+        let start = number(dir, self.counter, self.field);
+        if !applied {
+            write_limit(dir, self.control, &desired);
+        }
+        self.start = start
+            .filter(|_| applied || matches_limit(dir, self.control, &desired) == Some(true))
+            .map(|count| (desired, count));
+    }
+
+    fn read(&self, dir: &Path, desired: &str) -> (Option<bool>, Option<u64>) {
+        let applied = matches_limit(dir, self.control, desired);
+        let hits = self
+            .start
+            .as_ref()
+            .filter(|(value, _)| applied == Some(true) && value == desired)
+            .and_then(|(_, initial)| number(dir, self.counter, self.field)?.checked_sub(*initial));
+        (applied, hits)
+    }
+}
+
+fn cpu_max(budget: ResourceBudget) -> String {
+    match budget.cpu_percent {
+        ResourceLimit::Maximum(n) => format!("{} 100000", u64::from(n) * 1000),
+        ResourceLimit::Unlimited => "max 100000".into(),
+    }
+}
+
+fn memory_max(budget: ResourceBudget) -> String {
+    match budget.memory_mib {
+        ResourceLimit::Maximum(n) => (u64::from(n) * 1024 * 1024).to_string(),
+        ResourceLimit::Unlimited => "max".into(),
+    }
+}
+
+fn matches_limit(dir: &Path, key: &str, desired: &str) -> Option<bool> {
+    let text = fs::read_to_string(dir.join(key)).ok()?;
+    let value = text.trim();
+    let mut fields = value.split_whitespace();
+    let quota = fields.next()?;
+    if quota != "max" {
+        quota.parse::<u64>().ok()?;
+    }
+    if key == "cpu.max" {
+        fields.next()?.parse::<u64>().ok()?;
+    }
+    fields.next().is_none().then_some(value == desired)
+}
+
+fn write_limit(dir: &Path, key: &str, desired: &str) {
+    if let Ok(mut file) = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(key))
+    {
+        let _ = file.write_all(format!("{desired}\n").as_bytes());
+    }
+}
+
+impl Project {
+    fn new(dir: Directory) -> Self {
+        Self {
+            dir,
+            pending: None,
+            cpu: Limit::new("cpu.max", "cpu.stat", "nr_throttled"),
+            memory: Limit::new("memory.max", "memory.events.local", "max"),
+        }
+    }
+
+    fn apply(&mut self, budget: ResourceBudget) {
+        self.dir.with_verified_dir(|dir| {
+            self.pending = None;
+            self.cpu.apply(dir, cpu_max(budget));
+            self.memory.apply(dir, memory_max(budget));
+        });
+    }
+
+    fn read(&self, report: &mut ProjectResources) {
+        self.dir.with_verified_dir(|dir| {
+            report.cpu_ms = number(dir, "cpu.stat", "usage_usec").map(|us| us / 1000);
+            report.memory_bytes = number(dir, "memory.current", "");
+            if let Some(budget) = report.budget {
+                (report.cpu_applied, report.throttles) = self.cpu.read(dir, &cpu_max(budget));
+                (report.memory_applied, report.memory_hits) = self.memory.read(dir, &memory_max(budget));
+            }
+        });
+    }
+}
+
+fn valid(id: &str) -> io::Result<()> {
+    if ipc_cgroup::is_valid_thread_cgroup_name(id) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid control group name.",
+        ))
+    }
+}
+
+impl CgroupManager {
+    pub(super) fn thread_leaf(&self, thread: &str) -> Option<&Directory> {
+        self.groups.threads.get(thread).map(|leaf| &leaf.dir)
+    }
+
+    pub(super) fn leaf_dir(&self, thread: &str) -> Option<PathBuf> {
+        let dir = self.thread_leaf(thread)?;
+        dir.current().then(|| dir.path.clone())
+    }
+
+    pub(crate) fn placed_threads(&self) -> Vec<String> {
+        self.groups.threads.keys().cloned().collect()
+    }
+
+    pub(crate) fn group_draining(&self, thread: &str) -> bool {
+        self.leaf_dir(thread).is_some_and(|dir| !confirmed_empty(&dir))
+    }
+
+    pub(crate) fn separate_session(&mut self, thread: &str) -> io::Result<Option<PathBuf>> {
+        let Some(parent) = self.leaf_dir(thread) else {
+            return self.helper_dir(thread);
+        };
+        let group = self
+            .retired_groups
+            .get_mut(thread)
+            .ok_or_else(|| io::Error::other("Could not confirm the earlier work."))?;
+        let path = parent.join(format!("session-{}", group.id));
+        fs::create_dir(&path)?;
+        group.session = Some(Directory::identify(path.clone())?);
+        Ok(Some(path))
+    }
+
+    pub(crate) fn session_has_other_work(&self, thread: &str) -> bool {
+        let Some(session) = self.retired_groups.get(thread).and_then(|group| group.session.as_ref()) else {
+            return false;
+        };
+        !session.current()
+            || !self
+                .groups
+                .threads
+                .get(thread)
+                .is_some_and(|leaf| leaf.dir.contains_only(|entry| entry.path() == session.path))
+    }
+
+    pub(crate) fn helper_dir(&self, thread: &str) -> io::Result<Option<PathBuf>> {
+        if let Some(dir) = self.leaf_dir(thread) {
+            if let Some(session) = self.retired_groups.get(thread).and_then(|group| group.session.as_ref()) {
+                return session
+                    .current()
+                    .then(|| Some(session.path.clone()))
+                    .ok_or_else(|| io::Error::other("Could not confirm the running session’s control group."));
+            }
+            if self.placement_disabled
+                && (self.retired_groups.contains_key(thread) || self.fallback_groups.contains_key(thread))
+            {
+                return Ok(None);
+            }
+            return Ok(Some(dir));
+        }
+        if self.placement_disabled && self.expected_dir(thread).is_none_or(|dir| dir.is_some()) {
+            return Ok(None);
+        }
+        Err(io::Error::other(
+            "Could not confirm the running thread’s control group.",
+        ))
+    }
+
+    pub(super) fn simulated_owner(&self, pid: u32) -> Option<String> {
+        for (owner, leaf) in &self.groups.threads {
+            if leaf.dir.current() {
+                let mut members = Vec::new();
+                super::collect_cgroup_pids(&leaf.dir.path, &mut members);
+                if members.contains(&pid) {
+                    return Some(owner.clone());
+                }
+            }
+        }
+        for (run, _, dir) in self.action_groups() {
+            let mut members = Vec::new();
+            super::collect_cgroup_pids(&dir, &mut members);
+            if members.contains(&pid) {
+                return Some(run.to_owned());
+            }
+        }
+        None
+    }
+
+    pub(super) fn expected_dir(&self, thread: &str) -> Option<Option<PathBuf>> {
+        if self.groups.unverified.contains(thread) {
+            return Some(None);
+        }
+        let leaf = self.groups.threads.get(thread)?;
+        Some(
+            (leaf.dir.current() || leaf.dir.path.try_exists().is_ok_and(|exists| !exists))
+                .then(|| leaf.dir.path.clone()),
+        )
+    }
+
+    pub(super) fn verified_owner(&self, proc: &str, root: &str) -> io::Result<Option<String>> {
+        use ipc_cgroup::CgroupCaller;
+
+        if let Some((project, id)) = ipc_cgroup::thread_scope_from_proc_cgroup_under(proc, root) {
+            let thread = self
+                .groups
+                .threads
+                .get(id)
+                .is_some_and(|leaf| leaf.project.as_deref() == project && leaf.dir.current());
+            if thread
+                || self
+                    .action_groups()
+                    .any(|(run, owner, _)| id == run && Some(owner) == project)
+            {
+                return Ok(Some(id.to_owned()));
+            }
+        } else if matches!(
+            ipc_cgroup::caller_from_proc_cgroup_under(proc, root),
+            CgroupCaller::Other | CgroupCaller::Lever | CgroupCaller::StartedByBus
+        ) {
+            return Ok(None);
+        }
+        Err(io::Error::other(
+            "The process is in an unrecognized control group under Lever.",
+        ))
+    }
+
+    pub(crate) fn placed_project(&self, thread: &str) -> Option<&str> {
+        self.groups.assigned.get(thread)?.project.as_deref()
+    }
+
+    pub(super) fn record_ending_group(&mut self, thread: &str, group: (u32, u64)) {
+        self.ending_groups.entry(group).or_insert_with(|| EndingGroup {
+            thread: thread.to_owned(),
+            root: group,
+            placement: self.groups.assigned.get(thread).cloned().unwrap_or_default(),
+        });
+    }
+
+    pub(super) fn process_project(&self, thread: &str, id: Identity, ending: Option<&EndingGroup>) -> Origin {
+        if let Some(child) = self.ending_children.get(&id)
+            && child.belongs_to(thread)
+        {
+            return child.origin.clone();
+        }
+        if let Some(group) = ending {
+            return group.placement.origin(id, &[group.root]);
+        }
+        let Some(placement) = self.groups.assigned.get(thread) else {
+            return Origin::Known(None);
+        };
+        let roots = self.fallback_groups.get(thread).map_or(&[][..], Vec::as_slice);
+        placement.origin(id, roots)
+    }
+
+    pub(super) fn forget_exited_processes(&self) {
+        let ending = self.ending_groups.values().map(|group| &group.placement);
+        for placement in self.groups.assigned.values().chain(ending) {
+            if let Some(history) = &placement.history {
+                history.forget_exits();
+            }
+        }
+    }
+
+    pub(crate) fn changed_project(&self, thread: &str, project: Option<&str>) -> bool {
+        self.groups
+            .assigned
+            .get(thread)
+            .is_some_and(|previous| previous.project.as_deref() != project)
+    }
+
+    pub(super) fn move_fallback(
+        &mut self,
+        thread: &str,
+        project: Option<&str>,
+        pids: Vec<u32>,
+        owners: &ProcessOwners,
+    ) -> bool {
+        let mut history = History::default();
+        let previous = self
+            .groups
+            .assigned
+            .get(thread)
+            .and_then(|placement| placement.history.as_deref());
+        let harnesses = self.fallback_groups.get(thread);
+        for pid in pids {
+            let Some(started) = sys::start_time(pid) else {
+                if sys::pid_is_dead(pid) {
+                    continue;
+                }
+                return false;
+            };
+            let id = (pid, started);
+            let origin = self.process_project(thread, id, None);
+            let role = if harnesses.is_some_and(|groups| groups.contains(&id)) {
+                EarlierRole::Launcher
+            } else if owners.commands.contains_key(&id) || previous.is_some_and(|history| history.worker(id)) {
+                EarlierRole::Worker
+            } else {
+                let args = sys::command_arguments(pid);
+                if sys::start_time(pid) != Some(started) {
+                    if sys::identity_ended(pid, started) {
+                        continue;
+                    }
+                    return false;
+                }
+                if args.matches_terminal(owners.terminal) {
+                    EarlierRole::Launcher
+                } else {
+                    EarlierRole::Unverified
+                }
+            };
+            history.earlier.insert(id, EarlierProcess { origin, role });
+        }
+        let mut placement = Placement::new(project);
+        placement.history = Some(Arc::new(history));
+        self.groups.assign(thread, placement);
+        true
+    }
+
+    pub(super) fn fallback_projects(&self) -> impl Iterator<Item = (&str, &str)> {
+        let active = self.fallback_groups.iter().filter_map(|(thread, groups)| {
+            if groups.iter().all(|id| self.ending_groups.contains_key(id)) {
+                return None;
+            }
+            Some((thread.as_str(), self.groups.assigned.get(thread)?))
+        });
+        let ending = self
+            .ending_groups
+            .values()
+            .map(|owner| (owner.thread.as_str(), &owner.placement));
+        active
+            .chain(ending)
+            .flat_map(|(thread, placement)| placement.projects().map(move |project| (thread, project)))
+            .chain(
+                self.ending_children
+                    .values()
+                    .filter_map(|child| Some((child.thread.as_deref()?, child.origin.project()?))),
+            )
+    }
+
+    pub(super) fn has_fallback_work(&self, thread: &str) -> bool {
+        self.fallback_groups.contains_key(thread)
+            || self
+                .ending_groups
+                .iter()
+                .any(|(&(pid, started), group)| group.thread == thread && !sys::identity_ended(pid, started))
+            || self
+                .ending_children
+                .values()
+                .any(|child| child.signalled && child.belongs_to(thread))
+    }
+
+    fn project_dir(&mut self, project: &str, budget: Option<ResourceBudget>) -> io::Result<PathBuf> {
+        valid(project)?;
+        let root = self
+            .root_dir
+            .as_ref()
+            .ok_or_else(|| io::Error::other("No control groups."))?;
+        let threads = root.join(ipc_cgroup::THREADS_DIR_NAME);
+        let base = threads.join(ipc_cgroup::PROJECT_GROUPS_DIR_NAME);
+        create_cgroup_dir(&threads)?;
+        create_cgroup_dir(&base)?;
+        enable_controllers(&base);
+        let path = base.join(project);
+        if !self.groups.projects.get(project).is_some_and(|p| p.dir.current()) {
+            if self.groups.projects.contains_key(project) && path.try_exists()? {
+                return Err(io::Error::other("The project control group was replaced."));
+            }
+            let dir = Directory::claim(path.clone())?;
+            #[cfg(any(test, feature = "test-support"))]
+            if ipc_cgroup::cgroup_path_from_dir(root).is_none() && fs::read_dir(&path)?.next().is_none() {
+                fs::File::create_new(path.join("cgroup.procs"))?;
+            }
+            enable_controllers(&path);
+            self.groups.projects.insert(project.into(), Project::new(dir));
+        }
+        if self.groups.verified_project(project).is_none() {
+            return Err(io::Error::other(
+                "Could not identify all the work in this project’s control group.",
+            ));
+        }
+        if let Some(budget) = budget
+            && let Some(group) = self.groups.projects.get_mut(project)
+        {
+            group.apply(budget);
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn clear_unreserved_retirement(&mut self, thread: &str) {
+        if self
+            .retired_groups
+            .get(thread)
+            .is_some_and(|group| group.session.is_none())
+        {
+            self.retired_groups.remove(thread);
+        }
+    }
+
+    pub(super) fn clear_empty_retirement(&mut self, thread: &str) {
+        if self.retired_groups.contains_key(thread)
+            && !self.has_fallback_work(thread)
+            && self.groups.threads.get(thread).is_none_or(|leaf| {
+                leaf.dir.path.try_exists().is_ok_and(|present| !present)
+                    || (leaf.dir.current() && confirmed_empty(&leaf.dir.path))
+            })
+        {
+            self.clear_unreserved_retirement(thread);
+        }
+    }
+
+    pub(crate) fn prepare_work(
+        &mut self,
+        thread: &str,
+        project: Option<&str>,
+        budget: Option<ResourceBudget>,
+    ) -> io::Result<Option<PathBuf>> {
+        valid(thread)?;
+        self.clear_empty_retirement(thread);
+        if self.groups.unverified.contains(thread) {
+            return Err(io::Error::other(
+                "Could not verify the previous control group. Check it before starting work.",
+            ));
+        }
+        if self.changed_project(thread, project) && self.has_fallback_work(thread) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The thread still has work in its earlier project.",
+            ));
+        }
+        if let Some(leaf) = self.groups.threads.get(thread)
+            && !leaf.dir.current()
+            && leaf.dir.path.try_exists()?
+        {
+            return Err(io::Error::other("The thread control group was replaced."));
+        }
+        if let Some(leaf) = self.groups.threads.get(thread)
+            && leaf.dir.current()
+        {
+            if leaf.project.as_deref() == project {
+                let dir = leaf.dir.path.clone();
+                if let Some(id) = project {
+                    self.project_dir(id, budget)?;
+                }
+                return Ok(Some(dir));
+            }
+            if !confirmed_empty(&leaf.dir.path) {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "The thread still has work in its earlier project.",
+                ));
+            }
+            super::remove_empty_sessions(&leaf.dir.path);
+            let _ = fs::remove_dir(&leaf.dir.path);
+            self.groups.threads.remove(thread);
+        }
+        if self.placement_disabled {
+            if !self.fallback_groups.contains_key(thread) {
+                self.groups.assign(thread, Placement::new(project));
+            }
+            return Ok(None);
+        }
+        let path = if let Some(project) = project {
+            self.project_dir(project, budget)?.join(thread)
+        } else {
+            self.root_dir
+                .as_ref()
+                .and_then(|root| ipc_cgroup::thread_cgroup_dir(root, thread))
+                .ok_or_else(|| io::Error::other("No thread control group."))?
+        };
+        let dir = Directory::claim(path.clone())?;
+        self.groups.assign(thread, Placement::new(project));
+        self.groups.threads.insert(
+            thread.to_owned(),
+            Leaf {
+                project: project.map(str::to_owned),
+                dir,
+                action_copy: None,
+                action_placement: Weak::new(),
+            },
+        );
+        Ok(Some(path))
+    }
+
+    pub(crate) fn action_dir(
+        &mut self,
+        project: &str,
+        thread: Option<&str>,
+        run: &str,
+        copy: Option<&str>,
+        budget: Option<ResourceBudget>,
+    ) -> Option<ActionPlacement> {
+        if self.placement_disabled {
+            return None;
+        }
+        if let Some(id) = thread {
+            let path = self.prepare_work(id, Some(project), budget).ok()??;
+            if !self.recovered_action_ready(&path) {
+                return None;
+            }
+            let leaf = self.groups.threads.get_mut(id)?;
+            if leaf.action_in_use() {
+                return None;
+            }
+            let owner = Arc::new(leaf.dir.clone());
+            leaf.action_placement = Arc::downgrade(&owner);
+            leaf.action_copy = copy.map(|id| ActionCopy::new(id.to_owned()));
+            return Some(ActionPlacement {
+                owner,
+                standalone: false,
+                destination: leaf.action_copy.clone(),
+            });
+        }
+        valid(run).ok()?;
+        let path = self.project_dir(project, budget).ok()?.join(run);
+        self.groups
+            .actions
+            .retain(|_, action| action.in_use() || action.copy.is_some());
+        if self.groups.actions.contains_key(run) {
+            return None;
+        }
+        fs::create_dir(&path).ok()?;
+        let owner = Arc::new(Directory::identify(path).ok()?);
+        self.groups.actions.insert(
+            run.into(),
+            ActionLeaf {
+                project: project.into(),
+                copy: copy.map(|id| ActionCopy::new(id.to_owned())),
+                dir: owner.as_ref().clone(),
+                placement: Arc::downgrade(&owner),
+            },
+        );
+        let destination = self.groups.actions.get(run).and_then(|action| action.copy.clone());
+        Some(ActionPlacement {
+            owner,
+            standalone: true,
+            destination,
+        })
+    }
+
+    pub(crate) fn apply_budgets(&mut self, budgets: &ProjectBudgets) {
+        for (id, group) in &mut self.groups.projects {
+            group.pending = Some(budgets.for_project(id));
+        }
+        self.apply_pending_budgets(Duration::from_millis(250));
+    }
+
+    fn apply_pending_budgets(&mut self, delay: Duration) {
+        let pending: Vec<_> = self
+            .groups
+            .projects
+            .iter()
+            .filter_map(|(id, group)| group.pending.map(|budget| (id.clone(), budget)))
+            .collect();
+        self.groups.budget_retry = None;
+        for (id, budget) in pending {
+            let verified = self.groups.verified_project(&id).is_some();
+            let Some(group) = self.groups.projects.get_mut(&id) else {
+                continue;
+            };
+            if verified {
+                group.apply(budget);
+            }
+            if group.pending.is_some() {
+                if matches!(group.dir.check_identity(), Ok(false)) {
+                    group.pending = None;
+                } else {
+                    self.groups.budget_retry = Some((Instant::now() + delay, delay));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn next_budget_check(&self, now: Instant) -> Option<Duration> {
+        self.groups
+            .budget_retry
+            .map(|(next, _)| next.saturating_duration_since(now))
+    }
+
+    pub(crate) fn retry_budgets(&mut self) {
+        if let Some((next, delay)) = self.groups.budget_retry
+            && next <= Instant::now()
+        {
+            self.apply_pending_budgets((delay * 2).min(Duration::from_secs(30)));
+        }
+    }
+
+    pub(crate) fn resources_for_thread(
+        &self,
+        thread: &str,
+        project: &str,
+        budget: Option<ResourceBudget>,
+    ) -> ProjectResources {
+        if self.placed_project(thread) != Some(project) || self.leaf_dir(thread).is_none() {
+            ProjectResources {
+                project: project.into(),
+                budget,
+                ..Default::default()
+            }
+        } else {
+            self.resources(project, budget)
+        }
+    }
+
+    pub(crate) fn resources(&self, id: &str, budget: Option<ResourceBudget>) -> ProjectResources {
+        let mut report = ProjectResources {
+            project: id.into(),
+            budget,
+            ..Default::default()
+        };
+        let partial = self.fallback_projects().any(|(_, project)| project == id);
+        if !partial && let Some(group) = self.groups.verified_project(id) {
+            group.read(&mut report);
+        }
+        report
+    }
+
+    pub(crate) fn release_action_copy(&mut self, thread: &str) -> bool {
+        let Some(leaf) = self.groups.threads.get_mut(thread) else {
+            return false;
+        };
+        if leaf.action_copy.is_none() || leaf.action_in_use() {
+            return false;
+        }
+        leaf.action_copy = None;
+        true
+    }
+
+    pub(crate) fn release_standalone_action(&mut self, run: &str) -> bool {
+        if self.groups.actions.get(run).is_some_and(|action| !action.in_use()) {
+            self.groups.actions.remove(run);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn action_uses_copy(&self, project: &str, copy: &str) -> bool {
+        self.copy_reserved(project, copy)
+            || self.groups.threads.values().any(|leaf| {
+                leaf.project.as_deref() == Some(project)
+                    && leaf
+                        .action_copy
+                        .as_ref()
+                        .is_some_and(|destination| destination.id == copy)
+                    && leaf.action_in_use()
+            })
+            || self.groups.actions.values().any(|action| {
+                action.project == project
+                    && action.in_use()
+                    && action.copy.as_ref().is_some_and(|destination| destination.id == copy)
+            })
+    }
+
+    pub(super) fn action_groups(&self) -> impl Iterator<Item = (&str, &str, PathBuf)> {
+        self.groups.actions.iter().filter_map(|(run, action)| {
+            let group = self.groups.projects.get(&action.project)?;
+            (group.dir.current() && action.dir.current() && action.in_use())
+                .then(|| (run.as_str(), action.project.as_str(), action.dir.path.clone()))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -241,7 +241,6 @@ impl Working {
     fn act_as_child(&mut self) {
         let child = self.child.clone();
         let pair = &mut self.pair;
-        let _ = std::fs::remove_dir_all(pair._dir.0.join("simulated-groups"));
         (pair.auth, pair.token) = mcp_credentials(&pair.harness, &child);
         pair.caller.clone_from(&child);
         pair.peer = thread_process(&mut pair.service, &mut pair.log, &pair._dir, &child);
@@ -1564,6 +1563,27 @@ fn archive(working: &mut Working, thread: &str, archived: bool) {
     let request = json!({"op":"archive","thread":thread,"archived":archived});
     let reply = person(&mut working.pair, &request);
     assert_eq!(reply["reply"], "archived", "{reply}");
+}
+
+#[test]
+fn machine_activity_can_stop_a_working_parent_with_an_archived_child() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    working.end(&child, 1);
+    archive(&mut working, &child, true);
+    let request = |query: Value| json!({"op":"inspect-activity","request":7,"query":query});
+    let preview = person(&mut working.pair, &request(json!({"action":"preview","thread":parent})));
+    let report = &preview["report"];
+    assert_eq!(report["view"], "preview", "{report}");
+    assert_eq!(report["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(report["targets"][0]["thread"], parent);
+    assert_eq!(report["targets"][0]["turn"], 1);
+    let confirm = request(json!({"action":"stop","thread":parent,"preview":report["preview"]}));
+    assert_eq!(person(&mut working.pair, &confirm)["report"]["view"], "stopped");
+    assert_eq!(
+        working.text("SELECT archived||'' FROM threads WHERE id=?1", &child),
+        "1"
+    );
 }
 
 #[test]

@@ -32,6 +32,30 @@ pub(super) fn usable_task_title(value: Option<&str>) -> Option<String> {
     Some(first.to_string())
 }
 
+fn result_usage(value: &Value) -> Option<crowbar_protocol::lever::ActivityUsage> {
+    use crowbar_protocol::lever::{ActivityUsage, ReportedTokens, UsageAmount};
+    let usage = &value["usage"];
+    let total = || {
+        let mut count = usage["input_tokens"]
+            .as_u64()?
+            .checked_add(usage["output_tokens"].as_u64()?)?;
+        for key in ["cache_creation_input_tokens", "cache_read_input_tokens"] {
+            if let Some(tokens) = usage.get(key) {
+                count = count.checked_add(tokens.as_u64()?)?;
+            }
+        }
+        Some(ReportedTokens::Result(count))
+    };
+    let report = ActivityUsage {
+        tokens: total(),
+        result_estimate: value["total_cost_usd"]
+            .as_f64()
+            .and_then(|n| UsageAmount::new(n, "USD")),
+        session_cost: None,
+    };
+    (!report.is_unknown()).then_some(report)
+}
+
 fn context_usage(body: &Value) -> Option<crate::harness::ContextUsage> {
     let used = body["totalTokens"].as_u64()?;
     let window = body["maxTokens"].as_u64().filter(|n| *n > 0)?;
@@ -2421,6 +2445,16 @@ impl ClaudeHarness {
             },
         };
         self.read_fast_state(&thread_id, value, events);
+        if let Some(session_id) = self.thread_to_session.get(&thread_id)
+            && value["session_id"].as_str().is_none_or(|id| id == session_id)
+            && value["parent_tool_use_id"].is_null()
+            && let Some(usage) = result_usage(value)
+        {
+            events.push(HarnessEvent::Usage {
+                session_id: session_id.clone(),
+                usage,
+            });
+        }
         if self.pending_prompt.behind_report.is_none() && self.switches.take_said_command() {
             let read = self.switches.ask_ultracode();
             self.read_settings(PendingControl::ReadSwitches {

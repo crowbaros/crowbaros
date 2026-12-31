@@ -80,7 +80,16 @@ fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) 
     for (scene, headings) in [
         ("harnesses", &["Harnesses"][..]),
         ("add-step-3", &["Add harness"][..]),
-        ("threads", &["Threads", "New threads", "Titles", "Delegation"][..]),
+        (
+            "threads",
+            &[
+                "Threads",
+                "New threads",
+                "Titles",
+                "Delegation",
+                "Resource limits per project",
+            ][..],
+        ),
         (
             "general",
             &["General", "Window and drawer", "Project copies", "Lever"][..],
@@ -3424,6 +3433,36 @@ fn background_compaction_uses_the_harness_default_until_changed(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn project_budgets_have_keyboard_controls_for_the_default_and_unlimited_choices(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ResourceLimit::{Maximum, Unlimited};
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    tab_to(window, "CPU limit");
+    for (control, option) in [("CPU limit", "25%"), ("Memory limit", "256 MiB")] {
+        assert_eq!(focus_name(window), control);
+        window.simulate_keystrokes("enter tab tab");
+        assert_eq!(focus_name(window), option);
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        assert_eq!(focus_name(window), control);
+        window.simulate_keystrokes("tab");
+    }
+    view.read_with(window, |v, _| {
+        let budget = v.state.snapshot().delegation.resources.for_project("first");
+        assert_eq!(budget.cpu_percent, Maximum(25));
+        assert_eq!(budget.memory_mib, Maximum(256));
+    });
+    window.simulate_keystrokes("shift-tab enter tab enter");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), "Memory limit");
+    view.read_with(window, |v, _| {
+        let budget = v.state.snapshot().delegation.resources.for_project("first");
+        assert_eq!(budget.cpu_percent, Maximum(25));
+        assert_eq!(budget.memory_mib, Unlimited);
+    });
+}
+
+#[gpui::test]
 fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx: &mut TestAppContext) {
     use crowbar_protocol::lever::{ProjectStart, ProjectSummary};
     cx.update(crate::bind_settings_keys);
@@ -3540,6 +3579,35 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
     window.simulate_keystrokes("enter tab enter");
     window.run_until_parked();
     assert!(description(window, limit).starts_with("Lever Settings"));
+    for control in ["CPU limit", "Memory limit"] {
+        window.simulate_keystrokes("tab");
+        assert_eq!(focus_name(window), control);
+        assert!(description(window, control).starts_with("Lever Settings"));
+        window.simulate_keystrokes("enter tab");
+        let inherited = "Use Lever Settings (No limit)";
+        assert_eq!(focus_name(window), inherited);
+        let tree = assert_window_tree(window);
+        let trigger = tree.find(Role::ComboBox, control).unwrap().bounds.unwrap();
+        let option = tree.find(Role::ListBoxOption, inherited).unwrap().bounds.unwrap();
+        assert!(option.width() > trigger.width(), "{option:?} {trigger:?}");
+        assert!(option.x0 >= 0. && option.x1 <= trigger.x1);
+        window.simulate_keystrokes("tab tab enter");
+        window.run_until_parked();
+        assert_eq!(focus_name(window), control);
+        assert!(description(window, control).starts_with("This project"));
+    }
+    view.read_with(window, |v, _| {
+        let budgets = &v.state.snapshot().delegation.resources;
+        assert_eq!(budgets.for_project("second").cpu_label(), "25%");
+        assert_eq!(budgets.for_project("second").memory_label(), "256 MiB");
+        assert_eq!(budgets.for_project("first"), Default::default());
+    });
+    window.simulate_keystrokes("enter tab enter");
+    window.run_until_parked();
+    assert!(description(window, "Memory limit").starts_with("Lever Settings"));
+    assert!(description(window, "CPU limit").starts_with("This project"));
+    tab_to(window, "Project");
+    window.run_until_parked();
     click(window, Role::ComboBox, "Project");
     click(window, Role::ListBoxOption, "/projects/first/Book");
     assert_eq!(description(window, "Project"), "/projects/first/Book");

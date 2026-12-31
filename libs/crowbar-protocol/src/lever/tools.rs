@@ -47,6 +47,7 @@ pub const TOOL_SEND_THREAD: &str = "send_thread";
 pub const TOOL_STOP_THREAD: &str = "stop_thread";
 /// The MCP tool that makes the calling thread a project.
 pub const TOOL_MAKE_PROJECT: &str = "make_project";
+pub const TOOL_WORK_LIMITS: &str = "work_limits";
 /// The read-only MCP tool that returns Fulcrum's full desktop state snapshot.
 pub const TOOL_DESKTOP_CONTEXT: &str = "desktop_context";
 /// The Fulcrum-guarded MCP tool that reads the person's clipboard.
@@ -252,6 +253,7 @@ mod tests {
             (TOOL_SEND_THREAD, "send_thread"),
             (TOOL_STOP_THREAD, "stop_thread"),
             (TOOL_MAKE_PROJECT, "make_project"),
+            (TOOL_WORK_LIMITS, "work_limits"),
             (TOOL_DESKTOP_CONTEXT, "desktop_context"),
             (TOOL_READ_CLIPBOARD, "read_clipboard"),
             (TOOL_READ_SELECTION, "read_selection"),

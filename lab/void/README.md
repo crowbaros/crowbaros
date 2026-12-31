@@ -33,12 +33,13 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Ten `drawer-recovery-*.png` frames, a visit from another project's draft, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 51 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
+| [Machine Activity](#review-machine-activity) | `lab/void/desktop_check.py --only machine-activity` | Nine `drawer-activity-*.png` frames, project limits, process owners, an overdue assignment, reconnect and Stop for a thread and a saved action |
 | [Project capacity](#review-project-capacity) | `lab/void/desktop_check.py --only project-capacity` | Six `drawer-capacity-*.png` frames, two goals sharing one place with another parent, Stop, correction and terminal status |
 | [A goal on a paired machine](#review-a-linked-goal) | `lab/void/desktop_check.py --only linked-goals` | Seven `drawer-linked-goal-*.png` frames, remote check, receipt, retry, unconfirmed Stop and reconnect |
 | [Paired threads](#review-paired-threads) | `lab/void/desktop_check.py --only paired-threads` | Seven `drawer-paired-*.png` frames covering read, review, move, offline rows and return focus |
 | [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Nine `drawer-linked-*.png` frames, working and finished turns, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
-| [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
+| [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 16 frames of the drawer and Lever Settings, starting choices, CPU and memory overrides, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
 | [Delegates in copies](#review-delegates-in-copies) | `lab/void/desktop_check.py --only delegate-copies` | The `drawer-copies-*.png` frames cover keyboard selection, cancellation, the applied result, a combined check, recovery, removal, a refused copy and Stop |
 | [Visiting an assigned child](#visit-a-childs-workspace) | `lab/void/desktop_check.py --only task-workspace` | Six `drawer-workspace-*.png` frames, two live previews, a workspace visit, a return and **Bring here** |
@@ -448,9 +449,10 @@ Open `project-preferences-*.png` in order beside `results.json`.
 
 | Input | Frames | What to look for |
 | --- | --- | --- |
-| Ctrl+L, Down twice, Shift+F10, Enter | 01 → 02 | The menu belongs to the second Books heading. Check its path and the sources of the inherited values in Lever Settings. |
+| Ctrl+L, Down twice, Shift+F10, Down to Project settings, Enter | 01 → 02 | The menu belongs to the second Books heading. Check its path and the sources of the inherited values in Lever Settings. |
 | Tab to each menu, Enter, Tab to a choice and Enter | 03 → 06 | The focus ring and selected value stay together. Choose OpenCode, Spare One, High and Ask first. |
 | Open Mode again and choose Use Lever Settings | 07 → 08 | Only Mode returns to its inherited source. No message has reached the Model. |
+| Tab past the delegate count and choose 25% CPU and 256 MiB, then reset memory | 08a → 08c | Each menu accounts for the inherited limit. Only the second folder changes. Resetting memory keeps its CPU override. The script then resets CPU. |
 | Escape, Super+L, Ctrl+Shift+N, open the Model picker | 09 | The same project has the keyboard. The picker distinguishes the project choices from the inherited mode. |
 | Send, start another draft and explicitly pick Spare One and High | 10 | The first thread used the project's Model and effort. |
 | Ctrl+Shift+P, pick the other Books folder and send | 11 | The unavailable Model is named beside the intact draft. No second request reached the Model. |
@@ -533,6 +535,30 @@ checks the refusal in the tool result and that no share remains active.
 This route checks explicit targeting. The scripted Claude Code suite
 exercises the main session's routing tools. Neither measures a live
 Model's judgment about which goal to choose.
+
+### Review machine Activity
+
+Run `lab/void/desktop_check.py --only machine-activity`. The
+[scenario](scenarios/machine_activity.py) runs scripted work in two projects
+and an ungrouped thread in a disposable guest. A short CPU workload in
+Atlas reaches its shared quota. Routes has a different memory limit.
+Each thread starts a separate local MCP server from the same script.
+The check compares Activity with the kernel’s process ownership,
+`cpu.max`, `memory.max` and `cpu.stat`, then checks the same work in
+the terminal. It checks the script’s recorded process IDs again after Stop.
+Finally it starts a saved action in an idle thread and compares the action’s
+run ID and control group with the Stop preview and the kernel.
+
+Open `drawer-activity-*.png` in order beside `results.json`.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Ctrl+Shift+A, then Down to the Routes delegate | 01 → 02 | Working and finished counts, project names, process IDs and costs stay with their threads. The overdue assignment continues. |
+| Enter | 03 | The selected thread opens in the drawer. |
+| Ctrl+Shift+A, select Atlas, Tab, Enter | 04 | The preview names only the work in Atlas. Cancel has focus. |
+| Escape, then Enter while the test relay drops the preview | 05 → 06 | Activity drops stale owners, then refreshes without a pending Stop. |
+| Select Atlas, Tab, Enter, Tab and Enter | 07 | The Atlas command and its MCP server have gone. The stopped turn explains how to continue. The Routes delegate and the other MCP servers still work. |
+| Ctrl+Shift+A, select Index checks, Tab and Enter | 08 → 09 | Check the index has a run ID and a process in Atlas before the first message. Preview Stop names that action and run. Cancel has focus. |
 
 ### Review project capacity
 

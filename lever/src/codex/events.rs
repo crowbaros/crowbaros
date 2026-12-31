@@ -763,6 +763,15 @@ impl Codex {
                 p.extras.last_usage_turn.as_deref()
             };
             if expected.is_some() && expected == turn_id {
+                if let Some(count) = params["tokenUsage"]["total"]["totalTokens"].as_u64() {
+                    p.events.push(Event::Usage {
+                        session_id: sid.into(),
+                        usage: crowbar_protocol::lever::ActivityUsage {
+                            tokens: Some(crowbar_protocol::lever::ReportedTokens::Session(count)),
+                            ..Default::default()
+                        },
+                    });
+                }
                 self.observe(method, params);
             }
             return;

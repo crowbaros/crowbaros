@@ -169,6 +169,7 @@ impl Service {
         let guide = DelegateGuide {
             system_copy: task.system_copy.is_some(),
             parent: &parent,
+            limits: self.work_limits(child, turn)?.prompt(true),
             access: &access,
             expected: &expected,
             writes,

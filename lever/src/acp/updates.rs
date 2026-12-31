@@ -2064,6 +2064,18 @@ impl AcpHarness {
                 }
             }
             Ok(SessionUpdate::UsageUpdate(update)) => {
+                if let Some(cost) = update
+                    .cost
+                    .and_then(|cost| crowbar_protocol::lever::UsageAmount::new(cost.amount, &cost.currency))
+                {
+                    events.push(HarnessEvent::Usage {
+                        session_id: session_id.into(),
+                        usage: crowbar_protocol::lever::ActivityUsage {
+                            session_cost: Some(cost),
+                            ..Default::default()
+                        },
+                    });
+                }
                 events.push(HarnessEvent::ContextUsage {
                     session_id: session_id.to_string(),
                     usage: (update.size > 0).then_some(crate::harness::ContextUsage {

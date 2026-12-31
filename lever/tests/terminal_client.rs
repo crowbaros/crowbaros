@@ -2914,6 +2914,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_projects = find_reply("projects");
     let query_decisions = blocks.iter().find(|v| v["op"] == "decisions").unwrap().clone();
     let reply_decisions = find_reply("decisions");
+    let query_activity = blocks.iter().find(|v| v["op"] == "inspect-activity").unwrap().clone();
+    let machine_activity = find_reply("activity-report");
     let reply_goals = find_reply("project-goals");
     let reply_changed = find_reply("goal-changed");
     let query_goals = blocks.iter().find(|v| v["op"] == "project-goals").unwrap().clone();
@@ -2976,7 +2978,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..47 {
+        for turn_case in 0..48 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -3184,6 +3186,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (46, "steer-subagent") => {
                     assert_eq!(req, steer_subagent);
                     write_framed(&mut stream, &reply_ok);
+                }
+                (47, "inspect-activity") => {
+                    assert_eq!(req, query_activity);
+                    write_framed(&mut stream, &machine_activity);
                 }
                 (42 | 43, "projects") => {
                     assert_eq!(req, json!({"op":"projects"}));
@@ -3716,6 +3722,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     );
     assert_eq!(sent.status, 0, "{sent:?}");
     assert_eq!(sent.err, "The subagent took the message.\n");
+    let activity = lab.run(&["activity"], "");
+    assert_eq!(activity.status, 0, "{activity:?}");
+    assert_eq!(activity.out, "No threads yet. Send a message to start one.\n");
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

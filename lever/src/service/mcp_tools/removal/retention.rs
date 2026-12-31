@@ -177,6 +177,7 @@ impl Service {
             project: application.project.clone(),
             id: application.copy.clone(),
         };
+        self.release_drained_copies();
         let Ok(plan) = self.removal_plan(target, None) else {
             return;
         };

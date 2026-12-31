@@ -1495,6 +1495,35 @@ fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
 }
 
 #[test]
+fn machine_activity_keeps_only_session_totals_when_the_next_turn_has_no_report() {
+    use crowbar_protocol::lever::{ActivityUsage, ReportedTokens, UsageAmount};
+    let store = store_in_temp("session-usage");
+    for (id, tokens) in [
+        ("first", Some(ReportedTokens::Session(31))),
+        ("second", Some(ReportedTokens::Result(13))),
+        ("third", None),
+    ] {
+        let turn = begin_thread(&store, id, "Review");
+        store.set_harness_session_id(id, id).unwrap();
+        let report = ActivityUsage {
+            tokens,
+            session_cost: UsageAmount::new(0.25, "USD"),
+            result_estimate: UsageAmount::new(0.08, "USD"),
+        };
+        store.record_usage(id, id, report.clone()).unwrap();
+        store.finish_turn(id, turn, &TurnState::Done, None, 15).unwrap();
+        assert_eq!(store.activity_usage().unwrap()[id], report);
+        store.begin_turn(id, None, "Next", None, 20).unwrap();
+        let usage = store.activity_usage().unwrap().remove(id).unwrap();
+        assert_eq!(usage.session_cost, report.session_cost);
+        assert_eq!(usage.tokens, tokens.filter(|v| matches!(v, ReportedTokens::Session(_))));
+        assert_eq!(usage.result_estimate, None);
+        store.set_harness_session_id(id, &format!("{id}-new")).unwrap();
+        assert!(!store.activity_usage().unwrap().contains_key(id));
+    }
+}
+
+#[test]
 fn private_delivery_records_only_one_final_outcome_even_if_recovery_runs_again() {
     let store = store_in_temp("private-delivery");
     let thread = "t-sign-in";
@@ -3620,6 +3649,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
                 brief: format!("Read {instance}"),
                 done_when: None,
                 stop_when: None,
+                deadline: None,
                 after: Vec::new(),
                 workspace: None,
             })

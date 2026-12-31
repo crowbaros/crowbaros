@@ -1124,6 +1124,26 @@ impl Service {
             mcp::TOOL_LIST_HARNESSES => {
                 self.list_harnesses(peer_id, thread_id, caller_session_id, is_subagent, &call, log)
             }
+            mcp::TOOL_WORK_LIMITS => {
+                let (turn, _) =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok(owner) => owner,
+                        Err(message) => return mcp_error(&message),
+                    };
+                if !(arguments.is_null() || arguments.as_object().is_some_and(serde_json::Map::is_empty)) {
+                    return mcp_error("work_limits takes no arguments.");
+                }
+                let Ok(limits) = self.work_limits(&thread_id, turn) else {
+                    return mcp_error("Could not check this turn’s limits.");
+                };
+                RequestOutcome {
+                    reply: Some(tasks::tool_json(&limits)),
+                    ..Default::default()
+                }
+            }
             mcp::TOOL_DESKTOP_CONTEXT => {
                 if let Err(msg) = self.record().desktop_caller(&thread_id, is_subagent, caller_session) {
                     return mcp_error(&msg);
@@ -1382,7 +1402,9 @@ impl Service {
                 if !matches!(arguments, Value::Null | Value::Object(_)) {
                     return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name));
                 }
-                let cgroup_dir = self.cgroups.prepare_thread_group(&thread_id, log);
+                let Ok(cgroup_dir) = self.helper_group(&thread_id) else {
+                    return mcp_error("Could not confirm this thread’s control group.");
+                };
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
                 self.pending_actions.spawn(super::ActionInvocationRequest {

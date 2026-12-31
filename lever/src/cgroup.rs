@@ -4,12 +4,20 @@
 //! while still root, hands it and its `lever/` leaf to the person's account,
 //! and moves Lever into `crowbar-lever/lever`. At startup Lever enables
 //! controllers on `crowbar-lever` and `crowbar-lever/threads` and then gives
-//! each thread its own `threads/<thread_id>` control group.
+//! each thread a control group, beneath its project group when it has one.
 //!
 //! When control groups are unavailable (for example on a kernel without cgroup
 //! v2 or when Lever was started outside a delegated subtree), Lever logs why
 //! and falls back to per-harness POSIX process groups so every thread still
 //! runs on a process of its own and ends cleanly.
+
+mod activity;
+mod budgets;
+mod observation;
+pub(crate) use activity::Inspection;
+pub(crate) use budgets::{ActionPlacement, CopyRelease, PlacementWatch, SavedGroup};
+pub(crate) use observation::has_commands;
+use observation::{Background, Directory, GroupState, Membership, OpenDirectory, visit_members};
 
 use crate::log::{Event, Log};
 use crate::sys;
@@ -19,6 +27,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Default delegated cgroup v2 directory on Base.
@@ -27,12 +37,36 @@ pub const DEFAULT_CGROUP_DIR: &str = ipc_cgroup::DEFAULT_LEVER_CGROUP_DIR;
 /// Controllers Lever asks its delegated subtree to offer to thread groups.
 const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 
+#[derive(Default)]
+pub(crate) struct ProcessOwners {
+    pub(crate) harness: Option<(u32, u64)>,
+    pub(crate) terminal: &'static [&'static str],
+    pub(crate) first_prompt: Option<u64>,
+    pub(crate) commands: CommandOwners,
+}
+
+pub(crate) type CommandOwners = HashMap<(u32, u64), (u64, Option<String>)>;
+
 #[derive(Clone)]
 struct StoppingGroup {
     pgid: u32,
     started: u64,
     next: Instant,
     delay: Duration,
+}
+
+#[derive(Clone)]
+struct EndingChild {
+    thread: Option<String>,
+    origin: budgets::Origin,
+    group: (u32, u64),
+    signalled: bool,
+}
+
+impl EndingChild {
+    fn belongs_to(&self, thread: &str) -> bool {
+        self.thread.as_deref() == Some(thread)
+    }
 }
 
 /// Manages per-thread control groups under a delegated cgroup v2 root, with
@@ -49,11 +83,38 @@ pub struct CgroupManager {
     /// group placement was unavailable, so archive, delete, and unexpected
     /// exit still end every process of that thread.
     fallback_groups: HashMap<String, Vec<(u32, u64)>>,
-    ending_groups: HashMap<(u32, u64), String>,
+    ending_groups: HashMap<(u32, u64), budgets::EndingGroup>,
     ending_harnesses: HashSet<(u32, u64)>,
-    ending_children: HashMap<(u32, u64), String>,
+    ending_children: HashMap<(u32, u64), EndingChild>,
     stopping: Vec<StoppingGroup>,
-    retired_groups: HashSet<String>,
+    retired_groups: HashMap<String, Retirement>,
+    groups: budgets::Groups,
+}
+
+#[derive(Clone)]
+struct Retirement {
+    id: String,
+    departing: Option<(u32, u64)>,
+    fallback: Vec<(u32, u64)>,
+    session: Option<Directory>,
+}
+
+impl Retirement {
+    fn new(harness: Option<u32>, fallback: Vec<(u32, u64)>) -> Self {
+        Self {
+            id: sys::random_hex(12),
+            departing: harness.and_then(|pid| sys::start_time(pid).map(|start| (pid, start))),
+            fallback,
+            session: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Members {
+    All,
+    Earlier,
+    Current,
 }
 
 impl CgroupManager {
@@ -67,7 +128,8 @@ impl CgroupManager {
             ending_harnesses: HashSet::new(),
             ending_children: HashMap::new(),
             stopping: Vec::new(),
-            retired_groups: HashSet::new(),
+            retired_groups: HashMap::new(),
+            groups: Default::default(),
         }
     }
 
@@ -77,28 +139,36 @@ impl CgroupManager {
     /// account, logs the reason and returns a fallback manager so Lever still
     /// runs each thread on a process of its own.
     pub fn init(root: PathBuf, log: &mut Log) -> Self {
-        match prepare_root(&root) {
-            Ok(()) => Self {
-                root_dir: Some(root),
-                placement_disabled: false,
-                ..Self::disabled()
-            },
-            Err(err) => {
-                let _ = log.write(
-                    Event::Error,
-                    &format!(
-                        "control group {} could not be prepared ({err}); running each thread on a process of its own without a control group",
-                        root.display()
-                    ),
-                );
-                Self::disabled()
-            }
+        let mut unavailable = |err: &io::Error| {
+            let _ = log.write(
+                Event::Error,
+                &format!(
+                    "control group {} could not be prepared ({err}). New threads can run without a control group",
+                    root.display()
+                ),
+            );
+        };
+        let Ok(threads) = prepare_root(&root).inspect_err(&mut unavailable) else {
+            return Self::disabled();
+        };
+        let probe = threads.join(format!(".probe-{}", std::process::id()));
+        let placement_disabled = create_cgroup_dir(&probe).inspect_err(unavailable).is_err();
+        if !placement_disabled {
+            let _ = fs::remove_dir(&probe);
+        }
+        Self {
+            root_dir: Some(root),
+            placement_disabled,
+            ..Self::disabled()
         }
     }
 
     /// Path of `thread_id`'s control group directory, if control groups were
     /// initialized and `thread_id` is a safe single path component.
     pub fn thread_dir(&self, thread_id: &str) -> Option<PathBuf> {
+        if let Some(path) = self.expected_dir(thread_id) {
+            return path;
+        }
         self.root_dir
             .as_deref()
             .and_then(|root| ipc_cgroup::thread_cgroup_dir(root, thread_id))
@@ -114,25 +184,26 @@ impl CgroupManager {
     }
 
     pub(crate) fn project_action_running(&self, owner: &str) -> bool {
-        self.thread_dir(owner)
-            .is_some_and(|group| !self.action_group_stopped(&group))
+        (self.root_dir.is_some() || self.expected_dir(owner).is_some())
+            && self
+                .thread_dir(owner)
+                .is_none_or(|group| !self.action_group_stopped(&group))
     }
 
-    pub(crate) fn end_abandoned_project_actions(&self, known: &HashSet<String>) {
-        let Some(root) = &self.root_dir else {
+    fn end_legacy_project_action(&self, id: &str) {
+        let Some(root) = &self.root_dir else { return };
+        let Some(owner) = ipc_cgroup::thread_cgroup_dir(root, id) else {
             return;
         };
-        let Ok(owners) = fs::read_dir(root.join(ipc_cgroup::THREADS_DIR_NAME)) else {
+        let action = owner.join("project-action");
+        if ![&owner, &action]
+            .into_iter()
+            .all(|path| fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
+        {
             return;
-        };
-        for owner in owners.flatten() {
-            if !owner.file_name().to_str().is_some_and(|name| known.contains(name)) {
-                continue;
-            }
-            let action = owner.path().join("project-action");
-            if action.is_dir() && write_cgroup_file(&action.join("cgroup.kill"), "1\n").is_err() {
-                kill_cgroup_procs_fallback(&action, &[]);
-            }
+        }
+        if write_cgroup_file(&action.join("cgroup.kill"), "1\n").is_err() {
+            kill_cgroup_procs_fallback(&action, &[]);
         }
     }
 
@@ -150,27 +221,6 @@ impl CgroupManager {
         }
     }
 
-    /// Ensures `threads/<thread_id>` exists and returns its path. On failure
-    /// (or when placement has been disabled), returns `None` so Lever still
-    /// runs the thread on its own process.
-    pub fn prepare_thread_group(&self, thread_id: &str, log: &mut Log) -> Option<PathBuf> {
-        if self.placement_disabled {
-            return None;
-        }
-        let dir = self.thread_dir(thread_id)?;
-        if let Err(err) = create_cgroup_dir(&dir) {
-            let _ = log.write(
-                Event::Error,
-                &format!(
-                    "could not make control group {} ({err}); running thread {thread_id} without a control group",
-                    dir.display()
-                ),
-            );
-            return None;
-        }
-        Some(dir)
-    }
-
     /// Logs that moving a newly spawned harness into `thread_id`'s control
     /// group failed, cleans up the empty directory if possible, and disables
     /// further cgroup placement attempts for new spawns while preserving
@@ -185,8 +235,16 @@ impl CgroupManager {
                 "could not place thread {thread_id} in control group {path} ({err}); running threads on processes of their own without a control group"
             ),
         );
-        self.remove_if_empty(thread_id);
+        self.release_session(thread_id);
         self.placement_disabled = true;
+    }
+
+    pub(crate) fn release_session(&mut self, thread_id: &str) {
+        self.remove_if_empty(thread_id);
+        if let Some(group) = self.retired_groups.get_mut(thread_id) {
+            group.session = None;
+        }
+        self.clear_empty_retirement(thread_id);
     }
 
     /// Records a harness's POSIX process group (`pgid == pid`) for fallback
@@ -198,35 +256,88 @@ impl CgroupManager {
         }
     }
 
-    pub(crate) fn retire(&mut self, thread: &str) {
-        self.retired_groups.insert(thread.to_owned());
+    pub(crate) fn needs_new_group(
+        &mut self,
+        thread: &str,
+        project: Option<&str>,
+        owners: impl FnOnce() -> ProcessOwners,
+    ) -> bool {
+        if !self.changed_project(thread, project) {
+            return false;
+        }
+        if self.placement_disabled && self.expected_dir(thread).is_none() {
+            let pass = sys::cleanup_pass();
+            let mut current = Vec::new();
+            self.thread_children(thread, None, &[], |pid, group, birth| {
+                if !self.ending_group(thread, group, birth) {
+                    current.push(pid);
+                }
+            });
+            if self.fallback_groups.contains_key(thread) && !pass.process_scan_complete() {
+                return true;
+            }
+            return !self.move_fallback(thread, project, current, &owners());
+        }
+        true
+    }
+
+    pub(crate) fn retire(&mut self, thread: &str, harness: Option<u32>) {
+        let fallback = self.fallback_groups.get(thread).cloned().unwrap_or_default();
+        self.retired_groups
+            .insert(thread.to_owned(), Retirement::new(harness, fallback));
+    }
+
+    pub(crate) fn group_may_remain(&self, thread: &str) -> bool {
+        self.has_fallback_work(thread) || self.group_draining(thread)
     }
 
     pub(crate) fn retired(&self, thread: &str) -> bool {
-        self.retired_groups.contains(thread)
+        self.retired_groups.contains_key(thread)
     }
 
     pub(crate) fn retired_threads(&self) -> impl Iterator<Item = &String> {
-        self.retired_groups.iter()
+        self.retired_groups.keys()
     }
 
-    pub(crate) fn clear_retired(&mut self, thread: &str) {
-        self.retired_groups.remove(thread);
+    fn background(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Background {
+        let _pass = sys::cleanup_pass();
+        let departing = self.retired_groups.get(thread).and_then(|group| group.departing);
+        Background::observe(departing, || self.earlier_members(thread, active, keep))
     }
 
-    pub(crate) fn retired_pids(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Vec<u32> {
-        let mut pids = self.thread_child_pids(thread, active.map(|(pid, _)| pid), keep);
-        if !pids.is_empty() {
+    pub(crate) fn copy_in_use(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> bool {
+        self.background(thread, active, keep).protects_copy()
+            || self
+                .retired_groups
+                .get(thread)
+                .and_then(|group| group.session.as_ref())
+                .is_some_and(Membership::session_unresolved)
+    }
+
+    pub(crate) fn retirement(
+        &self,
+        thread: &str,
+        active: Option<(u32, u64)>,
+        keep: &[u32],
+    ) -> Option<(&str, Option<usize>)> {
+        let group = self.retired_groups.get(thread)?;
+        let work = self.background(thread, active, keep);
+        work.present().then_some((&group.id, work.count()))
+    }
+
+    pub(crate) fn earlier_members(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Membership {
+        let mut found = self.members(thread, active.map(|(pid, _)| pid), keep, Members::Earlier, |_, _, _| {});
+        if !found.pids.is_empty() {
             let mut other = Vec::new();
-            if let Some(dir) = self.thread_dir(thread) {
+            if let Some(dir) = self.leaf_dir(thread) {
                 collect_cgroup_pids(&dir.join("project-action"), &mut other);
             }
             if let Some((pid, started)) = active {
                 other.extend(sys::live_of_harness(pid, started, keep));
             }
-            pids.retain(|pid| !other.contains(pid));
+            found.pids.retain(|pid| !other.contains(pid));
         }
-        pids
+        found
     }
 
     pub(crate) fn groups_to_recheck(&self, thread: &str, keep: &[u32]) -> Vec<(u32, u64)> {
@@ -245,20 +356,29 @@ impl CgroupManager {
         group: (u32, u64),
         keep: &[u32],
     ) -> Option<sys::HeldTree> {
+        self.remove_fallback_group(thread, group)?;
+        self.end_fallback_group(thread, group.0, group.1, keep)
+    }
+
+    fn remove_fallback_group(&mut self, thread: &str, group: (u32, u64)) -> Option<()> {
+        if let Some(retired) = self.retired_groups.get_mut(thread) {
+            retired.fallback.retain(|&id| id != group);
+        }
         let groups = self.fallback_groups.get_mut(thread)?;
         let index = groups.iter().position(|&entry| entry == group)?;
         groups.swap_remove(index);
         if groups.is_empty() {
             self.fallback_groups.remove(thread);
         }
-        self.end_fallback_group(thread, group.0, group.1, keep)
+        Some(())
     }
 
     /// Removes `threads/<thread_id>` if it is empty (best-effort after a
     /// graceful idle stop, leaving the group in place if a background process
     /// of the thread still runs in it).
     pub fn remove_if_empty(&self, thread_id: &str) {
-        if let Some(dir) = self.thread_dir(thread_id) {
+        if let Some(dir) = self.leaf_dir(thread_id) {
+            remove_empty_sessions(&dir);
             let _ = fs::remove_dir(dir);
         }
     }
@@ -272,22 +392,28 @@ impl CgroupManager {
                 self.fallback_groups.remove(thread_id);
             }
         }
-        if self.fallback_groups.contains_key(thread_id)
-            || self.thread_dir(thread_id).is_some_and(|dir| !cgroup_is_empty(&dir))
-        {
-            self.retire(thread_id);
-        } else {
-            self.retired_groups.remove(thread_id);
+        self.release_transferred_groups(thread_id);
+        self.clear_empty_retirement(thread_id);
+        self.retire_remaining_work(thread_id);
+    }
+
+    fn retire_remaining_work(&mut self, thread_id: &str) {
+        if !self.retired(thread_id) && self.group_may_remain(thread_id) {
+            self.retire(thread_id, None);
         }
     }
 
     pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
+        self.retry_children(keep_pids, |child| child.belongs_to(thread_id));
         self.retired_groups.remove(thread_id);
-        if let Some(dir) = self.thread_dir(thread_id)
-            && dir.exists()
-        {
-            kill_cgroup_dir(&dir, keep_pids);
-            remove_cgroup_dir(&dir);
+        if let Some(leaf) = self.thread_leaf(thread_id) {
+            leaf.with_verified_dir(|dir| {
+                kill_cgroup_dir(dir, keep_pids);
+                remove_empty_sessions(dir);
+                if cgroup_is_empty(dir) {
+                    remove_cgroup_dir(leaf);
+                }
+            });
         }
         let mut pending = Vec::new();
         if let Some(groups) = self.fallback_groups.remove(thread_id) {
@@ -295,6 +421,7 @@ impl CgroupManager {
                 pending.extend(self.end_fallback_group(thread_id, pgid, started, keep_pids));
             }
         }
+        self.retire_remaining_work(thread_id);
         pending
     }
 
@@ -302,56 +429,173 @@ impl CgroupManager {
         if !sys::original_group_remains(pgid, started, &[]) {
             return None;
         }
-        self.ending_groups.insert((pgid, started), thread.to_owned());
-        if let Some(tree) = sys::HeldTree::begin(pgid, started, keep) {
+        self.record_ending_group(thread, (pgid, started));
+        if let Some(tree) = sys::HeldTree::begin(pgid, started, keep, |pid| self.fallback_target(pid)) {
             return self.kill_fallback_tree(tree, keep);
         }
-        sys::kill_process_group(pgid, started, keep);
+        sys::kill_fallback_group(pgid, started, keep, |pid| self.fallback_target(pid));
         self.check_after_kill(pgid, started, keep);
         None
     }
 
-    pub(crate) fn kill_placed_harness(&mut self, tree: &mut sys::HeldTree) {
+    pub(crate) fn kill_placed_harness(&mut self, thread: &str, tree: &mut sys::HeldTree) {
         self.ending_harnesses.insert((tree.root, tree.started));
-        tree.kill();
+        tree.finish(|pid| self.stop_target(pid, Some(thread)));
+    }
+
+    fn group_transferred(&self, pgid: u32, started: u64) -> bool {
+        if self.root_dir.is_none() {
+            return false;
+        }
+        let pass = sys::cleanup_pass();
+        let members = sys::live_of_harness(pgid, started, &[]);
+        !members.is_empty()
+            && pass.process_scan_complete()
+            && members
+                .into_iter()
+                .all(|pid| matches!(self.pid_cgroup_owner(pid), Ok(Some(_))))
+    }
+
+    fn release_transferred_groups(&mut self, thread: &str) {
+        let Some(retired) = self.retired_groups.get(thread) else {
+            return;
+        };
+        let transferred: Vec<_> = retired
+            .fallback
+            .iter()
+            .copied()
+            .filter(|&(pgid, started)| {
+                !self.ending_groups.contains_key(&(pgid, started)) && self.group_transferred(pgid, started)
+            })
+            .collect();
+        for group in transferred {
+            self.remove_fallback_group(thread, group);
+        }
     }
 
     pub(crate) fn forget_reaped_groups(&mut self) {
         self.ending_harnesses
-            .retain(|&(pid, started)| sys::start_time(pid) == Some(started));
-        self.ending_groups
-            .retain(|&(pgid, started), _| sys::original_group_remains(pgid, started, &[]));
-        self.ending_children
-            .retain(|&(pid, started), _| sys::start_time(pid) == Some(started));
+            .retain(|&(pid, started)| !sys::identity_ended(pid, started));
+        let mut ended: HashSet<_> = self
+            .ending_groups
+            .keys()
+            .copied()
+            .chain(self.stopping.iter().map(|stop| (stop.pgid, stop.started)))
+            .collect();
+        ended.retain(|&(pgid, started)| {
+            !sys::original_group_remains(pgid, started, &[]) || self.group_transferred(pgid, started)
+        });
+        for &identity in &ended {
+            if let Some(owner) = self.ending_groups.remove(&identity) {
+                self.remove_fallback_group(&owner.thread, identity);
+                self.clear_empty_retirement(&owner.thread);
+            }
+        }
+        let gone: Vec<_> = self
+            .ending_children
+            .keys()
+            .copied()
+            .filter(|&(pid, started)| {
+                sys::identity_ended(pid, started) || matches!(self.pid_cgroup_owner(pid), Ok(Some(_)))
+            })
+            .collect();
+        let finished: HashSet<_> = gone
+            .into_iter()
+            .filter_map(|id| self.ending_children.remove(&id)?.thread)
+            .chain(
+                self.retired_groups
+                    .iter()
+                    .filter(|(_, group)| !group.fallback.is_empty())
+                    .map(|(thread, _)| thread.clone()),
+            )
+            .collect();
+        for thread in finished {
+            self.release_transferred_groups(&thread);
+            self.clear_empty_retirement(&thread);
+        }
+        self.stopping.retain(|stop| {
+            let group = (stop.pgid, stop.started);
+            !ended.contains(&group)
+                || self
+                    .ending_children
+                    .values()
+                    .any(|child| child.signalled && child.group == group)
+        });
     }
 
-    fn remember_held_children(&mut self, tree: &sys::HeldTree) {
-        let mut children = tree.held_children().peekable();
-        if children.peek().is_some()
-            && let Some(thread) = self.fallback_owner(tree.root, tree.root, tree.started)
-        {
-            self.ending_children.extend(children.map(|id| (id, thread.clone())));
+    fn remember_held_children(&mut self, tree: &sys::HeldTree, ready: bool) {
+        let group = (tree.root, tree.started);
+        let thread = self.fallback_owner(tree.root, tree.root, tree.started);
+        for id in tree.held_children() {
+            if !self.ending_children.contains_key(&id) {
+                let origin = thread.as_deref().map_or(budgets::Origin::Unknown, |thread| {
+                    self.process_project(thread, id, self.ending_groups.get(&group))
+                });
+                self.ending_children.insert(
+                    id,
+                    EndingChild {
+                        thread: thread.clone(),
+                        origin,
+                        group,
+                        signalled: false,
+                    },
+                );
+            }
+            if ready && let Some(child) = self.ending_children.get_mut(&id) {
+                child.signalled = true;
+                if let Some(thread) = &child.thread {
+                    self.retired_groups
+                        .entry(thread.clone())
+                        .or_insert_with(|| Retirement::new(None, Vec::new()));
+                }
+            }
         }
     }
 
     pub(crate) fn kill_fallback_tree(&mut self, mut tree: sys::HeldTree, keep: &[u32]) -> Option<sys::HeldTree> {
-        let ready = tree.ready(keep);
-        self.remember_held_children(&tree);
+        let ready = tree.ready(keep, |pid| self.pid_cgroup_owner(pid).map(|owner| owner.is_none()));
+        self.remember_held_children(&tree, ready);
         if !ready {
             return Some(tree);
         }
-        tree.kill();
+        tree.finish(|pid| self.fallback_target(pid));
         self.check_after_kill(tree.root, tree.started, keep);
         None
     }
 
     fn check_after_kill(&mut self, pgid: u32, started: u64, keep: &[u32]) {
-        if sys::original_group_remains(pgid, started, keep)
+        let identity = (pgid, started);
+        let retrying = self
+            .stopping
+            .iter()
+            .any(|group| (group.pgid, group.started) == identity);
+        if keep.contains(&pgid) && !retrying {
+            return;
+        }
+        let mut remains = sys::original_group_remains(pgid, started, &[]);
+        if !remains || self.group_transferred(pgid, started) {
+            self.forget_reaped_groups();
+            remains = self.ending_groups.contains_key(&identity);
+        }
+        if !remains
             && !self
-                .stopping
-                .iter()
-                .any(|group| (group.pgid, group.started) == (pgid, started))
+                .ending_children
+                .values()
+                .any(|child| child.signalled && child.group == identity)
         {
+            return;
+        }
+        if remains && let Some(owner) = self.ending_groups.get(&identity).map(|group| group.thread.clone()) {
+            self.record_fallback_process(&owner, pgid, started);
+            let group = self
+                .retired_groups
+                .entry(owner)
+                .or_insert_with(|| Retirement::new(None, Vec::new()));
+            if !group.fallback.contains(&identity) {
+                group.fallback.push(identity);
+            }
+        }
+        if !retrying {
             let delay = Duration::from_millis(50);
             self.stopping.push(StoppingGroup {
                 pgid,
@@ -363,21 +607,46 @@ impl CgroupManager {
     }
 
     pub(crate) fn next_fallback_check(&self) -> Option<Instant> {
-        self.stopping.iter().map(|group| group.next).min()
+        self.stopping
+            .iter()
+            .map(|group| group.next)
+            .chain(self.next_action_retry())
+            .min()
+    }
+
+    pub(crate) fn stop_target(&self, pid: u32, placed: Option<&str>) -> bool {
+        self.pid_cgroup_owner(pid).is_ok_and(|owner| owner.as_deref() == placed)
+    }
+
+    fn fallback_target(&self, pid: u32) -> bool {
+        self.stop_target(pid, None)
+    }
+
+    fn retry_children(&self, keep: &[u32], include: impl Fn(&EndingChild) -> bool) {
+        let children = self.ending_children.iter().filter_map(|(&id, child)| {
+            (child.signalled && !keep.contains(&child.group.0) && include(child)).then_some(id)
+        });
+        sys::HeldTree::retry_children(children, keep, |pid| self.fallback_target(pid));
     }
 
     pub(crate) fn retry_fallback_kills(&mut self, keep_for: impl Fn(u32) -> Vec<u32>) {
-        let now = sys::cleanup_started().unwrap_or_else(Instant::now);
-        self.stopping.retain_mut(|group| {
+        let pass = sys::cleanup_pass();
+        let now = pass.began;
+        self.retry_interrupted_actions(now);
+        let mut stopping = std::mem::take(&mut self.stopping);
+        stopping.retain_mut(|group| {
             if group.next > now {
                 return true;
             }
             let keep = &keep_for(group.pgid);
-            sys::retry_process_group(group.pgid, group.started, keep);
+            sys::retry_process_group(group.pgid, group.started, keep, |pid| self.fallback_target(pid));
+            self.retry_children(keep, |child| child.group == (group.pgid, group.started));
             group.delay *= 2;
             group.next = now + group.delay;
-            group.delay < Duration::from_secs(1) && sys::original_group_remains(group.pgid, group.started, keep)
+            group.delay < Duration::from_secs(1) && !keep.contains(&group.pgid)
         });
+        self.stopping = stopping;
+        self.forget_reaped_groups();
     }
 
     /// Resolves which thread owns a reaped orphan using its `/proc/<pid>/cgroup`
@@ -392,7 +661,7 @@ impl CgroupManager {
         }
         if let (Some(root), Some(proc_cgroup)) = (self.root_dir.as_deref(), orphan.proc_cgroup.as_deref())
             && let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root)
-            && let Some(tid) = ipc_cgroup::thread_id_from_proc_cgroup_under(proc_cgroup, &subtree)
+            && let Some(tid) = self.verified_owner(proc_cgroup, &subtree).ok()?
         {
             return Some(tid);
         }
@@ -419,34 +688,42 @@ impl CgroupManager {
     /// The thread a running process belongs to: by its control group, or,
     /// for a thread whose harness could not be placed in one, by its POSIX
     /// process group.
-    pub(crate) fn thread_id_for_pid(&self, process: sys::LiveProcess) -> Option<String> {
-        self.pid_cgroup_owner(process.pid)
-            .or_else(|| self.fallback_owner(process.pid, process.group, process.started))
+    pub fn thread_id_for_pid(&self, pid: u32) -> Option<String> {
+        self.identified_thread(pid).ok().flatten()
+    }
+
+    pub(crate) fn identified_thread(&self, pid: u32) -> io::Result<Option<String>> {
+        if let Some(tid) = self.pid_cgroup_owner(pid)? {
+            return Ok(Some(tid));
+        }
+        if self.fallback_groups.is_empty() && !self.ending_processes() {
+            return Ok(None);
+        }
+        let process = sys::LiveProcess::read(pid).ok_or_else(|| io::Error::other("Could not identify the process."))?;
+        Ok(self.fallback_owner(pid, process.group, process.started))
     }
 
     pub(crate) fn ending_member(&self, thread: &str, process: sys::LiveProcess) -> bool {
         self.ending_children
             .get(&(process.pid, process.started))
-            .is_some_and(|owner| owner == thread)
-            || self
-                .ending_groups
-                .iter()
-                .any(|(&(group, birth), owner)| owner == thread && group == process.group && process.started >= birth)
+            .is_some_and(|child| child.belongs_to(thread))
+            || self.ending_groups.iter().any(|(&(group, birth), owner)| {
+                owner.thread == thread && group == process.group && process.started >= birth
+            })
     }
 
     pub(crate) fn ending_pid(&self, thread: &str, pid: u32) -> bool {
         self.ending_groups.iter().any(|(&(group, birth), owner)| {
-            owner == thread && sys::pid_in_process_group_including_zombie(pid, group, birth)
-        }) || self
-            .ending_children
-            .iter()
-            .any(|(&(child, birth), owner)| pid == child && owner == thread && sys::start_time(pid) == Some(birth))
+            owner.thread == thread && sys::pid_in_process_group_including_zombie(pid, group, birth)
+        }) || self.ending_children.iter().any(|(&(child, birth), owner)| {
+            pid == child && owner.belongs_to(thread) && sys::start_time(pid) == Some(birth)
+        })
     }
 
     pub(crate) fn ending_group(&self, thread: &str, group: u32, started: u64) -> bool {
         self.ending_groups
             .get(&(group, started))
-            .is_some_and(|owner| owner == thread)
+            .is_some_and(|owner| owner.thread == thread)
     }
 
     pub(crate) fn ending_processes(&self) -> bool {
@@ -454,15 +731,13 @@ impl CgroupManager {
     }
 
     pub(crate) fn ending_processes_for(&self, thread: &str) -> bool {
-        self.ending_groups
-            .values()
-            .chain(self.ending_children.values())
-            .any(|owner| owner == thread)
+        self.ending_groups.values().any(|owner| owner.thread == thread)
+            || self.ending_children.values().any(|child| child.belongs_to(thread))
     }
 
     fn fallback_owner(&self, pid: u32, group: u32, birth: u64) -> Option<String> {
-        if let Some(thread) = self.ending_children.get(&(pid, birth)) {
-            return Some(thread.clone());
+        if let Some(child) = self.ending_children.get(&(pid, birth)) {
+            return child.thread.clone();
         }
         let matches = |&(pgid, started): &(u32, u64)| {
             started != 0
@@ -479,23 +754,23 @@ impl CgroupManager {
             .or_else(|| {
                 self.ending_groups
                     .iter()
-                    .find_map(|(key, thread)| matches(key).then(|| thread.clone()))
+                    .find_map(|(key, owner)| matches(key).then(|| owner.thread.clone()))
             })
     }
 
-    /// Returns the thread ID that owns `pid` according to control groups, if
-    /// `pid` is placed in any `threads/<tid>` control group under `self.root_dir`.
-    fn pid_cgroup_owner(&self, pid: u32) -> Option<String> {
-        let root = self.root_dir.as_deref()?;
+    fn pid_cgroup_owner(&self, pid: u32) -> io::Result<Option<String>> {
+        let Some(root) = self.root_dir.as_deref() else {
+            return Ok(None);
+        };
         if let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root) {
-            if let Ok(content) = fs::read_to_string(format!("/proc/{pid}/cgroup")) {
-                return ipc_cgroup::thread_id_from_proc_cgroup_under(&content, &subtree);
-            }
-            return None;
+            let content = fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+            return self.verified_owner(&content, &subtree);
         }
-        // Fallback scan across threads/<tid>/cgroup.procs for simulated non-/sys/fs/cgroup test roots.
+        if let Some(owner) = self.simulated_owner(pid) {
+            return Ok(Some(owner));
+        }
         let threads_dir = root.join(ipc_cgroup::THREADS_DIR_NAME);
-        let entries = fs::read_dir(&threads_dir).ok()?;
+        let entries = fs::read_dir(&threads_dir)?;
         for entry in entries.flatten() {
             if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
                 continue;
@@ -503,13 +778,16 @@ impl CgroupManager {
             let Some(tid) = entry.file_name().to_str().map(str::to_string) else {
                 continue;
             };
+            if !ipc_cgroup::is_valid_thread_cgroup_name(&tid) {
+                continue;
+            }
             let mut group_pids = Vec::new();
             collect_cgroup_pids(&entry.path(), &mut group_pids);
             if group_pids.contains(&pid) {
-                return Some(tid);
+                return Ok(Some(tid));
             }
         }
-        None
+        Ok(None)
     }
 
     /// Lists live PIDs belonging to `thread_id` (excluding Lever itself,
@@ -529,22 +807,81 @@ impl CgroupManager {
         thread_id: &str,
         harness_pid: Option<u32>,
         keep_harnesses: &[u32],
-        mut member: impl FnMut(u32, u32, u64),
+        member: impl FnMut(u32, u32, u64),
     ) -> Vec<u32> {
+        self.members(thread_id, harness_pid, keep_harnesses, Members::All, member)
+            .pids
+    }
+
+    pub(crate) fn session_child_pids(&self, thread: &str, harness: u32, keep_harnesses: &[u32]) -> Vec<u32> {
+        self.members(thread, Some(harness), keep_harnesses, Members::Current, |_, _, _| {})
+            .pids
+    }
+
+    fn members(
+        &self,
+        thread_id: &str,
+        harness_pid: Option<u32>,
+        keep_harnesses: &[u32],
+        scope: Members,
+        mut member: impl FnMut(u32, u32, u64),
+    ) -> Membership {
         let self_pid = std::process::id();
-        let mut pids = Vec::new();
-        if let Some(dir) = self.thread_dir(thread_id)
-            && dir.is_dir()
-        {
-            collect_cgroup_pids(&dir, &mut pids);
+        let retirement = self.retired_groups.get(thread_id);
+        let session = retirement.and_then(|group| group.session.as_ref());
+        let mut found = Membership::default();
+        match scope {
+            Members::Earlier => {
+                if let Some(dir) = self.thread_leaf(thread_id) {
+                    let departing = retirement
+                        .and_then(|group| group.departing)
+                        .is_some_and(|(pid, started)| !sys::identity_ended(pid, started));
+                    found = Membership::earlier(dir, session, departing);
+                } else if self.expected_dir(thread_id) == Some(None) {
+                    found = Membership::unverified();
+                }
+            }
+            Members::Current if session.is_some() => {
+                if let Some(live) = session
+                    && live.current()
+                    && self.leaf_dir(thread_id).is_some()
+                {
+                    collect_cgroup_pids(&live.path, &mut found.pids);
+                }
+            }
+            Members::Current if retirement.is_some() && self.placement_disabled => {}
+            _ => {
+                if let Some(dir) = self.leaf_dir(thread_id) {
+                    collect_cgroup_pids(&dir, &mut found.pids);
+                }
+            }
         }
+        let pids = &mut found.pids;
         if let Some(groups) = self.fallback_groups.get(thread_id) {
             for &(pgid, started) in groups {
+                let earlier = retirement.is_some_and(|group| group.fallback.contains(&(pgid, started)));
+                if matches!((scope, earlier), (Members::Earlier, false) | (Members::Current, true)) {
+                    continue;
+                }
                 for pid in sys::live_of_harness(pgid, started, keep_harnesses) {
-                    if self.pid_cgroup_owner(pid).is_some_and(|owner| owner != thread_id) {
+                    let Ok(owner) = self.pid_cgroup_owner(pid) else {
+                        sys::note_unreadable_process(pid);
                         continue;
+                    };
+                    if owner.is_none_or(|id| id == thread_id) {
+                        member(pid, pgid, started);
+                        pids.push(pid);
                     }
-                    member(pid, pgid, started);
+                }
+            }
+        }
+        if !matches!(scope, Members::Current) {
+            for (&(pid, started), child) in &self.ending_children {
+                if child.signalled
+                    && child.belongs_to(thread_id)
+                    && sys::LiveProcess::read(pid).is_some_and(|process| process.started == started)
+                    && self.fallback_target(pid)
+                {
                     pids.push(pid);
                 }
             }
@@ -552,7 +889,7 @@ impl CgroupManager {
         pids.retain(|&pid| pid != self_pid && Some(pid) != harness_pid && !keep_harnesses.contains(&pid));
         pids.sort_unstable();
         pids.dedup();
-        pids
+        found
     }
 
     /// Returns `true` when `pid` is a non-harness process belonging to `thread_id`.
@@ -572,20 +909,22 @@ impl CgroupManager {
         if pid == 0 || pid == std::process::id() || Some(pid) == harness_pid || keep_harnesses.contains(&pid) {
             return false;
         }
-        if let Some(owner) = self.pid_cgroup_owner(pid) {
-            return owner == thread_id;
+        match self.pid_cgroup_owner(pid) {
+            Ok(Some(owner)) => return owner == thread_id,
+            Err(_) => return false,
+            Ok(None) => {}
         }
         if self
             .thread_child_pids(thread_id, harness_pid, keep_harnesses)
             .contains(&pid)
         {
-            return true;
+            return self.fallback_target(pid);
         }
         // Also match un-reaped zombies in fallback PGIDs so wait(process_exited) can open a pidfd without racing.
         if let Some(groups) = self.fallback_groups.get(thread_id) {
             for &(pgid, started) in groups {
                 if sys::pid_in_process_group_including_zombie(pid, pgid, started) {
-                    return true;
+                    return self.fallback_target(pid);
                 }
             }
         }
@@ -594,20 +933,7 @@ impl CgroupManager {
 }
 
 fn collect_cgroup_pids(dir: &Path, out: &mut Vec<u32>) {
-    if let Ok(procs) = fs::read_to_string(dir.join("cgroup.procs")) {
-        for line in procs.lines() {
-            if let Ok(pid) = line.trim().parse::<u32>() {
-                out.push(pid);
-            }
-        }
-    }
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-                collect_cgroup_pids(&entry.path(), out);
-            }
-        }
-    }
+    visit_members(dir, |_| true, |pid| out.push(pid));
 }
 
 #[cfg(test)]
@@ -622,46 +948,56 @@ pub(crate) fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
         .open(cgroup_dir.join("cgroup.procs"))
 }
 
-struct ActionDirectory(PathBuf);
+struct ActionDirectory {
+    child: Directory,
+    _owner: OpenDirectory,
+    removed: Arc<AtomicBool>,
+}
 
 impl Drop for ActionDirectory {
     fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
+        if self.child.current() && fs::remove_dir(&self.child.path).is_ok() {
+            self.removed.store(true, Ordering::Release);
+        }
     }
 }
 
 pub(crate) struct ProjectActionGroup {
     kill: File,
-    dir: ActionDirectory,
-    _owner: Option<ActionDirectory>,
+    dir: Arc<OpenDirectory>,
+    _nested: Option<ActionDirectory>,
 }
 
 impl ProjectActionGroup {
-    pub(crate) fn open(owner: &Path, standalone: bool) -> io::Result<(Self, File)> {
-        let (dir, parent) = if standalone {
-            fs::create_dir(owner)?;
-            (owner.to_owned(), None)
+    fn open(owner: &Directory, standalone: bool, removed: Option<Arc<AtomicBool>>) -> io::Result<(Self, File)> {
+        let replaced = || io::Error::other("The action’s control group was replaced.");
+        let parent = owner.open_verified().ok_or_else(replaced)?;
+        let (dir, nested) = if standalone {
+            (parent, None)
         } else {
-            let parent = match fs::create_dir(owner) {
-                Ok(()) => Some(ActionDirectory(owner.to_owned())),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && owner.is_dir() => None,
-                Err(error) => return Err(error),
+            let path = parent.path.join("project-action");
+            create_cgroup_dir(&path)?;
+            let nested = ActionDirectory {
+                child: Directory::identify(path)?,
+                _owner: parent,
+                removed: removed.unwrap_or_else(|| Arc::new(AtomicBool::new(false))),
             };
-            let child = owner.join("project-action");
-            create_cgroup_dir(&child)?;
-            (child, parent)
+            let dir = nested.child.open_verified().ok_or_else(replaced)?;
+            (dir, Some(nested))
         };
-        if !cgroup_is_empty(&dir) {
+        if GroupState::read(&dir.path) != GroupState::Empty {
             return Err(io::Error::other("A project action is still running here."));
         }
-        let dir = ActionDirectory(dir);
-        let kill = OpenOptions::new().write(true).open(dir.0.join("cgroup.kill"))?;
-        let procs = open_procs_for_exec(&dir.0)?;
+        let kill = OpenOptions::new().write(true).open(dir.path.join("cgroup.kill"))?;
+        let procs = open_procs_for_exec(&dir.path)?;
+        if !owner.current() || nested.as_ref().is_some_and(|group| !group.child.current()) {
+            return Err(replaced());
+        }
         Ok((
             Self {
                 kill,
-                dir,
-                _owner: parent,
+                dir: Arc::new(dir),
+                _nested: nested,
             },
             procs,
         ))
@@ -670,17 +1006,17 @@ impl ProjectActionGroup {
     pub(crate) fn finish(&mut self) -> io::Result<()> {
         self.kill.write_all(b"1\n")?;
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !cgroup_is_empty(&self.dir.0) && Instant::now() < deadline {
+        while !cgroup_is_empty(&self.dir.path) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        if !cgroup_is_empty(&self.dir.0) {
+        if !cgroup_is_empty(&self.dir.path) {
             return Err(io::Error::other("The project action did not stop."));
         }
         Ok(())
     }
 }
 
-fn prepare_root(root: &Path) -> io::Result<()> {
+fn prepare_root(root: &Path) -> io::Result<PathBuf> {
     let meta = fs::metadata(root)?;
     if !meta.is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory"));
@@ -695,17 +1031,14 @@ fn prepare_root(root: &Path) -> io::Result<()> {
     let threads_dir = root.join(ipc_cgroup::THREADS_DIR_NAME);
     create_cgroup_dir(&threads_dir)?;
     enable_controllers(&threads_dir);
-    let probe = threads_dir.join(format!(".probe-{}", std::process::id()));
-    create_cgroup_dir(&probe)?;
-    let _ = fs::remove_dir(&probe);
-    Ok(())
+    Ok(threads_dir)
 }
 
 fn create_cgroup_dir(dir: &Path) -> io::Result<()> {
     match fs::create_dir(dir) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            if fs::metadata(dir)?.is_dir() {
+            if fs::symlink_metadata(dir)?.is_dir() {
                 Ok(())
             } else {
                 Err(io::Error::new(io::ErrorKind::AlreadyExists, "path is not a directory"))
@@ -743,7 +1076,10 @@ fn enable_controllers(dir: &Path) {
 }
 
 fn write_cgroup_file(path: &Path, content: &str) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).open(path)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
     file.write_all(content.as_bytes())
 }
 
@@ -771,13 +1107,37 @@ fn kill_cgroup_procs_fallback(dir: &Path, keep_pids: &[u32]) {
     let self_pid = std::process::id();
     let freeze_path = dir.join("cgroup.freeze");
     let froze = write_cgroup_file(&freeze_path, "1\n").is_ok();
-    if let Ok(procs) = fs::read_to_string(dir.join("cgroup.procs")) {
-        for line in procs.lines() {
-            if let Ok(pid) = line.trim().parse::<u32>()
-                && pid != self_pid
-                && !keep_pids.contains(&pid)
-            {
-                sys::signal_pid(pid, libc::SIGKILL);
+    let mut pids = Vec::new();
+    collect_cgroup_pids(dir, &mut pids);
+    let mut members = Vec::new();
+    let mut pending = pids
+        .into_iter()
+        .filter(|&pid| pid != self_pid && !keep_pids.contains(&pid))
+        .peekable();
+    while pending.peek().is_some() {
+        let Ok(scan_reserve) = File::open(dir) else { break };
+        let mut candidates = HashMap::new();
+        while candidates.len() < 64
+            && let Some(&pid) = pending.peek()
+        {
+            match sys::PidFd::open(pid) {
+                Ok(fd) => {
+                    candidates.insert(pid, fd);
+                }
+                Err(error) if matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => break,
+                Err(_) => {}
+            }
+            pending.next();
+        }
+        drop(scan_reserve);
+        if candidates.is_empty() {
+            break;
+        }
+        members.clear();
+        collect_cgroup_pids(dir, &mut members);
+        for pid in &members {
+            if let Some(process) = candidates.remove(pid) {
+                let _ = process.terminate(true);
             }
         }
     }
@@ -787,23 +1147,28 @@ fn kill_cgroup_procs_fallback(dir: &Path, keep_pids: &[u32]) {
 }
 
 fn cgroup_is_empty(dir: &Path) -> bool {
-    if let Ok(events) = fs::read_to_string(dir.join("cgroup.events")) {
-        for line in events.lines() {
-            if let Some(val) = line.strip_prefix("populated ") {
-                return val.trim() == "0";
-            }
+    GroupState::read(dir).vacant()
+}
+
+fn remove_empty_sessions(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("session-"))
+            .is_some_and(|id| id.len() == 24 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            let _ = fs::remove_dir(entry.path());
         }
-    }
-    match fs::read_to_string(dir.join("cgroup.procs")) {
-        Ok(procs) => procs.trim().is_empty(),
-        Err(_) => true,
     }
 }
 
-fn remove_cgroup_dir(dir: &Path) {
+fn remove_cgroup_dir(dir: &Directory) {
     let deadline = Instant::now() + Duration::from_millis(500);
-    loop {
-        match fs::remove_dir(dir) {
+    while dir.current() {
+        match fs::remove_dir(&dir.path) {
             Ok(()) => return,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return,
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
@@ -827,16 +1192,96 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_action_releases_only_the_empty_owner_it_created() {
+    fn a_failed_action_releases_only_the_empty_child_it_created() {
         let root = temp_dir("setup");
         let owner = root.join("t-book");
-        assert!(ProjectActionGroup::open(&owner, false).is_err());
+        assert!(
+            ActionPlacement::thread(owner.clone())
+                .and_then(|placement| placement.open())
+                .is_err()
+        );
         assert!(!owner.exists());
         fs::create_dir(&owner).unwrap();
-        assert!(ProjectActionGroup::open(&owner, false).is_err());
+        assert!(
+            ActionPlacement::thread(owner.clone())
+                .and_then(|placement| placement.open())
+                .is_err()
+        );
         assert!(owner.is_dir());
         assert!(!owner.join("project-action").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn machine_activity_uses_each_live_identity_once_and_keeps_server_arguments_private() {
+        use crowbar_protocol::lever::{ActivityThread, ProcessRole};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        if !sys::in_reaper_test() {
+            return;
+        }
+
+        let dir = temp_dir("activity");
+        let mut log = Log::open(dir.join("test.log")).unwrap();
+        fs::write(dir.join("cgroup.procs"), "").unwrap();
+        let mut groups = CgroupManager::init(dir.clone(), &mut log);
+        let book = groups.prepare_work("book", None, None).unwrap().unwrap();
+        let trip = groups.prepare_work("trip", None, None).unwrap().unwrap();
+        fs::write(dir.join("mcp-server"), "read line\n").unwrap();
+        let mut server = Command::new("/bin/sh")
+            .arg0("crowbar-lever")
+            .args(["mcp-server", "private-value"])
+            .current_dir(&dir)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut command = Command::new("/bin/sh")
+            .args(["-c", "read line"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = server.id();
+        let job = command.id();
+        let started = sys::start_time(pid).unwrap();
+        let birth = sys::start_time(job).unwrap();
+        groups.record_fallback_process("trip", pid, started);
+        fs::write(book.join("cgroup.procs"), format!("{pid}\n{pid}\n4294967295\n")).unwrap();
+        fs::write(trip.join("cgroup.procs"), format!("{job}\n")).unwrap();
+        let mut owners = HashMap::new();
+        owners.insert(
+            "trip".into(),
+            ProcessOwners {
+                commands: HashMap::from([((job, birth), (4, Some("helper".into()))), ((pid, started), (7, None))]),
+                ..Default::default()
+            },
+        );
+        let scan = Inspection { groups, owners };
+        let mut rows = ["trip", "book"].map(|id| {
+            serde_json::from_value::<ActivityThread>(serde_json::json!({
+                "thread":id,"project":id,"title":id,"working":false,"waiting":false,"outcome":"done",
+                "queued":false,"requests":[],"helpers":[],"waits":0,"assignments":0,"processes":[]
+            }))
+            .unwrap()
+        });
+        scan.measure(&mut rows);
+        assert_eq!(rows[0].processes.len(), 1);
+        assert_eq!(rows[0].processes[0].pid, job);
+        assert_eq!(rows[0].processes[0].helper.as_deref(), Some("helper"));
+        assert_eq!(rows[0].processes[0].turn, Some(4));
+        assert_eq!(rows[1].processes.len(), 1);
+        assert_eq!(rows[1].processes[0].role, ProcessRole::McpServer);
+        assert_eq!(rows[1].processes[0].pid, pid);
+        assert!(rows[1].processes[0].cpu_ms.is_some());
+        assert!(rows[1].processes[0].resident_bytes.is_some());
+        assert!(!serde_json::to_string(&rows).unwrap().contains("private-value"));
+        drop(server.stdin.take());
+        drop(command.stdin.take());
+        server.wait().unwrap();
+        command.wait().unwrap();
+        scan.measure(&mut rows);
+        assert!(rows.iter().all(|r| r.processes.is_empty()));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -846,9 +1291,9 @@ mod tests {
         let mut log = Log::open(log_path.clone()).unwrap();
         let missing = dir.join("no-such-cgroup");
 
-        let mgr = CgroupManager::init(missing.clone(), &mut log);
+        let mut mgr = CgroupManager::init(missing.clone(), &mut log);
         assert!(mgr.project_action_dir("t-new").is_none());
-        assert!(mgr.prepare_thread_group("t-abc", &mut log).is_none());
+        assert!(mgr.prepare_work("t-abc", None, None).unwrap().is_none());
 
         let logged = fs::read_to_string(&log_path).unwrap();
         assert!(logged.contains("error:"), "{logged}");
@@ -893,6 +1338,603 @@ mod tests {
         assert!(waits.len() < 2 || waits.iter().any(|delay| *delay > Duration::from_millis(75)));
     }
 
+    fn group_child(group: i32) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        Command::new("cat")
+            .process_group(group)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    fn finish_pending(groups: &mut CgroupManager, mut pending: Vec<sys::HeldTree>) {
+        while let Some(tree) = pending.pop() {
+            std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
+            let _pass = sys::cleanup_pass();
+            pending.extend(groups.kill_fallback_tree(tree, &[]));
+        }
+    }
+
+    #[test]
+    fn one_cleanup_pass_retries_a_probe_without_a_thread_until_its_worker_exits() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let mut groups = CgroupManager::disabled();
+        let mut probe = group_child(0);
+        let pid = probe.id();
+        let started = sys::start_time(pid).unwrap();
+        let mut worker = group_child(i32::try_from(pid).unwrap());
+        sys::REFUSE_SIGNALS_TO.set(Some(worker.id()));
+        let pending = {
+            let _pass = sys::cleanup_pass();
+            let tree = sys::HeldTree::begin(pid, started, &[], |pid| groups.fallback_target(pid)).unwrap();
+            groups.kill_fallback_tree(tree, &[])
+        };
+        finish_pending(&mut groups, pending.into_iter().collect());
+        sys::REFUSE_SIGNALS_TO.set(None);
+        let probe_status = probe.wait().unwrap();
+        let next = groups.next_fallback_check().unwrap();
+        groups.forget_reaped_groups();
+        let retained = groups.next_fallback_check();
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        groups.retry_fallback_kills(|_| Vec::new());
+        let worker_status = worker.wait().unwrap();
+        groups.forget_reaped_groups();
+        assert_eq!(probe_status.signal(), Some(libc::SIGKILL));
+        assert_eq!(retained, Some(next), "probe worker ended with {worker_status}");
+        assert_eq!(worker_status.signal(), Some(libc::SIGKILL));
+        assert!(groups.next_fallback_check().is_none());
+    }
+
+    #[test]
+    fn one_cleanup_pass_retries_only_the_verified_child_even_in_a_new_group() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut log = Log::open(root.path().join("test.log")).unwrap();
+        fs::write(root.path().join("cgroup.procs"), "").unwrap();
+        let mut groups = CgroupManager::init(root.path().into(), &mut log);
+        let other = groups.prepare_work("other", None, None).unwrap().unwrap();
+        let mut harness = group_child(0);
+        let original = (harness.id(), sys::start_time(harness.id()).unwrap());
+        assert!(harness.wait().unwrap().success());
+        let mut target = group_child(0);
+        let group = i32::try_from(target.id()).unwrap();
+        let mut others: [_; 5] = std::array::from_fn(|_| group_child(group));
+        let [stale, kept, moved, separate, pending] = others.each_ref().map(std::process::Child::id);
+        fs::write(other.join("cgroup.procs"), format!("{moved}\n")).unwrap();
+        for pid in [target.id(), stale, kept, moved, separate, pending] {
+            let started = sys::start_time(pid).unwrap() + u64::from(pid == stale);
+            groups.ending_children.insert(
+                (pid, started),
+                EndingChild {
+                    thread: Some(if pid == separate { "other" } else { "thread" }.into()),
+                    origin: budgets::Origin::Known(None),
+                    group: original,
+                    signalled: pid != pending,
+                },
+            );
+        }
+        let earlier = groups.earlier_members("thread", None, &[kept]).pids;
+        let current = groups.session_child_pids("thread", pending, &[kept]);
+        groups.kill_thread_group("thread", &[kept]);
+        let stopped = target.wait().unwrap();
+        let protected = others.each_mut().map(|process| process.wait().unwrap());
+        assert_eq!(earlier, [target.id()]);
+        assert!(current.is_empty());
+        assert_eq!(stopped.signal(), Some(libc::SIGKILL));
+        assert!(protected.iter().all(std::process::ExitStatus::success), "{protected:?}");
+    }
+
+    #[test]
+    fn one_cleanup_pass_does_not_retire_a_held_child_that_has_already_been_reaped() {
+        let mut groups = CgroupManager::disabled();
+        groups.prepare_work("thread", Some("book"), None).unwrap();
+        let mut harness = group_child(0);
+        let group = harness.id();
+        groups.record_fallback_process("thread", group, sys::start_time(group).unwrap());
+        let mut worker = group_child(i32::try_from(group).unwrap());
+        sys::REFUSE_SIGNALS_TO.set(Some(worker.id()));
+        let pending = {
+            let _pass = sys::cleanup_pass();
+            groups.kill_thread_group("thread", &[])
+        };
+        sys::REFUSE_SIGNALS_TO.set(None);
+        assert!(worker.wait().unwrap().success());
+        groups.forget_reaped_groups();
+        assert!(groups.ending_children.is_empty());
+        assert!(!pending.is_empty());
+        finish_pending(&mut groups, pending);
+        harness.wait().unwrap();
+        groups.prune_fallback_groups("thread", &[]);
+        assert!(groups.ending_children.is_empty());
+        assert!(!groups.retired("thread"));
+        assert!(groups.prepare_work("thread", Some("trip"), None).unwrap().is_none());
+    }
+
+    #[test]
+    fn one_cleanup_pass_leaves_a_command_that_moved_to_another_control_group_alone() {
+        if !sys::in_reaper_test() {
+            return;
+        }
+        let outcomes = [false, true].map(stop_after_group_move);
+        assert!(outcomes.iter().all(std::process::ExitStatus::success), "{outcomes:?}");
+    }
+
+    fn stop_after_group_move(automatic: bool) -> std::process::ExitStatus {
+        let root = tempfile::tempdir().unwrap();
+        let mut log = Log::open(root.path().join("test.log")).unwrap();
+        fs::write(root.path().join("cgroup.procs"), "").unwrap();
+        let mut groups = CgroupManager::init(root.path().into(), &mut log);
+        let other = groups.prepare_work("other", None, None).unwrap().unwrap();
+        let mut harness = group_child(0);
+        let group = harness.id();
+        groups.record_fallback_process("thread", group, sys::start_time(group).unwrap());
+        let mut worker = group_child(i32::try_from(group).unwrap());
+        let pid = worker.id();
+        assert!(harness.wait().unwrap().success());
+        sys::REFUSE_SIGNALS_TO.set(Some(pid));
+        groups.kill_thread_group("thread", &[]);
+        sys::REFUSE_SIGNALS_TO.set(None);
+        let next = groups.next_fallback_check().unwrap();
+        fs::write(other.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+        let was_owned = groups.thread_id_for_pid(pid);
+        let visible = groups.thread_child_pids("thread", None, &[]);
+        if automatic {
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            groups.retry_fallback_kills(|_| Vec::new());
+        } else {
+            let pending = {
+                let _pass = sys::cleanup_pass();
+                groups.kill_thread_group("thread", &[])
+            };
+            finish_pending(&mut groups, pending);
+        }
+        let restored = !groups.retired("thread") && groups.next_fallback_check().is_none();
+        groups.forget_reaped_groups();
+        groups.prune_fallback_groups("thread", &[]);
+        let retired = groups.retired("thread");
+        let frozen = sys::process_state(pid) == Some('T');
+        if frozen {
+            sys::signal_pid(pid, libc::SIGCONT);
+        }
+        let status = worker.wait().unwrap();
+        assert!(!frozen);
+        assert!(!retired);
+        assert!(
+            restored,
+            "a transferred group kept a reservation or scheduled another retry, automatic={automatic}"
+        );
+        assert_eq!(was_owned.as_deref(), Some("other"));
+        assert!(visible.is_empty());
+        status
+    }
+
+    #[test]
+    fn one_cleanup_pass_graceful_departure_releases_a_wholly_transferred_group() {
+        graceful_transfer(false);
+    }
+
+    #[test]
+    fn one_cleanup_pass_a_cached_departure_does_not_release_an_unseen_worker() {
+        if !sys::in_reaper_test() {
+            return;
+        }
+        sys::disable_child_lists_for_test();
+        graceful_transfer(true);
+    }
+
+    fn graceful_transfer(late: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let mut log = Log::open(root.path().join("test.log")).unwrap();
+        fs::write(root.path().join("cgroup.procs"), "").unwrap();
+        let mut groups = CgroupManager::init(root.path().into(), &mut log);
+        let other = groups.prepare_work("other", None, None).unwrap().unwrap();
+        groups.placement_disabled = true;
+        groups.prepare_work("thread", Some("book"), None).unwrap();
+        let mut harness = group_child(0);
+        let group = harness.id();
+        groups.record_fallback_process("thread", group, sys::start_time(group).unwrap());
+        let mut worker = group_child(i32::try_from(group).unwrap());
+        let pid = worker.id();
+        let cached = late.then(|| {
+            let pass = sys::cleanup_pass();
+            assert!(sys::descendants(std::process::id()).contains(&pid));
+            pass
+        });
+        let mut second = group_child(i32::try_from(group).unwrap());
+        groups.retire("thread", Some(group));
+        assert!(harness.wait().unwrap().success());
+        groups.prune_fallback_groups("thread", &[]);
+        assert!(groups.retired("thread"));
+        fs::write(other.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+        groups.forget_reaped_groups();
+        drop(cached);
+        assert_eq!(groups.earlier_members("thread", None, &[]).pids, [second.id()]);
+        assert_eq!(
+            groups.prepare_work("thread", Some("trip"), None).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        fs::write(other.join("cgroup.procs"), format!("{pid}\n{}\n", second.id())).unwrap();
+        groups.forget_reaped_groups();
+        let owner = groups.thread_id_for_pid(pid);
+        let earlier = groups.earlier_members("thread", None, &[]).pids;
+        let next = groups.prepare_work("thread", Some("trip"), None);
+        assert!(worker.wait().unwrap().success());
+        assert!(second.wait().unwrap().success());
+        assert_eq!(owner.as_deref(), Some("other"));
+        assert!(earlier.is_empty());
+        assert!(
+            next.is_ok(),
+            "a wholly transferred group blocked the new project: {next:?}"
+        );
+        assert!(!groups.retired("thread"));
+    }
+
+    #[derive(Clone, Copy)]
+    enum TransferAt {
+        BeforeCheck,
+        Delivery,
+        NoDescriptors,
+    }
+
+    #[test]
+    fn one_cleanup_pass_releases_a_transferred_hold_after_descriptor_exhaustion() {
+        if run_with_private_descriptor_limit("one_cleanup_pass_releases_a_transferred_hold_after_descriptor_exhaustion")
+        {
+            check_hold_after_transfer(TransferAt::NoDescriptors);
+        }
+    }
+
+    #[test]
+    fn one_cleanup_pass_dropping_a_pending_stop_releases_a_transferred_process() {
+        if !sys::in_reaper_test() {
+            return;
+        }
+        sys::disable_child_lists_for_test();
+        let root = tempfile::tempdir().unwrap();
+        let mut log = Log::open(root.path().join("test.log")).unwrap();
+        fs::write(root.path().join("cgroup.procs"), "").unwrap();
+        let mut groups = CgroupManager::init(root.path().into(), &mut log);
+        let other = groups.prepare_work("other", None, None).unwrap().unwrap();
+        let mut worker = group_child(0);
+        let pid = worker.id();
+        groups.record_fallback_process("thread", pid, sys::start_time(pid).unwrap());
+        let pending = {
+            let _pass = sys::cleanup_pass();
+            groups.kill_thread_group("thread", &[])
+        };
+        assert_eq!(pending.len(), 1);
+        fs::write(other.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+        drop(pending);
+        let frozen = sys::process_state(pid) == Some('T');
+        if frozen {
+            sys::signal_pid(pid, libc::SIGCONT);
+        }
+        let status = worker.wait().unwrap();
+        assert!(status.success() && !frozen, "frozen={frozen}, {status}");
+    }
+
+    #[test]
+    fn one_cleanup_pass_releases_only_its_own_hold_after_a_transfer() {
+        check_hold_after_transfer(TransferAt::BeforeCheck);
+        check_hold_after_transfer(TransferAt::Delivery);
+    }
+
+    fn check_hold_after_transfer(at: TransferAt) {
+        for already_stopped in [false, true] {
+            for placed in [Some("thread"), None] {
+                transferred_hold(placed, already_stopped, at);
+            }
+        }
+    }
+
+    fn transferred_hold(placed: Option<&str>, already_stopped: bool, at: TransferAt) {
+        use rustix::process::{Resource, getrlimit, setrlimit};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut log = Log::open(root.path().join("test.log")).unwrap();
+        fs::write(root.path().join("cgroup.procs"), "").unwrap();
+        let mut groups = CgroupManager::init(root.path().into(), &mut log);
+        let other = groups.prepare_work("other", None, None).unwrap().unwrap();
+        let mut worker = group_child(0);
+        let pid = worker.id();
+        let birth = sys::start_time(pid).unwrap();
+        let wait_for_stop = || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while sys::process_state(pid) != Some('T') {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        if already_stopped {
+            sys::signal_pid(pid, libc::SIGSTOP);
+            wait_for_stop();
+        }
+        let original = if let Some(thread) = placed {
+            let dir = groups.prepare_work(thread, None, None).unwrap().unwrap();
+            fs::write(dir.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+            Some(dir)
+        } else {
+            groups.record_fallback_process("thread", pid, birth);
+            None
+        };
+        let mut held = {
+            let _pass = sys::cleanup_pass();
+            sys::HeldTree::begin(pid, birth, &[], |child| groups.stop_target(child, placed)).unwrap()
+        };
+        wait_for_stop();
+        let transfer = move || {
+            if let Some(dir) = original {
+                fs::write(dir.join("cgroup.procs"), "").unwrap();
+            }
+            fs::write(other.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+        };
+        if matches!(at, TransferAt::Delivery) {
+            sys::AFTER_PIDFD_OPEN.set(Some((pid, Box::new(transfer))));
+        } else {
+            transfer();
+        }
+        std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
+        let saved = getrlimit(Resource::Nofile);
+        if matches!(at, TransferAt::NoDescriptors) {
+            let mut limited = saved;
+            limited.current = Some(0);
+            setrlimit(Resource::Nofile, limited).unwrap();
+        }
+        let pending = if let Some(thread) = placed {
+            groups.kill_placed_harness(thread, &mut held);
+            None
+        } else {
+            let _pass = sys::cleanup_pass();
+            groups.kill_fallback_tree(held, &[])
+        };
+        if matches!(at, TransferAt::NoDescriptors) {
+            setrlimit(Resource::Nofile, saved).unwrap();
+        }
+        finish_pending(&mut groups, pending.into_iter().collect());
+        let frozen = sys::process_state(pid) == Some('T');
+        if frozen {
+            sys::signal_pid(pid, libc::SIGCONT);
+        }
+        let result = worker.wait().unwrap();
+        assert!(sys::AFTER_PIDFD_OPEN.take().is_none());
+        assert!(result.success(), "the transferred command exited with {result}");
+        assert_eq!(frozen, already_stopped);
+    }
+
+    #[test]
+    fn machine_activity_fallback_stop_rechecks_the_session_before_signalling_a_process() {
+        use rustix::fs::{CWD, Mode, mkfifoat};
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{Command, Stdio};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let thread = fixture.path();
+        let session = thread.join("session-0123456789abcdef01234567");
+        fs::create_dir(&session).unwrap();
+        let child = || Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let mut left = child();
+        let mut current = child();
+        let procs = thread.join("cgroup.procs");
+        fs::write(&procs, format!("{}\n", left.id())).unwrap();
+        let members = session.join("cgroup.procs");
+        mkfifoat(CWD, &members, Mode::RUSR | Mode::WUSR).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut initial = OpenOptions::new().write(true).open(&members).unwrap();
+                fs::write(&procs, "").unwrap();
+                fs::remove_file(&members).unwrap();
+                fs::write(&members, format!("{}\n", current.id())).unwrap();
+                writeln!(initial, "{}", current.id()).unwrap();
+            });
+            kill_cgroup_procs_fallback(thread, &[]);
+        });
+        drop(left.stdin.take());
+        drop(current.stdin.take());
+        let moved = left.wait().unwrap();
+        let stopped = current.wait().unwrap();
+        assert!(moved.success(), "the process left before Stop: {moved}");
+        assert_eq!(stopped.signal(), Some(libc::SIGKILL));
+    }
+
+    fn run_with_private_descriptor_limit(name: &str) -> bool {
+        use std::process::Command;
+        const CHILD: &str = "LEVER_TEST_LOW_DESCRIPTOR_LIMIT";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("{module}::{name}"),
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return false;
+        }
+        true
+    }
+
+    #[test]
+    fn one_cleanup_pass_preserves_room_to_stop_every_member_when_handles_are_scarce() {
+        use rustix::process::{Resource, getrlimit, setrlimit};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::ExitStatusExt;
+        if !run_with_private_descriptor_limit(
+            "one_cleanup_pass_preserves_room_to_stop_every_member_when_handles_are_scarce",
+        ) {
+            return;
+        }
+        for pending in [false, true] {
+            let harness = group_child(0);
+            let root = harness.id();
+            let started = sys::start_time(root).unwrap();
+            let mut jobs = vec![harness];
+            jobs.extend((0..6).map(|_| group_child(i32::try_from(root).unwrap())));
+            let saved = getrlimit(Resource::Nofile);
+            let mut limited = saved;
+            let free: [_; 4] = std::array::from_fn(|_| File::open("/proc/self").unwrap());
+            limited.current = Some(u64::try_from(free[3].as_raw_fd()).unwrap() + 1);
+            setrlimit(Resource::Nofile, limited).unwrap();
+            drop(free);
+            if pending {
+                let mut groups = CgroupManager::disabled();
+                groups.record_fallback_process("thread", root, started);
+                let held = {
+                    let _pass = sys::cleanup_pass();
+                    groups.kill_thread_group("thread", &[])
+                };
+                finish_pending(&mut groups, held);
+            } else {
+                sys::kill_all_of_harness(root, started, &[]);
+            }
+            setrlimit(Resource::Nofile, saved).unwrap();
+            let statuses: Vec<_> = jobs
+                .into_iter()
+                .map(|mut job| {
+                    if sys::process_state(job.id()) == Some('T') {
+                        sys::signal_pid(job.id(), libc::SIGCONT);
+                    }
+                    job.wait().unwrap()
+                })
+                .collect();
+            assert!(
+                statuses.iter().all(|status| status.signal() == Some(libc::SIGKILL)),
+                "pending={pending}, {statuses:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn machine_activity_keeps_a_posix_group_for_retry_when_the_process_scan_runs_out_of_descriptors() {
+        use rustix::process::{Resource, getrlimit, setrlimit};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        if !run_with_private_descriptor_limit(
+            "machine_activity_keeps_a_posix_group_for_retry_when_the_process_scan_runs_out_of_descriptors",
+        ) {
+            return;
+        }
+        let mut groups = CgroupManager::disabled();
+        let mut worker = Command::new("cat")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = worker.id();
+        let handle = sys::PidFd::open(pid).unwrap();
+        groups.record_fallback_process("book", pid, sys::start_time(pid).unwrap());
+        groups.retire("book", None);
+        let saved = getrlimit(Resource::Nofile);
+        let mut limited = saved;
+        let one = File::open("/proc/self").unwrap();
+        limited.current = Some(u64::try_from(one.as_raw_fd()).unwrap() + 1);
+        setrlimit(Resource::Nofile, limited).unwrap();
+        drop(one);
+        groups.kill_thread_group("book", &[]);
+        setrlimit(Resource::Nofile, saved).unwrap();
+        let retry = groups.retired("book");
+        let owner = groups.thread_id_for_pid(pid);
+        let alive = !handle.has_exited();
+        groups.kill_thread_group("book", &[]);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !handle.has_exited() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let stopped = handle.has_exited();
+        drop(worker.stdin.take());
+        let _ = worker.wait();
+        assert!(
+            alive && retry && stopped,
+            "alive={alive}, retry={retry}, owner={owner:?}, stopped={stopped}"
+        );
+        assert_eq!(owner.as_deref(), Some("book"));
+        groups.prune_fallback_groups("book", &[]);
+        assert!(!groups.retired("book"));
+    }
+
+    #[test]
+    fn machine_activity_fallback_leaves_room_to_verify_membership_and_retains_survivors() {
+        use rustix::process::{Resource, getrlimit, setrlimit};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{Command, Stdio};
+
+        if !run_with_private_descriptor_limit(
+            "machine_activity_fallback_leaves_room_to_verify_membership_and_retains_survivors",
+        ) {
+            return;
+        }
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let mut log = Log::open(root.join("test.log")).unwrap();
+        fs::write(root.join("cgroup.procs"), "").unwrap();
+        let mut groups = CgroupManager::init(root.to_owned(), &mut log);
+        let thread = groups.prepare_work("book", None, None).unwrap().unwrap();
+        let session = thread.join("session-0123456789abcdef01234567");
+        fs::create_dir(&session).unwrap();
+        fs::write(thread.join("cgroup.procs"), "").unwrap();
+        let mut jobs: Vec<_> = (0..8)
+            .map(|_| Command::new("cat").stdin(Stdio::piped()).spawn().unwrap())
+            .collect();
+        let pids = jobs.iter().map(|p| p.id().to_string()).collect::<Vec<_>>().join("\n");
+        fs::write(session.join("cgroup.procs"), pids).unwrap();
+        let saved = getrlimit(Resource::Nofile);
+        let mut limited = saved;
+        let [one, two, three, four] = std::array::from_fn(|_| File::open(root).unwrap());
+        limited.current = Some(u64::try_from(four.as_raw_fd()).unwrap() + 1);
+        fs::write(thread.join("cgroup.events"), "populated 1\n").unwrap();
+        groups.retire("book", None);
+        setrlimit(Resource::Nofile, limited).unwrap();
+        drop(one);
+        groups.kill_thread_group("book", &[]);
+        let retry = groups.retired("book");
+        drop((two, three, four));
+        kill_cgroup_procs_fallback(&thread, &[]);
+        setrlimit(Resource::Nofile, saved).unwrap();
+        let signals = jobs
+            .iter_mut()
+            .map(|child| {
+                drop(child.stdin.take());
+                child.wait().unwrap().signal()
+            })
+            .collect::<Vec<_>>();
+
+        fs::write(session.join("cgroup.procs"), "").unwrap();
+        assert!(
+            signals.iter().all(|s| *s == Some(libc::SIGKILL)) && retry,
+            "signals={signals:?}, retry={retry}"
+        );
+        fs::write(thread.join("cgroup.events"), "populated 0\n").unwrap();
+        groups.kill_thread_group("book", &[]);
+        assert!(!groups.retired("book"));
+    }
+
+    #[test]
+    fn machine_activity_fallback_checks_nested_sessions_when_events_are_unavailable() {
+        let fixture = tempfile::tempdir().unwrap();
+        let thread = fixture.path();
+        let session = thread.join("session-0123456789abcdef01234567");
+        fs::create_dir(&session).unwrap();
+        fs::write(thread.join("cgroup.procs"), "").unwrap();
+        fs::write(session.join("cgroup.procs"), "42\n").unwrap();
+        assert!(!cgroup_is_empty(thread));
+        fs::write(session.join("cgroup.procs"), "").unwrap();
+        assert!(cgroup_is_empty(thread));
+    }
+
     #[test]
     fn simulated_cgroup_root_prepares_threads_enables_controllers_and_kills() {
         let dir = temp_dir("sim");
@@ -912,8 +1954,8 @@ mod tests {
         );
         assert!(root.join("threads").is_dir());
 
-        assert!(mgr.prepare_thread_group("../escape", &mut log).is_none());
-        let tdir = mgr.prepare_thread_group("t-1234567890ab", &mut log).unwrap();
+        assert!(mgr.prepare_work("../escape", None, None).is_err());
+        let tdir = mgr.prepare_work("t-1234567890ab", None, None).unwrap().unwrap();
         assert_eq!(tdir, root.join("threads/t-1234567890ab"));
         assert!(tdir.is_dir());
 
@@ -953,19 +1995,22 @@ mod tests {
         if !sys::in_reaper_test() {
             return;
         }
-        let mut manager = CgroupManager {
-            root_dir: Some(PathBuf::from(DEFAULT_CGROUP_DIR)),
-            ..CgroupManager::disabled()
-        };
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::write(root.join("cgroup.procs"), "").unwrap();
+        let mut log = Log::open(root.join("test.log")).unwrap();
+        let mut manager = CgroupManager::init(root.to_owned(), &mut log);
+        manager.prepare_work("t-book", None, None).unwrap().unwrap();
+        manager.root_dir = Some(PathBuf::from(DEFAULT_CGROUP_DIR));
         let mut harness = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         let pid = harness.id();
         let started = sys::start_time(pid).unwrap();
         let pass = sys::cleanup_pass();
-        let mut tree = sys::HeldTree::begin(pid, started, &[]).unwrap();
-        manager.kill_placed_harness(&mut tree);
+        let mut tree = sys::HeldTree::begin(pid, started, &[], |_| true).unwrap();
+        manager.kill_placed_harness("t-book", &mut tree);
         drop(pass);
         harness.wait().unwrap();
-        let dir = manager.thread_dir("t-book").unwrap();
+        let dir = ipc_cgroup::thread_cgroup_dir(Path::new(DEFAULT_CGROUP_DIR), "t-book").unwrap();
         let path = ipc_cgroup::cgroup_path_from_dir(&dir).unwrap();
         let mut orphan = sys::ReapedOrphan {
             pid,
@@ -1013,17 +2058,17 @@ mod tests {
         let mut mgr = CgroupManager::init(root.clone(), &mut log);
         assert!(mgr.project_action_dir("t-new").is_some());
 
-        let dir_a = mgr.prepare_thread_group("t-aaaa", &mut log).unwrap();
+        let dir_a = mgr.prepare_work("t-aaaa", None, None).unwrap().unwrap();
         fs::write(dir_a.join("cgroup.kill"), "").unwrap();
         fs::write(dir_a.join("cgroup.events"), "populated 0\n").unwrap();
 
-        let dir_b = mgr.prepare_thread_group("t-bbbb", &mut log).unwrap();
+        let dir_b = mgr.prepare_work("t-bbbb", None, None).unwrap().unwrap();
         assert!(dir_b.is_dir());
         mgr.note_spawn_placement_failed("t-bbbb", &io::Error::from_raw_os_error(libc::EACCES), &mut log);
 
         assert!(mgr.project_action_dir("t-new").is_none());
         assert!(!dir_b.exists());
-        assert!(mgr.prepare_thread_group("t-cccc", &mut log).is_none());
+        assert!(mgr.prepare_work("t-cccc", None, None).unwrap().is_none());
 
         assert_eq!(mgr.thread_dir("t-aaaa"), Some(dir_a.clone()));
         mgr.kill_thread_group("t-aaaa", &[]);
@@ -1046,7 +2091,7 @@ mod tests {
         fs::write(root.join("cgroup.procs"), "").unwrap();
 
         let mut mgr = CgroupManager::init(root, &mut log);
-        let dir_a = mgr.prepare_thread_group("t-aaaa", &mut log).unwrap();
+        let dir_a = mgr.prepare_work("t-aaaa", None, None).unwrap().unwrap();
 
         let mut child = std::process::Command::new("/bin/sh");
         child

@@ -1,7 +1,8 @@
 # The thread control groups' contract
 
 Lever puts each thread's processes in a control group of the thread's own:
-`threads/<thread ID>`, under Lever's own control group, `/crowbar-lever`.
+`threads/<thread ID>` or `threads/.projects/<project ID>/<thread ID>` under
+Lever's own control group, `/crowbar-lever`.
 Fulcrum and the root helper each learn which thread a process belongs to by
 reading `/proc/<pid>/cgroup`, each with code of its own. These files are what
 that file can hold, with the thread each one names, written once.
@@ -14,6 +15,9 @@ names none.
 | File | The process is in | Thread |
 | --- | --- | --- |
 | [`thread.cgroup`](thread.cgroup) | A thread's control group | `t-0123456789ab` |
+| [`project-thread.cgroup`](project-thread.cgroup) | A thread under its project's limit | `t-0123456789ab` |
+| [`project-subgroup.cgroup`](project-subgroup.cgroup) | An action below a project thread | `t-0123456789ab` |
+| [`project-only.cgroup`](project-only.cgroup) | Only the project group | None |
 | [`thread-subgroup.cgroup`](thread-subgroup.cgroup) | A group inside a thread's, as a subagent's is | `t-0123456789ab` |
 | [`hybrid.cgroup`](hybrid.cgroup) | A thread's control group, on a machine that also has a named version 1 hierarchy | `t-0123456789ab` |
 | [`lever.cgroup`](lever.cgroup) | Lever's own group, `lever` | None |

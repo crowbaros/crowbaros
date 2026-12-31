@@ -156,7 +156,24 @@ fn thread_of_group(group: &[u8], threads: &str) -> Option<String> {
     let rest = without_deleted(group)
         .strip_prefix(threads.as_bytes())?
         .strip_prefix(b"/")?;
-    let thread = rest.split(|byte| *byte == b'/').next()?;
+    let mut parts = rest.split(|byte| *byte == b'/');
+    let thread = match parts.next()? {
+        b".projects" => {
+            let valid = |id: &[u8]| {
+                (1..=255).contains(&id.len())
+                    && id
+                        .iter()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            };
+            let project = parts.next()?;
+            let id = parts.next()?;
+            if !valid(project) || !valid(id) {
+                return None;
+            }
+            id
+        }
+        id => id,
+    };
     let thread = std::str::from_utf8(thread).ok()?;
     (!thread.is_empty()).then(|| thread.to_string())
 }
@@ -951,6 +968,24 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_group_alone_grants_no_thread_its_authority() {
+        let threads = "/crowbar-lever/threads";
+        for suffix in [
+            ".projects",
+            ".projects/p",
+            ".projects//t",
+            ".projects/../t",
+            ".projects/p/.probe",
+        ] {
+            let contents = format!("0::{threads}/{suffix}\n");
+            assert_eq!(
+                attribute(Some(contents.as_bytes()), threads).as_deref(),
+                Some(UNATTRIBUTED)
+            );
+        }
+    }
 
     #[test]
     fn a_threads_control_group_names_it() {

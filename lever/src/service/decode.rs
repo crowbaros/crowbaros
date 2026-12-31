@@ -315,6 +315,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Resume { .. }
         | ClientRequest::SearchHistory(_)
         | ClientRequest::OpenHistory { .. }
+        | ClientRequest::InspectActivity { .. }
         | ClientRequest::Decisions { .. }
         | ClientRequest::OpenDecision { .. }
         | ClientRequest::OpenRequest { .. }
@@ -575,7 +576,7 @@ const MAX_EXPECTED_FILES: usize = 32;
 const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
 const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
-     Role, access, after, continue_child, context, files, workspace, done_when and stop_when belong to one assignment. \
+     Role, access, after, continue_child, context, files, workspace, deadline, done_when and stop_when belong to one assignment. \
      Team, messages, earlier_turns, alternatives and report belong to the whole request.";
 
 pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
@@ -708,6 +709,15 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
             && crowbar_protocol::lever::DefinitionPath::try_from(format!("global/roles/{role}.md")).is_err()
         {
             return invalid("Choose a role by name from the available roles.");
+        }
+        if let Some(due) = &choice.deadline
+            && !(due.len() == 20
+                && due.ends_with('Z')
+                && due.parse::<jiff::Timestamp>().is_ok_and(|at| at.to_string() == *due))
+        {
+            return invalid(
+                "Give deadline as a UTC date and time to the second, such as 2030-06-01T18:00:00Z, or omit it.",
+            );
         }
         check_workspace(choice)?;
         if matches!(choice.workspace, Some(LaunchWorkspace::SystemCopy {})) && (group.messages || group.fleet.is_some())
@@ -980,6 +990,25 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Choose a thread or message.");
             }
             ClientRequest::OpenHistory { request, link }
+        }
+        "inspect-activity" => {
+            use crowbar_protocol::lever::ActivityAction;
+            let Ok(ClientRequest::InspectActivity { request, query }) = serde_json::from_value(value.clone()) else {
+                return refused("Check the Activity request.");
+            };
+            let valid = match &query {
+                ActivityAction::Read => true,
+                ActivityAction::Preview { thread } => crate::project::copies::valid_id(thread),
+                ActivityAction::Stop { thread, preview } => {
+                    crate::project::copies::valid_id(thread)
+                        && preview.len() == 64
+                        && preview.bytes().all(|b| b.is_ascii_hexdigit())
+                }
+            };
+            if !valid || value.as_object().is_none_or(|fields| fields.len() != 3) {
+                return refused("Check the thread and its Stop preview.");
+            }
+            ClientRequest::InspectActivity { request, query }
         }
         "decisions" | "open-decision" => {
             use crowbar_protocol::lever::{DECISION_VERSION, DecisionTarget, StartNeed};
@@ -2516,6 +2545,10 @@ mod tests {
                     point: None,
                 },
             },
+            ClientRequest::InspectActivity {
+                request: 1,
+                query: crowbar_protocol::lever::ActivityAction::Read,
+            },
             ClientRequest::Decisions { version: 1 },
             ClientRequest::OpenDecision {
                 version: 1,
@@ -3246,6 +3279,7 @@ mod tests {
                     files: Vec::new(),
                     done_when: some("Name a line."),
                     stop_when: some("Stop before pushing."),
+                    deadline: None,
                     after: Vec::new(),
                     workspace: None,
                 }],

@@ -994,6 +994,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "models",
                 "move-to-project",
                 "decisions",
+                "inspect-activity",
                 "open-decision",
                 "open-goal-source",
                 "open-history",
@@ -1044,6 +1045,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         BTreeSet::from(
             [
                 "activity",
+                "activity-report",
                 "agent-home",
                 "changes",
                 "recovery-preview",
@@ -1970,6 +1972,17 @@ fn lever_speaks_every_message_documented_in_readme() {
     status["project"] = opened["project"].clone();
     let goals = ask_lever(&mut person, status);
     assert_eq!(goals["goals"], json!([saved["goal"]]), "{goals}");
+    let activity = ask_lever(&mut person, example("inspect-activity"));
+    assert_eq!(activity["reply"], "activity-report", "{activity}");
+    assert_eq!(activity["report"]["view"], "machine");
+    assert!(
+        activity["report"]["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["thread"] == source)
+    );
+    record(activity, &mut seen_replies, &mut seen_events);
     let outstanding = ask_lever(&mut person, example("decisions"));
     assert_eq!(outstanding["reply"], "decisions", "{outstanding}");
     assert_eq!(outstanding["version"], 1);

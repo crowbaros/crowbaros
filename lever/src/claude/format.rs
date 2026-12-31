@@ -270,6 +270,7 @@ pub(crate) fn format_tool_call(
         let kind = if matches!(
             tool,
             mcp::TOOL_DESKTOP_CONTEXT
+                | mcp::TOOL_WORK_LIMITS
                 | mcp::TOOL_READ_CLIPBOARD
                 | mcp::TOOL_READ_SELECTION
                 | mcp::TOOL_CAPTURE_WINDOW

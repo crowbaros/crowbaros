@@ -43,19 +43,19 @@ pub(super) struct Child {
 }
 
 pub(super) struct Families<'a> {
-    pub(super) live: HashMap<u32, &'a Child>,
+    pub(super) by_pid: HashMap<u32, &'a Child>,
     children: HashMap<u32, Vec<ProcessId>>,
 }
 
 impl<'a> Families<'a> {
-    pub(super) fn from_children(children: &'a [Child]) -> Self {
+    pub(super) fn from_children(children: impl IntoIterator<Item = &'a Child>) -> Self {
         let mut families = Self {
-            live: HashMap::new(),
+            by_pid: HashMap::new(),
             children: HashMap::new(),
         };
         for child in children {
             let id = child.process.id;
-            families.live.insert(id.pid, child);
+            families.by_pid.insert(id.pid, child);
             if let Some(parent) = child.parent {
                 families.children.entry(parent).or_default().push(id);
             }
@@ -63,8 +63,50 @@ impl<'a> Families<'a> {
         families
     }
 
+    pub(super) fn follow_adoptions(
+        &mut self,
+        parents: &mut HashMap<ProcessId, ProcessId>,
+        commands: &HashSet<ProcessId>,
+        traced: &super::CommandRoots,
+    ) {
+        let previous = std::mem::take(parents);
+        for child in self.by_pid.values() {
+            let id = child.process.id;
+            if !commands.contains(&id)
+                && let Some(parent) = child.parent.and_then(|pid| self.by_pid.get(&pid))
+                && parent.process.id.started <= id.started
+            {
+                parents.insert(id, parent.process.id);
+            }
+        }
+        let seen = |id: ProcessId| self.by_pid.get(&id.pid).is_some_and(|p| p.process.id == id);
+        for &id in previous.keys() {
+            if commands.contains(&id) || parents.contains_key(&id) || !seen(id) && !traced.contains_key(&id) {
+                continue;
+            }
+            let mut ancestor = id;
+            for _ in 0..previous.len() {
+                let Some(&parent) = previous.get(&ancestor) else { break };
+                if seen(parent) || traced.contains_key(&parent) {
+                    parents.entry(id).or_insert(parent);
+                    if !seen(id) {
+                        break;
+                    }
+                    if seen(parent) {
+                        self.children.entry(parent.pid).or_default().push(id);
+                        break;
+                    }
+                }
+                if commands.contains(&parent) {
+                    break;
+                }
+                ancestor = parent;
+            }
+        }
+    }
+
     pub(super) fn branch(&self, mut roots: Vec<ProcessId>, other_jobs: &HashSet<ProcessId>) -> HashSet<ProcessId> {
-        roots.retain(|id| self.live.get(&id.pid).is_some_and(|p| p.process.id == *id));
+        roots.retain(|id| self.by_pid.get(&id.pid).is_some_and(|p| p.process.id == *id));
         let mut result = HashSet::new();
         while let Some(id) = roots.pop() {
             if result.insert(id)
@@ -122,21 +164,11 @@ pub(super) fn process_arguments(raw: &[u8], name: Option<&str>) -> Vec<[u8; 32]>
 }
 
 pub(super) fn commands(pids: Vec<u32>, terminal_helper: &[&str], reported: &HashSet<ProcessId>) -> Vec<Child> {
-    checked_commands(pids, terminal_helper, reported).0
-}
-
-pub(super) fn checked_commands(
-    pids: Vec<u32>,
-    terminal_helper: &[&str],
-    reported: &HashSet<ProcessId>,
-) -> (Vec<Child>, bool) {
-    let mut complete = true;
     let mut commands = Vec::new();
     let mut servers = Vec::new();
     let mut helpers = HashSet::new();
     for pid in pids {
         let Some(process) = Process::open(pid) else {
-            complete = false;
             continue;
         };
         let name = sys::process_command(pid);
@@ -148,7 +180,7 @@ pub(super) fn checked_commands(
             helpers.insert(process.id);
         }
         let arguments = process_arguments(&args.raw, name.as_deref());
-        let family = sys::parent_group_session(pid);
+        let family = sys::parent_group_session(pid).filter(|_| !process.fd.has_exited());
         commands.push(Child {
             process,
             name,
@@ -163,7 +195,7 @@ pub(super) fn checked_commands(
         helpers.extend(Families::from_children(&commands).branch(servers, reported));
     }
     commands.retain(|child| !helpers.contains(&child.process.id));
-    (commands, complete)
+    commands
 }
 
 pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str], reported: &HashSet<ProcessId>) -> Vec<Child> {

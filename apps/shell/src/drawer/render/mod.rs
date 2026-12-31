@@ -265,6 +265,9 @@ impl AgentSurface {
     /// full-size view or a quote, then the header menu, and otherwise along
     /// the drawer.
     fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_machine(forward, cx) {
+            return;
+        }
         if forward && self.focus_paste_choice(window, cx) {
             return;
         }
@@ -2030,7 +2033,7 @@ impl Render for AgentSurface {
                     && this.renaming.is_none()
                     && !modifiers.modified()
                     && !this.input.focus_handle(cx).is_focused(w)
-                    && super::reading::scroll_by_key(&this.scroll.changes, key, px(20.))
+                    && super::focus::scroll_by_key(&this.scroll.changes, key, px(20.))
                 {
                     cx.stop_propagation();
                     cx.notify();
@@ -2042,7 +2045,7 @@ impl Render for AgentSurface {
                     && this.renaming.is_none()
                     && !modifiers.modified()
                     && !this.input.focus_handle(cx).is_focused(w)
-                    && super::reading::scroll_by_key(&this.scroll.subagent.handle, key, px(20.))
+                    && super::focus::scroll_by_key(&this.scroll.subagent.handle, key, px(20.))
                 {
                     cx.stop_propagation();
                     cx.notify();

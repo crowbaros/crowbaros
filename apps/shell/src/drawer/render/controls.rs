@@ -74,7 +74,7 @@ pub(super) fn scroll_panel(
                 })
                 .on_key_down(move |event, window, cx| {
                     if event.keystroke.modifiers == Modifiers::default()
-                        && super::super::reading::scroll_by_key(&keys, &event.keystroke.key, line)
+                        && super::super::focus::scroll_by_key(&keys, &event.keystroke.key, line)
                     {
                         cx.stop_propagation();
                         window.refresh();

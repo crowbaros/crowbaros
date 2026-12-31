@@ -467,9 +467,9 @@ conventions:
    Whenever Lever runs `crowbar <thing> <act> --json --input -` for a thread's
    (or subagent's) MCP tool call, and whenever Lever spawns a thread's harness
    process:
-   - Lever places the child into `<cgroup-dir>/threads/<thread_id>` (on Base,
-     `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`) before `exec` when
-     thread control groups are active.
+   - Before `exec`, Lever puts the child in `threads/<thread_id>` or
+     `threads/.projects/<project_id>/<thread_id>` under its delegated
+     control group when available.
    - Lever sets `CROWBAR_THREAD_ID=<thread_id>` in the child's environment
      (stripping it for `crowbar describe`, thread-less probe harnesses, and
      one-shot session discovery commands).
@@ -478,10 +478,10 @@ conventions:
    Lever's thread tag, and the root helper attributes the caller as follows:
    - **Control group first:** read the peer's Linux control group (preferring
      `SO_PEERPIDFD`, or `SO_PEERCRED` PID, against `/proc/<pid>/cgroup`). If
-     the peer is in `<cgroup-dir>/threads/<thread_id>`, attribute the act to
+     the peer is in either thread group or a subgroup, attribute the act to
      that `<thread_id>` — if `CROWBAR_THREAD_ID` disagrees, the control group
      wins.
-   - **Fallback tag:** if the peer is not in a `threads/<thread_id>` group,
+   - **Fallback tag:** for a peer outside the thread groups,
      honor a non-empty `CROWBAR_THREAD_ID` tag only when the peer is in
      Lever's own control group (`<cgroup-dir>/lever`) or when
      `<cgroup-dir>/threads` does not exist (thread control groups unavailable).

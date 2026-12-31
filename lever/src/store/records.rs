@@ -384,6 +384,7 @@ impl DelegateGroup {
             purpose: work.purpose.clone(),
             done_when: work.done_when.clone(),
             stop_when: work.stop_when.clone(),
+            deadline: None,
             context: None,
             continue_child: None,
             files: Vec::new(),
@@ -855,6 +856,8 @@ pub(crate) struct TaskConditions {
     pub done_when: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_when: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -1884,4 +1887,10 @@ pub(crate) struct LaunchRecord<'a> {
     pub(crate) switches: &'a Switches,
     pub(crate) folders: &'a [crate::project::Folder],
     pub(crate) receipt: &'a crowbar_protocol::lever::ThreadLaunch,
+}
+
+pub(crate) struct WaitingAssignment {
+    pub(crate) parent: String,
+    pub(crate) task: String,
+    pub(crate) deadline: Option<crowbar_protocol::lever::TaskDeadline>,
 }

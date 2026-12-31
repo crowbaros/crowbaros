@@ -300,6 +300,11 @@ impl Service {
         self.set_cgroups(crate::cgroup::CgroupManager::init(root, log));
     }
 
+    pub fn place_thread_for_test(&mut self, thread: &str) -> Result<PathBuf, String> {
+        self.prepare_work_group(thread)?
+            .ok_or_else(|| "Missing simulated group.".into())
+    }
+
     pub fn queries_for_test(&mut self, work: impl FnOnce(&mut Self)) -> usize {
         self.count_queries_for_test();
         work(self);

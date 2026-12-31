@@ -2,6 +2,7 @@
 //! request is routed to the part of the service that answers it, above every
 //! one of those parts.
 
+mod activity;
 mod fleet;
 mod search;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
@@ -28,6 +29,7 @@ use std::collections::HashMap;
 pub(super) struct PeerState {
     surface_peers: HashMap<u64, Option<String>>,
     searches: search::Searches,
+    inspections: Vec<activity::Inspection>,
     fleet: crate::fleet::Fleet,
     linked: fleet::Projects,
     paired_threads: HashMap<u64, crowbar_protocol::lever::PairedThreadsRequest>,
@@ -124,7 +126,10 @@ impl PeerState {
 
 impl PeerState {
     pub(super) fn peer_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
-        self.searches.fds().chain(self.fleet.fds())
+        self.searches
+            .fds()
+            .chain(self.fleet.fds())
+            .chain(self.inspections.iter().map(activity::Inspection::fd))
     }
 
     pub(super) fn event_seq(&self) -> u64 {
@@ -457,6 +462,7 @@ impl Service {
         if matches!(
             request,
             ClientRequest::ListProjects(_)
+                | ClientRequest::InspectActivity { .. }
                 | ClientRequest::Decisions { .. }
                 | ClientRequest::OpenDecision { .. }
                 | ClientRequest::OpenRequest { .. }
@@ -894,6 +900,7 @@ impl Service {
                 self.peers.searches.start(peer_id, path, query)
             }
             ClientRequest::OpenHistory { request, link } => self.open_history(request, link, log),
+            ClientRequest::InspectActivity { request, query } => self.inspect_activity(peer_id, request, query, log),
             ClientRequest::Decisions { .. } => self.list_decisions(log),
             ClientRequest::OpenDecision { link, .. } => self.open_decision(link, log),
             ClientRequest::OpenRequest { link } => self.handle_open_request(link, log),
@@ -1090,6 +1097,9 @@ impl Service {
         self.peers.task_contacts.remove(&peer_id);
         self.close_handoff_route(peer_id);
         self.peers.searches.cancel(peer_id);
+        for job in &mut self.peers.inspections {
+            job.cancel(peer_id);
+        }
         let was_surface = self.peers.forget_surface_peer(peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
         self.peers.keep_broadcasts(withdrawn);

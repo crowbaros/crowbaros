@@ -1705,3 +1705,108 @@ fn a_mixed_group_keeps_consent_for_the_full_access_delegate_moved_into_a_project
     assert_eq!(given["tasks"][1]["mode"], FULL, "{given}");
     assert!(given["tasks"][1]["copy"]["copy_path"].is_string(), "{given}");
 }
+
+#[test]
+fn machine_activity_cancels_every_copy_setup_in_the_attached_stop_scope() {
+    use std::fs;
+
+    let mut work = parent_on(HarnessKind::ClaudeCode, FULL);
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &work.parent);
+    let pair = &mut work.pair;
+    let saved = by_person(
+        pair,
+        &json!({"op":"update-project","project":project,
+        "scripts":[{"id":"check","name":"Check","command":"printf ready; exec sleep 8","run_on_copy_create":true}]}),
+    );
+    assert_eq!(saved["reply"], "project-updated", "{saved}");
+    let launch = tool(
+        pair,
+        "main",
+        "launch_thread",
+        json!({"project":project,
+        "workspace":{"type":"copy"},"instance":"fake","model":MODEL,"mode":"ask-first","request_id":"new-book"}),
+    );
+    let card = pair.request(&launch);
+    let reserved = card["detail"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("New thread    "))
+        .unwrap_or_else(|| panic!("{card}"));
+    let group = pair
+        .service
+        .place_thread_for_test(&pair.caller)
+        .unwrap()
+        .with_file_name(reserved);
+    let action = group.join("project-action");
+    fs::create_dir_all(&action).unwrap();
+    for dir in [&group, &action] {
+        fs::write(dir.join("cgroup.procs"), "").unwrap();
+        fs::write(dir.join("cgroup.kill"), "").unwrap();
+        fs::write(dir.join("cgroup.events"), "populated 0\n").unwrap();
+    }
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    let deadline = Instant::now() + LIMIT;
+    let run = loop {
+        let effects = pair.service.on_wake(&mut pair.log);
+        if let Some(reply) = effects.replies.iter().find(|reply| reply.peer_id == TOOL) {
+            panic!("Setup ended before Stop: {}", reply.message);
+        }
+        if let Some(event) = effects
+            .broadcasts
+            .iter()
+            .find(|event| event.message["event"] == "project-script" && event.message["stdout"] == "ready")
+        {
+            break event.message["run_id"].clone();
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    let parent = "t-origin";
+    pair.db
+        .execute(
+            "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at)
+         SELECT ?1,harness_instance,harness_name,mode,'Origin',cwd,1,1 FROM threads WHERE id=?2",
+            [parent, &pair.caller],
+        )
+        .unwrap();
+    pair.db
+        .execute(
+            "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd) VALUES (?1,?2,1,'fake',?3)",
+            rusqlite::params![pair.caller, parent, pair.project.to_str().unwrap()],
+        )
+        .unwrap();
+    let inspect = |query| json!({"op":"inspect-activity","request":1,"query":query});
+    let request = inspect(json!({"action":"preview","thread":parent}));
+    let preview = by_person(pair, &request);
+    assert!(pair.service.take_peer_replies().is_empty());
+    let target = &preview["report"]["targets"][1];
+    assert_eq!(target["thread"], pair.caller, "{preview}");
+    assert_eq!(target["setups"][0]["run"], run, "{preview}");
+    let stop = by_person(
+        pair,
+        &inspect(json!({"action":"stop","thread":parent,"preview":preview["report"]["preview"]})),
+    );
+    assert_eq!(stop["report"]["view"], "stopped", "{stop}");
+    let replies = pair.service.take_peer_replies();
+    assert!(replies.iter().any(|reply| {
+        reply.peer_id == TOOL
+            && reply.message["ok"] == false
+            && reply.message["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("The copy is kept"))
+    }));
+    loop {
+        let effects = pair.service.on_wake(&mut pair.log);
+        if effects.broadcasts.iter().any(|event| {
+            event.message["event"] == "project-script"
+                && event.message["run_id"] == run
+                && event.message["status"] == "stopped"
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(pair.count("project_copies"), 1);
+}

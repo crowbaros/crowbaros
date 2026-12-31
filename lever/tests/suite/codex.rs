@@ -616,6 +616,12 @@ fn late_usage_is_accepted_only_for_the_latest_bound_turn() {
     });
     let list = call(&mut peer, json!({"op":"commands","thread":tid}));
     assert!(list.to_string().contains("222 of 1000"), "{list}");
+    let activity = call(
+        &mut peer,
+        json!({"op":"inspect-activity","request":7,"query":{"action":"read"}}),
+    );
+    let usage = &activity["report"]["threads"][0]["usage"];
+    assert_eq!(usage, &json!({"tokens":{"scope":"session","count":3222}}), "{activity}");
 }
 
 #[test]
@@ -1815,9 +1821,17 @@ pub(super) fn delegate_parent_with_instances(dir: &Path, instances: Vec<Value>) 
 }
 
 pub(super) fn delegate_parent_in(dir: &Path, instances: Vec<Value>, cwd: &Path) -> (RunningLever, UnixStream, String) {
+    delegate_parent_using(dir, cwd, || start_with_instances(dir, instances))
+}
+
+fn delegate_parent_using(
+    dir: &Path,
+    cwd: &Path,
+    start: impl FnOnce() -> RunningLever,
+) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
-    let lever = start_with_instances(dir, instances);
+    let lever = start();
     let mut peer = handshake(&lever.person);
     let sent = call(
         &mut peer,

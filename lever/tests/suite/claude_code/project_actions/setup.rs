@@ -41,7 +41,7 @@ fn review(dir: &Path, peer: &mut UnixStream, args: &Value) -> (String, std::path
         .lines()
         .find_map(|line| line.strip_prefix("New thread    "))
         .unwrap_or_else(|| panic!("{detail}"));
-    simulated_action_group(&dir.join("groups"), thread);
+    simulated_action_group(&dir.join("groups"), saved["id"].as_str().unwrap(), thread);
     let grants = saved["scripts"]
         .as_array()
         .unwrap()
@@ -294,7 +294,7 @@ fn a_long_failed_setup_shows_its_end_to_the_person_the_drawer_and_the_agent() {
         .lines()
         .find_map(|line| line.strip_prefix("New thread    "))
         .unwrap();
-    simulated_action_group(&dir.0.join("groups"), thread);
+    simulated_action_group(&dir.0.join("groups"), prepared["project"].as_str().unwrap(), thread);
     answer(&mut person, &parent, &card, "once");
     let events = turn_events(&mut peer, &parent, turn);
     assert_eq!(calls(&dir.0), json!([["launch", false]]), "{events:?}");
@@ -383,7 +383,7 @@ fn launch_thread_needs_person_review_even_in_full_access_and_never_reuses_one_ti
             .lines()
             .find_map(|line| line.strip_prefix("New thread    "))
             .unwrap();
-        simulated_action_group(&dir.0.join("groups"), thread);
+        simulated_action_group(&dir.0.join("groups"), saved["id"].as_str().unwrap(), thread);
         assert_eq!(prompts(&dir.0), 0);
         assert!(!path.join("runs").exists());
         answer(&mut person, &parent, &card, "once");
@@ -415,7 +415,7 @@ fn declining_setup_or_changing_the_reviewed_action_or_copy_prevents_execution_an
             .lines()
             .find_map(|line| line.strip_prefix("New thread    "))
             .unwrap();
-        simulated_action_group(&dir.0.join("groups"), thread);
+        simulated_action_group(&dir.0.join("groups"), saved["id"].as_str().unwrap(), thread);
         let preserved = dir.0.join("kept");
         if change == "command" {
             let updated = call(
@@ -535,7 +535,8 @@ fn direct_during_setup(restart_first: bool) {
     });
     let events = dir
         .0
-        .join("groups/threads")
+        .join("groups/threads/.projects")
+        .join(action["project"].as_str().unwrap())
         .join(&thread)
         .join("project-action/cgroup.events");
     let mut person = if restart_first {
@@ -587,7 +588,8 @@ fn an_interrupted_copy_waits_for_the_setup_group_to_empty_before_recovery() {
     lever.kill_and_wait();
     let events = dir
         .0
-        .join("groups/threads")
+        .join("groups/threads/.projects")
+        .join(action["project"].as_str().unwrap())
         .join(&thread)
         .join("project-action/cgroup.events");
     fs::write(&events, "populated 1\n").unwrap();
@@ -810,7 +812,7 @@ fn an_agent_cannot_start_setup_in_another_root_when_its_own_folder_excludes_it()
 fn stopping_the_calling_turn_stops_its_copy_setup_before_an_independent_thread_exists() {
     let dir = TempDir::new();
     let steps = json!([bridge_launch("start"),{"step":"text","text":"Done"}]);
-    let command = "printf once >> runs; printf ready; exec sleep 4";
+    let command = "printf once >> runs; echo $$ > setup-pid; printf ready; exec sleep 8";
     let (mut lever, mut peer, parent, _) = launch_with_actions(&dir.0, "full-access", steps, command);
     let mut person = handshake(&lever.person);
     let mut watcher = watch(&lever);
@@ -822,7 +824,11 @@ fn stopping_the_calling_turn_stops_its_copy_setup_before_an_independent_thread_e
         .find_map(|line| line.strip_prefix("New thread    "))
         .unwrap();
     assert_ne!(thread, parent);
-    simulated_action_group(&dir.0.join("groups"), thread);
+    simulated_action_group(
+        &dir.0.join("groups"),
+        project(&mut person)["id"].as_str().unwrap(),
+        thread,
+    );
     answer(&mut person, &parent, &card, "once");
     let running = read_until(&mut watcher, |v| {
         v["event"] == "project-script" && v["stdout"] == "ready"
@@ -830,6 +836,34 @@ fn stopping_the_calling_turn_stops_its_copy_setup_before_an_independent_thread_e
     assert_eq!(running["thread_id"], thread);
     let project = project(&mut person);
     let path = Path::new(project["copies"][0]["path"].as_str().unwrap());
+    let pid = fs::read_to_string(path.join("setup-pid"))
+        .unwrap()
+        .trim()
+        .parse::<u32>()
+        .unwrap();
+    let group = dir
+        .0
+        .join("groups/threads/.projects")
+        .join(project["id"].as_str().unwrap())
+        .join(thread)
+        .join("project-action");
+    fs::write(group.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+    let inspect = |query: Value| json!({"op":"inspect-activity","request":8,"query":query});
+    let machine = call(&mut person, inspect(json!({"action":"read"})));
+    let activity = &machine["report"];
+    assert_eq!(activity["threads"].as_array().unwrap().len(), 1);
+    let setup = &activity["projects"][0]["setups"][0];
+    assert_eq!(setup["thread"], thread, "{activity}");
+    assert_eq!(setup["caller"], parent);
+    assert_eq!(setup["run"], running["run_id"]);
+    assert_eq!(setup["processes"][0]["pid"], pid);
+    assert_eq!(setup["processes"][0]["project"], project["id"]);
+    assert_eq!(setup["processes"][0]["role"], "project-action");
+    let preview = call(&mut person, inspect(json!({"action":"preview","thread":parent})));
+    let target = &preview["report"]["targets"][0];
+    assert_eq!(target["turn"], turn);
+    assert_eq!(target["setups"][0]["thread"], thread);
+    assert_eq!(target["setups"][0]["run"], running["run_id"]);
     let recover = reopen(path, &project["id"]);
     assert_eq!(call(&mut person, recover.clone())["reply"], "error");
     let reply = call(&mut person, json!({"op":"stop","thread":parent,"turn":turn}));
@@ -861,4 +895,44 @@ fn stopping_the_calling_turn_stops_its_copy_setup_before_an_independent_thread_e
     assert_eq!(call(&mut person, recover), opened);
     assert_eq!(fs::read(path.join("runs")).unwrap(), b"once");
     assert_eq!(prompts(&dir.0), 0);
+}
+
+#[test]
+fn a_refused_setup_leaves_its_copy_available_for_a_retry() {
+    let dir = TempDir::new();
+    let (lever, mut peer, _, mut action) = launch_with_actions(&dir.0, "ask-first", json!([]), "exec sleep 30");
+    let args = launch(&action["project"]);
+    let (thread, _) = review(&dir.0, &mut peer, &args);
+    action["expected_revision"] = project(&mut peer)["revision"].clone();
+    check_worker_refusal(&dir.0, &lever, &mut peer, action, args, &thread);
+    assert_eq!(prompts(&dir.0), 0);
+}
+
+#[test]
+fn failing_to_record_the_setup_attempt_releases_its_unused_destination() {
+    let dir = TempDir::new();
+    let (lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), "printf ran > report");
+    let args = launch(&action["project"]);
+    let (thread, path) = review(&dir.0, &mut peer, &args);
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER skip_attempt BEFORE UPDATE OF setup ON project_copies BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    let refused = call(&mut peer, args);
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("setup changed"),
+        "{refused}"
+    );
+    assert!(!path.join("report").exists());
+    assert_eq!(prompts(&dir.0), 0);
+    let copy = db
+        .query_row(
+            "SELECT json_extract(value,'$.copy') FROM meta WHERE key='process_group:'||?1",
+            [thread],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .unwrap();
+    assert_eq!(copy, None, "the rejected setup attempt kept its destination");
 }

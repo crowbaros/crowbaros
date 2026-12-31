@@ -40,7 +40,10 @@ fn wait_for_access(
     log: &mut Log,
     send: serde_json::Value,
 ) -> (String, String) {
-    let sent = request(svc, log, send);
+    let sent = svc
+        .handle_request(1, true, false, &send, log)
+        .reply
+        .unwrap_or_else(|| project_reply(svc, log, 1));
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap().to_owned();
     start_session(svc, handle, log, &thread);
@@ -69,6 +72,53 @@ fn wait_for_access(
             .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
     );
     (thread, choice.message["request"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn project_budgets_keep_the_waiting_turn_when_its_folder_becomes_a_project() {
+    use std::fs;
+
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db) = build_service(&dir, full_capabilities(), None);
+    let root = dir.0.join("groups");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    svc.set_cgroup_root_for_test(root.clone(), &mut log);
+    let folder = dir.0.join("Book");
+    fs::create_dir(&folder).unwrap();
+    let send = json!({"op":"send","cwd":folder,"text":"Keep this message","mode":"auto"});
+    let (thread, id) = wait_for_access(&mut svc, &handle, &mut log, send);
+    let group = root.join("threads").join(&thread);
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    let open = json!({"op":"open-project","path":folder});
+    let opened = svc
+        .handle_request(1, true, false, &open, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    let project = opened["project"].as_str().unwrap();
+    let db = rusqlite::Connection::open(db).unwrap();
+    activity::wait_for_match(&mut svc, &mut log, &db, &thread, project);
+    let answer = json!({"op":"answer","thread":thread,"request":id,"answer":"ask-first"});
+    let reply = request(&mut svc, &mut log, answer);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let record = request(&mut svc, &mut log, json!({"op":"resume","thread":thread}));
+    assert_eq!(
+        record["turns"][0]["state"], "working",
+        "{}",
+        record["turns"][0]["error"]
+    );
+    wait_for_project_prompt(&mut svc, &handle, &mut log, &thread, 1);
+    assert_eq!(
+        handle
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::SendPrompt { turn: 1, .. }))
+            .count(),
+        1
+    );
+    assert!(!root.join("threads/.projects").join(project).join(&thread).exists());
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    svc.shutdown(&mut log).unwrap();
 }
 
 #[test]

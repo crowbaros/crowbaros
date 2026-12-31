@@ -44,6 +44,11 @@ fn a_trailing_slash_or_dot_cannot_hide_working_threads_from_copy_cleanup() {
             }
         });
         let mut drawer = handshake(&lever.surface);
+        wait_until("the copy user's title to settle", || {
+            list(&mut peer)
+                .iter()
+                .any(|row| row["thread"] == parent && row["titling"] != true)
+        });
         let before = call(&mut peer, review.clone());
         assert!(before["confirmation"].is_string(), "{before}");
         assert_eq!(follow(&mut peer, &parent, "wait")["turn"], 2);

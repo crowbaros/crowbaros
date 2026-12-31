@@ -37,12 +37,18 @@ class ProjectPreferences(unittest.TestCase):
                 route(self.session, {**built, app: 'another-version'})
             run.assert_called_once()
 
-    def configure(self, *, wrong_target=False, wrong_return=False):
+    def configure(self, *, wrong_target=False, wrong_return=False, wrong_limit=False, lost_cpu=False, preceding=11):
         session = self.session
+        owner = self.first if wrong_limit else self.second
+        cpu = dict(projects={owner['id']: dict(maximum=25)})
+        memory = dict(projects={owner['id']: dict(maximum=256)})
+        cpu_only = dict(delegation=dict(resources=dict(cpu_percent=cpu)))
         self.stub.stub_requests.return_value = []
         session.ask_framed.side_effect = [
             dict(models=[dict(id=check.STUB), dict(id=check.SPARE)]),
             dict(efforts=[dict(id='low'), dict(id='medium'), dict(id='high')]),
+            cpu_only, dict(delegation=dict(resources=dict(cpu_percent=cpu, memory_mib=memory))),
+            {} if lost_cpu else cpu_only, {},
         ]
         session.snapshot.side_effect = [dict(active={'class': check.lever_settings.APP_ID}),
                                          dict(clients=[]), dict(active=dict(address=''))]
@@ -56,7 +62,8 @@ class ProjectPreferences(unittest.TestCase):
         final = dict(instance='opencode', model=check.SPARE, effort='high')
         session.agent_view.side_effect = [
             dict(controls=[dict(id='project-options:p-second')]),
-            dict(controls=[dict(id='thread-menu:project-settings')]),
+            dict(controls=[dict(id='project-options:p-second'), dict(id='thread-menu:project-settings'),
+                           *[dict(id=f'thread-menu:item-{n}') for n in range(preceding)]]),
             saved(instance='opencode'), saved(instance='opencode', model=check.SPARE),
             saved(**final), saved(**final, mode='ask-first'), saved(**final),
             dict(state=dict(list_view=True)),
@@ -67,15 +74,34 @@ class ProjectPreferences(unittest.TestCase):
     def test_menu_and_keyboard_follow_the_actual_folder_offer_and_reset_one_choice(self):
         self.configure()
         self.assertEqual(self.session.key.call_args_list,
-                         [call('ctrl', 'l'), call('down'), call('down'), call('shift', 'f10')] + [call('down')] * 8 + [call('ret'), call('tab')]
+                         [call('ctrl', 'l'), call('down'), call('down'), call('shift', 'f10')] + [call('down')] * 11 + [call('ret'), call('tab')]
                          + [key for tabs in [2, 3, 4, 2] for key in [call('tab'), call('ret'), *[call('tab')] * tabs, call('ret')]]
-                         + [call('ret'), call('tab'), call('ret'), call('esc'), call('meta_l', 'l'), call('ctrl', 'shift', 'n')])
-        self.assertEqual([c.args[1]['cwd'] for c in self.session.ask_framed.call_args_list], ['/second/Books'] * 2)
-        self.assertEqual([c.args[1][:2] for c in self.capture.call_args_list], [f'{i:02}' for i in range(1, 9)])
+                         + [call('ret'), call('tab'), call('ret'), call('tab')]
+                         + [call('tab'), call('ret'), *[call('tab')] * 3, call('ret')] * 2
+                         + [call('ret'), call('tab'), call('ret'), call('shift', 'tab'), call('ret'), call('tab'), call('ret')]
+                         + [call('esc'), call('meta_l', 'l'), call('ctrl', 'shift', 'n')])
+        calls = self.session.ask_framed.call_args_list
+        self.assertEqual([c.args[1]['cwd'] for c in calls[:2]], ['/second/Books'] * 2)
+        self.assertEqual([c.args[1] for c in calls[2:]], [{'op': 'instances'}] * 4)
+        checks = [c.args[0] for c in self.session.check.call_args_list]
+        self.assertEqual(checks[1:5], ['only the selected project saves 25% CPU',
+                                      'only the selected project saves 256 MiB of memory',
+                                      'resetting memory preserves the CPU override',
+                                      'both project limits inherit again'])
+        frames = [c.args[1].split('-')[0] for c in self.capture.call_args_list]
+        self.assertEqual(frames, [f'{i:02}' for i in range(1, 9)] + ['08a', '08b', '08c'])
+
+    def test_a_shorter_menu_still_reaches_its_last_entry(self):
+        self.configure(preceding=5)
+        self.assertEqual(self.session.key.call_args_list[4:10], [call('down')] * 5 + [call('ret')])
 
     def test_a_namesake_cannot_take_the_edit_or_the_returning_keyboard(self):
         with self.assertRaisesRegex(AssertionError, 'second project saves'):
             self.configure(wrong_target=True)
+        with self.assertRaisesRegex(AssertionError, 'only the selected project saves 25% CPU'):
+            self.configure(wrong_limit=True)
+        with self.assertRaisesRegex(AssertionError, 'resetting memory preserves'):
+            self.configure(lost_cpu=True)
         with self.assertRaisesRegex(AssertionError, 'same heading'):
             self.configure(wrong_return=True)
 

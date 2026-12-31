@@ -22,8 +22,8 @@ use crate::project::{
 };
 use crate::store::{CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
-    ClientRequest, CopyFolder, DirectoryIdentity, ErrorCode, ProjectCapabilityPolicy, ProjectCopy, ProjectDelegation,
-    SendDelegate,
+    ClientRequest, CopyFolder, DirectoryIdentity, ErrorCode, PendingWork, ProjectCapabilityPolicy, ProjectCopy,
+    ProjectDelegation, SendDelegate,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, RawFd};
@@ -969,6 +969,7 @@ impl ProjectResult {
 }
 
 pub(super) struct PendingProject {
+    activity_id: OnceLock<String>,
     publication: Option<copies::Publication>,
     moving: Option<String>,
     evidence: bool,
@@ -979,6 +980,36 @@ pub(super) struct PendingProject {
 }
 
 impl PendingProject {
+    fn send_thread(&self) -> Option<&str> {
+        match &self.request.as_ref()?.1 {
+            ProjectCheck::Destination { request, .. } => request.send_thread()?.as_deref(),
+            ProjectCheck::SendDelegate { request, .. } => match request.as_ref() {
+                ClientRequest::Send { thread, .. } => thread.as_deref(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn activity(&self) -> Option<(&str, PendingWork, &str)> {
+        let (peer, request) = self.request.as_ref()?;
+        let (thread, work) = match request {
+            ProjectCheck::Automatic { start, .. } if start.recovery_group.is_some() => {
+                (start.thread.as_str(), PendingWork::Recovery)
+            }
+            _ if peer.is_none() => return None,
+            ProjectCheck::Side { request, .. } => (request.source.thread.as_str(), PendingWork::Side),
+            ProjectCheck::Assign(check) => (check.request.thread.as_str(), PendingWork::Assignment),
+            ProjectCheck::Recover(check) => (check.request.thread.as_str(), PendingWork::Recovery),
+            _ => (self.send_thread()?, PendingWork::Message),
+        };
+        Some((
+            thread,
+            work,
+            self.activity_id.get_or_init(|| crate::sys::random_hex(12)),
+        ))
+    }
+
     fn matching(&self) -> bool {
         matches!(self.request, Some((_, ProjectCheck::Folders(FolderJob::Match(_)))))
     }
@@ -1435,19 +1466,14 @@ impl Service {
     }
 
     pub(in super::super) fn checking_thread_send(&self, thread: &str) -> bool {
-        self.instances.projects.iter().any(|job| match &job.request {
-            Some((_, ProjectCheck::Destination { request, .. })) => {
-                request.send_thread().and_then(Option::as_deref) == Some(thread)
-            }
-            Some((_, ProjectCheck::SendDelegate { request, .. })) => matches!(
-                request.as_ref(),
-                ClientRequest::Send {
-                    thread: Some(target),
-                    ..
-                } if target == thread
-            ),
-            _ => false,
-        })
+        self.instances
+            .projects
+            .iter()
+            .any(|job| job.send_thread() == Some(thread))
+    }
+
+    pub(in super::super) fn activity_checks(&self) -> impl Iterator<Item = (&str, PendingWork, &str)> {
+        self.instances.projects.iter().filter_map(PendingProject::activity)
     }
 
     pub(in super::super) fn folder_rules(&self, cwd: String) -> FolderRules {
@@ -2200,6 +2226,7 @@ impl Service {
             return failed();
         }
         self.instances.projects.push(PendingProject {
+            activity_id: OnceLock::new(),
             publication,
             moving,
             evidence,
@@ -2264,6 +2291,7 @@ mod tests {
                 .collect(),
         );
         let mut jobs = [PendingProject {
+            activity_id: OnceLock::new(),
             publication: None,
             moving: None,
             evidence: false,
@@ -2291,6 +2319,7 @@ mod tests {
         let (tx, result) = mpsc::channel();
         let folders = FolderJob::Match(vec!["/work/slow".into(), "/work/local".into()].into());
         let pending = PendingProject {
+            activity_id: OnceLock::new(),
             publication: None,
             moving: None,
             evidence: false,
@@ -2345,6 +2374,7 @@ mod tests {
             },
         };
         let mut job = PendingProject {
+            activity_id: OnceLock::new(),
             publication: None,
             moving: Some(request.thread.clone()),
             evidence: false,
@@ -2385,6 +2415,7 @@ mod tests {
         let now = Instant::now();
         let mut jobs = (0..3)
             .map(|i| PendingProject {
+                activity_id: OnceLock::new(),
                 publication: None,
                 moving: None,
                 evidence: false,
@@ -2414,6 +2445,7 @@ mod tests {
             let (tx, result) = mpsc::channel();
             let now = Instant::now();
             let mut job = PendingProject {
+                activity_id: OnceLock::new(),
                 publication: None,
                 moving: None,
                 evidence: false,
@@ -2464,6 +2496,7 @@ mod tests {
     #[test]
     fn task_evidence_checks_have_a_separate_share_of_the_worker_limit() {
         let job = |peer, evidence| PendingProject {
+            activity_id: OnceLock::new(),
             publication: None,
             moving: None,
             evidence,

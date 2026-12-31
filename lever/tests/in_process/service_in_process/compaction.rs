@@ -68,7 +68,7 @@ fn turn(dir: &TempDir, kind: HarnessKind, case: &str) -> (Service, FakeHarnessHa
     if case != "commands-late" {
         handle.push_event(commands(case != "missing"));
     }
-    if case != "late" {
+    if !matches!(case, "late" | "unreported") {
         handle.push_event(usage(800));
     }
     match case {
@@ -1418,4 +1418,79 @@ fn act_output_strips_multi_chunk_share_fences_across_deltas_and_completion() {
         .reply
         .unwrap();
     assert_eq!(done_resume["turns"][0]["acts"][0]["detail"], "prefix suffix");
+}
+
+#[test]
+fn machine_activity_stop_cancels_idle_compaction_only_in_attached_threads() {
+    review_compaction("ready");
+}
+
+#[test]
+fn machine_activity_prevents_late_usage_from_reviving_compaction_after_stop() {
+    review_compaction("unreported");
+}
+
+fn review_compaction(case: &str) {
+    for attached in [false, true] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, side) = turn(&dir, HarnessKind::ClaudeCode, case);
+        let sent = svc
+            .handle_request(
+                1,
+                true,
+                false,
+                &json!({"op":"send","text":"edit","mode":"ask-first"}),
+                &mut log,
+            )
+            .reply
+            .unwrap();
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let parent = sent["thread"].as_str().unwrap();
+        drive_init_and_session(&mut svc, &handle, &mut log, parent, "parent", "ask-first");
+        let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+        if attached {
+            db.execute(
+                "INSERT INTO thread_sides (child,parent,parent_turn,instance,cwd)
+                        SELECT id,?2,1,harness_instance,cwd FROM threads WHERE id=?1",
+                [side.as_str(), parent],
+            )
+            .unwrap();
+        }
+        let mut inspect = |query| {
+            svc.handle_request(
+                1,
+                true,
+                false,
+                &json!({"op":"inspect-activity","request":8,"query":query}),
+                &mut log,
+            )
+            .reply
+            .unwrap()["report"]
+                .clone()
+        };
+        let preview = inspect(json!({"action":"preview","thread":parent}));
+        if attached && case == "ready" {
+            assert_eq!(preview["targets"][1]["thread"], side, "{preview}");
+            assert_eq!(
+                preview["targets"][1]["pending"],
+                json!([{"kind":"compaction","turn":1}])
+            );
+        }
+        let stopped = inspect(json!({"action":"stop","thread":parent,"preview":preview["preview"]}));
+        assert_eq!(stopped["view"], "stopped", "{stopped}");
+        if case == "unreported" {
+            handle.push_event(HarnessEvent::ContextUsage {
+                session_id: "main".into(),
+                usage: Some(ContextUsage {
+                    used: 800,
+                    window: 1000,
+                    compact_at: Some(1000),
+                }),
+            });
+            svc.on_harness_readable(&mut log);
+        }
+        let events = svc.compact_after_idle(Duration::from_secs(31), &mut log);
+        assert_eq!(events.is_empty(), attached, "attached={attached}, preview={preview}");
+        assert_eq!(latest_author(&db, &side), if attached { (1, true) } else { (2, false) });
+    }
 }

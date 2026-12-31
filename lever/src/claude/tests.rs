@@ -3398,3 +3398,69 @@ proptest! {
         prop_assert_eq!(next.cause, Some(expected));
     }
 }
+
+#[test]
+fn machine_activity_reports_claude_result_tokens_and_keeps_the_estimate_separate() {
+    use crate::harness::{Harness, HarnessEvent};
+    use crowbar_protocol::lever::{ReportedTokens, UsageAmount};
+    for (session, input, expected) in [
+        ("s", json!(5), Some(19_u64)),
+        ("s", json!(u64::MAX), None),
+        ("s", json!(-1), None),
+        ("other", json!(5), None),
+    ] {
+        let mut harness = idle_claude();
+        heard(&mut harness, init());
+        let mut result = reported("success");
+        result["session_id"] = json!(session);
+        result["usage"] =
+            json!({"input_tokens":input,"output_tokens":2,"cache_creation_input_tokens":9,"cache_read_input_tokens":3});
+        result["total_cost_usd"] = json!(0.0032);
+        let events = heard(&mut harness, result);
+        let report = events.iter().find_map(|event| match event {
+            HarnessEvent::Usage { session_id, usage } if session_id == "s" => Some(usage),
+            _ => None,
+        });
+        if session == "s" {
+            let report = report.unwrap();
+            assert_eq!(report.tokens, expected.map(ReportedTokens::Result));
+            assert_eq!(report.result_estimate, UsageAmount::new(0.0032, "USD"));
+            assert_eq!(report.session_cost, None);
+        } else {
+            assert!(report.is_none());
+        }
+        Box::new(harness).kill_tree(&[]);
+    }
+}
+
+#[test]
+fn machine_activity_a_second_claude_estimate_is_a_total_with_no_per_turn_price() {
+    use crate::harness::{Harness, HarnessEvent};
+    let mut harness = idle_claude();
+    let mut labels = Vec::new();
+    for total in [3.0, 3.1] {
+        heard(&mut harness, init());
+        let mut result = reported("success");
+        result["session_id"] = json!("s");
+        result["total_cost_usd"] = json!(total);
+        result["usage"] = json!({"input_tokens": 4, "output_tokens": 3});
+        let events = heard(&mut harness, result);
+        labels.push(
+            events
+                .iter()
+                .find_map(|event| match event {
+                    HarnessEvent::Usage { session_id, usage } if session_id == "s" => Some(usage.description()),
+                    _ => None,
+                })
+                .unwrap(),
+        );
+    }
+    Box::new(harness).kill_tree(&[]);
+    assert_eq!(
+        labels,
+        [
+            "Reported tokens in last result 7 · Cost unknown · Estimated total 3 USD",
+            "Reported tokens in last result 7 · Cost unknown · Estimated total 3.1 USD",
+        ]
+    );
+}

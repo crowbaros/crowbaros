@@ -1057,6 +1057,14 @@ for line in sys.stdin:
         elif delegate and (home / "finding").exists():
             if answer := (home / "finding").read_text():
                 done(answer)
+        elif text == "prepare a listener after the turn":
+            done("Preparing.")
+            deadline = time.monotonic() + 30
+            while not (Path(cwd) / "launch").exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            if (Path(cwd) / "launch").exists():
+                subprocess.Popen([sys.executable, "probe.py"], cwd=cwd, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif text == "prepare a listener":
             subprocess.Popen([sys.executable, "probe.py"], cwd=cwd, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1092,7 +1100,7 @@ for line in sys.stdin:
             done("reported")
             for item, used in [({"turnId":str(turn)}, 222), ({"turnId":str(turn - 1)}, 999), ({}, 888)]:
                 emit("thread/tokenUsage/updated", **item, tokenUsage={
-                    "last": {"totalTokens": used}, "modelContextWindow": 1000
+                    "last": {"totalTokens": used}, "total": {"totalTokens": used + 3000}, "modelContextWindow": 1000
                 })
             emit("account/rateLimits/updated", rateLimits={"primary":{"usedPercent": 35, "resetsAt": 3600}})
         elif text == "Which speed?":

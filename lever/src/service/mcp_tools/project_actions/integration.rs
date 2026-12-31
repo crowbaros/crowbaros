@@ -317,15 +317,16 @@ impl Integrations {
         }
     }
 
-    pub(super) fn cancel(&self, thread: Option<&str>, turn: Option<u64>) {
+    pub(super) fn cancellable(&self) -> impl Iterator<Item = &PendingProjectAction> {
+        self.running
+            .iter()
+            .filter(|job| !job.cancelled.load(Ordering::Acquire))
+            .map(|job| &job.pending)
+    }
+
+    pub(super) fn cancel(&self, stop: impl Fn(&PendingProjectAction) -> bool) {
         for job in &self.running {
-            if thread.is_none()
-                || matches!(&job.pending.caller, Caller::Main(main)
-                if thread == Some(main.thread.as_str()) && turn.is_none_or(|turn| turn == main.caller.turn))
-                || turn.is_none()
-                    && matches!(&job.pending.plan, Plan::Integrate(plan)
-                    if plan.goal.as_ref().is_some_and(|goal| Some(goal.thread.as_str()) == thread))
-            {
+            if stop(&job.pending) {
                 job.cancel();
             }
         }
@@ -340,10 +341,7 @@ impl Integrations {
     }
 
     pub(super) fn writing_goals(&self) -> impl Iterator<Item = &crowbar_protocol::lever::IntegrationGoal> {
-        self.running
-            .iter()
-            .filter(|job| !job.cancelled.load(Ordering::Acquire))
-            .filter_map(|job| job.pending.writing_goal())
+        self.cancellable().filter_map(PendingProjectAction::writing_goal)
     }
 
     pub(super) fn in_project(&self, project: &str) -> bool {
@@ -398,15 +396,11 @@ impl Service {
     }
 
     pub(in crate::service) fn cancel_goal_integrations(&self, thread: &str, goal: &str) {
-        for job in &self.mcp.integrations.running {
-            if job
-                .pending
+        self.mcp.integrations.cancel(|action| {
+            action
                 .writing_goal()
                 .is_some_and(|link| link.thread == thread && link.goal == goal)
-            {
-                job.cancel();
-            }
-        }
+        });
     }
 
     pub(in crate::service) fn integrate_copies(
@@ -565,7 +559,7 @@ impl Service {
     }
 
     pub(crate) fn cancel_integrations(&self) {
-        self.mcp.integrations.cancel(None, None);
+        self.mcp.integrations.cancel(|_| true);
     }
 
     pub(in crate::service) fn stop_integrations(&mut self) {

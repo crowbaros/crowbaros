@@ -44,6 +44,10 @@ impl PendingActions {
             .any(|entry| std::path::Path::new(&entry.current.cwd).starts_with(folder))
     }
 
+    pub(in crate::service) fn active_scripts(&self) -> impl Iterator<Item = (u64, &ProjectScriptRun)> {
+        self.scripts.iter().map(|(&peer, entry)| (peer, &entry.current))
+    }
+
     pub(in crate::service) fn running_script(&self, thread: &str) -> bool {
         self.scripts.values().any(|entry| entry.matches(thread, None))
     }

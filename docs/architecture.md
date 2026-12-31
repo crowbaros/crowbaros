@@ -1163,8 +1163,94 @@ that takes no other program's word for who is asking.
 ### Which thread is asking
 
 - **Each thread's processes are in a control group of the thread's own**,
-  `threads/<thread ID>` under the subtree Base hands Lever
+  under the subtree Base hands Lever. An ungrouped thread uses
+  `threads/<thread ID>`. A project thread uses
+  `threads/.projects/<project ID>/<thread ID>`. Both names leave the
+  thread as the unit of Stop and attribution. The reserved `.projects`
+  component cannot be a thread ID. A project group or a bad ID alone
+  gives a caller no thread. On Lever's client sockets an unrecognized
+  path under the thread groups, a different project, or a replaced
+  thread group gives the caller no person's authority either. Both
+  readers understand the older layout
   ([`lever/src/cgroup.rs`](../lever/src/cgroup.rs)).
+- **Project limits apply to a single shared group.** The kernel accounts
+  for the whole subtree, including the harness, commands, native helpers,
+  MCP servers and project actions. An action with no thread has its own
+  run ID under the project. CPU quota and memory maximum belong on the
+  parent. Lever checks both limits against the kernel and reports
+  unavailable measurements as unknown. For each reading or change,
+  Lever uses one open handle to the verified project directory.
+  A replacement at the same path cannot supply part of a reading or
+  inherit a limit.
+  Processes keep their original group when a thread moves. New work
+  must wait for the old group to empty. With only a POSIX process
+  group, the harness can stay open.
+  At each move Lever keeps the PID, start time and previous project of
+  surviving processes. A child of a verified command inherits its
+  project. Lever remembers that origin by PID and start time even
+  after the parent exits. A shared MCP adapter can start a server
+  on demand after the move. Its own project alone cannot identify
+  the server’s project. A surviving session leader can identify an
+  adopted child. The harness and its configured terminal helper can
+  start new commands in the selected project. If Lever
+  cannot establish the origin of a process, Activity reports its
+  project as unknown. Accounting and enforcement stay unknown for
+  projects sharing a session.
+  Before starting work, Lever records the identities of the
+  thread or action directory and its project directory in the thread
+  store. An action records the managed copy it runs in, even when its
+  thread works in a different folder. Placement, cleanup and checks for
+  remaining work use one open handle to the action group. Review and
+  automatic removal wait while the action has a worker or Lever cannot
+  inspect its group. If recovery is interrupted, the project, copy and
+  thread or standalone run IDs keep the copy reserved until Lever confirms
+  that the action group is empty or gone. This reservation
+  gives Lever no permission to signal a process or apply a limit.
+  After a restart, a matching live thread group returns to Activity.
+  Stop, archive and delete can still end its processes.
+  When earlier workers remain, the next harness and its helpers start
+  in a fresh subgroup of the same thread. A worker that replaces itself
+  stays with the earlier work. A session wait can end only after Lever
+  confirms that no other work is using that thread.
+  Activity, Stop and copy removal apply the [same rules when checking
+  earlier work](../lever/src/cgroup/observation.rs). The current session and a
+  project action each have a separate scope. If a verified group has
+  earlier work and the process list is incomplete, Stop can still reach
+  that work and the count is unknown. An unreadable current session
+  keeps its copy reserved. A Stop preview, confirmation and delivery
+  each check ownership again. Delivery and retries within that operation
+  use an open handle to the verified directory.
+  A changed project choice leaves the original placement in force for
+  those processes. A shared group with an unidentified live member gets
+  no new limits. Lever ends an interrupted project action in the
+  thread's nested `project-action` group or in the verified group of
+  a saved standalone run. If the kernel cannot stop the group in
+  one operation, Lever checks each process's membership before
+  signalling it. It retries while the same action group needs cleanup.
+  A replacement group or a new action gets no outstanding signals.
+  With no placement record for a known thread, cleanup checks only
+  its original `threads/<id>/project-action` path.
+  Lever keeps the last verified placement for the life of the thread,
+  even if the group empties or disappears. If recovery finds the group
+  missing or replaced, it retires the recorded identity. A group that
+  later appears at the same path cannot inherit the old placement,
+  even if its device and inode match. Before inspecting the groups,
+  recovery marks their records in the store. It clears those marks
+  when it commits the results. If it cannot mark the records, Lever stops before
+  accepting work. An interrupted recovery leaves marked placements
+  unusable. Once the kernel confirms the group is empty, new work can
+  claim it and record a fresh placement. If Lever can read the thread
+  groups but cannot create a new one, it still recovers the earlier
+  workers. If the groups cannot be inspected, the threads with saved
+  placements must wait. Other threads can use process groups.
+  [The manager](../lever/src/cgroup/budgets.rs) keeps these paths
+  separate from permission checks and Stop.
+- **Token and cost reports follow the harness session.** The adapter
+  identifies the scope of a token count and separates reported cost
+  from an estimate. Lever saves the latest report only when the live
+  harness and the stored thread agree on the session. Changing sessions
+  clears it. A session may span several projects, so these figures stay
+  with the thread. The context window measures a separate quantity.
 - **Each harness and each run of a project action leads a session of its own**
   (`setsid`, in [`lever/src/sys/spawn.rs`](../lever/src/sys/spawn.rs)). An app
   can remember a yes by the session of the process that asked: 1Password does,
@@ -3854,6 +3940,16 @@ from what [Lever supports today](../lever/README.md#delegate).
   covers only part of the assignment. Match each edit to the application
   that wrote it, including separate edits in one file. Selecting an edit
   already in place keeps its original recovery point responsible for it.
+- **Only an explicit assignment deadline sets a due time.** Store it
+  with the task when it is admitted. The approval, assignment context,
+  parent result and Activity read the same time. A deadline gives no
+  authority to stop a turn, repeat an action or change access. Measure
+  elapsed time from the recorded turn start to its end or the time of
+  the reading. The [work_limits tool](../lever/README.md#time-and-limits)
+  resolves its caller through the existing live turn or native helper.
+  It reports the caller's own turn and shared limits without exposing
+  another thread's record. A context threshold or idle timer can never
+  supply a deadline.
 - **Project places are shared by parents.** Count attached assignments under
   the originating thread's project, including work in copies. All goals and
   ordinary parents share this queue. A conversation turn needs no place.

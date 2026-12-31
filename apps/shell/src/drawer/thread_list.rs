@@ -32,6 +32,7 @@ pub(super) struct Navigation {
     pub(super) focus_first: bool,
     pub(super) settings_return: Option<String>,
     chooser: Option<requests::Chooser>,
+    machine: Option<requests::machine::Machine>,
     pub(super) thread_menu: Option<ThreadMenu>,
     search: Option<menu::search::Search>,
     return_focus: Option<menu::search::ReturnFocus>,
@@ -1131,6 +1132,12 @@ impl AgentSurface {
                 self.return_to_thread(w, cx);
             } else {
                 return false;
+            }
+            return true;
+        }
+        if modifiers.control && modifiers.shift && !modifiers.alt && !modifiers.platform && key == "a" {
+            if !event.is_held {
+                self.show_machine_activity(w, cx);
             }
             return true;
         }

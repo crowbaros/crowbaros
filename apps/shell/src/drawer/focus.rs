@@ -499,3 +499,21 @@ impl HeaderMenuFocus {
         self.more.is_focused(window) || self.item_focused(window)
     }
 }
+
+pub(super) fn scroll_by_key(scroll: &ScrollHandle, key: &str, line: Pixels) -> bool {
+    let offset = scroll.offset().y;
+    let max = scroll.max_offset().y;
+    let height = scroll.bounds().size.height;
+    let page = if height > line { height - line } else { line };
+    let next = match key {
+        "home" => px(0.),
+        "end" => -max,
+        "up" => offset + line,
+        "down" => offset - line,
+        "pageup" => offset + page,
+        "pagedown" => offset - page,
+        _ => return false,
+    };
+    scroll.set_offset(point(px(0.), next.clamp(-max, px(0.))));
+    true
+}

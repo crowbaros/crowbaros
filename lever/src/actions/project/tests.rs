@@ -64,7 +64,7 @@ impl Fixture {
             source: folder(&self.0.join("source")),
             destination,
             copy: None,
-            group: self.0.join("threads/t-parent"),
+            group: ActionPlacement::thread(self.0.join("threads/t-parent")).unwrap(),
             wayland_display: None,
         }
     }
@@ -118,7 +118,7 @@ fn missing_replaced_or_redirected_destinations_and_group_failures_never_fall_bac
     fs::remove_file(fixture.0.join("copy")).unwrap();
     fs::rename(fixture.0.join("kept"), fixture.0.join("copy")).unwrap();
     let script = fixture.script("printf changed > page");
-    fs::remove_file(script.group.join("project-action/cgroup.procs")).unwrap();
+    fs::remove_file(fixture.0.join("threads/t-parent/project-action/cgroup.procs")).unwrap();
     let (result, _) = script.run(&AtomicBool::new(false), |_, _| {});
     assert_eq!(result.status, Status::Failed);
     assert!(result.diagnostic.unwrap().contains("control group"));

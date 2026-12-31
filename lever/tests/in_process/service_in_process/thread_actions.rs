@@ -1504,10 +1504,9 @@ fn a_request_does_not_authorize_another_turn_session_project_folder_or_process()
             }
             "process" => {
                 std::fs::write(
-                    pair._dir
-                        .0
-                        .join("simulated-groups/threads")
-                        .join(&pair.caller)
+                    pair.service
+                        .place_thread_for_test(&pair.caller)
+                        .unwrap()
                         .join("cgroup.procs"),
                     "",
                 )

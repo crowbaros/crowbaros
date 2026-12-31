@@ -355,7 +355,11 @@ fn command_in_expired_copy(restart: Option<libc::c_int>, group: Option<&Path>) {
         peer = handshake(&lever.person);
         assert!(alive(command));
         if let Some(root) = group {
-            let members = fs::read_to_string(root.join("threads").join(thread).join("cgroup.procs")).unwrap();
+            let leaf = root
+                .join("threads/.projects")
+                .join(project.as_str().unwrap())
+                .join(thread);
+            let members = fs::read_to_string(leaf.join("cgroup.procs")).unwrap();
             assert!(members.lines().any(|pid| pid.parse() == Ok(command)));
         }
     }
@@ -604,12 +608,40 @@ fn a_listener_launched_by_a_helper_after_the_parent_finishes_stays_with_the_help
     );
     let thread = sent["thread"].as_str().unwrap();
     assert_eq!(text_of(&turn_events(&mut peer, thread, 1)), "Working.");
+    let inspect = |peer: &mut UnixStream| {
+        let response = call(
+            peer,
+            json!({"op":"inspect-activity","request":7,"query":{"action":"read"}}),
+        );
+        let rows = response["report"]["threads"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{response}");
+        assert_eq!(rows[0]["thread"], thread);
+        rows[0].clone()
+    };
     std::thread::sleep(Duration::from_millis(500));
+    let active = inspect(&mut peer);
+    assert_eq!(active["helpers"].as_array().unwrap().len(), 1, "{active}");
+    let owner = &active["helpers"][0];
+    assert_eq!(owner["turn"], 1);
+    assert!(owner["id"].is_string());
     fs::write(work.join("launch"), "").unwrap();
     wait_until("the helper to start the server", || listening(&work));
     std::thread::sleep(Duration::from_secs(2));
     let saved = resume(&mut peer, thread);
+    let serving = inspect(&mut peer);
+    let pid = read_pid_file(&work.join("server"));
     fs::write(work.join("finish"), "").unwrap();
+    let jobs: Vec<_> = serving["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|process| process["pid"] == pid)
+        .collect();
+    let [job] = jobs.as_slice() else { panic!("{serving}") };
+    assert_eq!(job["role"], "command", "{serving}");
+    assert_eq!(job["helper"], owner["id"]);
+    assert_eq!(job["turn"], owner["turn"]);
+    assert_eq!(serving["helpers"], json!([]), "{serving}");
     let helper = &saved["turns"][0]["subagents"][0];
     let acts = &helper["acts"];
     assert_eq!(helper["state"], "done");
@@ -622,6 +654,16 @@ fn a_listener_launched_by_a_helper_after_the_parent_finishes_stays_with_the_help
         let job = &ended["turns"][0]["subagents"][0]["acts"][1];
         job["state"] == "failed" && job["detail"] == "Ended with exit code 7." && ended["working"] == false
     });
+    let ended = inspect(&mut peer);
+    assert_eq!(ended["working"], false, "{ended}");
+    assert_eq!(ended["helpers"], json!([]));
+    assert!(
+        ended["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|process| process["pid"] != pid)
+    );
 }
 
 #[test]
@@ -774,4 +816,98 @@ fn stopping_one_command_keeps_a_second_on_the_same_turn_running() {
     let (_, next) = send(&mut peer, Some(&thread), "check the build");
     assert_eq!(text_of(&turn_events(&mut peer, &thread, next)), "Checked.");
     assert_eq!(resume(&mut peer, &thread)["working"], false);
+}
+
+#[test]
+fn machine_activity_rechecks_an_attached_process_before_it_listens() {
+    review_attached_process(false);
+}
+
+#[test]
+fn machine_activity_keeps_an_unreported_worker_stoppable_after_the_fallback_harness_exits() {
+    review_attached_process(true);
+}
+
+fn review_attached_process(after_idle: bool) {
+    use crowbar_protocol::lever::{ActivityState, ActivityThread};
+
+    let dir = TempDir::new();
+    let work = dir.0.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(dir.0.join("with-forks"), "").unwrap();
+    fs::write(
+        work.join("probe.py"),
+        r#"import os, time
+from pathlib import Path
+
+Path("child").write_text(str(os.getpid()))
+deadline = time.monotonic() + 30
+while Path("probe.py").exists() and time.monotonic() < deadline:
+    time.sleep(.01)
+"#,
+    )
+    .unwrap();
+    fs::write(dir.0.join("record-pids"), "").unwrap();
+    let (lever, mut person, parent) = delegate_parent_using(&dir.0, &work, || {
+        if after_idle {
+            quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0))
+        } else {
+            start(&dir.0)
+        }
+    });
+    let mut drawer = handshake(&lever.surface);
+    let side = call(
+        &mut drawer,
+        json!({"op":"ask-side","source":{
+        "thread":parent,"instance":"fixture","cwd":work,"model":"fixture","effort":"high","project":null},
+        "draft_key":format!("{:032x}",1),"text":"prepare a listener after the turn"}),
+    );
+    let child = side["thread"].as_str().unwrap_or_else(|| panic!("{side}"));
+    assert_eq!(text_of(&turn_events(&mut drawer, child, 1)), "Preparing.");
+    let sent = call(
+        &mut person,
+        json!({"op":"send","thread":parent,"text":"until released"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let mut inspect =
+        |query: Value| call(&mut person, json!({"op":"inspect-activity","request":7,"query":query}))["report"].clone();
+    let preview = json!({"action":"preview","thread":parent});
+    let first = inspect(preview.clone());
+    assert_eq!(first["targets"].as_array().unwrap().len(), 1, "{first}");
+    if after_idle {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    fs::write(work.join("launch"), "").unwrap();
+    let pid = read_pid_file(&work.join("child"));
+    if after_idle {
+        let harness = read_pid_file(&dir.0.join(format!("pids-{child}")));
+        wait_until("the side to retire without the worker", || {
+            !alive(harness) && lever.log_text().contains(&format!("for {child} after idle timeout"))
+        });
+        assert!(alive(pid));
+    }
+    let direct = inspect(json!({"action":"preview","thread":child}));
+    let updated = inspect(preview);
+    let machine = inspect(json!({"action":"read"}));
+    let stale = inspect(json!({"action":"stop","thread":parent,"preview":first["preview"]}));
+    assert_eq!(stale["view"], "unavailable", "{direct} {updated} {stale}");
+    assert!(alive(pid));
+    assert_eq!(direct["targets"][0]["thread"], child, "{direct} {updated}");
+    if after_idle {
+        assert_eq!(direct["targets"][0]["background_processes"], 1, "{direct}");
+        assert_eq!(updated["targets"][1]["background_processes"], 1, "{updated}");
+    } else {
+        assert_eq!(direct["targets"][0]["session_processes"], true, "{direct}");
+    }
+    assert_eq!(updated["targets"][1]["thread"], child, "{updated}");
+    assert_ne!(updated["preview"], first["preview"]);
+    let rows: Vec<ActivityThread> = serde_json::from_value(machine["threads"].clone()).unwrap();
+    let row = rows.iter().find(|row| row.thread == child).unwrap();
+    assert_eq!(row.state(), ActivityState::Finished);
+    assert!(row.can_stop(), "{row:?}");
+    assert!(row.processes.iter().any(|p| p.pid == pid));
+    assert!(rows.iter().find(|row| row.thread == parent).unwrap().attached_work);
+    let stopped = inspect(json!({"action":"stop","thread":parent,"preview":updated["preview"]}));
+    assert_eq!(stopped["view"], "stopped", "{stopped}");
+    wait_until("the reviewed process to end", || !alive(pid));
 }

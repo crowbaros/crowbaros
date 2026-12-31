@@ -187,7 +187,7 @@ fn full_access_runs_saved_actions_and_copy_setup_with_and_without_automatic_revi
         let idle = call(&mut peer, request(idle));
         assert_eq!(idle["reply"], "thread-launched", "{idle}");
         let parent = idle["thread_id"].as_str().unwrap().to_owned();
-        simulated_action_group(&groups, &parent);
+        simulated_action_group(&groups, &project, &parent);
         let run = json!({"name":"run_project_script","arguments":{"project":project,"script_id":"print"}});
         let n = send_calls(&dir.0, &mut peer, &parent, json!([run]));
         let ran = tool_results(&mut peer, &parent, n)["replies"][0].clone();

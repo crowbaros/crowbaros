@@ -159,6 +159,11 @@ impl LiveContext {
         }
     }
 
+    pub(super) fn pending_turn(&self) -> Option<u64> {
+        self.wait(Duration::ZERO)?;
+        self.candidate.as_ref().map(|candidate| candidate.turn)
+    }
+
     pub(super) fn take_candidate(&mut self) -> Option<Candidate> {
         self.candidate.take()
     }

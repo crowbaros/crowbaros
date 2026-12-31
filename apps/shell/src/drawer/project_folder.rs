@@ -94,7 +94,7 @@ impl ProjectFolderInput {
     }
 
     pub(super) fn scroll_review(&self, key: &str, line: Pixels) -> bool {
-        super::reading::scroll_by_key(&self.review_scroll, key, line)
+        super::focus::scroll_by_key(&self.review_scroll, key, line)
     }
 
     pub(super) fn can_review(&self, name: &Entity<TextInput>, window: &Window, cx: &App) -> bool {

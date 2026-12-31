@@ -294,7 +294,11 @@ fn stopped_between_setup_commands() -> bool {
     )
     .unwrap();
     let groups = dir.0.join("groups");
-    let owner = groups.join("threads").join(thread);
+    let parent = groups.join("threads/.projects").join(project.as_str().unwrap());
+    fs::create_dir_all(&parent).unwrap();
+    fs::write(parent.join("cgroup.procs"), "").unwrap();
+    fs::write(parent.join("cgroup.events"), "populated 0\n").unwrap();
+    let owner = parent.join(thread);
     let action = owner.join("project-action");
     fs::create_dir_all(&action).unwrap();
     fs::write(groups.join("cgroup.procs"), "").unwrap();

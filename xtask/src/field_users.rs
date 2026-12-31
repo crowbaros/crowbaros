@@ -908,7 +908,6 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("lever/src/service", "Service", "catalog", "slots"),
     ("lever/src/service", "Service", "catalog", "turns"),
     ("lever/src/service", "Service", "cgroups", "later"),
-    ("lever/src/service", "Service", "cgroups", "mcp_tools"),
     ("lever/src/service", "Service", "cgroups", "mod"),
     ("lever/src/service", "Service", "cgroups", "slots"),
     ("lever/src/service", "Service", "cgroups", "waits"),

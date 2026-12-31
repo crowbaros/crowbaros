@@ -154,12 +154,11 @@ fn ready_to_check(command: &str) -> (Working, String, Value, Value) {
     ready_with_scripts(json!([{"id":"proof","name":"Proof","command":command}]))
 }
 
-fn prepare_script_group(pair: &Pair, thread: &str) {
+fn prepare_script_group(pair: &mut Pair, thread: &str) {
     let group = pair
-        ._dir
-        .0
-        .join("simulated-groups/threads")
-        .join(thread)
+        .service
+        .place_thread_for_test(thread)
+        .unwrap()
         .join("project-action");
     fs::create_dir_all(&group).unwrap();
     for (name, value) in [
@@ -247,11 +246,135 @@ fn start_check(pair: &mut Pair, call: &Value) -> Value {
     }
 }
 
+fn activity_for_check(pair: &mut Pair, query: Value) -> Value {
+    by_person(pair, &json!({"op":"inspect-activity","request":1,"query":query}))["report"].clone()
+}
+
+#[test]
+fn machine_activity_tracks_copy_changes_during_folder_checks_and_before_the_write() {
+    let (mut work, thread, goal, child) = assigned_copy();
+    let (copy, _) = work.copy_of(&child);
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let pair = &mut work.pair;
+    let mut request = json!({"op":"integrate-copies","project":project,
+        "goal":{"goal":goal,"expected_revision":1},"action":{"type":"compare","copies":[copy]}});
+    let changes = by_person(pair, &request);
+    assert_eq!(changes["type"], "compared", "{changes}");
+    let selected = json!([changes["changes"][0]["id"]]);
+    request["action"] = json!({"type":"preview","copies":[copy],"selected":selected});
+    let preview = by_person(pair, &request);
+    assert!(preview["digest"].is_string(), "{preview}");
+    request["action"] = json!({"type":"apply","copies":[copy],"selected":selected,"preview":preview["digest"]});
+    let query = json!({"action":"preview","thread":thread});
+    let confirm = |report: &Value| json!({"action":"stop","thread":thread,"preview":report["preview"]});
+    let before = activity_for_check(pair, query.clone());
+    let peer = 82;
+    let accepted = pair.service.handle_request(peer, true, false, &request, &mut pair.log);
+    assert!(accepted.reply.is_none(), "{:?}", accepted.reply);
+    let pending = activity_for_check(pair, query.clone());
+    let stale = activity_for_check(pair, confirm(&before));
+    assert_eq!(stale["view"], "unavailable", "{stale} {pending}");
+    let action = &pending["targets"][0]["actions"][0];
+    assert_eq!(action["name"], "Apply changes");
+    assert_eq!(action["pending"], true);
+    let deadline = Instant::now() + LIMIT;
+    let running = loop {
+        let effects = pair.service.on_wake(&mut pair.log);
+        assert!(!effects.replies.iter().any(|reply| reply.peer_id == peer));
+        let now = activity_for_check(pair, query.clone());
+        if now["preview"] != pending["preview"] {
+            break now;
+        }
+        assert!(Instant::now() < deadline, "{now}");
+        std::thread::yield_now();
+    };
+    assert_eq!(
+        running["targets"][0]["actions"],
+        json!([{"name":"Apply changes","run":action["run"]}])
+    );
+    assert_eq!(activity_for_check(pair, confirm(&pending))["view"], "unavailable");
+    let stopped = activity_for_check(pair, confirm(&running));
+    assert_eq!(stopped["view"], "stopped", "{stopped}");
+    let refused = project_reply(&mut pair.service, &mut pair.log, peer);
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert_eq!(fs::read(pair.project.join("text")).unwrap(), b"start\nsame\nlast\n");
+}
+
+#[test]
+fn machine_activity_includes_a_standalone_check_when_stopping_its_goal_thread() {
+    stop_goal_check(false);
+}
+
+#[test]
+fn machine_activity_can_cancel_a_reviewed_goal_check_before_it_starts() {
+    stop_goal_check(true);
+}
+
+fn stop_goal_check(before_start: bool) {
+    let (mut work, thread, saved, call) = ready_to_check("sleep 3");
+    let pair = &mut work.pair;
+    let query = json!({"action":"preview","thread":thread});
+    let before = activity_for_check(pair, query.clone());
+    assert_eq!(before["view"], "preview", "{before}");
+    let request = json!({"op":"integrate-copies","project":saved["project"],
+        "goal":{"goal":saved["goal"]["goal"],"expected_revision":1},
+        "action":{"type":"check","point":saved["point"],"script":"proof","revision":call["arguments"]["expected_revision"]}});
+    let peer = 82;
+    let started = pair.service.handle_request(peer, true, false, &request, &mut pair.log);
+    assert!(started.reply.is_none(), "{:?}", started.reply);
+    let confirm = |report: &Value| json!({"action":"stop","thread":thread,"preview":report["preview"]});
+    let pending = activity_for_check(pair, query.clone());
+    let stale = activity_for_check(pair, confirm(&before));
+    assert_eq!(stale["view"], "unavailable", "{stale} {pending}");
+    let action = &pending["targets"][0]["actions"][0];
+    assert_eq!(action["name"], "Proof");
+    assert_eq!(action["pending"], true);
+    assert!(action["run"].is_string());
+    assert_eq!(activity_for_check(pair, query.clone()), pending);
+    if before_start {
+        assert_eq!(activity_for_check(pair, confirm(&pending))["view"], "stopped");
+        let reply = project_reply(&mut pair.service, &mut pair.log, peer);
+        assert_eq!(reply["reply"], "error", "{reply}");
+        assert!(
+            reply["message"].as_str().unwrap().contains("before it began"),
+            "{reply}"
+        );
+        return;
+    }
+    let deadline = Instant::now() + LIMIT;
+    let run = loop {
+        let effects = pair.service.on_wake(&mut pair.log);
+        if let Some(reply) = effects.replies.iter().find(|reply| reply.peer_id == peer) {
+            panic!("Check ended before starting: {}", reply.message);
+        }
+        if let Some(event) = effects
+            .broadcasts
+            .iter()
+            .find(|event| event.message["event"] == "project-script")
+        {
+            assert!(event.message["thread_id"].is_null());
+            assert_eq!(event.message["status"], "starting");
+            break event.message["run_id"].clone();
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    let after = activity_for_check(pair, query);
+    let stale = activity_for_check(pair, confirm(&pending));
+    assert_eq!(stale["view"], "unavailable", "{stale} {after}");
+    assert_eq!(after["targets"][0]["actions"], json!([{"run":run,"name":"Proof"}]));
+    let stopped = activity_for_check(pair, confirm(&after));
+    assert_eq!(stopped["view"], "stopped", "{stopped}");
+    project_reply(&mut pair.service, &mut pair.log, peer);
+}
+
 #[test]
 fn goal_integration_stop_reaches_the_active_project_check_and_preserves_the_applied_point() {
     let (mut work, thread, saved, call) = ready_to_check("sleep 3 && grep -qx 'from task' text");
     let pair = &mut work.pair;
     let run = start_check(pair, &call);
+    let preview = activity_for_check(pair, json!({"action":"preview","thread":thread}));
+    assert_eq!(preview["targets"][0]["actions"], json!([{"run":run,"name":"Proof"}]));
     let project = &saved["project"];
     let goal = &saved["goal"]["goal"];
     let stop = by_person(

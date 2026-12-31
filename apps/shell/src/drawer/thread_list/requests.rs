@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+pub(super) mod machine;
+
 use super::super::focus::activate_with_source;
 use super::*;
 use crate::agent::controller::DraftPlace;
@@ -228,15 +230,18 @@ impl Navigation {
     }
 
     pub(super) fn keeps_focus(&self, focus: &FocusHandle, window: &Window) -> bool {
-        focus.is_focused(window) || self.chooser.as_ref().and_then(|chooser| chooser.previous.as_ref()) == Some(focus)
+        focus.is_focused(window)
+            || self.machine.as_ref().and_then(|machine| machine.previous.as_ref()) == Some(focus)
+            || self.chooser.as_ref().and_then(|chooser| chooser.previous.as_ref()) == Some(focus)
     }
 
     pub(in crate::drawer) fn choosing_request(&self) -> bool {
-        self.chooser.is_some()
+        self.chooser.is_some() || self.machine.is_some()
     }
 
     pub(in crate::drawer) fn leave_requests(&mut self) {
         self.chooser = None;
+        self.machine = None;
     }
 }
 
@@ -251,6 +256,12 @@ pub(in crate::drawer) fn visit(
 }
 
 impl AgentSurface {
+    pub(in crate::drawer) fn show_machine_activity(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy_for_activity(cx) {
+            self.begin_machine_activity(w, cx);
+        }
+    }
+
     pub(in crate::drawer) fn busy_for_activity(&self, cx: &App) -> bool {
         let agent = &self.model.read(cx).agent;
         !agent.can_open_desktop_target()
@@ -297,6 +308,9 @@ impl AgentSurface {
     }
 
     pub(in crate::drawer) fn dismiss_requests(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.navigation().machine.is_some() {
+            return self.close_machine(w, cx);
+        }
         let Some(chooser) = self.navigation_mut().chooser.take() else {
             return false;
         };
@@ -497,6 +511,9 @@ impl AgentSurface {
     }
 
     pub(in crate::drawer) fn request_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.navigation().machine.is_some() {
+            return self.machine_key(key, w, cx);
+        }
         let Some(chooser) = &mut self.navigation_mut().chooser else {
             return false;
         };
@@ -941,6 +958,9 @@ impl AgentSurface {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Deferred> {
+        if self.navigation().machine.is_some() {
+            return self.machine_layer(p, window, cx);
+        }
         let chooser = self.navigation().chooser.as_ref()?;
         let viewport = window.viewport_size();
         let kind = chooser.kind;

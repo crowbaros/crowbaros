@@ -32,14 +32,22 @@ fn failed(error: rusqlite::Error) -> String {
 
 impl Store {
     pub(crate) fn delegation_project(&self, thread: &str) -> Result<Option<String>, String> {
-        let origin = self.lineage(thread)?.origin;
+        self.project_owner(&self.lineage(thread)?.origin)?
+            .ok_or_else(|| failed(rusqlite::Error::QueryReturnedNoRows))
+    }
+
+    pub(crate) fn resource_project(&self, thread: &str) -> Result<Option<String>, String> {
+        self.project_owner(thread).map(Option::flatten)
+    }
+
+    fn project_owner(&self, thread: &str) -> Result<Option<Option<String>>, String> {
         self.conn
             .prepare_cached(
                 "SELECT CASE WHEN t.project_choices IS NULL AND t.project_state IN ('chosen','matched','pending')
                              AND p.archive_id IS NULL THEN p.id END
                  FROM threads t LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=?1",
             )
-            .and_then(|mut q| q.query_row([origin], |row| row.get(0)))
+            .and_then(|mut q| q.query_row([thread], |row| row.get(0)).optional())
             .map_err(failed)
     }
 

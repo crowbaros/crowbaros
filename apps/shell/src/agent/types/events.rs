@@ -268,6 +268,10 @@ pub(crate) enum AgentEvent {
     Status(StatusInfo),
     Resumed(ResumedThread),
     Recovered(ResumedThread),
+    ActivityReport {
+        request: u64,
+        report: crowbar_protocol::lever::ActivityReport,
+    },
     History(HistoryDelivery),
     DecisionSource {
         link: crowbar_protocol::lever::DecisionLink,
@@ -764,6 +768,10 @@ pub(crate) enum AgentCommand {
     EarlierTurns {
         thread: String,
         before: u64,
+    },
+    InspectActivity {
+        request: u64,
+        query: crowbar_protocol::lever::ActivityAction,
     },
     SearchHistory(crowbar_protocol::lever::HistoryQuery),
     LoadHistory(String),

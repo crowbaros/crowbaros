@@ -2,7 +2,7 @@ use super::*;
 use crate::harness::HarnessFactory;
 use crate::service::RequestSender;
 use crate::sys;
-use crowbar_protocol::lever::{HarnessKind, Reply};
+use crowbar_protocol::lever::{ActivityThread, HarnessKind, ProjectResources, Reply};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
@@ -206,12 +206,12 @@ sleep 30 & echo $! > "$WORK/child""#,
             fs::write(&members, parent.to_string()).unwrap();
             members
         });
-        service.cgroups.retire("thread");
+        service.cgroups.retire("thread", None);
         sys::take_process_scans_for_test();
         let pass = sys::cleanup_pass();
         let mut child = None;
-        let running = processes::has_commands(|| {
-            let candidates = service.cgroups.retired_pids("thread", None, &[]);
+        let running = crate::cgroup::has_commands(|| {
+            let candidates = service.cgroups.earlier_members("thread", None, &[]).pids;
             if child.is_none() {
                 assert!(candidates.contains(&parent));
                 let pid = replace_after_scan(&dir, parent, "start", "child");
@@ -242,7 +242,7 @@ fn one_cleanup_pass_follows_a_replacement_before_the_liveness_filter() {
 
 #[test]
 fn one_cleanup_pass_keeps_an_unstable_group_after_incomplete_scans() {
-    assert!(processes::has_commands(|| vec![5_000_000]));
+    assert!(crate::cgroup::has_commands(|| vec![5_000_000]));
 }
 
 #[test]
@@ -691,13 +691,40 @@ fn one_cleanup_pass_keeps_a_stopped_commands_sender_until_it_exits() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn one_cleanup_pass_keeps_the_sender_when_a_held_command_changes_group() {
-    if !sys::in_reaper_test() {
-        return;
+fn prepare_fallback_projects(service: &mut Service, dir: &Path, log: &mut Log) {
+    let root = dir.join("groups");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    service.cgroups = crate::cgroup::CgroupManager::init(root, log);
+    for project in ["book", "trip"] {
+        let leaf = service
+            .cgroups
+            .prepare_work(project, Some(project), None)
+            .unwrap()
+            .unwrap();
+        fs::write(leaf.parent().unwrap().join("cpu.stat"), "usage_usec 5000\n").unwrap();
+        assert_eq!(service.cgroups.resources(project, None).cpu_ms, Some(5));
     }
+    service
+        .cgroups
+        .note_spawn_placement_failed("thread", &std::io::Error::other("unavailable"), log);
+    assert!(
+        service
+            .cgroups
+            .prepare_work("thread", Some("book"), None)
+            .unwrap()
+            .is_none()
+    );
+}
+
+fn detached_before_delivery() -> (Service, PathBuf, Log, u32) {
     let (mut service, dir) = test_service("changed-group");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    service
+        .store
+        .create_discovered_thread("thread", "Book", "/tmp", "inst", "Stub", "session", "ask-first", 1, 1)
+        .unwrap();
     fs::write(
         dir.join("detach"),
         r#"import os, time
@@ -719,22 +746,401 @@ time.sleep(30)
     drop(pass);
     assert!(sys::take_process_scans_for_test() <= 1);
     assert_eq!(sys::REFUSED_STOPS.get(), 1);
+    assert!(
+        service
+            .cgroups
+            .prepare_work("thread", Some("trip"), None)
+            .unwrap()
+            .is_none()
+    );
     fs::write(dir.join("move"), "").unwrap();
     until(|| sys::process_group(pid) == Some(pid));
     service.harvest_reaped_orphans();
-    let moved = service.classify_sender(connected);
-    finish(&mut service, &mut log);
-    let after = service.classify_sender(connected);
+    assert_eq!(service.classify_sender(connected), sender);
+    (service, dir, log, pid)
+}
+
+fn held_command_changes_group() -> (Service, PathBuf, Log, u32) {
+    let (mut service, dir, mut log, pid) = detached_before_delivery();
+    until(|| {
+        if let Some(wait) = service.next_departure_wait() {
+            std::thread::sleep(wait);
+        }
+        service.frames_on_wake(&mut log);
+        assert!(sys::take_process_scans_for_test() <= 1);
+        service.harnesses.held_kills.is_empty()
+    });
+    (service, dir, log, pid)
+}
+
+#[test]
+fn one_cleanup_pass_a_detached_command_stays_stoppable_when_ownership_is_lost_before_delivery() {
+    pending_delivery(false);
+}
+
+#[test]
+fn one_cleanup_pass_a_detached_command_stays_stoppable_when_handles_run_out_before_delivery() {
+    pending_delivery(true);
+}
+
+fn pending_delivery(no_handles: bool) {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir, mut log, pid) = detached_before_delivery();
+    let exit = sys::PidFd::open(pid).unwrap();
+    let root = dir.join("groups");
     sys::REFUSE_SIGNALS_TO.set(None);
-    sys::signal_pid(pid, libc::SIGKILL);
+    let saved = getrlimit(Resource::Nofile);
+    if no_handles {
+        let mut limited = saved;
+        limited.current = Some(0);
+        setrlimit(Resource::Nofile, limited).unwrap();
+    } else {
+        fs::rename(root.join("threads"), root.join("unavailable")).unwrap();
+    }
+    until(|| {
+        if let Some(wait) = service.next_departure_wait() {
+            std::thread::sleep(wait);
+        }
+        let pass = sys::cleanup_pass();
+        service.advance_fallback_kills(pass.began);
+        assert!(sys::take_process_scans_for_test() <= 1);
+        service.harnesses.held_kills.is_empty()
+    });
+    let pending = service.cgroups.next_fallback_check();
+    let alive = !exit.has_exited();
+    if no_handles {
+        setrlimit(Resource::Nofile, saved).unwrap();
+    } else {
+        fs::rename(root.join("unavailable"), root.join("threads")).unwrap();
+    }
+    assert!(service.processes_using_copy("thread"));
+    assert!(!service.cgroups.ending_processes_for("trip"));
+    let earlier = service.cgroups.earlier_members("thread", None, &[]).pids;
+    sys::take_process_scans_for_test();
+    finish(&mut service, &mut log);
+    let stopped = reap_stopped_command(&mut service, exit);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(alive && pending.is_some() && stopped, "{alive} {pending:?} {stopped}");
+    assert_eq!(earlier, [pid]);
+}
+
+#[test]
+fn one_cleanup_pass_a_detached_command_transferred_at_delivery_releases_the_old_project() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir, _, pid) = detached_before_delivery();
+    let exit = sys::PidFd::open(pid).unwrap();
+    let other = service.cgroups.thread_dir("trip").unwrap();
+    sys::AFTER_PIDFD_OPEN.set(Some((
+        pid,
+        Box::new(move || {
+            fs::write(other.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+        }),
+    )));
+    sys::REFUSE_SIGNALS_TO.set(None);
+    until(|| {
+        if let Some(wait) = service.next_departure_wait() {
+            std::thread::sleep(wait);
+        }
+        let pass = sys::cleanup_pass();
+        service.advance_fallback_kills(pass.began);
+        service.harnesses.held_kills.is_empty()
+    });
+    let retry = service.cgroups.next_fallback_check();
+    let retired = service.cgroups.retired("thread");
+    let next = service.cgroups.prepare_work("thread", Some("book"), None);
+    let owner = service.cgroups.thread_id_for_pid(pid);
+    exit.terminate(true).unwrap();
+    assert!(reap_stopped_command(&mut service, exit));
+    fs::remove_dir_all(dir).unwrap();
+    assert!(sys::AFTER_PIDFD_OPEN.take().is_none());
+    assert_eq!(owner.as_deref(), Some("trip"));
+    assert!(
+        retry.is_none() && !retired && next.is_ok(),
+        "{retry:?} {retired} {next:?}"
+    );
+}
+
+fn reap_stopped_command(service: &mut Service, exit: sys::PidFd) -> bool {
+    let pid = exit.pid();
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !exit.has_exited() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stopped = exit.has_exited();
+    if !stopped {
+        sys::signal_pid(pid, libc::SIGKILL);
+    }
     until(|| {
         service.harvest_reaped_orphans();
         sys::pid_is_dead(pid)
     });
-    assert_eq!(moved, sender);
-    assert_eq!(after, sender);
+    stopped
+}
+
+#[test]
+fn one_cleanup_pass_releases_a_held_command_that_another_control_group_owns() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir, mut log, pid) = held_command_changes_group();
+    finish(&mut service, &mut log);
+    let exit = sys::PidFd::open(pid).unwrap();
+    assert_eq!(service.cgroups.resources("book", None).cpu_ms, None);
+    let other = service.cgroups.thread_dir("trip").unwrap();
+    fs::write(other.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+    service.harvest_reaped_orphans();
+    let owner = service.cgroups.thread_id_for_pid(pid);
+    let accounting = service.cgroups.resources("book", None).cpu_ms;
+    let retired = service.cgroups.retired("thread");
+    sys::REFUSE_SIGNALS_TO.set(None);
+    exit.terminate(true).unwrap();
+    assert!(reap_stopped_command(&mut service, exit));
+    assert_eq!(owner.as_deref(), Some("trip"));
+    assert_eq!(accounting, Some(5));
+    assert!(!retired);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_detached_command_when_process_details_are_unreadable() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir, mut log, pid) = held_command_changes_group();
+    finish(&mut service, &mut log);
+    let exit = sys::PidFd::open(pid).unwrap();
+    let before = service.cgroups.earlier_members("thread", None, &[]).pids;
+    let saved = getrlimit(Resource::Nofile);
+    let mut limited = saved;
+    limited.current = Some(0);
+    setrlimit(Resource::Nofile, limited).unwrap();
+    service.cgroups.forget_reaped_groups();
+    setrlimit(Resource::Nofile, saved).unwrap();
+    let after = service.cgroups.earlier_members("thread", None, &[]).pids;
+    sys::REFUSE_SIGNALS_TO.set(None);
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    let stopped = reap_stopped_command(&mut service, exit);
+    assert_eq!(before, [pid]);
+    assert_eq!(after, [pid]);
+    assert!(stopped);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum Retry {
+    NoHandles,
+    UnknownOwner,
+    Transferred,
+}
+
+#[test]
+fn one_cleanup_pass_retries_a_detached_command_after_running_out_of_handles() {
+    detached_retry(Retry::NoHandles);
+}
+
+#[test]
+fn one_cleanup_pass_retries_a_detached_command_after_an_ownership_read_fails() {
+    detached_retry(Retry::UnknownOwner);
+}
+
+#[test]
+fn one_cleanup_pass_a_detached_command_transferred_during_retry_releases_the_old_project() {
+    detached_retry(Retry::Transferred);
+}
+
+fn detached_retry(at: Retry) {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir, mut log, pid) = held_command_changes_group();
+    let exit = sys::PidFd::open(pid).unwrap();
+    sys::REFUSE_SIGNALS_TO.set(None);
+    let first = service.cgroups.next_fallback_check().unwrap();
+    std::thread::sleep(first.saturating_duration_since(Instant::now()));
+    let saved = getrlimit(Resource::Nofile);
+    let root = dir.join("groups");
+    match at {
+        Retry::NoHandles => {
+            let mut limited = saved;
+            limited.current = Some(0);
+            setrlimit(Resource::Nofile, limited).unwrap();
+        }
+        Retry::UnknownOwner => {
+            let path = root.clone();
+            sys::AFTER_PIDFD_OPEN.set(Some((
+                pid,
+                Box::new(move || {
+                    fs::rename(path.join("threads"), path.join("unavailable")).unwrap();
+                }),
+            )));
+        }
+        Retry::Transferred => {
+            let other = service.cgroups.thread_dir("trip").unwrap();
+            sys::AFTER_PIDFD_OPEN.set(Some((
+                pid,
+                Box::new(move || {
+                    fs::write(other.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+                }),
+            )));
+        }
+    }
+    service.cgroups.retry_fallback_kills(|_| Vec::new());
+    setrlimit(Resource::Nofile, saved).unwrap();
+    if matches!(at, Retry::UnknownOwner) {
+        fs::rename(root.join("unavailable"), root.join("threads")).unwrap();
+    }
+    let scans = sys::take_process_scans_for_test();
+    let second = service.cgroups.next_fallback_check();
+    let retired = service.cgroups.retired("thread");
+    let alive = !exit.has_exited();
+    let owner = service.cgroups.thread_id_for_pid(pid);
+    if matches!(at, Retry::Transferred) {
+        exit.terminate(true).unwrap();
+    }
+    finish(&mut service, &mut log);
+    let stopped = reap_stopped_command(&mut service, exit);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(sys::AFTER_PIDFD_OPEN.take().is_none());
+    assert!(scans <= 1);
+    assert!(alive);
+    if matches!(at, Retry::Transferred) {
+        assert_eq!(owner.as_deref(), Some("trip"));
+        assert!(second.is_none() && !retired, "{second:?} {retired}");
+    } else {
+        assert_eq!(owner.as_deref(), Some("thread"));
+        assert!(
+            second.is_some_and(|next| next > first) && retired && stopped,
+            "{second:?} {retired} {stopped}"
+        );
+    }
+}
+
+#[test]
+fn one_cleanup_pass_retries_a_held_command_after_its_original_group_disappears() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir, mut log, pid) = held_command_changes_group();
+    let exit = sys::PidFd::open(pid).unwrap();
+    let pending = service.cgroups.next_fallback_check().is_some();
+    sys::REFUSE_SIGNALS_TO.set(None);
+    finish(&mut service, &mut log);
+    let stopped = reap_stopped_command(&mut service, exit);
+    assert!(pending && stopped);
+    assert!(!service.cgroups.group_may_remain("thread"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_keeps_the_sender_when_a_held_command_changes_group() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir, mut log, pid) = held_command_changes_group();
+    let connected = peer(pid);
+    finish(&mut service, &mut log);
+    let after = service.classify_sender(connected);
+    let count = service.retirement("thread").and_then(|(_, count)| count);
+    let earlier = service.cgroups.earlier_members("thread", None, &[]).pids;
+    let (row, reports) = thread_activity(&service, Some("trip"));
+    let listed = service.threads_with_processes().any(|id| id == "thread");
+    let exit = sys::PidFd::open(pid).unwrap();
+    sys::REFUSE_SIGNALS_TO.set(None);
+    let mut inspect = |query| {
+        service
+            .handle_request(
+                1,
+                true,
+                false,
+                &serde_json::json!({"op":"inspect-activity","request":1,"query":query}),
+                &mut log,
+            )
+            .reply
+            .unwrap()["report"]
+            .clone()
+    };
+    let preview = inspect(serde_json::json!({"action":"preview","thread":"thread"}));
+    let stop = inspect(serde_json::json!({"action":"stop","thread":"thread","preview":preview["preview"]}));
+    let stopped = reap_stopped_command(&mut service, exit);
+    assert_eq!(count, Some(1), "{preview} {stop} {row:?}");
+    assert_eq!(earlier, [pid]);
+    assert!(listed && row.retired && row.can_stop());
+    assert_eq!(row.processes.len(), 1);
+    assert_eq!(row.processes[0].pid, pid);
+    assert_eq!(row.processes[0].project.as_deref(), Some("book"));
+    assert_eq!(project_cpu(&reports), [("book", None), ("trip", Some(5))]);
+    assert_eq!(preview["targets"][0]["background_processes"], 1);
+    assert_eq!(stop["view"], "stopped");
+    assert!(stopped);
+    assert!(!service.cgroups.group_may_remain("thread"));
+    assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
+    assert_eq!(after, RequestSender::Thread("thread".into()));
     assert_eq!(service.classify_sender(connected), RequestSender::Unknown);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_checks_placement_before_delivering_a_completed_read() {
+    let (mut service, dir) = test_service("activity-move");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    service
+        .store
+        .create_discovered_thread("review", "Draft", "/tmp", "inst", "Stub", "session", "ask-first", 1, 1)
+        .unwrap();
+    service.cgroups.prepare_work("review", Some("book"), None).unwrap();
+    for (request, view) in [(1, "unavailable"), (2, "machine")] {
+        let read = serde_json::json!({"op":"inspect-activity","request":request,"query":{"action":"read"}});
+        assert!(service.handle_request(1, true, false, &read, &mut log).reply.is_none());
+        let mut wake: Vec<_> = service
+            .peers
+            .peer_fds()
+            .map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        assert_eq!(sys::poll(&mut wake, 5000).unwrap(), 1);
+        if request == 1 {
+            assert!(
+                !service
+                    .cgroups
+                    .needs_new_group("review", Some("trip"), Default::default)
+            );
+        }
+        let replies = service.on_wake(&mut log).replies;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].message["request"], request);
+        assert_eq!(replies[0].message["report"]["view"], view);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn thread_activity(service: &Service, project: Option<&str>) -> (ActivityThread, Vec<ProjectResources>) {
+    let scan = service.inspect_processes();
+    let mut rows: [ActivityThread; 1] = serde_json::from_value(serde_json::json!([{
+        "thread":"thread","project":project,"title":"Review","outcome":"idle","working":false,
+        "waiting":false,"queued":false,"assignments":0,"requests":[],"waits":0,"helpers":[],"processes":[]
+    }]))
+    .unwrap();
+    scan.measure(&mut rows);
+    let reports = scan.projects(&rows, None, Vec::new());
+    let [row] = rows;
+    (row, reports)
+}
+
+fn project_cpu(reports: &[ProjectResources]) -> Vec<(&str, Option<u64>)> {
+    reports.iter().map(|r| (r.project.as_str(), r.cpu_ms)).collect()
 }
 
 #[test]
@@ -744,6 +1150,7 @@ fn one_cleanup_pass_defers_a_retired_command_that_cannot_stop() {
     }
     let (mut service, dir) = test_service("retired-refusal");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
     let [command] = detached_commands(&mut service, "thread", "exec sleep 30", &dir);
     until(|| sys::process_command(command).as_deref() == Some("sleep"));
     service.cgroups.prune_fallback_groups("thread", &[]);
@@ -753,17 +1160,57 @@ fn one_cleanup_pass_defers_a_retired_command_that_cannot_stop() {
     drop(pass);
     let pending = service.harnesses.held_kills.len();
     assert!(sys::take_process_scans_for_test() <= 1);
+    assert!(
+        service
+            .cgroups
+            .prepare_work("thread", Some("trip"), None)
+            .unwrap()
+            .is_none()
+    );
+    let (stopping, held) = thread_activity(&service, Some("trip"));
+    let mut replacement = sys::spawn_harness(
+        "sh",
+        &["-c".into(), "sleep 30 & echo $!; read line; kill $!; wait".into()],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(replacement.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let fresh: u32 = line.trim().parse().unwrap();
+    service
+        .cgroups
+        .record_fallback_process("thread", replacement.id(), sys::start_time(replacement.id()).unwrap());
     finish(&mut service, &mut log);
     let still_owned = service.classify_sender(peer(command));
+    let current = service.cgroups.session_child_pids("thread", replacement.id(), &[]);
+    let earlier = service.cgroups.earlier_members("thread", None, &[]).pids;
+    let (row, reports) = thread_activity(&service, Some("trip"));
     sys::REFUSE_SIGNALS_TO.set(None);
     sys::signal_pid(command, libc::SIGKILL);
     until(|| {
         service.harvest_reaped_orphans();
         sys::pid_is_dead(command)
     });
+    let after = ["book", "trip"].map(|project| service.cgroups.resources(project, None).cpu_ms);
+    replacement.wait().unwrap();
     assert_eq!(sys::REFUSED_STOPS.get(), 1);
     assert_eq!(pending, 1);
     assert_eq!(still_owned, RequestSender::Thread("thread".into()));
+    assert_eq!(current, [fresh]);
+    assert_eq!(earlier, [command]);
+    for (pid, project) in [(command, "book"), (fresh, "trip"), (replacement.id(), "trip")] {
+        let member = row.processes.iter().find(|process| process.pid == pid).unwrap();
+        assert_eq!(member.project.as_deref(), Some(project));
+    }
+    assert_eq!(stopping.processes.len(), 1);
+    assert_eq!(stopping.processes[0].pid, command);
+    assert_eq!(stopping.processes[0].project.as_deref(), Some("book"));
+    assert_eq!(project_cpu(&held), [("book", None), ("trip", Some(5))]);
+    assert_eq!(project_cpu(&reports), [("book", None), ("trip", None)]);
+    assert_eq!(after, [Some(5), None]);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -772,7 +1219,7 @@ fn prepare_lazy_harness(service: &mut Service, dir: &Path, log: &mut Log, script
     fs::create_dir(&root).unwrap();
     fs::write(root.join("cgroup.procs"), "").unwrap();
     service.cgroups = crate::cgroup::CgroupManager::init(root, log);
-    let group = service.cgroups.prepare_thread_group("thread", log).unwrap();
+    let group = service.cgroups.prepare_work("thread", None, None).unwrap().unwrap();
     let program = dir.join("fixture");
     fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
@@ -808,8 +1255,74 @@ fn launch(service: &mut Service, dir: &Path) -> (u32, bool) {
     let harness = service.thread_harness_mut("thread").unwrap();
     harness.ensure_session("thread", 1, dir.to_str().unwrap(), None, &[]);
     let started = (harness.pid().unwrap(), harness.is_in_cgroup());
+    if !started.1
+        && let Some(group) = service.cgroups.thread_dir("thread")
+        && fs::read_dir(&group).is_ok_and(|mut entries| entries.next().is_none())
+    {
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    }
     service.sync_fallback_pid(&HarnessKey::Thread("thread".into()));
     started
+}
+
+#[test]
+fn machine_activity_a_failed_start_releases_the_new_session_after_the_last_worker_exits() {
+    struct MissingProgram;
+
+    impl HarnessFactory for MissingProgram {
+        fn spawn(
+            &mut self,
+            _: &HarnessConfig,
+            options: HarnessLaunchOptions,
+        ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+            let session = options.cgroup_dir.unwrap();
+            assert!(session.is_dir());
+            assert!(session.file_name().unwrap().to_str().unwrap().starts_with("session-"));
+            Err(HarnessSpawnError::Missing("Missing fixture".into()))
+        }
+    }
+
+    let (mut service, dir) = test_service("failed-session");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    service.harness_factory = Box::new(MissingProgram);
+    service
+        .store
+        .create_discovered_thread(
+            "thread",
+            "Book",
+            "/tmp",
+            "instance",
+            "OpenCode",
+            "book",
+            "ask-first",
+            1,
+            1,
+        )
+        .unwrap();
+    fs::write(dir.join("cgroup.procs"), "").unwrap();
+    service.set_cgroup_root_for_test(dir.clone(), &mut log);
+    let group = service.prepare_work_group("thread").unwrap().unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    service.cgroups.retire("thread", None);
+    let config = HarnessConfig {
+        id: "instance".into(),
+        name: "Fixture".into(),
+        program: dir.join("missing").to_string_lossy().into_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::OpenCode,
+    };
+    let failure = service
+        .ensure_harness_with_config(HarnessKey::Thread("thread".into()), "instance", Some(config), &mut log)
+        .unwrap_err();
+    assert_eq!(failure.message, "Missing fixture");
+    assert!(service.cgroups.retired("thread"));
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    service.retired_child_exited("thread");
+    assert!(service.threads_with_processes().next().is_none());
+    assert!(!service.cgroups.retired("thread"));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -821,7 +1334,7 @@ fn one_cleanup_pass_keeps_the_group_reserved_for_a_lazy_harness_after_a_bridge_e
     let mut log = Log::open(dir.join("lever.log")).unwrap();
     let group = prepare_lazy_harness(&mut service, &dir, &mut log, "exec cat");
     let [bridge] = detached_commands(&mut service, "thread", "printf crowbar-lever > /proc/self/comm", &dir);
-    service.cgroups.retire("thread");
+    service.cgroups.retire("thread", None);
     until(|| {
         service.harvest_reaped_orphans();
         sys::pid_is_dead(bridge)
@@ -838,6 +1351,61 @@ fn one_cleanup_pass_keeps_the_group_reserved_for_a_lazy_harness_after_a_bridge_e
     fs::remove_dir_all(dir).unwrap();
     assert!(placed);
     assert_eq!(written.as_deref(), Some("0\n"));
+}
+
+#[test]
+fn one_cleanup_pass_stop_of_a_placed_harness_spares_a_child_in_another_control_group() {
+    placed_harness_transfer(Some("other"));
+}
+
+#[test]
+fn one_cleanup_pass_stop_of_a_placed_harness_spares_a_child_outside_the_thread_groups() {
+    placed_harness_transfer(None);
+}
+
+fn placed_harness_transfer(destination: Option<&str>) {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("placed-transfer");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let group = prepare_lazy_harness(&mut service, &dir, &mut log, FORK);
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    let other = service.cgroups.prepare_work("other", None, None).unwrap().unwrap();
+    let (parent, placed) = launch(&mut service, &dir);
+    assert!(placed);
+    let child = fork_after_scan(&dir, parent);
+    let exit = sys::PidFd::open(child).unwrap();
+    fs::write(group.join("cgroup.procs"), format!("{parent}\n")).unwrap();
+    if destination.is_some() {
+        fs::write(other.join("cgroup.procs"), format!("{child}\n")).unwrap();
+    }
+    fs::write(group.join("cgroup.kill"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    let owner = service.cgroups.thread_id_for_pid(child);
+    let (row, _) = thread_activity(&service, None);
+    {
+        let _pass = sys::cleanup_pass();
+        service.end_thread_slot("thread", "on Stop", &mut log);
+    }
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(parent)
+    });
+    let survived = !exit.has_exited() && sys::process_state(child).is_some_and(|s| !matches!(s, 'T' | 't' | 'Z'));
+    if !exit.has_exited() {
+        exit.terminate(true).unwrap();
+    }
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(child)
+    });
+    let stopped = fs::read(group.join("cgroup.kill")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(owner.as_deref(), destination);
+    assert!(row.processes.iter().all(|p| p.pid != child));
+    assert_eq!(stopped, b"1\n");
+    assert!(survived, "Stop reached a command in a different thread's control group");
 }
 
 #[test]
@@ -902,7 +1470,7 @@ fn one_cleanup_pass_preserves_another_threads_exit_during_a_deferred_kill() {
     let mut first = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
     let pid = first.id();
     let pass = sys::cleanup_pass();
-    let tree = sys::HeldTree::begin(pid, sys::start_time(pid).unwrap(), &[]).unwrap();
+    let tree = sys::HeldTree::begin(pid, sys::start_time(pid).unwrap(), &[], |_| true).unwrap();
     service.harnesses.held_kills.push(tree);
     drop(pass);
     let other = pending_exit(&mut service, &dir);
@@ -939,7 +1507,7 @@ fn one_cleanup_pass_attributes_every_exit_before_forgetting_a_retired_group() {
     }
     let (mut service, dir) = test_service("final-exits");
     let children = detached_commands::<2>(&mut service, "other", "exit 17", &dir);
-    service.cgroups.retire("other");
+    service.cgroups.retire("other", None);
     for &child in &children {
         let pending = sys::PidFd::open(child).unwrap();
         until(|| pending.has_exited());
@@ -950,6 +1518,93 @@ fn one_cleanup_pass_attributes_every_exit_before_forgetting_a_retired_group() {
         check_exit(&mut service, "other", child);
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_survivor_when_the_harness_was_already_stopped() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("stopped-survivor");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let script = r#"sleep 30 & echo $! > "$WORK/child"; exec sleep 30"#;
+    prepare_lazy_harness(&mut service, &dir, &mut log, script);
+    let (leader, placed) = launch(&mut service, &dir);
+    assert!(!placed);
+    until(|| sys::process_command(leader).as_deref() == Some("sleep"));
+    let child = fs::read_to_string(dir.join("child")).unwrap().trim().parse().unwrap();
+    until(|| sys::process_command(child).as_deref() == Some("sleep"));
+    for pid in [leader, child] {
+        sys::signal_pid(pid, libc::SIGSTOP);
+        until(|| sys::process_state(pid) == Some('T'));
+    }
+    sys::REFUSE_SIGNALS_TO.set(Some(child));
+    sys::take_process_scans_for_test();
+    let pass = sys::cleanup_pass();
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    drop(pass);
+    let immediate = service.harnesses.held_kills.is_empty();
+    assert!(sys::take_process_scans_for_test() <= 1);
+    finish(&mut service, &mut log);
+    let count = service.retirement("thread").and_then(|(_, count)| count);
+    let workers = service.cgroups.earlier_members("thread", None, &[]).pids;
+    let stoppable = service.stop_process_group("thread");
+    let (row, _) = thread_activity(&service, None);
+    sys::REFUSE_SIGNALS_TO.set(None);
+    sys::signal_pid(child, libc::SIGKILL);
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(child) && sys::pid_is_dead(leader)
+    });
+    assert_eq!(count, Some(1), "immediate cleanup: {immediate}");
+    assert_eq!(workers, [child]);
+    assert!(stoppable);
+    assert!(row.retired && row.can_stop());
+    assert_eq!(
+        row.processes.iter().map(|process| process.pid).collect::<Vec<_>>(),
+        [child]
+    );
+    assert!(!service.cgroups.group_may_remain("thread"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_activity_keeps_work_visible_until_the_pending_stop_finishes() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("pending-activity");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_lazy_harness(&mut service, &dir, &mut log, FORK);
+    let (parent, placed) = launch(&mut service, &dir);
+    assert!(!placed);
+    let child = fork_after_scan(&dir, parent);
+    let pass = sys::cleanup_pass();
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    drop(pass);
+    let held = service.harnesses.held_kills.len();
+    let (row, _) = thread_activity(&service, None);
+    let next = service.cgroups.prepare_work("thread", Some("trip"), None);
+    sys::take_process_scans_for_test();
+    finish(&mut service, &mut log);
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(parent) && sys::pid_is_dead(child)
+    });
+    service.cgroups.prepare_work("thread", Some("trip"), None).unwrap();
+    let (after, _) = thread_activity(&service, Some("trip"));
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(held, 1);
+    assert_eq!(next.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(row.processes.len(), 2, "{row:?}");
+    assert!(row.processes.iter().any(|p| p.pid == child));
+    assert!(
+        row.processes
+            .iter()
+            .any(|p| p.pid == parent && p.role == crowbar_protocol::lever::ProcessRole::Harness)
+    );
+    assert!(after.processes.is_empty());
 }
 
 #[test]
@@ -970,6 +1625,9 @@ fn one_cleanup_pass_never_reports_the_stopped_harness_as_a_command_exit() {
         .reply
         .unwrap();
     assert!(matches!(reply.as_reply(), Some(Reply::McpResult { ok: false, .. })));
+    assert!(!service.cgroups.group_may_remain("thread"));
+    assert!(!service.cgroups.retired("thread"));
+    service.cgroups.prepare_work("thread", Some("trip"), None).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 

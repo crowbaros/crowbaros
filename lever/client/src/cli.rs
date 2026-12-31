@@ -12,6 +12,9 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent \"<request>\"              one turn, and out
        crowbar-agent --harness ID [\"<req>\"]   start a thread on harness instance ID
        crowbar-agent --list                   list the threads
+       crowbar-agent activity                 show work and processes across projects
+       crowbar-agent activity --stop THREAD [--confirm PREVIEW]
+                                              review or stop this thread and its attached work
        crowbar-agent decisions                show decisions across projects and where to answer
        crowbar-agent projects                 list project names, IDs and folders
        crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
@@ -132,7 +135,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                      [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none|system]
                      [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
                      [--context TEXT] [--file PATH]... [--done-when TEXT]
-                     [--stop-when TEXT] BRIEF
+                     [--stop-when TEXT] [--deadline UTC] BRIEF
                                               give a task to another thread
        crowbar-agent alternatives THREAD TURN --harness ID --model MODEL --effort LEVEL
                      [--key KEY] [--copy FROM] [--exclude PATH]... BRIEF BRIEF [BRIEF]
@@ -238,6 +241,7 @@ pub(crate) enum Command {
         id: String,
     },
     List,
+    Activity(crowbar_protocol::lever::ActivityAction),
     Decisions,
     Projects,
     Notes(crate::notes::NoteCommand),
@@ -851,7 +855,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
     let usage = if alternatives {
         "Use alternatives THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--copy FROM] [--exclude PATH]... BRIEF BRIEF [BRIEF]."
     } else {
-        "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID [--messages on|off]] [--copy FROM|system] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID [--messages on|off]] [--copy FROM|system] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] [--deadline UTC] BRIEF."
     };
     let [thread, turn, rest @ ..] = args else {
         return Err(usage.into());
@@ -909,6 +913,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
             | "--compare-with" | "--role" => valid(value),
             "--messages" => matches!(value.as_str(), "on" | "off"),
             "--context" => text(value, MAX_ASSIGNMENT_BYTES),
+            "--deadline" => valid(value) && value.len() == 20 && value.ends_with('Z'),
             "--done-when" | "--stop-when" => text(value, MAX_CONDITION_BYTES),
             _ => false,
         };
@@ -988,6 +993,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
         files,
         done_when: values.remove("--done-when"),
         stop_when: values.remove("--stop-when"),
+        deadline: values.remove("--deadline"),
         after: Vec::new(),
         workspace,
     };
@@ -1241,6 +1247,28 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             } else {
                 Command::Models { instance }
             });
+        }
+        if first == "activity" {
+            use crowbar_protocol::lever::ActivityAction;
+            return match &args[1..] {
+                [] => Ok(Command::Activity(ActivityAction::Read)),
+                [stop, thread] if stop == "--stop" && !thread.trim().is_empty() => {
+                    Ok(Command::Activity(ActivityAction::Preview { thread: thread.clone() }))
+                }
+                [stop, thread, confirm, preview]
+                    if stop == "--stop"
+                        && !thread.trim().is_empty()
+                        && confirm == "--confirm"
+                        && preview.len() == 64
+                        && preview.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    Ok(Command::Activity(ActivityAction::Stop {
+                        thread: thread.clone(),
+                        preview: preview.clone(),
+                    }))
+                }
+                _ => Err("Use activity [--stop THREAD [--confirm PREVIEW]].".into()),
+            };
         }
         if first == "decisions" {
             return if args.len() == 1 {
@@ -2397,6 +2425,7 @@ mod tests {
                 files: Vec::new(),
                 done_when: None,
                 stop_when: None,
+                deadline: None,
                 after: Vec::new(),
                 workspace: None,
             }],
@@ -2404,6 +2433,7 @@ mod tests {
         assert_eq!(delegate(&[]).as_ref(), Ok(&expected));
         let all = [
             ("--stop-when", "No source"),
+            ("--deadline", "2030-06-01T18:00:00Z"),
             ("--file", "src"),
             ("--access", "parent"),
             ("--key", "again"),
@@ -2416,6 +2446,7 @@ mod tests {
         expected.key = "again".into();
         let task = &mut expected.assignments[0];
         task.stop_when = Some("No source".into());
+        task.deadline = Some("2030-06-01T18:00:00Z".into());
         task.access = Some(DelegateAccess::Parent);
         task.continue_child = Some("t-child".into());
         task.purpose = Some("Count the pears".into());
@@ -2553,6 +2584,7 @@ mod tests {
             ("--context", "Twelve pears"),
             ("--done-when", "Give a total"),
             ("--stop-when", "No source"),
+            ("--deadline", "2030-06-01T18:00:00Z"),
             ("--copy", "current"),
         ] {
             assert!(delegate(&[name, value]).is_ok(), "{name}");
@@ -2572,6 +2604,8 @@ mod tests {
             ["--exclude", " "],
             ["--tools", "commands"],
             ["--messages", "on"],
+            ["--deadline", "soon"],
+            ["--deadline", "2030-06-01T18:00:00"],
         ] {
             assert!(delegate(&flags).is_err(), "{flags:?}");
         }
@@ -2843,6 +2877,18 @@ mod tests {
             })
         );
         assert_eq!(read(&["--list"]), Ok(Command::List));
+        assert_eq!(
+            read(&["activity"]),
+            Ok(Command::Activity(crowbar_protocol::lever::ActivityAction::Read))
+        );
+        assert_eq!(
+            read(&["activity", "--stop", "t-a"]),
+            Ok(Command::Activity(crowbar_protocol::lever::ActivityAction::Preview {
+                thread: "t-a".into()
+            }))
+        );
+        assert!(read(&["activity", "--stop", "t-a", "--confirm", "yes"]).is_err());
+        assert!(read(&["activity", "--confirm", &"a".repeat(64)]).is_err());
         assert_eq!(read(&["decisions"]), Ok(Command::Decisions));
         assert!(read(&["decisions", "yes"]).is_err());
         assert_eq!(

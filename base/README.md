@@ -1433,7 +1433,8 @@ base/crowbar_dev.py list                   # list programs, projects, and syncab
   test Fulcrum changes non-disruptively first with `crowbar_dev.py nested` or
   `void_base.py boot --window`.
 - **Turn-aware Lever self-restart.** When `apply lever` is invoked from inside
-  a Lever thread (`/crowbar-lever/threads/<id>`), the new binary is staged and
+  a Lever thread, in `threads/<id>` or `threads/.projects/<project>/<id>`
+  under `/crowbar-lever`, the new binary is staged and
   a detached root watchdog outside Lever's control group waits for that
   thread's active turn to finish (up to `--lever-timeout`, default 60s) before
   restarting `crowbar-lever`.

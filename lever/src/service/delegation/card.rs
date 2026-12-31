@@ -246,6 +246,7 @@ impl Service {
                 ("Context", &choice.context),
                 ("Done when", &choice.done_when),
                 ("Stop when", &choice.stop_when),
+                ("Due in UTC (work can continue afterward)", &choice.deadline),
             ] {
                 if let Some(extra) = extra {
                     let _ = write!(text, "\n\n{label}: {extra}");

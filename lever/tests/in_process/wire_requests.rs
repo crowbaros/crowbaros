@@ -38,6 +38,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         ClientRequest::Status
         | ClientRequest::Watch
         | ClientRequest::List { .. }
+        | ClientRequest::InspectActivity { .. }
         | ClientRequest::Decisions { .. }
         | ClientRequest::Resume { .. }
         | ClientRequest::PromoteSide { .. }
@@ -271,6 +272,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
                 position: None,
                 point: None,
             },
+        },
+        ClientRequest::InspectActivity {
+            request: 1,
+            query: crowbar_protocol::lever::ActivityAction::Read,
         },
         ClientRequest::Decisions { version: 1 },
         ClientRequest::OpenDecision {
@@ -704,6 +709,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
                 files: vec!["src/a.rs".into()],
                 done_when: None,
                 stop_when: None,
+                deadline: None,
                 after: Vec::new(),
                 workspace: None,
             }],
@@ -995,6 +1001,26 @@ fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_manage_the_agents
         ] {
             let reply = outcome.reply.expect("an immediate refusal");
             assert_eq!(reply["code"], "unauthorized", "{reply}");
+        }
+    }
+}
+
+#[test]
+fn machine_activity_is_only_for_the_person_on_either_client_socket() {
+    let (_dir, mut service, mut log) = fixture();
+    for request in [
+        json!({"op":"inspect-activity","request":1,"query":{"action":"read"}}),
+        json!({"op":"inspect-activity","request":2,"query":{"action":"preview","thread":"t-a"}}),
+        json!({"op":"inspect-activity","request":3,"query":{"action":"stop","thread":"t-a","preview":"a".repeat(64)}}),
+    ] {
+        for person in [true, false] {
+            for outcome in [
+                service.handle_thread_request(1, person, "t-a", &request, &mut log),
+                service.handle_request_from(2, person, false, None, &request, &mut log),
+            ] {
+                assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+                assert_eq!(outcome.reply.unwrap()["code"], "unauthorized");
+            }
         }
     }
 }

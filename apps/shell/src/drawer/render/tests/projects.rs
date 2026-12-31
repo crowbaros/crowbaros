@@ -6,6 +6,7 @@ mod decisions;
 mod goals;
 mod launch;
 mod linked;
+mod machine;
 mod mark;
 mod menu;
 mod moves;

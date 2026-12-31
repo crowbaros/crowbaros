@@ -142,7 +142,7 @@ def root_helper_socket():
 
 
 def detect_lever_thread(cgroup_text=None):
-    """Return the Lever thread ID when running inside /crowbar-lever/threads/<id>."""
+    """Return the Lever thread ID in an ungrouped or project thread."""
     if cgroup_text is None:
         try:
             cgroup_text = Path("/proc/self/cgroup").read_text(encoding="utf-8", errors="replace")
@@ -156,10 +156,14 @@ def detect_lever_thread(cgroup_text=None):
         if path.endswith(" (deleted)"):
             path = path[:-len(" (deleted)")]
         marker = "/crowbar-lever/threads/"
-        if marker not in path:
+        if not path.startswith(marker):
             continue
-        tail = path.split(marker, 1)[1]
-        thread_id = tail.split("/", 1)[0]
+        parts = path[len(marker):].split("/")
+        if parts[0] == ".projects":
+            if len(parts) < 3 or not THREAD_NAME_RE.fullmatch(parts[1]):
+                continue
+            parts = parts[2:]
+        thread_id = parts[0]
         if THREAD_NAME_RE.fullmatch(thread_id):
             return thread_id
     return None

@@ -482,6 +482,7 @@ pub(super) fn start_with_stream_clone(
                 | AgentCommand::LoadHistory(_) => "resume",
                 AgentCommand::ResolveDraft { .. } => "resolve-draft",
                 AgentCommand::RememberThread(_) => continue,
+                AgentCommand::InspectActivity { .. } => "inspect-activity",
                 AgentCommand::SearchHistory(_) => "search-history",
                 AgentCommand::OpenHistory { .. } => "open-history",
                 AgentCommand::OpenRequest(_) => "open-request",
@@ -795,6 +796,7 @@ pub(super) fn start_with_stream_clone(
                     read_viewed_image(request);
                     continue;
                 }
+                AgentCommand::InspectActivity { request, query } => ClientRequest::InspectActivity { request, query },
                 AgentCommand::SearchHistory(query) => ClientRequest::SearchHistory(query),
                 AgentCommand::OpenHistory { request, link } => ClientRequest::OpenHistory { request, link },
                 AgentCommand::OpenRequest(link) => ClientRequest::OpenRequest { link },

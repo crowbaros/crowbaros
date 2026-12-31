@@ -254,6 +254,7 @@ pub(super) enum PendingRpc {
     },
     Prompt {
         thread_id: String,
+        session_id: String,
         turn: u64,
         mode: Option<String>,
         question_calls: HashMap<String, QuestionCall>,
@@ -1315,6 +1316,7 @@ impl Harness for AcpHarness {
             id,
             PendingRpc::Prompt {
                 thread_id: thread_id.to_string(),
+                session_id: session_id.to_owned(),
                 turn,
                 mode: self.session_current_mode(session_id).map(str::to_owned),
                 question_calls: HashMap::new(),

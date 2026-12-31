@@ -821,6 +821,10 @@ pub enum HarnessEvent {
         id: Option<String>,
         session_id: String,
     },
+    Usage {
+        session_id: String,
+        usage: crowbar_protocol::lever::ActivityUsage,
+    },
     ContextUsage {
         session_id: String,
         usage: Option<ContextUsage>,

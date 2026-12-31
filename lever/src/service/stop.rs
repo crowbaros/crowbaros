@@ -24,7 +24,7 @@ impl Service {
             || self
                 .thread_harness(&wait.thread)
                 .is_some_and(|h| h.has_background_work() || h.has_background_archive())
-            || self.threads_with_processes().any(|thread| thread == wait.thread)
+            || self.processes_block_end_wait(&wait.thread)
         {
             return error_outcome_for_request(
                 ErrorCode::Working,
@@ -268,6 +268,16 @@ impl Service {
         requested_turn: Option<u64>,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.stop_in_scope(thread_id, requested_turn, None, log)
+    }
+
+    pub(super) fn stop_in_scope(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        reviewed: Option<&std::collections::HashSet<&str>>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         if requested_turn.is_none() {
             self.cancel_saved_starts(Some(thread_id), None);
         }
@@ -312,7 +322,7 @@ impl Service {
                 (known, false)
             }
         };
-        broadcasts.extend(self.stop_attached(&children, log));
+        broadcasts.extend(self.stop_attached_in_scope(&children, reviewed, log));
         if !scoped {
             broadcasts.extend(self.cancel_suggestions(Some(thread_id)));
             broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
@@ -443,9 +453,23 @@ impl Service {
     }
 
     pub(super) fn stop_attached(&mut self, children: &[String], log: &mut Log) -> Vec<Broadcast> {
+        self.stop_attached_in_scope(children, None, log)
+    }
+
+    fn stop_attached_in_scope(
+        &mut self,
+        children: &[String],
+        reviewed: Option<&std::collections::HashSet<&str>>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for child in children {
+            if reviewed.is_some_and(|ids| !ids.contains(child.as_str())) {
+                self.prevent_idle_compaction(child);
+                continue;
+            }
             self.cancel_checks(Some(child), None);
+            self.cancel_launches(Some(child), None);
             self.stop_project_actions(Some(child), None);
             self.cancel_image_gen_for_thread(child, None, log);
             broadcasts.extend(self.cancel_suggestions(Some(child)));

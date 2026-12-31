@@ -574,6 +574,42 @@ fn a_parent_model_change_during_the_final_folder_check_requires_fresh_isolation(
 }
 
 #[test]
+fn a_system_copy_cannot_continue_setup_after_its_harness_group_disappears() {
+    use std::fs;
+    let mut work = parent_on(HarnessKind::ClaudeCode, FULL);
+    let parent = work.parent.clone();
+    let dir = work.pair._dir.0.clone();
+    let root = dir.join("groups");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    work.pair
+        .service
+        .set_cgroup_root_for_test(root.clone(), &mut work.pair.log);
+    let (mut work, children) = experiments(work, 1);
+    let child = &children[0];
+    drive_harness_start(&mut work.pair.service, &mut work.pair.log, child);
+    let group = work.pair.service.place_thread_for_test(child).unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(dir.join("hold-create"), "").unwrap();
+    open_on(&mut work, child, "first", READS, "gpt");
+    until(&mut work, "the copy creator to start", |_| {
+        dir.join("creating-copy").exists()
+    });
+    let placed = fs::read(group.join("cgroup.procs")).unwrap();
+    fs::rename(&group, root.join("retired")).unwrap();
+    fs::remove_file(dir.join("hold-create")).unwrap();
+    assert!(!placed.is_empty());
+    assert!(work.prompt_in(child, 1).is_none());
+    let task = work.row_of(&parent, child);
+    assert_eq!(task["state"], "failed", "{task}");
+    assert_eq!(task["system_copy"]["state"], "unavailable", "{task}");
+    assert!(!group.exists());
+    let calls = fs::read_to_string(dir.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+    assert!(calls.contains("\"create\""), "{calls}");
+}
+
+#[test]
 fn an_expired_copy_retry_waiting_behind_another_creator_cannot_start() {
     let (mut work, children) = experiments(parent_on(HarnessKind::ClaudeCode, FULL), 2);
     let parent = work.parent.clone();

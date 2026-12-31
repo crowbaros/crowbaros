@@ -14,6 +14,8 @@ crowbar-agent                          # talk with the Agent, a line at a time
 crowbar-agent "<request>"              # one turn, and out
 crowbar-agent --harness ID ["<req>"]   # start a thread on harness instance ID
 crowbar-agent --list                   # list unarchived threads
+crowbar-agent activity
+crowbar-agent activity --stop THREAD [--confirm PREVIEW]
 crowbar-agent decisions                # find decisions across projects
 crowbar-agent projects                 # list project IDs, names and primary folders
 crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
@@ -102,7 +104,7 @@ crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
               [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
               [--context TEXT] [--file PATH]... [--done-when TEXT]
-              [--stop-when TEXT] BRIEF # give a task to another thread
+              [--stop-when TEXT] [--deadline UTC] BRIEF
                                        # ACCESS is parent, files-only, commands or
                                        # commands-with-scratch
 crowbar-agent alternatives THREAD TURN --harness ID --model MODEL --effort LEVEL
@@ -335,6 +337,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   reply is lost, repeat the same change with the same `--key` and
   project ID. The receipt describes the original save. Use `--status`
   for the latest wording. Use a fresh key for a different change.
+- **[Activity](../README.md#inspect-activity).** Run `crowbar-agent activity`
+  to inspect projects, threads and their processes. Use a thread's printed
+  `--resume` command to open its record. Run `crowbar-agent activity --stop
+  THREAD` to review what Stop will affect. Only the printed confirmation
+  command asks Lever to stop that work. A change of scope requires a fresh
+  preview. For a paired task, check whether the assignment is unsent
+  or needs the other machine to confirm Stop. `crowbar-agent tasks THREAD`
+  shows the latest outcome.
 - **Decisions across projects.** Run [`crowbar-agent decisions`](../README.md#decisions)
   from any folder. It lists each decision under its project and goal,
   when known. The ID, thread, turn and reason distinguish requests even
@@ -740,6 +750,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   | `--context TEXT` | Text to go with the brief |
   | `--file PATH` | A file or folder you expect the child to change. This sets no limit. Repeat it for each |
   | `--done-when TEXT`, `--stop-when TEXT` | [The result you need, or where to stop](../README.md#assignment-conditions) |
+  | `--deadline UTC` | [Delivery time](../README.md#time-and-limits), such as `2030-06-01T18:00:00Z`. Work can continue afterward. |
   | `--purpose TEXT` | A label for the task |
   | `--key KEY` | The same task again, after a lost connection |
 

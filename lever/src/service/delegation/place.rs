@@ -319,6 +319,7 @@ mod tests {
             files: file.map(str::to_owned).into_iter().collect(),
             done_when: None,
             stop_when: None,
+            deadline: None,
             after: after.to_vec(),
             workspace: match asked {
                 Asked::Root => Some(LaunchWorkspace::Root { folder: None }),

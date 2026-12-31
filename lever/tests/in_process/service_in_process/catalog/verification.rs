@@ -89,6 +89,79 @@ fn fake_harness_discovery_follows_fixture_stores_at_start_and_on_reload() {
 }
 
 #[test]
+fn project_budgets_survive_bad_settings_for_new_groups_and_reconcile_when_corrected() {
+    use std::fs;
+    let dir = TempDir::new();
+    let path = dir.0.join("lever.json");
+    let mut settings = LeverSettings {
+        version: 8,
+        instances: vec![instance()],
+        ..Default::default()
+    };
+    settings.delegation.resources = serde_json::from_value(json!({
+        "cpu_percent":{"default":{"maximum":75}},"memory_mib":{"default":{"maximum":128}}
+    }))
+    .unwrap();
+    let save = || crowbar_lever::settings::write_settings_file(&path, &settings).unwrap();
+    save();
+    let (mut svc, handle, mut log) = with_prober(
+        &dir,
+        SettingsManager::from_file(path.clone()),
+        Box::new(Version("2.4.1")),
+        MemoryKeyring::unlocked(),
+    );
+    settle_instances(&mut svc, &mut log);
+    let groups = dir.0.join("groups");
+    fs::create_dir(&groups).unwrap();
+    fs::write(groups.join("cgroup.procs"), "").unwrap();
+    svc.set_cgroup_root_for_test(groups.clone(), &mut log);
+    let folder = dir.0.join("Books");
+    fs::create_dir(&folder).unwrap();
+    let open = json!({"op":"open-project","path":folder});
+    let opened = svc
+        .handle_request(1, true, false, &open, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    let project = opened["project"].as_str().unwrap();
+    let group = groups.join("threads/.projects").join(project);
+    fs::create_dir_all(&group).unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0").unwrap();
+    let clear = || {
+        fs::write(group.join("cpu.max"), "max 100000").unwrap();
+        fs::write(group.join("memory.max"), "max").unwrap();
+    };
+    let limits = || {
+        (
+            fs::read_to_string(group.join("cpu.max")).unwrap(),
+            fs::read_to_string(group.join("memory.max")).unwrap(),
+        )
+    };
+    clear();
+    fs::write(&path, b"{ not valid").unwrap();
+    svc.on_settings_changed(&mut log);
+    let status = svc
+        .handle_request(1, true, false, &json!({"op":"status"}), &mut log)
+        .reply
+        .unwrap();
+    assert!(status["settings_error"].as_str().is_some(), "{status}");
+    let send = json!({"op":"send","text":"Read","cwd":folder,"project":project,"instance":"fake"});
+    let sent = svc
+        .handle_request(1, true, false, &send, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    let thread = sent["thread"].as_str().unwrap_or_else(|| panic!("{sent}"));
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "book", "ask-first");
+    let during = limits();
+    clear();
+    save();
+    svc.on_settings_changed(&mut log);
+    let expected = ("75000 100000\n".to_owned(), "134217728\n".to_owned());
+    assert_eq!((during, limits()), (expected.clone(), expected));
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_transient_version_failure_keeps_saved_offers_until_a_successful_check() {
     let dir = TempDir::new();
     saved(&dir);

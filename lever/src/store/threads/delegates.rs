@@ -31,6 +31,7 @@ const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
 const RESULT_COLUMNS: &str = "g.note_input IS NOT NULL AS protected_brief,
+    (SELECT value FROM meta WHERE key='task_deadline:'||t.id) AS deadline,
     coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id),
         (SELECT assignment->>'$.done_when' FROM waiting_tasks WHERE task=t.id)) AS done_when,
     coalesce(c.stop_when,(SELECT work->>'$.stop_when' FROM fleet_outbox WHERE task=t.id),
@@ -218,13 +219,18 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite
     task.seq = None;
     let done_when = row.get::<_, Option<String>>("done_when")?;
     let stop_when = row.get::<_, Option<String>>("stop_when")?;
+    let deadline = row.get::<_, Option<String>>("deadline")?;
     Ok(TaskResult {
         note_input: None,
         task,
         untrusted_evidence: true,
         note: withhold.then(|| super::goal_notes::WITHHELD.into()),
         files: None,
-        conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
+        conditions: (done_when.is_some() || stop_when.is_some() || deadline.is_some()).then_some(TaskConditions {
+            done_when,
+            stop_when,
+            deadline,
+        }),
         prompt_sent: row.get("prompt_sent")?,
         person_chose_target: row.get("person_chose")?,
         answer,
@@ -1280,6 +1286,12 @@ impl Store {
                         [&id],
                     ).map_err(|e| format!("could not save the experiment’s placement: {e}"))?;
                 }
+                if let Some(deadline) = &choice.deadline {
+                    self.conn.execute(
+                        "INSERT INTO meta(key,value) VALUES('task_deadline:'||?1,?2)",
+                        params![id,deadline],
+                    ).map_err(|e| format!("Could not save the assignment deadline. {e}"))?;
+                }
                 if let Some(role) = request.role(choice) {
                     let approved = person_chose && !request.unapproved.contains_key(&index);
                     let data = members::assigned_role(request, choice, role, prior.as_deref(), approved.then_some(plan))?;
@@ -1446,29 +1458,26 @@ impl Store {
                 mode: &mode,
             };
             self.create_thread(child, &thread, now)?;
-            if copy.is_none() {
+            self.conn
+                .execute(
+                    "UPDATE threads SET (project_id,project_state,project_choices)=
+                     (SELECT project_id,project_state,project_choices FROM threads WHERE id=?1)
+                     WHERE id=?2",
+                    params![parent, child],
+                )
+                .map_err(|e| format!("could not save the child's project: {e}"))?;
+            if let DelegatePlan::Limited {
+                continuation_key: Some(key),
+                ..
+            } = plan
+            {
+                self.set_thread_session_continuation_key(child, Some(key))?;
+            }
+            if let Some(taken) = copy {
+                self.take_copy(parent, (child, &thread), choice, taken)?;
+            } else {
                 self.inherit_copy_folder(child, parent)
                     .map_err(|e| format!("could not save the delegate’s working folder: {e}"))?;
-            }
-            match plan {
-                DelegatePlan::Limited {
-                    continuation_key: Some(key),
-                    ..
-                } => self.set_thread_session_continuation_key(child, Some(key))?,
-                DelegatePlan::Parent { .. } => {
-                    self.conn
-                        .execute(
-                            "UPDATE threads SET (project_id,project_state)=
-                             (SELECT project_id,project_state FROM threads WHERE id=?1)
-                             WHERE id=?2",
-                            params![parent, child],
-                        )
-                        .map_err(|e| format!("could not save the child's project: {e}"))?;
-                    if let Some(taken) = copy {
-                        self.take_copy(parent, (child, &thread), choice, taken)?;
-                    }
-                }
-                _ => {}
             }
             self.set_thread_model(child, &choice.model, now)?;
             self.set_thread_effort(child, Some(&choice.effort), now)?;

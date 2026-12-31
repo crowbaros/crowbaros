@@ -149,7 +149,7 @@ fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() 
     assert!(harness.try_wait().unwrap().is_none());
     let mut held = {
         let _pass = cleanup_pass();
-        HeldTree::begin(pid, started, &[]).unwrap()
+        HeldTree::begin(pid, started, &[], |_| true).unwrap()
     };
     while !matches!(process_state(worker), Some('T' | 't')) {
         assert!(Instant::now() < deadline);
@@ -160,8 +160,8 @@ fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() 
         std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
         let _pass = cleanup_pass();
         checks += 1;
-        if held.ready(&[]) {
-            held.kill();
+        if held.ready(&[], |_| Ok(true)) {
+            held.finish(|_| true);
             break;
         }
         assert!(Instant::now() < deadline);
@@ -208,7 +208,7 @@ fn fork_before_stop(delay: Duration) {
     REFUSE_SIGNALS_TO.set(Some(pid));
     let mut held = {
         let _pass = cleanup_pass();
-        HeldTree::begin(pid, started, &[]).unwrap()
+        HeldTree::begin(pid, started, &[], |_| true).unwrap()
     };
     REFUSE_SIGNALS_TO.set(None);
     std::thread::sleep(delay.max(held.next.saturating_duration_since(Instant::now())));
@@ -226,19 +226,19 @@ fn fork_before_stop(delay: Duration) {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
-    let too_soon = held.ready(&[]);
+    let too_soon = held.ready(&[], |_| Ok(true));
     drop(pass);
     if !too_soon {
         loop {
             assert!(Instant::now() < deadline);
             std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
             let _pass = cleanup_pass();
-            if held.ready(&[]) {
+            if held.ready(&[], |_| Ok(true)) {
                 break;
             }
         }
     }
-    held.kill();
+    held.finish(|_| true);
     harness.wait().unwrap();
     if too_soon {
         signal_pid(child, libc::SIGKILL);

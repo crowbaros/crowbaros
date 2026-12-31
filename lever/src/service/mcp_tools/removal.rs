@@ -255,7 +255,7 @@ impl Service {
                 || self.launching_copy(&row.copy.id)
             {
                 "This copy is still being prepared. Wait for setup to finish."
-            } else if self.pending_actions.running_in_copy(&row.copy.working.path)
+            } else if self.action_uses_copy(&row.copy)
                 || users.iter().any(|id| {
                     self.session_wait(id).is_some()
                         || record.has_moved_command(id)
@@ -310,6 +310,7 @@ impl Service {
         if self.mcp.removals.jobs.len() >= 4 {
             return refused(false, BUSY);
         }
+        self.release_drained_copies();
         let plan = match versions::Review::prepare(&request, &self.recorded(), |plan| self.check_copy_users(plan)) {
             Ok(plan) => plan,
             Err(reason) => return refused(false, reason),
@@ -328,6 +329,7 @@ impl Service {
     }
 
     fn versions_result(&mut self, checked: versions::Comparison) -> RequestOutcome {
+        self.release_drained_copies();
         let current = versions::Review::prepare(&checked.request, &self.recorded(), |plan| self.check_copy_users(plan));
         let save = checked.request.selected.is_some();
         let review = match current.and_then(|current| checked.finish(current)) {
@@ -365,6 +367,7 @@ impl Service {
         if self.mcp.removals.jobs.len() >= 4 {
             return refused(bridge, BUSY);
         }
+        self.release_drained_copies();
         let plan = match self.removal_plan(target, agent.as_ref()) {
             Ok(plan) => plan,
             Err(outcome) => return outcome,

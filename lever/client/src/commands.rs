@@ -2,6 +2,7 @@
 //! status, models, efforts, commands, modes, projects, answers, unqueue, stop,
 //! and thread lifecycle (archive/delete).
 
+mod activity;
 mod decisions;
 mod paired;
 mod versions;
@@ -13,6 +14,7 @@ use crate::render::{
     OWN_COPY, WatchedTask, access_name, assignment_origin, continues_assignment, copy_lines, discussion_lines,
     mode_name, refusal_message, refused, switched_on, task_line, task_line_in, task_origin, writes_in_a_shared_folder,
 };
+pub(crate) use activity::activity;
 use crowbar_protocol::lever::{
     Assignment, BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend,
     CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,

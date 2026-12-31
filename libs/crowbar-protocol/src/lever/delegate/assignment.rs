@@ -32,6 +32,8 @@ pub struct Assignment {
     pub done_when: Option<String>,
     #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
     pub stop_when: Option<String>,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
     /// Assignments of this request that must succeed first, counted from 1 in
     /// the order given. Each is listed before this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
