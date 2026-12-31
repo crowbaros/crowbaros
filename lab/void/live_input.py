@@ -22,7 +22,7 @@ LEFT_BUTTON = 0x110
 
 def chord_codes(chord):
     """The key codes of a chord such as `ctrl+shift+l`, in the order they go down."""
-    parts = [chord] if len(chord) == 1 else chord.lower().split('+')
+    parts = [chord.lower()] if len(chord) == 1 else chord.lower().split('+')
     unknown = [part for part in parts if part not in KEYS]
     if unknown:
         raise ValueError(f"No key named {', '.join(map(repr, unknown))}. Names: {' '.join(sorted(KEYS, key=KEYS.get))}")

@@ -107,7 +107,8 @@ lab/void/live_session.py down
 ```
 
 `look` prints the thread, its last turn, anything the turn says beside its
-answer, and the ID of every control, then captures the drawer. Open the
+answer, and the ID of every control, then captures the drawer, or the whole
+display when the drawer is closed or is a window beside others. Open the
 picture: the text says what the shell holds, and only the picture shows how it
 looks. `press` takes one of those IDs. Items of an open menu have none, so use
 `click` with a point from `shot`, or the keyboard. `reload` builds, restarts
@@ -119,7 +120,7 @@ what changed and shows the same thread again. `--help` lists every step.
 | A failed turn | `do new 'send "please fail"' 'wait idle' look` |
 | Stop, after `up --held turn` | `do new 'send "hold"' 'wait text "Before the hold"' 'press stop' 'wait idle' look` |
 | The list of threads and back | `do 'press threads' look 'press list-back'` |
-| The drawer as a window and back | `do 'press pop-out' 'wait state popped_out true' look 'press dock'` |
+| The drawer as a window and back | `do 'press pop-out' look 'press dock' look` |
 
 `send` types a message, presses Enter and says whether it started a turn,
 joined one or waits behind one. `wait idle` then waits for the last turn to end

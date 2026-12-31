@@ -44,6 +44,7 @@ class Typing(unittest.TestCase):
     def test_a_chord_is_its_parts_and_an_unknown_key_is_named(self):
         self.assertEqual(live_input.chord_codes('ctrl+shift+l'), [live_input.KEYS[key] for key in ('ctrl', 'shift', 'l')])
         self.assertEqual(live_input.chord_codes('Super+L'), live_input.chord_codes('super+l'))
+        self.assertEqual(live_input.chord_codes('L'), live_input.chord_codes('l'))
         with self.assertRaisesRegex(ValueError, 'hyper'):
             live_input.chord_codes('hyper+l')
         with self.assertRaisesRegex(ValueError, 'é'):
@@ -247,6 +248,20 @@ class Accounts(unittest.TestCase):
                 self.assertEqual((into / 'hooks/run.sh').read_text(), 'hooks/run.sh')
                 self.assertTrue((into / 'link').is_symlink())
 
+    def test_folders_a_session_locked_are_cleared_all_the_same(self):
+        for name in ('claude', 'antigravity'):
+            saved = Path(live_accounts.HARNESSES[name].saved)
+            folder, into = self.home / name, self.home / f'{name}-moved'
+            for path in (saved, saved.with_name('settings.json'), Path('hooks/run.sh')):
+                (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                (folder / path).touch()
+            for path in sorted({folder, (folder / saved).parent, folder / 'hooks'}, reverse=True):
+                path.chmod(0o500)
+            with self.subTest(name):
+                live_accounts.keep_only_login(name, folder, into)
+                self.assertEqual([path.relative_to(folder) for path in folder.rglob('*') if not path.is_dir()], [saved])
+                self.assertTrue((into / 'hooks/run.sh').exists())
+
     def test_a_folder_swapped_for_a_link_is_left_alone(self):
         folder, outside = self.home / 'lab', self.home / 'outside'
         folder.mkdir()
@@ -330,7 +345,7 @@ class Sandbox(unittest.TestCase):
                 return Mock(**{'poll.return_value': None})
 
             with patch.object(live_session, 'start', start), patch.object(live_session, 'display_socket'), \
-                    patch.object(live_session.ctypes, 'CDLL'), patch.object(live_session.signal, 'signal'), \
+                    patch.object(live_session, 'leave_keyring'), patch.object(live_session.signal, 'signal'), \
                     patch.object(live_session.os, 'read'):
                 live_session.keep(dict(folder=str(folder), window=None, logins={}, files={}, network=False,
                                        session={}) | request)
@@ -354,7 +369,7 @@ class Sandbox(unittest.TestCase):
             folder = Path(root) / 'live/session'
             (folder / 'display').mkdir(parents=True)
             with patch.object(live_session, 'start', start), patch.object(live_session, 'display_socket'), \
-                    patch.object(live_session.ctypes, 'CDLL'), patch.object(live_session.signal, 'signal'), \
+                    patch.object(live_session, 'leave_keyring'), patch.object(live_session.signal, 'signal'), \
                     patch.object(live_session.os, 'read', side_effect=OSError), self.assertRaises(OSError):
                 live_session.keep(dict(folder=str(folder), window=None, logins=dict(codex=str(login)), files={},
                                        network=True, session={}))
@@ -611,6 +626,9 @@ class Driving(unittest.TestCase):
 
         session.input.chord.side_effect = chord
         session.view = lambda: waiting.pop(0) if len(waiting) > 1 else waiting[0]
+        session.windows = lambda: ('', [])
+        session.focus_drawer = Mock()
+        session.times_shown = lambda: 0
         return session
 
     def test_send_says_where_the_message_went_and_only_once_lever_has_it(self):
@@ -637,6 +655,56 @@ class Driving(unittest.TestCase):
         refused = drawer(error='Choose access') | dict(draft='Hello', list=None)
         with self.assertRaisesRegex(RuntimeError, 'Choose access'):
             self.session(drawer() | dict(list=None), typed, after_enter=(typed, refused)).do_send('Hello')
+
+    def test_an_error_from_before_does_not_refuse_the_next_message(self):
+        def shown(view, draft=''):
+            return view | dict(draft=draft, list=None)
+
+        old = drawer(error='Choose access')
+        session = self.session(shown(old), shown(old, 'Hello'), after_enter=(shown(old, 'Hello'), shown(old), shown(drawer([turn()]))))
+        self.assertEqual(session.do_send('Hello'), ['started turn 1'])
+
+    def test_a_drawer_among_other_windows_is_not_guessed_at(self):
+        session = self.session(drawer(controls=['dock']) | dict(popped_out=True))
+        session.input.size = live_session.SIZE
+        session.windows = lambda: ('foot', ['foot', live_session.AGENT_WINDOW])
+        with self.assertRaisesRegex(LookupError, 'beside foot'):
+            session.do_press('dock')
+        session.input.click.assert_not_called()
+
+    def test_press_waits_until_the_drawer_has_changed_places(self):
+        for shown, expected in (([1, 1, 1, 2], None), ([1], RuntimeError)):
+            session = self.session(drawer(controls=['dock']))
+            session.times_shown = lambda shown=shown: shown.pop(0) if len(shown) > 1 else shown[0]
+            with self.subTest(expected=expected), patch.object(session, 'settled') as settled, \
+                    patch.object(live_session, 'APPEAR_LIMIT', 0.3):
+                if expected:
+                    with self.assertRaisesRegex(expected, 'restart shell'):
+                        session.do_press('dock')
+                else:
+                    session.do_press('dock')
+                self.assertEqual((settled.called, shown), (not expected, [shown[-1]]))
+
+    def test_the_drawer_takes_the_keyboard_only_from_an_app(self):
+        for popped, active, expected in ((False, '', []), (False, live_session.AGENT_WINDOW, []), (False, 'foot', ['super+l']),
+                                         (True, live_session.AGENT_WINDOW, []), (True, 'foot', LookupError)):
+            session = self.session(drawer() | dict(popped_out=popped))
+            focus = [active, active]
+            session.windows = lambda focus=focus: (focus.pop(0) if focus else '', [])
+            take = live_session.Session.focus_drawer
+            with self.subTest(popped=popped, active=active):
+                if expected is LookupError:
+                    with self.assertRaises(LookupError):
+                        take(session)
+                else:
+                    take(session)
+                    self.assertEqual([call.args[0] for call in session.input.chord.call_args_list], expected)
+
+    def test_only_the_places_the_harness_waits_can_be_held_and_released(self):
+        for step in (live_session.Session.do_hold, live_session.Session.do_release):
+            for name in ('model', '../script.json', ''):
+                with self.subTest(step=step.__name__, name=name), self.assertRaisesRegex(ValueError, 'models, turn'):
+                    step(self.session(drawer()), name)
 
     def test_press_waits_for_a_control_that_is_still_moving(self):
         def at(x):

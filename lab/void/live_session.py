@@ -51,6 +51,8 @@ WATCHER = Path('/run/watcher')
 INSIDE = Path('/session')
 SCRIPT = Path(__file__).with_name('live_script.json')
 STUB = 'stub'
+AGENT_WINDOW = 'com.crowbaros.Agent'
+SHOWN = 'agent surface shown '
 WATCHED = {'fulcrum': FULCRUM / 'crowbar-compositor', 'lever': PROGRAMS / 'crowbar-lever',
            'shell': PROGRAMS / 'crowbaros-shell'}
 TOOLS = ('bwrap', 'sway', 'grim', 'xkbcli')
@@ -58,14 +60,14 @@ IDLE_LIMIT = 2 * 3600
 STEP_LIMIT = 20
 START_LIMIT = 60
 APPEAR_LIMIT = 3
-SWITCH_LIMIT = 1
 STILL = 0.25
 DRAFT_LIMIT = 3
 LIST_OPENS = 0.1
+ERROR_CLEARS = 1
 MOST_FRAMES = 400
 SESSION_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 NEW_KEYRING = 1
-KEYCTL = 250
+KEYCTL = {'x86_64': 250, 'aarch64': 219}
 HIDDEN_BUS = 'unix:path=/nonexistent'
 OUTER = {'PATH': '/usr/local/bin:/usr/bin:/bin'}
 HOLDS = ('models', 'turn')
@@ -120,10 +122,10 @@ def time_limit(seconds, what):
             signal.setitimer(signal.ITIMER_REAL, max(outer - (time.monotonic() - began), 0.001))
 
 
-def ask_shell(path):
+def ask_shell(path, about):
     with socket.socket(socket.AF_UNIX) as link:
         link.connect(str(path))
-        link.sendall(b'agent')
+        link.sendall(about)
         data = b''
         while chunk := link.recv(65536):
             data += chunk
@@ -216,7 +218,6 @@ class Session:
         self.children = {}
         self.shots = 0
         self.listed = None
-        self.switched = False
         self.started = {}
         self.input = None
         self.env = {name: os.environ[name] for name in ('PATH', 'HOME', 'TMPDIR', 'XDG_RUNTIME_DIR', 'LC_ALL',
@@ -333,7 +334,14 @@ class Session:
             self.stop(name)
 
     def view(self):
-        return ask_shell(self.control)
+        return ask_shell(self.control, b'agent')
+
+    def windows(self):
+        """The class of the window that has the keyboard, or '', and of each one in view."""
+        desktop = ask_shell(self.control, b'snapshot')
+        return desktop['active'].get('class') or '', [
+            window['class'] for window in desktop['clients']
+            if not window['minimized'] and window['workspace']['id'] == desktop['workspace']]
 
     def grab(self, *options):
         return subprocess.run(['grim', *options], env=self.display, check=True, stdout=subprocess.PIPE).stdout
@@ -344,6 +352,9 @@ class Session:
         if not view['drawer_up']:
             return None
         if view.get('popped_out'):
+            if others := [name for name in self.windows()[1] if name != AGENT_WINDOW]:
+                raise LookupError(f"The drawer is a window beside {', '.join(others)}, and its place cannot be told apart. "
+                                  'Close the others, or use click with a point from a shot')
             until = time.monotonic() + APPEAR_LIMIT
             while not (place := live_picture.window_place(live_picture.ppm_rows(self.grab('-t', 'ppm', '-')))):
                 if time.monotonic() > until:
@@ -392,7 +403,10 @@ class Session:
     def do_look(self, name=None):
         self.settled()
         view = self.view()
-        place = self.drawer(view)
+        try:
+            place = self.drawer(view)
+        except LookupError:
+            place = None
         area = ('-g', '{},{} {}x{}'.format(*place)) if place else ()
         path = self.picture(name, *area)
         view = self.view()
@@ -418,9 +432,21 @@ class Session:
         return [f'{name}: {json.dumps(merged[name], ensure_ascii=False)}' if name in merged else
                 f"{name}: no such field. Fields: {' '.join(sorted(merged))}" for name in names]
 
+    def times_shown(self):
+        return (INSIDE / 'fulcrum.log').read_text(errors='replace').count(SHOWN)
+
     def do_press(self, control):
-        self.input.click(*self.find(control))
-        self.switched = control in ('dock', 'pop-out')
+        place = self.find(control)
+        before = self.times_shown()
+        self.input.click(*place)
+        if control in ('dock', 'pop-out'):
+            until = time.monotonic() + APPEAR_LIMIT
+            while self.times_shown() == before:
+                if time.monotonic() > until:
+                    raise RuntimeError('The drawer changed places and was never drawn: the shell stopped. Go on with: '
+                                       'restart shell')
+                time.sleep(0.02)
+            self.settled()
 
     def do_hover(self, control):
         self.input.move(*self.find(control))
@@ -447,14 +473,21 @@ class Session:
             time.sleep(0.06)
 
     def open_drawer(self):
-        until = time.monotonic() + SWITCH_LIMIT
-        while time.monotonic() < until and not self.view()['drawer_up'] and self.switched:
-            time.sleep(0.02)
-        self.switched = False
         while not self.view()['drawer_up']:
             self.input.chord('super+l')
             until = time.monotonic() + 1
             while time.monotonic() < until and not self.view()['drawer_up']:
+                time.sleep(0.02)
+
+    def focus_drawer(self):
+        """Gives the drawer the keyboard if an app has it."""
+        self.open_drawer()
+        if self.view().get('popped_out'):
+            if self.windows()[0] != AGENT_WINDOW:
+                raise LookupError('The drawer is a window without the keyboard. Click it first')
+        elif self.windows()[0] not in ('', AGENT_WINDOW):
+            self.input.chord('super+l')
+            while self.windows()[0]:
                 time.sleep(0.02)
 
     def do_new(self):
@@ -464,7 +497,7 @@ class Session:
             return not state.get('thread') and not state.get('list_view') and any(
                 control['id'] == 'send' for control in view['controls'])
 
-        self.open_drawer()
+        self.focus_drawer()
         while not ready():
             self.input.chord('ctrl+n')
             until = time.monotonic() + 1
@@ -480,7 +513,8 @@ class Session:
         view = self.view()
         if view['draft']:
             raise ValueError(f"The message box already holds {view['draft']!r}. Send it with: key enter")
-        before = messages(view['state'])
+        self.focus_drawer()
+        before, earlier = messages(view['state']), view['state'].get('error')
         self.input.text(text)
         until = time.monotonic() + DRAFT_LIMIT
         while (view := self.view())['draft'] != text:
@@ -492,8 +526,10 @@ class Session:
             raise RuntimeError(f"The message box holds {view['draft']!r} with a list open, where Enter chooses an entry. "
                                'Nothing was sent. Go on with: look, then key')
         self.input.chord('enter')
+        until = time.monotonic() + ERROR_CLEARS
         while (view := self.view())['draft'] or messages(view['state']) == before:
-            if error := view['state'].get('error'):
+            error = view['state'].get('error')
+            if error and (error != earlier or time.monotonic() > until):
                 raise RuntimeError(f'The drawer refused it: {error}')
             time.sleep(0.02)
         turn, steered, _ = messages(view['state'])
@@ -558,6 +594,8 @@ class Session:
         (INSIDE / 'released' / name).unlink(missing_ok=True)
 
     def do_release(self, name):
+        if name not in HOLDS:
+            raise ValueError(f"Release one of: {', '.join(HOLDS)}")
         (INSIDE / 'released' / name).touch()
 
     def do_run(self, command):
@@ -902,11 +940,18 @@ def out_of_reach(folder):
     return unused(folder.parent / '.harness' / f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}")
 
 
+def leave_keyring():
+    """Moves this process to an empty kernel session keyring, which the sandboxes inherit in place of the person's."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.syscall(KEYCTL[os.uname().machine], NEW_KEYRING, None) < 0:
+        raise OSError(ctypes.get_errno(), 'Could not leave the kernel session keyring')
+
+
 def keep(request):
     """Runs a session's two sandboxes, and cleans up when the session, or this process, ends."""
     folder = Path(request['folder'])
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    ctypes.CDLL(None).syscall(KEYCTL, NEW_KEYRING, None)
+    leave_keyring()
     logins = {name: Path(path) for name, path in request['logins'].items()}
     history = out_of_reach(folder)
     children = []
@@ -933,7 +978,10 @@ def keep(request):
             child.kill()
             child.wait()
         for name, login in logins.items():
-            live_accounts.keep_only_login(name, login, history / name)
+            try:
+                live_accounts.keep_only_login(name, login, history / name)
+            except OSError as error:
+                print(f'{name}: could not clear what the session left beside its login: {error}', flush=True)
 
 
 def lock_session(folder):

@@ -143,12 +143,15 @@ def lock_login(name, environ=os.environ):
 def keep_only_login(name, folder, into):
     """Moves everything but the login out of the lab's folder, so nothing a Model wrote loads in a later session."""
     saved = Path(HARNESSES[name].saved)
-    for level in [saved, *saved.parents][:-1]:
+    for level in [*reversed(saved.parents), saved][1:]:
         parent = folder / level.parent
         if parent.is_symlink() or not parent.is_dir():
             continue
+        parent.chmod(0o700)
         for entry in list(parent.iterdir()):
             if entry.name != level.name:
+                if entry.is_dir() and not entry.is_symlink():
+                    entry.chmod(0o700)
                 target = into / level.parent
                 target.mkdir(parents=True, exist_ok=True, mode=0o700)
                 shutil.move(entry, target / entry.name)
