@@ -4670,7 +4670,12 @@ impl Service {
             self.checked_thread_folder(thread, &active.cwd, checked.projects(), result.checked_copy.as_ref())
                 .ok()
         });
-        if active.task_context == Some(TaskContext::Handoff(None)) {
+        let handoff = active.task_context == Some(TaskContext::Handoff(None));
+        let released_wait = handoff
+            && active.wait_spec.is_some()
+            && matches!(self.recorded().goal_turn(thread, turn), Ok(GoalTurn::Unscoped))
+            && matches!(self.recorded().task_parent(thread), Ok(Some(parent)) if parent.independent);
+        if handoff && !released_wait {
             if let Some(meta) = checked
                 && self.recorded().is_goal_conversation(thread)
             {
@@ -4991,14 +4996,18 @@ impl Service {
         };
         let session_id = match self.verified_limited_prompt(child, active, folders, result) {
             Ok(Some(sid)) => sid,
+            Err(outcome) if continuation.is_some() && outcome.storage_failure() => {
+                let why = refusal(outcome.reply.as_ref(), "The assignment could not be read.");
+                return self.fail_turn(child, turn, why, log);
+            }
             _ if continuation.is_some() => {
-                let hold = if result
+                let hold = match result
                     .folder()
-                    .is_some_and(|folder| matches!(self.given_folder_matches(child, turn, folder), Ok(true)))
+                    .map(|folder| self.given_folder_matches(child, turn, folder))
                 {
-                    "goal-access"
-                } else {
-                    "goal-folder"
+                    Some(Ok(true)) => "goal-access",
+                    Some(Err(reason)) => return self.fail_turn(child, turn, reason, log),
+                    Some(Ok(false)) | None => "goal-folder",
                 };
                 let reason = self.record().hold_goal_dispatch(child, turn, hold);
                 return self.fail_turn(child, turn, reason, log);

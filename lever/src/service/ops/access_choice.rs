@@ -155,7 +155,7 @@ impl Service {
             active.effort_required = held.effort_required.unwrap_or(active.desired_effort.is_some());
             active.desired_switches = held.switches;
             let independent = (held.follow_up || held.parked_assignment.is_some())
-                && matches!(self.recorded().task_for_child(&thread), Ok(Some((_, task))) if task.independent);
+                && matches!(self.recorded().task_parent(&thread), Ok(Some(parent)) if parent.independent);
             if held.handoff {
                 active.task_context = Some(TaskContext::Handoff(held.parked_assignment.filter(|_| !independent)));
                 active.handoff_pending = !active.harness_command;

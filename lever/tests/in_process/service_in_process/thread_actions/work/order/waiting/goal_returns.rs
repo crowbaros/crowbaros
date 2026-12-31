@@ -1,4 +1,5 @@
 mod alternatives;
+mod handoffs;
 mod integration;
 
 use super::*;
@@ -649,6 +650,46 @@ fn claimed_reader() -> (Working, String, String) {
     assert_eq!(work.turn_state(&reader, 2), "working");
     work.pair.harness.take_calls();
     (work, thread, reader)
+}
+
+#[test]
+fn a_claimed_read_only_report_distinguishes_an_unreadable_assignment_from_a_changed_one() {
+    for unreadable in [false, true] {
+        let (mut work, _, reader) = claimed_reader();
+        open_on(&mut work, &reader, &reader, "read-only+never", "gpt");
+        let pair = &mut work.pair;
+        pair.service.start_prompt_checks_for_test(&mut pair.log);
+        let release = pair
+            .service
+            .hold_prompt_folder_for_test(&reader)
+            .expect("an assignment folder check");
+        let change = "UPDATE tasks SET effort=CASE WHEN ?2 THEN CAST(effort AS BLOB) ELSE 'other' END
+                      WHERE child_thread=?1 AND child_turn=2";
+        assert_eq!(pair.db.execute(change, (&reader, unreadable)).unwrap(), 1);
+        release(&mut pair.service);
+        assert!(work.prompt_in(&reader, 2).is_none());
+        assert_eq!(work.turn_state(&reader, 2), "failed");
+        let error = work.text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &reader);
+        if unreadable {
+            assert!(error.contains("could not check the assignment"), "{error}");
+        }
+        assert_eq!(
+            work.pair.count(
+                "goal_turns WHERE assignment IS NOT NULL AND wake_turn=1 AND NOT dispatch_attempted
+                             AND wake_hold IS NULL"
+            ),
+            i64::from(unreadable),
+            "{error}"
+        );
+        assert_eq!(
+            work.pair.count(
+                "goal_turns WHERE assignment IS NOT NULL AND wake_turn=1 AND NOT dispatch_attempted
+                             AND wake_hold='goal-access'"
+            ),
+            i64::from(!unreadable),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -1780,90 +1821,6 @@ fn a_report_to_an_open_nested_assignment_checks_its_own_and_its_parents_access()
                 );
             }
         }
-    }
-}
-
-#[test]
-fn a_reminder_keeps_its_handoff_across_promotion_and_restart_during_an_access_choice() {
-    for (promote, restart, revoke) in [
-        (true, false, false),
-        (false, true, false),
-        (true, true, false),
-        (false, true, true),
-        (true, true, true),
-    ] {
-        let mut work = parent_on(HarnessKind::ClaudeCode, FULL);
-        let parent = work.parent.clone();
-        let (middle, _) = work.child_of(&parent, "middle", &assign("fake"));
-        let wait = |work: &mut Working, note: &str| {
-            let reply = work.calls_tool(&middle, "set_wait", json!({"on":"time","in_minutes":60,"note":note}));
-            assert_eq!(reply["ok"], true, "{reply}");
-        };
-        wait(&mut work, "Check the first chapter.");
-        work.finishes(&middle, 1);
-        wake_nested_reminder(&work, &middle);
-        assert!(work.prompt_in(&middle, 2).is_some());
-        work.child_of(&middle, "check", &assign("fake"));
-        wait(&mut work, "Check the second chapter.");
-        retire_for_handoff(&mut work, &middle);
-        work.pair
-            .db
-            .execute("UPDATE threads SET mode='auto' WHERE id=?1", [&middle])
-            .unwrap();
-        wake_nested_reminder(&work, &middle);
-        work.rows_until(|w| w.pair.count("turns WHERE turn_number=3") == 1);
-        open_on(&mut work, &middle, "fresh", "auto", MODEL);
-        work.pair.selected(HarnessEvent::ModeSetFailed {
-            thread_id: middle.clone(),
-            turn: Some(3),
-            message: "Auto is unavailable.".into(),
-        });
-        let request = work.text(
-            "SELECT id FROM requests WHERE thread_id=?1 AND kind='choose-access' AND state='waiting'",
-            &middle,
-        );
-        if promote {
-            let given = work.task_id(&middle);
-            let reply = person(&mut work.pair, &json!({"op":"promote","thread":middle,"task":given}));
-            assert_eq!(reply["reply"], "ok", "{reply}");
-        }
-        if restart {
-            work = work.restart_with_every_harness(HarnessKind::ClaudeCode);
-        }
-        let reply = person(
-            &mut work.pair,
-            &json!({"op":"answer","thread":middle,"request":request,"answer":"ask-first"}),
-        );
-        assert_eq!(reply["reply"], "ok", "{reply}");
-        if revoke {
-            assert_eq!(
-                work.pair
-                    .db
-                    .execute("UPDATE threads SET project_state='unavailable' WHERE id=?1", [&parent])
-                    .unwrap(),
-                1
-            );
-        }
-        open_on(&mut work, &middle, "fresh", "ask-first", MODEL);
-        if revoke && !promote {
-            assert!(work.prompt_in(&middle, 3).is_none());
-            assert_eq!(work.turn_state(&middle, 3), "failed");
-            continue;
-        }
-        let prompt = work.prompt_in(&middle, 3).unwrap_or_else(|| {
-            panic!(
-                "promote={promote} restart={restart} revoke={revoke} {}",
-                work.text(
-                    "SELECT coalesce(error,'') FROM turns WHERE thread_id=?1 AND turn_number=3",
-                    &middle
-                )
-            )
-        });
-        assert!(
-            prompt.contains("Check the first chapter.") && prompt.contains("Check the second chapter."),
-            "{prompt}"
-        );
-        done_once(&mut work, &middle);
     }
 }
 
