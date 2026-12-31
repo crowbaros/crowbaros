@@ -3639,9 +3639,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   and new task IDs in `task_retry:` only for members proposed to start.
   While one request checks or prepares a retry, another cannot offer
   that retry or use its access. Use an identical member’s own retry
-  when it is available. A member blocked by a refusal cannot consume the retry
-  of a member that can start. Withdrawing the competing retry leaves
-  an approved replacement in place. While a failed system copy
+  when it is available. A member blocked by a refusal cannot consume
+  the retry of a member that can start. Withdrawing a competing retry
+  leaves an approved replacement and another member’s retry in place.
+  While a failed system copy
   has a retry available, starting another copy for the same role
   and target preserves the limit on an unassigned ordinary choice.
   Editing the role requires fresh approval and keeps that limit.
@@ -3673,7 +3674,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   can narrow the access in effect without changing that identity.
   Reject a change to a limit the card already covered. A choice already
   replaced on that turn can still identify a limit. It cannot authorize
-  another retry or restore its retired limit.
+  another retry. Record the replacement task in `task_replaced_by:`
+  when the same member starts in the same placement. Only that
+  replacement retires the member’s limit. If another approval has
+  replaced the source of a refused member’s limit while this card
+  still replaces an active choice, ask again.
   Approval for a teammate or a one-time grant that names no
   replacement leaves the limit in place.
   A member shown as refused keeps its retry and its access limit even

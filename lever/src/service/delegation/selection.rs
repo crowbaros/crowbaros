@@ -150,6 +150,9 @@ impl Service {
             return false;
         }
         if let Some(review) = reviewed {
+            if !choices.check_refused_limits(request) {
+                return false;
+            }
             choices.reconcile_limits(request, proposed);
             if !choices.matches_review(review, &request.replaces) {
                 return false;
@@ -230,9 +233,17 @@ fn retry_index(
     member: Option<&Proposed>,
 ) -> Option<usize> {
     let system_copy = in_system_copy(&request.assignments[index], member.and_then(Proposed::place));
-    remaining.iter().position(|item| {
+    let matches = |item: &&StandingChoice| {
         item.retry_available() && item.system_copy == system_copy && matches_retry(request, &item.target, index, member)
-    })
+    };
+    if let Some(expected) = request.retries.get(&index)
+        && let Some(at) = remaining
+            .iter()
+            .position(|item| &item.task == expected && matches(item))
+    {
+        return Some(at);
+    }
+    remaining.iter().position(matches)
 }
 
 fn take_retry<'a>(
@@ -493,20 +504,49 @@ impl AssignmentChoices {
         }
     }
 
+    fn check_refused_limits(&self, request: &mut DelegateGroup) -> bool {
+        for held in request.unapproved.values_mut() {
+            let Some((task, _)) = held else { continue };
+            let Some(source) = self.saved.iter().find(|choice| &choice.task == task) else {
+                return false;
+            };
+            if source.replaced {
+                if self
+                    .saved
+                    .iter()
+                    .any(|choice| !choice.replaced && request.replaces.contains(&choice.task))
+                {
+                    return false;
+                }
+                if source.replaced_in_place {
+                    *held = None;
+                }
+            }
+        }
+        true
+    }
+
     fn reconcile_limits(&self, request: &mut DelegateGroup, members: &[Proposed]) {
-        for limit in request.unapproved.values_mut() {
-            if let Some((task, _)) = limit
-                && self.saved.iter().any(|choice| &choice.task == task && choice.replaced)
+        request.replacements.clear();
+        for choice in &self.saved {
+            if !choice.system_copy
+                && choice.remote.is_none()
+                && request.replaces.contains(&choice.task)
+                && let Some(index) = members
+                    .iter()
+                    .zip(&request.assignments)
+                    .position(|(member, assignment)| {
+                        member.place().is_some()
+                            && choice_match(choice, assignment, member) == Some(ChoiceMatch::Placement)
+                    })
             {
-                *limit = None;
+                request.replacements.insert(choice.task.clone(), index);
             }
         }
         for (task, limit) in &self.limits.ordinary {
             if !request.replaces.contains(task)
                 && let Some(choice) = self.kept_choice(limit, &request.replaces)
-                && members.iter().zip(&request.assignments).any(|(member, assignment)| {
-                    member.place().is_some() && choice_match(choice, assignment, member) == Some(ChoiceMatch::Placement)
-                })
+                && request.replacements.contains_key(&choice.task)
             {
                 request.replaces.push(task.clone());
             }

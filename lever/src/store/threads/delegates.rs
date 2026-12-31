@@ -615,6 +615,10 @@ impl Store {
                  m.value->>'$.saved' AS choice,
                  CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
                  t.replaced_turn IS NOT NULL AS replaced,
+                 EXISTS (SELECT 1 FROM meta r JOIN tasks next ON next.id=r.value
+                     JOIN task_groups other ON other.id=next.group_id
+                     WHERE r.key='task_replaced_by:'||t.id AND other.parent_thread=g.parent_thread
+                       AND other.parent_turn=t.replaced_turn) AS replaced_in_place,
                  (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
             ))
             .map_err(failed)?
@@ -622,6 +626,7 @@ impl Store {
                 Ok(StandingChoice {
                     task: row.get(0)?,
                     replaced: row.get("replaced")?,
+                    replaced_in_place: row.get("replaced_in_place")?,
                     retry: row.get("retry")?,
                     message_member: row.get::<_, Option<i64>>("message_turn")?.zip(row.get("member")?),
                     system_copy: row.get("in_system_copy")? || row.get("refused_system_copy")?,
@@ -1357,6 +1362,16 @@ impl Store {
                 }
                 if let Some(prior) = request.retries.get(&index) {
                     self.record_retry(prior, &id)?;
+                }
+                if !matches!(plan, DelegatePlan::Refused { .. }) {
+                    for (prior, _) in request.replacements.iter().filter(|(_, member)| **member == index) {
+                        self.conn.execute(
+                            "INSERT INTO meta (key,value)
+                             SELECT 'task_replaced_by:'||id,?2 FROM tasks WHERE id=?1 AND replaced_turn=?3
+                             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            params![prior, id, request.turn as i64],
+                        ).map_err(|e| format!("could not record the replacement assignment: {e}"))?;
+                    }
                 }
                 if let Some(fleet) = &request.fleet {
                     self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;

@@ -2862,6 +2862,7 @@ fn group(key: &str) -> DelegateGroup {
         report: crowbar_protocol::lever::TaskReport::Each,
         assignments: Vec::new(),
         replaces: Vec::new(),
+        replacements: Default::default(),
         retries: Default::default(),
         unapproved: Default::default(),
         message_choice: None,

@@ -37,6 +37,7 @@ impl Proposal {
             self.reviewed = Some(review);
             self.members = placement.members;
             self.request.replaces = placement.replaces;
+            self.request.retries.clone_from(&placement.retries);
             Some(placement.retries)
         } else {
             None

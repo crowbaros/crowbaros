@@ -225,6 +225,7 @@ pub(crate) struct AssignmentLimits {
 pub(crate) struct StandingChoice {
     pub task: String,
     pub replaced: bool,
+    pub replaced_in_place: bool,
     pub retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,
@@ -367,6 +368,8 @@ pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub replaces: Vec<String>,
     #[serde(skip)]
+    pub replacements: BTreeMap<String, usize>,
+    #[serde(skip)]
     pub retries: BTreeMap<usize, String>,
     #[serde(skip)]
     pub unapproved: BTreeMap<usize, Option<(String, RefusedLimit)>>,
@@ -395,6 +398,7 @@ impl From<DelegateRequest> for DelegateGroup {
             report: request.report,
             assignments: request.assignments,
             replaces: Vec::new(),
+            replacements: BTreeMap::new(),
             retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
             message_choice: None,
@@ -483,6 +487,7 @@ impl DelegateGroup {
             alternatives: false,
             history: None,
             replaces: Vec::new(),
+            replacements: BTreeMap::new(),
             retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
             message_choice: None,
