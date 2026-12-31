@@ -228,10 +228,7 @@ impl ClaudeHarness {
         if msg_type == "result" && !self.session_initialized && self.startup_result(&value, events) {
             return;
         }
-        if msg_type == "result"
-            && self.pending_prompt.before_steer.is_some()
-            && (!self.matches_steer_session(&value) || !self.matches_pending_prompt(&value))
-        {
+        if !self.accepts_late_steer_frame(msg_type, &value) {
             return;
         }
         self.observe_schedule(&value);
@@ -842,10 +839,13 @@ impl ClaudeHarness {
                     .iter()
                     .position(|s| s.steer_id == steer_id || s.uuid == uuid)
                 {
+                    let confirmed_cancelled = ok && body["cancelled"] == true;
+                    if !confirmed_cancelled && self.pending_steers[pos].initialized {
+                        return;
+                    }
                     let steer = self.pending_steers.remove(pos);
                     let stopped =
                         self.stop_requested || matches!(self.deferred_turn_finish, Some((_, _, TurnOutcome::Stopped)));
-                    let confirmed_cancelled = ok && body.get("cancelled").and_then(Value::as_bool) == Some(true);
                     if confirmed_cancelled {
                         let msg = if stopped {
                             "Stopped before the message was taken."
@@ -2263,6 +2263,19 @@ impl ClaudeHarness {
             .map(|(_, thread, _)| thread.as_str())
             .or_else(|| self.active_thread_id())?;
         self.thread_to_session.get(thread).map(String::as_str)
+    }
+
+    fn accepts_late_steer_frame(&self, kind: &str, value: &Value) -> bool {
+        let accepted = self.pending_prompt.before_steer.is_some();
+        if !accepted && !self.pending_steers.iter().any(|steer| steer.initialized) {
+            return true;
+        }
+        if accepted && kind == "result" {
+            return self.matches_steer_session(value) && self.matches_pending_prompt(value);
+        }
+        let reply = matches!(kind, "stream_event" | "assistant") && value["parent_tool_use_id"].is_null();
+        let init = kind == "system" && value["subtype"] == "init";
+        !(reply || init) || value.get("session_id").is_none() || self.matches_steer_session(value)
     }
 
     fn matches_steer_session(&self, value: &Value) -> bool {
