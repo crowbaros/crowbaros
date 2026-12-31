@@ -10,10 +10,12 @@ BACKGROUND_REPEATS = 8
 MOST_LINES = 14
 SHEET_FRAMES = 8
 SHEET_COLUMNS = 4
+SHEET_WIDTH = 2100
 SHEET_GAP = 8
 FRAME_WIDTH = 2
 TITLEBAR = 32
 SMALLEST_WINDOW = 200
+STRIP = 100
 
 
 def ppm_rows(data):
@@ -38,7 +40,7 @@ def png(rows):
         b'IDAT', zlib.compress(b''.join(b'\0' + row for row in rows), 1)) + chunk(b'IEND', b'')
 
 
-def moved(before, after):
+def moved_strip(before, after):
     """How many pixels the changed content moved down between two frames, or 0 if it did not move.
 
     Only rows that carry content are matched: one that repeats through the frame is background. A move counts when
@@ -62,20 +64,39 @@ def moved(before, after):
     return shift if rows >= FEWEST_ROWS and rows * 2 >= could and rows * 2 >= rival * 3 else 0
 
 
+def moves(before, after):
+    """Each distance content moved down between two frames, with the left and right of where, widest first.
+
+    What stands still beside it, as a sidebar or a scrollbar, shares its rows, so each strip is compared alone.
+    """
+    width = len(before[0]) // 3
+    count = max(1, width // STRIP)
+    found = {}
+    for left, right in pairwise(at * width // count for at in range(count + 1)):
+        shift = moved_strip(*([row[left * 3:right * 3] for row in rows] for rows in (before, after)))
+        if shift:
+            strips, first, _ = found.get(shift, (0, left, right))
+            found[shift] = strips + 1, first, right
+    return [(shift, left, right) for shift, (_, left, right) in
+            sorted(found.items(), key=lambda entry: (-entry[1][0], abs(entry[0])))]
+
+
 def report(frames):
     """Lines that say what changed and when content moved, from `(ms, rows)` frames."""
     lines, shifts = [], []
     for (_, before), (at, after) in pairwise(frames):
         changed = [y for y, (old, new) in enumerate(zip(before, after)) if old != new]
-        shift = moved(before, after)
-        if shift:
-            shifts.append(shift)
-        where = f'rows {changed[0]} to {changed[-1]}' if changed else 'nothing in the rows compared'
-        lines.append((shift, f'  {at:5} ms  {where}' + (
-            f", content moved {'down' if shift > 0 else 'up'} {abs(shift)} px" if shift else '')))
+        found = moves(before, after)
+        if found:
+            shifts.append(found[0][0])
+        said = [f"{'down' if shift > 0 else 'up'} {abs(shift)} px" + (
+            f' between x {left} and {right}' if len(found) > 1 else '') for shift, left, right in found]
+        lines.append((bool(found), f'  {at:5} ms  rows {changed[0]} to {changed[-1]}' + (
+            f", content moved {' and '.join(said)}" if said else '')))
     if len(lines) > MOST_LINES:
-        left_out = sum(not shift for shift, _ in lines)
-        lines = [(shift, line) for shift, line in lines if shift] + [(0, f'  and {left_out} changes that moved nothing')]
+        left_out = sum(not moving for moving, _ in lines)
+        lines = [(moving, line) for moving, line in lines if moving] + [
+            (False, f'  and {left_out} changes that moved nothing')]
     back = sum(first == -second for first, second in pairwise(shifts))
     return [f'{len(frames) - 1} changes, {len(shifts)} of them moved content', *(line for _, line in lines),
             *([f'  Content moved and came straight back {back} times'] if back else [])]
@@ -87,11 +108,12 @@ def sheet(frames):
         frames = [frames[at * (len(frames) - 1) // (SHEET_FRAMES - 1)] for at in range(SHEET_FRAMES)]
     width, height = len(frames[0][1][0]), len(frames[0][1])
     gap = b'\xff' * (SHEET_GAP * 3)
+    columns = min(SHEET_COLUMNS, len(frames), max(1, SHEET_WIDTH * 3 // (width + len(gap))))
     rows = []
-    for at in range(0, len(frames), SHEET_COLUMNS):
-        group = [frame for _, frame in frames[at:at + SHEET_COLUMNS]]
+    for at in range(0, len(frames), columns):
+        group = [frame for _, frame in frames[at:at + columns]]
         blank = [b'\xff' * width] * height
-        group += [blank] * (min(SHEET_COLUMNS, len(frames)) - len(group))
+        group += [blank] * (columns - len(group))
         rows += [gap.join(parts) for parts in zip(*group)]
         rows += [b'\xff' * len(rows[-1])] * SHEET_GAP
     return rows, [at for at, _ in frames]

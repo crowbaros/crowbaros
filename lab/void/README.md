@@ -122,7 +122,9 @@ what changed and shows the same thread again. `--help` lists every step.
 | The drawer as a window and back | `do 'press pop-out' 'wait state popped_out true' look 'press dock'` |
 
 `send` types a message, presses Enter and says whether it started a turn,
-joined one or waits behind one. `wait idle` then waits for the turn to end.
+joined one or waits behind one. `wait idle` then waits for the last turn to end
+and says how it did. For a command, `type` it, `look` at the list and use
+`key`. `do` reads all its steps before it takes the first.
 Each step has a time limit, which `--limit` changes. One that runs out prints
 and captures what the drawer shows. Interrupting the command cancels its step.
 
@@ -136,7 +138,8 @@ with `ask`, `fail`, `crash`, `quick`, `long` or `hold` in it gets that kind of
 turn, and any other gets a short answer. `up --held models` holds the list of
 Models, and `--held turn` holds the `hold` turn, until `release models` or
 `release turn`. Give `--script` a file of your own for anything else. It
-stands in for OpenCode, so the Model picker shows OpenCode's settings.
+stands in for OpenCode, so the Model picker shows OpenCode's settings, and its
+modes are `ask-first`, `plan` and `full-access`.
 
 `motion 2 send "A long one"` takes a step and watches the drawer until two
 seconds after it. It says when the drawer changed and how far content moved,
@@ -172,6 +175,13 @@ bus and keyring are out of reach. A scripted session has no network. A real
 harness has the host's, which reaches services on its loopback address too,
 and what it runs can read the key or login it was given. Keep raw captures and
 transcripts out of Git.
+
+What a harness runs shares one user with the session's drawer and display, so
+it could answer its own permission requests. A session shows how a request
+looks and works, and proves nothing about who may answer it. The folder it
+worked in is as trustworthy as the Model: a Git repository there can name
+programs for Git to run. Look at it with `run`, as in `run 'git -C
+Projects/Reading diff'`, which stays in the sandbox, and not with Git outside.
 
 #### Watch it
 

@@ -11,6 +11,7 @@ import string
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
@@ -68,12 +69,12 @@ class Pictures(unittest.TestCase):
             shift = source.choice([-1, 1]) * source.randint(1, 90)
             with self.subTest(seed=seed, shift=shift):
                 before = self.frame(content, top, fixed=fixed)
-                self.assertEqual(live_picture.moved(before, self.frame(content, top + shift, fixed=fixed)), shift)
-                self.assertEqual(live_picture.moved(before, before), 0)
+                self.assertEqual(live_picture.moved_strip(before, self.frame(content, top + shift, fixed=fixed)), shift)
+                self.assertEqual(live_picture.moved_strip(before, before), 0)
                 added = [*content, *(source.randbytes(30) for _ in range(20))]
-                self.assertEqual(live_picture.moved(before, self.frame(added, top, fixed=fixed)), 0)
+                self.assertEqual(live_picture.moved_strip(before, self.frame(added, top, fixed=fixed)), 0)
                 other = [source.randbytes(30) for _ in content]
-                self.assertEqual(live_picture.moved(before, self.frame(other, top, fixed=fixed)), 0)
+                self.assertEqual(live_picture.moved_strip(before, self.frame(other, top, fixed=fixed)), 0)
 
     def test_a_long_scroll_counts_though_most_of_the_content_left_the_view(self):
         for seed in range(20):
@@ -82,22 +83,40 @@ class Pictures(unittest.TestCase):
             for shift in (300, -300):
                 before, after = text[300:700], text[300 - shift:700 - shift]
                 with self.subTest(seed=seed, shift=shift):
-                    self.assertEqual(live_picture.moved(before, after), shift)
+                    self.assertEqual(live_picture.moved_strip(before, after), shift)
 
     def test_a_few_rows_that_turn_up_elsewhere_are_not_a_move(self):
         source = random.Random(4)
         content = [source.randbytes(30) for _ in range(60)]
         new = [source.randbytes(30) for _ in range(48)]
         after = [*new[:10], *content[30:42], *new[10:]]
-        self.assertEqual(live_picture.moved(self.frame(content, 100), self.frame(after, 100)), 0)
+        self.assertEqual(live_picture.moved_strip(self.frame(content, 100), self.frame(after, 100)), 0)
         few = content[:live_picture.FEWEST_ROWS - 1]
-        self.assertEqual(live_picture.moved(self.frame(few, 100), self.frame(few, 130)), 0)
+        self.assertEqual(live_picture.moved_strip(self.frame(few, 100), self.frame(few, 130)), 0)
 
     def test_lines_that_fit_two_distances_are_not_a_move(self):
         source = random.Random(5)
         line = [source.randbytes(30) for _ in range(20)]
         before = self.frame([*line, *line], 100)
-        self.assertEqual(live_picture.moved(before, self.frame(line, 200)), 0)
+        self.assertEqual(live_picture.moved_strip(before, self.frame(line, 200)), 0)
+
+    def test_areas_that_move_apart_are_each_reported_and_a_still_one_is_not(self):
+        for seed in range(20):
+            source = random.Random(seed)
+            *thread, sidebar, still = ([source.randbytes(300) for _ in range(60)] for _ in range(5))
+            tops = source.randint(100, 150), source.randint(100, 150)
+            shifts = source.randint(20, 90), -source.randint(20, 90)
+
+            def frame(thread_top, sidebar_top):
+                blank = [bytes(300)] * 400
+                areas = [(sidebar, sidebar_top), (still, 120), *((column, thread_top) for column in thread)]
+                return [b''.join(row) for row in zip(*(
+                    [*blank[:top], *area, *blank[top + len(area):]] for area, top in areas))]
+
+            with self.subTest(seed=seed):
+                self.assertEqual(live_picture.moves(frame(*tops), frame(tops[0] + shifts[0], tops[1] + shifts[1])),
+                                 [(shifts[0], 200, 500), (shifts[1], 0, 100)])
+                self.assertEqual(live_picture.moves(frame(*tops), frame(*tops)), [])
 
     def test_the_report_counts_content_that_comes_straight_back(self):
         content = [random.Random(seed).randbytes(30) for seed in range(40)]
@@ -132,6 +151,8 @@ class Pictures(unittest.TestCase):
                 rows, shown = live_picture.sheet(frames)
                 self.assertEqual((shown[0], shown[-1], len(shown)), (0, count - 1, min(count, 8)))
                 self.assertEqual({len(row) for row in rows}, {len(rows[0])})
+                wide, _ = live_picture.sheet([(at, [bytes(3000)] * 5) for at in range(count)])
+                self.assertLessEqual(len(wide[0]) // 3, live_picture.SHEET_WIDTH)
                 self.assertTrue(rows[0].startswith(bytes(6)))
 
     def test_what_a_framed_window_holds_is_found_and_a_filled_area_is_not_a_window(self):
@@ -306,6 +327,58 @@ class Sandbox(unittest.TestCase):
                                        session={}) | request)
             return str(folder), commands
 
+    def test_a_session_that_ends_is_stopped_and_only_its_login_stays(self):
+        with tempfile.TemporaryDirectory() as root:
+            login = Path(root) / 'codex'
+            login.mkdir()
+            (login / 'auth.json').touch()
+            (login / 'hooks.json').touch()
+            children = []
+
+            def start(command, descriptors, **_):
+                for descriptor in descriptors:
+                    os.close(descriptor)
+                (login / 'config.toml').touch()
+                children.append(Mock(**{'poll.return_value': None}))
+                return children[-1]
+
+            folder = Path(root) / 'live/session'
+            (folder / 'display').mkdir(parents=True)
+            with patch.object(live_session, 'start', start), patch.object(live_session, 'display_socket'), \
+                    patch.object(live_session.ctypes, 'CDLL'), patch.object(live_session.signal, 'signal'), \
+                    patch.object(live_session.os, 'read', side_effect=OSError), self.assertRaises(OSError):
+                live_session.keep(dict(folder=str(folder), window=None, logins=dict(codex=str(login)), files={},
+                                       network=True, session={}))
+            self.assertEqual(os.listdir(login), ['auth.json'])
+            self.assertEqual(len(children), 2)
+            for child in children:
+                child.kill.assert_called_once()
+                child.wait.assert_called()
+
+    def test_a_login_is_locked_before_the_build_and_the_lock_goes_to_the_keeper(self):
+        with tempfile.TemporaryDirectory() as root:
+            signed = live_accounts.SignIn('a login', folder=Path(root))
+            passed = {}
+
+            def popen(command, **options):
+                passed.update(options)
+                raise KeyboardInterrupt
+
+            with patch.object(live_session, 'SESSIONS', Path(root) / 'live'), \
+                    patch.object(live_accounts, 'find_program', return_value='/usr/bin/codex'), \
+                    patch.object(live_accounts, 'sign_in', return_value=signed), \
+                    patch.object(live_accounts, 'lab_folder', return_value=Path(root) / 'accounts/codex'), \
+                    patch.object(live_session.shutil, 'which', return_value='tool'), \
+                    patch.object(live_session, 'seed_home'), patch.object(live_session.subprocess, 'Popen', popen), \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+                live_session.main(['up', '--harness', 'codex', '--no-build'])
+            with patch.object(live_accounts, 'lab_folder', return_value=Path(root) / 'accounts/codex'), \
+                    self.assertRaises(live_accounts.NotSignedIn):
+                live_accounts.lock_login('codex')
+            self.assertEqual(len(passed['pass_fds']), 2)
+            for descriptor in passed['pass_fds']:
+                os.close(descriptor)
+
     def test_a_watching_display_reaches_only_the_sandbox_that_draws(self):
         _, (display, session) = self.kept(window='/run/user/1/wayland-0')
         self.assertIn('/run/user/1/wayland-0', display)
@@ -390,6 +463,23 @@ class Steps(unittest.TestCase):
             os.close(descriptor)
             server.listen()
             self.assertTrue(live_session.alive(folder))
+
+    def test_down_returns_once_the_session_has_ended(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(live_session, 'connect'), \
+                contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(root) / 'one'
+            held = live_session.lock_session(folder)
+            ended = []
+
+            def end():
+                ended.append(True)
+                os.close(held)
+
+            timer = threading.Timer(0.2, end)
+            timer.start()
+            live_session.down(folder)
+            self.assertTrue(ended)
+            timer.join()
 
     def test_a_missing_tool_stops_before_the_build(self):
         with patch.object(live_session.shutil, 'which', return_value=None), \
@@ -476,6 +566,76 @@ class Requests(unittest.TestCase):
         session.run.assert_not_called()
 
 
+class Driving(unittest.TestCase):
+    """The steps against a shell that answers from a script."""
+
+    def session(self, *views, after_enter=()):
+        session = live_session.Session.__new__(live_session.Session)
+        waiting = list(views)
+        session.input = Mock()
+
+        def chord(name):
+            if name == 'enter':
+                waiting[:] = after_enter
+
+        session.input.chord.side_effect = chord
+        session.view = lambda: waiting.pop(0) if len(waiting) > 1 else waiting[0]
+        return session
+
+    def test_send_says_where_the_message_went_and_only_once_lever_has_it(self):
+        typed = drawer([turn()]) | dict(draft='Hello', list=None)
+        empty = drawer([turn()]) | dict(list=None)
+        for landed, expected in ((drawer([turn(), turn('working', number=2)]), 'started turn 2'),
+                                 (drawer([turn('working') | dict(steered=[dict(text='Hello')])]), 'joined turn 1'),
+                                 (drawer([turn('working') | dict(queued=[dict(text='Hello')])]), 'waits behind turn 1')):
+            with self.subTest(expected):
+                session = self.session(empty, typed, typed, after_enter=(typed, empty, empty, landed))
+                self.assertEqual(session.do_send('Hello'), [expected])
+
+    def test_send_refuses_rather_than_add_to_a_draft_or_choose_from_a_list(self):
+        for views, words in (((drawer() | dict(draft='left', list=None),), 'already holds'),
+                             ((drawer() | dict(list=None), drawer() | dict(draft='/re', list=dict(kind='commands'))),
+                              'with a list open')):
+            session = self.session(*views)
+            with self.subTest(words), self.assertRaisesRegex((ValueError, RuntimeError), words):
+                session.do_send('/re')
+            self.assertNotIn('enter', [call.args[0] for call in session.input.chord.call_args_list])
+
+    def test_send_says_why_the_drawer_refused(self):
+        typed = drawer() | dict(draft='Hello', list=None)
+        refused = drawer(error='Choose access') | dict(draft='Hello', list=None)
+        with self.assertRaisesRegex(RuntimeError, 'Choose access'):
+            self.session(drawer() | dict(list=None), typed, after_enter=(typed, refused)).do_send('Hello')
+
+    def test_press_waits_for_a_control_that_is_still_moving(self):
+        def at(x):
+            return drawer() | dict(controls=[dict(id='send', x=x, y=10, w=20, h=20)])
+
+        session = self.session(drawer(), at(500), at(400), at(300), at(300))
+        session.do_press('send')
+        session.input.click.assert_called_once_with(310, 20)
+
+    def test_waiting_for_idle_says_how_the_turn_ended(self):
+        failed = turn('failed', message='The Model is overloaded')
+        crashed = turn('interrupted') | dict(notes=[dict(text='The harness ended')])
+        for last, words in ((failed, 'turn 1 failed: The Model is overloaded'), (turn(), 'turn 1 done, after'),
+                            (crashed, 'turn 1 interrupted: The harness ended')):
+            with self.subTest(words):
+                self.assertIn(words, self.session(drawer([last])).do_wait('idle')[0])
+
+    def test_settings_lever_refused_stop_the_start(self):
+        with self.assertRaisesRegex(RuntimeError, 'no mode bogus'):
+            self.session(drawer(settings_error='no mode bogus')).connected()
+
+    def test_nothing_is_done_when_one_of_several_steps_cannot_be_read(self):
+        for line in ("send don't", 'sned hello', '', 'press'):
+            with self.subTest(line), patch.object(live_session, 'alive', return_value=True), \
+                    patch.object(live_session, 'drive') as drive, contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                live_session.main(['do', 'new', line])
+            drive.assert_not_called()
+
+
 class Drawer(unittest.TestCase):
     def test_the_summary_says_what_the_last_turn_shows(self):
         last = turn('failed', 'Part', 2, message='The Model is overloaded') | dict(
@@ -499,7 +659,7 @@ class Drawer(unittest.TestCase):
         for view, words, expected in (
                 (drawer(), ['idle'], False), (working, ['idle'], False), (done, ['idle'], True),
                 (drawer([turn()], sending=True), ['idle'], False),
-                (working, ['text', 'answer'], False), (done, ['text', 'answer'], True),
+                (working, ['text', 'answer'], False), (done, ['text', 'answer'], True), (done, ['text', 'Before'], False),
                 (working, ['control', 'stop'], True), (done, ['control', 'stop'], False),
                 (working, ['gone', 'stop'], False), (done, ['gone', 'stop'], True),
                 (done, ['request'], False), (asking, ['request'], True), (answered, ['request'], False),

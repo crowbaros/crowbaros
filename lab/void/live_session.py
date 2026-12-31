@@ -59,7 +59,7 @@ APPEAR_LIMIT = 3
 SWITCH_LIMIT = 1
 STILL = 0.25
 DRAFT_LIMIT = 3
-SCROLLBAR = 12
+LIST_OPENS = 0.1
 MOST_FRAMES = 400
 SESSION_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 NEW_KEYRING = 1
@@ -80,12 +80,13 @@ STEPS = (
     ('type', 'text', 'type on the keyboard; a line break is Shift+Enter'),
     ('new', '', 'open the drawer at an empty new thread'),
     ('send', 'text', 'type a message, press Enter and wait until Lever has it'),
-    ('wait', 'what *value', 'wait for idle, request, text <words>, control <id>, gone <id> or state <field> <value>'),
+    ('wait', 'what *value', 'wait for the last turn: idle, request or text <words>; or for control <id>, gone <id> or state <field> <value>'),
     ('motion', 'seconds *then', 'take a step, and say how content moved from its start until these seconds after it'),
     ('hold', 'point', 'make the scripted harness wait at models or turn'),
     ('release', 'point', 'let it go on'),
     ('restart', '+programs', 'restart lever, shell or both, keeping the threads'),
-    ('app', '+command', "start an app on the session's desktop"),
+    ('run', 'command', "run a shell command where the harness runs, and print what it says"),
+    ('app', 'command', "start an app on the session's desktop"),
 )
 WAITS = {'idle': 0, 'request': 0, 'text': 1, 'control': 1, 'gone': 1, 'state': 2}
 
@@ -181,11 +182,17 @@ def reached(view, what, *value):
     if what == 'request':
         return any(map(waiting_requests, turns))
     if what == 'text':
-        return any(value[0] in turn['answer'] for turn in turns)
+        return bool(turns) and value[0] in turns[-1]['answer']
     if what == 'state':
         return json.dumps({**state, **view}.get(value[0])).strip('"') == value[1]
     present = any(control['id'] == value[0] for control in view['controls'])
     return present if what == 'control' else not present
+
+
+def outcome(turn):
+    """How a turn ended, with what the drawer says about it."""
+    said = turn['state'].get('message') or next((note['text'] for note in reversed(turn.get('notes') or ())), '')
+    return f"turn {turn['turn']} {turn['state']['kind']}" + (f': {shortened(said, 200)}' if said else '')
 
 
 def messages(state):
@@ -238,14 +245,10 @@ class Session:
                                   program=program, **harness.settings))
         first = next(iter(harnesses))
         start = {'instance': instances[0]['id']}
-        if first != STUB:
-            harness = live_accounts.HARNESSES[first]
-            start['model'] = model or harness.model
-            chosen_effort = effort or (None if model else harness.effort)
-            if chosen_effort:
-                start['effort'] = chosen_effort
-        if mode:
-            start['mode'] = mode
+        usual = live_accounts.HARNESSES.get(first)
+        chosen = dict(model=model or (usual and usual.model), mode=mode,
+                      effort=effort or (usual.effort if usual and not model else None))
+        start.update({name: value for name, value in chosen.items() if value})
         settings = INSIDE / 'lever/settings.json'
         settings.parent.mkdir(exist_ok=True)
         settings.write_text(json.dumps(dict(version=1, instances=instances, new_thread=start), indent=1))
@@ -308,8 +311,10 @@ class Session:
 
     def connected(self):
         with time_limit(STEP_LIMIT, 'Connecting the shell to Lever'):
-            while not self.view()['state'].get('connected'):
+            while not (state := self.view()['state']).get('connected'):
                 time.sleep(0.02)
+        if state.get('settings_error'):
+            raise RuntimeError(f"Lever refused its settings: {state['settings_error']}")
 
     def stop(self, name):
         child = self.children[name]
@@ -478,9 +483,12 @@ class Session:
         until = time.monotonic() + DRAFT_LIMIT
         while (view := self.view())['draft'] != text:
             if time.monotonic() > until:
-                raise RuntimeError(f"The message box holds {view['draft']!r} and nothing was sent. "
-                                   'For a command, use type and key')
+                raise RuntimeError(f"The message box holds {view['draft']!r} and nothing was sent")
             time.sleep(0.02)
+        time.sleep(LIST_OPENS)
+        if (view := self.view())['list']:
+            raise RuntimeError(f"The message box holds {view['draft']!r} with a list open, where Enter chooses an entry. "
+                               'Nothing was sent. Go on with: look, then key')
         self.input.chord('enter')
         while (view := self.view())['draft'] or messages(view['state']) == before:
             if error := view['state'].get('error'):
@@ -500,9 +508,12 @@ class Session:
         began = time.monotonic()
         while not reached(self.view(), what, *value):
             time.sleep(0.02)
-        return [f'after {time.monotonic() - began:.2f} s']
+        took = f'after {time.monotonic() - began:.2f} s'
+        return [f"{outcome(self.view()['state']['turns'][-1])}, {took}" if what == 'idle' else took]
 
     def do_motion(self, seconds, *step):
+        if self.view()['state'].get('mark') != 'working':
+            self.settled()
         left, top, width, height = self.drawer(self.view()) or (0, 0, *self.input.size)
         area = ('-g', f'{left},{top} {width}x{height}', '-t', 'ppm', '-')
         seconds = float(seconds)
@@ -535,9 +546,8 @@ class Session:
         rows, shown = live_picture.sheet(read)
         path = INSIDE / f'{self.shots:03}-motion.png'
         path.write_bytes(live_picture.png(rows))
-        compared = [(at, [row[:-SCROLLBAR * 3] for row in rows]) for at, rows in read]
         full = [f'Stopped watching after {MOST_FRAMES} changes'] if len(frames) == MOST_FRAMES else []
-        return [*said, *live_picture.report(compared), *full, f'{samples} samples. Every frame is in {folder}',
+        return [*said, *live_picture.report(read), *full, f'{samples} samples. Every frame is in {folder}',
                 f"{path} shows {', '.join(map(str, shown))} ms"]
 
     def do_hold(self, name):
@@ -548,10 +558,20 @@ class Session:
     def do_release(self, name):
         (INSIDE / 'released' / name).touch()
 
-    def do_app(self, *command):
+    def do_run(self, command):
+        with subprocess.Popen(['sh', '-c', command], env=self.env, cwd=HOME, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as child:
+            try:
+                said = child.communicate()[0].decode(errors='replace')
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+        return [*said.splitlines(), *([f'exit {child.returncode}'] if child.returncode else [])]
+
+    def do_app(self, command):
         env = dict(self.env, WAYLAND_DISPLAY=str(self.trusted / 'apps'))
         self.children.pop('app', None)
-        self.spawn('app', command, env, lambda: True)
+        self.spawn('app', shlex.split(command), env, lambda: True)
 
     def do_restart(self, *names):
         for name in names:
@@ -705,7 +725,11 @@ def serve(request):
     session.children = {}
     try:
         with socket.socket(socket.AF_UNIX) as server:
-            session.__init__(**request)
+            try:
+                session.__init__(**request)
+            except (OSError, RuntimeError) as error:
+                print(error, flush=True)
+                return
             path = INSIDE / 'drive'
             server.bind(str(path))
             server.listen()
@@ -1027,7 +1051,7 @@ def command_line():
                        help='repeat for several; the first starts new threads (default: stub)')
     start.add_argument('--model', help='the Model new threads start with, in place of a low-cost one')
     start.add_argument('--effort')
-    start.add_argument('--mode', help='how much new threads ask first, such as ask-first or full-access')
+    start.add_argument('--mode', help='how new threads begin: ask-first, plan or full-access for the scripted harness')
     start.add_argument('--script', type=Path, help='what the scripted harness does (default: live_script.json)')
     start.add_argument('--held', action='append', choices=HOLDS,
                        help='make the scripted harness wait there until `release`')
@@ -1059,6 +1083,20 @@ def step_words(options):
                             for word in (value if isinstance(value, list) else [value]))]
 
 
+def read_steps(lines):
+    """The steps of `do`, all read before the first is taken."""
+    steps = []
+    for line in lines:
+        try:
+            words = shlex.split(line)
+        except ValueError as error:
+            raise SystemExit(f'{line!r} cannot be read: {error}. Nothing was done') from None
+        if not words or words[0] not in {name for name, *_ in STEPS}:
+            raise SystemExit(f'{line!r} is no step. Nothing was done')
+        steps.append(step_words(command_line().parse_args(words)))
+    return steps
+
+
 def show(lines):
     if lines:
         print('\n'.join(lines), flush=True)
@@ -1077,7 +1115,6 @@ def main(argv=None):
     if options.step == 'keep':
         keep(json.load(sys.stdin))
         return
-    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     if options.step == 'up':
         up(folder, options)
     elif options.step == 'accounts':
@@ -1091,11 +1128,13 @@ def main(argv=None):
     elif options.step == 'reload':
         reload(folder, options.limit)
     elif options.step == 'do':
-        for step in map(shlex.split, options.steps):
+        for step in read_steps(options.steps):
             show(drive(folder, step, options.limit))
     else:
         show(drive(folder, step_words(options), options.limit))
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] not in (['serve'], ['keep']):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     main()
