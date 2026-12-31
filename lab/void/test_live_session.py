@@ -198,6 +198,17 @@ class Pictures(unittest.TestCase):
                     pixels[y][left:left + width] = [inside] * width
                 self.assertIsNone(live_picture.window_place([b''.join(row) for row in pixels]))
 
+    def test_a_desktop_of_one_color_around_a_window_is_not_its_frame(self):
+        for thick in (1, 2):
+            black, line, frame, inside = b'\0\0\0', b'\x25\x27\x28', b'\x78\xe7\xf2', b'\x11\x11\x11'
+            pixels = [[line if y == 23 else black for _ in range(400)] for y in range(400)]
+            for y in range(25, 325):
+                for x in range(40, 340):
+                    pixels[y][x] = frame if min(x - 40, 339 - x, y - 25, 324 - y) < thick else inside
+            with self.subTest(thick=thick):
+                self.assertEqual(live_picture.window_place([b''.join(row) for row in pixels]),
+                                 (40 + thick, 55 + thick, 300 - 2 * thick, 270 - 2 * thick))
+
 
 class Accounts(unittest.TestCase):
     def setUp(self):
@@ -452,7 +463,7 @@ class Sandbox(unittest.TestCase):
         bound = {session[at + 1] for at, word in enumerate(session) if word in ('--bind', '--ro-bind', '--ro-bind-try')}
         ours = ('/dev/null', folder, str(live_session.PROGRAMS), str(live_session.FULCRUM), str(live_session.SCRIPT.parent),
                 *map(str, live_session.ASSETS), '/usr', '/etc', '/opt', '/var/cache/fontconfig', '/run/systemd/resolve',
-                '/bin', '/sbin', '/lib')
+                '/bin', '/sbin', '/lib', str(live_session.LOCAL_PROGRAMS))
         self.assertEqual([source for source in bound if not source.startswith(ours)], [])
 
     def test_the_time_zone_is_the_only_part_of_etc_that_changes(self):
@@ -471,14 +482,25 @@ class Sandbox(unittest.TestCase):
 
     def test_no_bus_or_keyring_program_can_run_and_no_app_of_the_host_is_listed(self):
         _, (_, session) = self.kept()
-        for program in live_session.UNUSED:
-            path = Path('/usr/bin') / program
-            if path.exists() and not path.is_symlink():
-                at = session.index(str(path))
+        for program in map(Path, live_session.UNUSED):
+            if program.exists():
+                at = session.index(str(program.resolve()))
                 self.assertEqual(session[at - 2:at], ['--ro-bind', '/dev/null'])
         at = session.index(str(live_session.APPS))
         self.assertEqual(session[at - 1], '--tmpfs')
         self.assertGreater(session.index(str(live_session.APPS / live_session.LEVER_SETTINGS.name)), at)
+
+    def test_programs_the_host_installed_for_itself_stay_beside_ours(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(live_session, 'LOCAL_PROGRAMS', Path(root)):
+            (Path(root) / 'claude').symlink_to('/opt/claude/bin/claude')
+            for name in ('codex', 'crowbar-launcher'):
+                (Path(root) / name).touch()
+            said = live_session.local_programs()
+        self.assertEqual(said[0], ('tmpfs', Path(root)))
+        self.assertIn(('symlink', '/opt/claude/bin/claude', Path(root) / 'claude'), said)
+        self.assertIn(('ro-bind', Path(root) / 'codex', Path(root) / 'codex'), said)
+        self.assertEqual([row[1] for row in said if row[-1].name == 'crowbar-launcher'],
+                         [live_session.PROGRAMS / 'crowbar-launcher'])
 
     def test_only_a_real_harness_has_the_network(self):
         self.assertIn('--unshare-net', self.kept()[1][1])
@@ -867,12 +889,19 @@ class Driving(unittest.TestCase):
             session = self.session(drawer())
             session.settled = Mock()
             session.times_logged = lambda *_, themed=themed: themed.pop(0) if len(themed) > 1 else themed[0]
-            answers = [dict(ok=True, revision=7), dict(ok=True, revision=revision, theme_id='light')]
+            known = dict(ok=True, revision=7, themes=[dict(id='light')])
+            answers = [known, known, dict(ok=True, revision=revision, theme_id='light')]
             with self.subTest(revision=revision), live_session.time_limit(2, 'theme'), \
                     patch.object(live_session, 'ask_launcher', side_effect=answers) as asked:
                 self.assertEqual(session.do_theme('light'), [said])
                 self.assertEqual(asked.call_args.args[0], dict(op='apply_theme', id='light'))
                 self.assertEqual((session.settled.called, themed), (revision == 8, [themed[-1]]))
+
+    def test_a_theme_that_does_not_exist_is_answered_with_those_that_do(self):
+        known = dict(ok=True, revision=7, themes=[dict(id='light'), dict(id='dark')])
+        with patch.object(live_session, 'ask_launcher', return_value=known), \
+                self.assertRaisesRegex(ValueError, 'Themes: light dark'):
+            self.session(drawer()).do_theme('lite')
 
     def test_what_the_launcher_refuses_is_an_error(self):
         link = MagicMock()

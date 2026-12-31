@@ -155,7 +155,7 @@ def window_place(rows):
     """The left, top, width and height of what a framed window holds, or None if no frame is in the picture.
 
     Fulcrum draws a thin frame of one color around a window, with round corners in some themes and the titlebar inside
-    its top. An area of one color is no frame, since it goes on below its edge.
+    its top. An area of one color is no frame, since it goes on inside its edges.
     """
     width, height = len(rows[0]) // 3, len(rows)
 
@@ -178,8 +178,13 @@ def window_place(rows):
             falls = [long_run([pixel(side, y) for y in range(height)], top + SMALLEST_WINDOW // 2) for side in sides]
             if any(first > top + ROUNDEST or last - first < SMALLEST_WINDOW // 2 for first, last in falls):
                 continue
-            bottom = next((y for y in range(max(last for _, last in falls), height)
-                           if y + 1 == height or pixel(middle, y) == color and pixel(middle, y + 1) != color), height - 1)
+            if color in (across[sides[0] + thick], across[sides[1] - thick]):
+                continue
+            lowest = max(last for _, last in falls)
+            bottom = next((y for y in range(min(height - 1, lowest + ROUNDEST), lowest - 1, -1)
+                           if pixel(middle, y) == color != pixel(middle, y - thick)), None)
+            if bottom is None:
+                continue
             return (sides[0] + thick, top + thick + TITLEBAR, sides[1] - sides[0] + 1 - 2 * thick,
                     bottom - top + 1 - 2 * thick - TITLEBAR)
     return None

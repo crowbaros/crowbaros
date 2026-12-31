@@ -54,9 +54,14 @@ PERSON = 1003
 RUNTIME = Path(f'/run/user/{PERSON}')
 APPS_SOCKET = RUNTIME / 'wayland-0'
 APPS = Path('/usr/share/applications')
+LOCAL_APPS = Path('/usr/local/share/applications')
 LEVER_SETTINGS = ROOT / 'apps/lever-settings/packaging/com.crowbaros.LeverSettings.desktop'
 LAUNCHER_SOCKET = Path('/run/crowbar-launch/socket')
-UNUSED = ('dbus-daemon', 'dbus-broker', 'dbus-broker-launch', 'dbus-launch', 'gnome-keyring-daemon')
+UNUSED = (*(f'/usr/bin/{name}' for name in ('dbus-daemon', 'dbus-broker', 'dbus-broker-launch', 'dbus-launch',
+                                              'gnome-keyring-daemon')),
+          '/usr/lib/at-spi-bus-launcher', '/usr/libexec/at-spi-bus-launcher')
+LOCAL_PROGRAMS = Path('/usr/local/bin')
+INSTALLED = ('crowbar-launcher', 'crowbaros-lever-settings')
 DISPLAY = Path('/run/display')
 WATCHER = Path('/run/watcher')
 INSIDE = Path('/session')
@@ -700,6 +705,9 @@ class Session:
         return [f"Saved with {answer['theme_id']}", *([answer['notice']] if answer.get('notice') else [])]
 
     def do_theme(self, name):
+        known = [theme['id'] for theme in ask_launcher(dict(op='appearance'))['themes']]
+        if name not in known:
+            raise ValueError(f"No theme {name!r}. Themes: {' '.join(known)}")
         return self.choose(dict(op='apply_theme', id=name))
 
     def do_text_size(self, px):
@@ -1020,9 +1028,8 @@ def sandbox(home=None, binds=(), files=(), network=True, zone=None, user=None):
                '--ro-bind-try', '/opt', '/opt', '--ro-bind-try', '/var/cache/fontconfig', '/var/cache/fontconfig',
                '--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve', '--proc', '/proc', '--dev', '/dev',
                '--tmpfs', '/tmp', '--perms', '0700', '--tmpfs', str(RUNTIME), '--dir', str(LAUNCHER_SOCKET.parent)]
-    for program in UNUSED:
-        if (path := Path('/usr/bin') / program).exists() and not path.is_symlink():
-            command += ['--ro-bind', '/dev/null', str(path)]
+    for path in sorted({Path(program).resolve() for program in UNUSED if Path(program).exists()}):
+        command += ['--ro-bind', '/dev/null', str(path)]
     command += ['--bind', str(home), str(HOME)] if home else ['--perms', '0700', '--tmpfs', str(HOME)]
     for name in ('bin', 'sbin', 'lib', 'lib64'):
         link = Path('/') / name
@@ -1143,6 +1150,15 @@ def out_of_reach(folder):
     return unused(folder.parent / '.harness' / f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}")
 
 
+def local_programs():
+    """The host's /usr/local/bin with this checkout's programs in it, as links, so that a new build is found."""
+    options = [('tmpfs', LOCAL_PROGRAMS)]
+    for entry in sorted(LOCAL_PROGRAMS.iterdir()) if LOCAL_PROGRAMS.is_dir() else ():
+        if entry.name not in INSTALLED:
+            options.append(('symlink', os.readlink(entry), entry) if entry.is_symlink() else ('ro-bind', entry, entry))
+    return options + [('symlink', PROGRAMS / name, LOCAL_PROGRAMS / name) for name in INSTALLED]
+
+
 def write_entry(folder, clock):
     """Writes the entry the launcher starts Lever Settings by, on the session's clock if it has one."""
     entry = LEVER_SETTINGS.read_text()
@@ -1173,7 +1189,7 @@ def keep(request):
         write_entry(folder, clock=not request['network'])
         children.append(show_display(folder, request['window'], request['size']))
         binds = [('bind', folder, INSIDE), ('ro-bind', folder / 'display', DISPLAY)]
-        binds += [('ro-bind', PROGRAMS, '/usr/local/bin'), ('tmpfs', APPS),
+        binds += [*local_programs(), *(('tmpfs', path) for path in (APPS, LOCAL_APPS) if path.exists()),
                   ('ro-bind', folder / 'lever-settings.desktop', APPS / LEVER_SETTINGS.name)]
         binds += [('ro-bind', path, path) for path in (PROGRAMS, FULCRUM, Path(__file__).resolve().parent, *ASSETS)]
         binds += [('bind', login, HOME / live_accounts.HARNESSES[name].folder) for name, login in logins.items()]
