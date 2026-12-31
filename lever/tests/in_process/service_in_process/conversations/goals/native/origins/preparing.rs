@@ -202,12 +202,16 @@ fn a_repeated_stop_reaches_the_waiting_prompt_report_and_whole_session_once_each
 
 #[test]
 fn goal_overlap_a_thread_stop_includes_the_prompt_on_the_wire_and_the_report() {
-    for prompt_first in [true, false] {
+    for (prompt_first, helper) in [(true, false), (false, false), (true, true), (false, true)] {
         let (mut book, thread, [_, second]) = working();
+        if helper {
+            book.harness.push_event(task_helper(&thread, "working"));
+        }
         compare(&mut book, &thread, &second);
         begin(&mut book, &thread, Start::Report(2));
         assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
-        assert_eq!(task_cancellations(&book.harness), ["book"]);
+        let expected: &[&str] = if helper { &["helper", "book"] } else { &["book"] };
+        assert_eq!(task_cancellations(&book.harness), expected);
         let prompt = HarnessEvent::PromptFinished {
             thread_id: thread.clone(),
             turn: 3,
@@ -226,6 +230,15 @@ fn goal_overlap_a_thread_stop_includes_the_prompt_on_the_wire_and_the_report() {
         let history = book.call(json!({"op":"resume","thread":thread}));
         for turn in &history["turns"].as_array().unwrap()[2..] {
             assert_eq!(turn["state"], "stopped", "{history}");
+        }
+        if helper {
+            assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+            assert!(
+                task_cancellations(&book.harness).is_empty(),
+                "prompt_first = {prompt_first}"
+            );
+            book.harness.push_event(task_helper(&thread, "done"));
+            book.svc.on_harness_readable(&mut book.log);
         }
         book.assert_no_work();
     }

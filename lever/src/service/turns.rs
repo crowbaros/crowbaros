@@ -1097,7 +1097,11 @@ impl TurnTracker {
         }
         if let Some(waiting) = active.as_mut().and_then(|turn| turn.take_waiting_prompt(None)) {
             if matches!(waiting.dispatch, TurnDispatch::PromptInFlight { .. }) {
-                self.session_ran(thread_id, waiting.turn);
+                let launches = self.session_launches(thread_id);
+                launches.root = Some(waiting.turn);
+                if waiting.stop_asked.is_none() {
+                    launches.parent_stop = None;
+                }
             }
             self.working_turns.insert(thread_id.to_owned(), *waiting);
         }
