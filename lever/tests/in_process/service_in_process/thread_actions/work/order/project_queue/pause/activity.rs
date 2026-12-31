@@ -1112,12 +1112,24 @@ fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
         let (plan, child, _answer) = outstanding_desktop_ask(false);
         let mut plan = continuations::without_harness(plan);
         let pair = &mut plan.working.pair;
-        let root = FakeRootHelper::spawn(&pair._dir.0.join("other.sock"), |_| Answer::No);
+        let (answer, hold) = std::sync::mpsc::channel();
+        let mut replies = Some(hold);
+        let root = FakeRootHelper::spawn(&pair._dir.0.join("other.sock"), move |_| {
+            Answer::Hold(replies.take().unwrap())
+        });
         pair.service.set_root_helper_socket(root.path.clone());
-        plan.until("the answer is saved while the harness is unavailable", |p| {
-            p.working.pair.count("queued WHERE state='queued'") == 1
+        plan.wake();
+        root.wait_for_requests(1);
+        assert_eq!(plan.working.pair.count("root_asks"), 1);
+        answer.send(Answer::No).unwrap();
+        plan.until("the desktop returns its answer", |p| {
+            p.working.pair.count("root_asks") == 0
         });
         plan.rest();
+        assert_eq!(
+            plan.working.pair.count("queued WHERE state='queued' AND return_from=1"),
+            1
+        );
         assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
         if revoke {
             continuations::clear_project(&plan);
