@@ -498,6 +498,128 @@ fn a_late_reports_helper_gets_the_reports_response_time() {
     assert_eq!(record["turns"][1]["subagents"][0]["state"], "working", "{record}");
 }
 
+#[derive(Clone, Copy)]
+enum HeldReportFailure {
+    End,
+    Read,
+    Insert,
+    None,
+}
+
+fn held_report_with_recording_failure(failure: HeldReportFailure) -> Rig {
+    let mut rig = independent_message_with_helper(Duration::ZERO);
+    let thread = rig.thread.clone();
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    if matches!(failure, HeldReportFailure::End) {
+        db.execute_batch("CREATE TRIGGER deny_end BEFORE UPDATE OF state ON turns WHEN NEW.state='done' BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+            .unwrap();
+    }
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
+    assert_eq!(rig.record()["turns"][1]["state"], "done");
+    match failure {
+        HeldReportFailure::Read => db
+            .execute_batch("ALTER TABLE threads RENAME TO offline_threads")
+            .unwrap(),
+        HeldReportFailure::Insert => db
+            .execute_batch(
+                "CREATE TRIGGER deny_begin BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap(),
+        HeldReportFailure::End | HeldReportFailure::None => {}
+    }
+    rig.harness.take_calls();
+    rig.harness.take_cancelled_prompts();
+    rig.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: thread,
+        text: "REPORT-WORDS".into(),
+    });
+    rig.heard();
+    match failure {
+        HeldReportFailure::Read => db
+            .execute_batch("ALTER TABLE offline_threads RENAME TO threads")
+            .unwrap(),
+        HeldReportFailure::End => db.execute_batch("DROP TRIGGER deny_end").unwrap(),
+        HeldReportFailure::Insert => db.execute_batch("DROP TRIGGER deny_begin").unwrap(),
+        HeldReportFailure::None => {}
+    }
+    rig.svc.on_wake(&mut rig.log);
+    rig
+}
+
+fn assert_held_report_recording_failure(failure: HeldReportFailure) {
+    let mut rig = held_report_with_recording_failure(failure);
+    let record = rig.record();
+    assert_eq!(record["turns"][1]["answer"], "ok-2", "{record}");
+    assert_eq!(record["turns"][1]["subagents"][0]["state"], "working", "{record}");
+    let calls = rig.harness.take_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter_map(|call| match call {
+                RecordedCall::CancelSession { session_id } => Some(session_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["s-1"]
+    );
+    assert!(
+        !calls.iter().any(|call| matches!(call, RecordedCall::KilledTree)),
+        "{calls:?}"
+    );
+    assert_eq!(rig.harness.take_cancelled_prompts(), [("s-1".into(), None)]);
+}
+
+#[test]
+fn a_held_report_with_an_unsaved_end_stops_only_its_parent() {
+    assert_held_report_recording_failure(HeldReportFailure::End);
+}
+
+#[test]
+fn a_held_report_with_unreadable_metadata_stops_only_its_parent() {
+    assert_held_report_recording_failure(HeldReportFailure::Read);
+}
+
+#[test]
+fn a_held_report_with_an_unsaved_turn_stops_only_its_parent() {
+    assert_held_report_recording_failure(HeldReportFailure::Insert);
+}
+
+#[test]
+fn a_held_report_stops_only_its_parent_when_recording_succeeds() {
+    assert_held_report_recording_failure(HeldReportFailure::None);
+}
+
+#[test]
+fn a_held_report_reopened_after_recording_failure_keeps_its_deadline() {
+    let mut rig = independent_message_with_helper(Duration::from_millis(100));
+    let thread = rig.thread.clone();
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
+    db.execute_batch("CREATE TRIGGER deny_begin BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+        .unwrap();
+    rig.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "first".into(),
+    });
+    rig.heard();
+    rig.harness.take_calls();
+    rig.harness.take_cancelled_prompts();
+    std::thread::sleep(Duration::from_millis(120));
+    db.execute_batch("DROP TRIGGER deny_begin").unwrap();
+    rig.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: thread,
+        text: "second".into(),
+    });
+    rig.heard();
+    let record = rig.record();
+    assert_eq!(record["turns"][1]["answer"], "ok-2", "{record}");
+    assert_eq!(record["turns"][2]["answer"], "second", "{record}");
+    assert_eq!(record["turns"][2]["state"], "working", "{record}");
+    rig.act("working");
+    rig.act("background");
+    assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
+}
+
 fn sent_call(thread: &str, call: u64) -> HarnessEvent {
     HarnessEvent::Launch {
         thread_id: thread.into(),

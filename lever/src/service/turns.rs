@@ -4953,6 +4953,18 @@ impl Service {
         }
     }
 
+    fn cancel_failed_held_report(&mut self, thread_id: &str, session_id: Option<&str>) -> bool {
+        let Some(session_id) = session_id else {
+            return false;
+        };
+        let asked = Instant::now();
+        if let Some(turn) = self.turns.session_turn(thread_id).map(|turn| turn + 1) {
+            self.turns.session_launches(thread_id).stop_held_report(turn, asked);
+        }
+        self.cancel_parent(thread_id, session_id, false, None);
+        true
+    }
+
     pub(super) fn turn_for_session_message(
         &mut self,
         thread_id: &str,
@@ -5011,12 +5023,15 @@ impl Service {
             .and_then(|h| h.session_for_thread(thread_id))
             .map(str::to_string);
         let settled = !self.turns.deleting(thread_id) && !self.recorded().turn_end_unsaved(thread_id);
-        // Kill the harness under a held Stop when an unsaved ending prevents opening a turn to stop it with.
-        if opens && self.turns.harness_stop_time(thread_id).is_some() && self.recorded().turn_end_unsaved(thread_id) {
-            self.request_kill_for_thread(
-                thread_id,
-                "it went on under a Stop while Lever could not record a turn for it",
-            );
+        if opens && self.turns.stop_held(thread_id) && self.recorded().turn_end_unsaved(thread_id) {
+            if self.turns.harness_stop_time(thread_id).is_some()
+                || !self.cancel_failed_held_report(thread_id, session_id.as_deref())
+            {
+                self.request_kill_for_thread(
+                    thread_id,
+                    "it went on under a Stop while Lever could not record a turn for it",
+                );
+            }
             return None;
         }
         let ends_its_own_turns = self.harness_ends_its_own_turns(thread_id);
@@ -5033,8 +5048,16 @@ impl Service {
             Ok(None) => return None,
             Err(err) => {
                 store_failed(log, &err);
-                if separate_prompt || self.turns.harness_stop_time(thread_id).is_some() {
+                if separate_prompt {
                     self.request_kill_for_thread(thread_id, "could not read the thread for a new harness turn");
+                    return None;
+                }
+                if self.turns.stop_held(thread_id) {
+                    if self.turns.harness_stop_time(thread_id).is_some()
+                        || !self.cancel_failed_held_report(thread_id, Some(session_id.as_str()))
+                    {
+                        self.request_kill_for_thread(thread_id, "could not read the thread for a new harness turn");
+                    }
                     return None;
                 }
                 return self.turn_for_update(thread_id);
@@ -5078,9 +5101,17 @@ impl Service {
             self.record()
                 .harness_turn_opened(thread_id, start, message, origin, report_mode.as_deref(), log)
         else {
-            // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
-            if held || separate_prompt {
+            if separate_prompt {
                 self.request_kill_for_thread(thread_id, "could not record a separate harness turn");
+                return None;
+            }
+            if held {
+                if !self.turns.stop_held(thread_id)
+                    || self.turns.harness_stop_time(thread_id).is_some()
+                    || !self.cancel_failed_held_report(thread_id, Some(session_id.as_str()))
+                {
+                    self.request_kill_for_thread(thread_id, "could not record a separate harness turn");
+                }
                 return None;
             }
             return self.turn_for_update(thread_id);
@@ -5148,8 +5179,9 @@ impl Service {
         let mut active = WorkingTurn::harness(turn, meta, dispatch);
         if held {
             let now = Instant::now();
-            active.request_stop(whole_thread, now);
-            self.turns.session_launches(thread_id).stop_held_report(turn, now);
+            let asked = self.turns.launch_stop_time(thread_id, turn).unwrap_or(now);
+            active.request_stop(whole_thread, asked);
+            self.turns.session_launches(thread_id).stop_held_report(turn, asked);
         } else {
             self.begin_process_tracking(thread_id, turn);
         }
