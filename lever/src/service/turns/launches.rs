@@ -8,8 +8,22 @@ pub(super) struct SessionLaunches {
     calls: HashMap<u64, Option<Source>>,
     runs: HashMap<u64, Source>,
     candidates: HashMap<u64, Vec<Candidate>>,
-    pub(super) stopped: HashMap<u64, Instant>,
+    stopped: HashMap<u64, LaunchStop>,
     pub(super) parent_stop: Option<ParentStop>,
+}
+
+#[derive(Clone, Copy)]
+enum LaunchStop {
+    Requested(Instant),
+    HeldReport(Instant),
+}
+
+impl LaunchStop {
+    fn asked(self) -> Instant {
+        match self {
+            Self::Requested(when) | Self::HeldReport(when) => when,
+        }
+    }
 }
 
 pub(super) struct ParentStop {
@@ -55,7 +69,7 @@ impl Source {
 impl SessionLaunches {
     pub(super) fn reopen(&mut self, turn: u64) -> bool {
         self.parent_stop = None;
-        let Some(asked) = self.stopped.remove(&turn) else {
+        let Some(asked) = self.stopped.remove(&turn).map(LaunchStop::asked) else {
             return false;
         };
         for source in self
@@ -94,9 +108,21 @@ impl SessionLaunches {
                 .any(|source| source.pending().is_none() && source.turn() == turn)
     }
 
+    pub(super) fn stop_time(&self, turn: u64) -> Option<Instant> {
+        self.stopped.get(&turn).copied().map(LaunchStop::asked)
+    }
+
+    pub(super) fn stop_held_report(&mut self, turn: u64, now: Instant) {
+        self.stopped.entry(turn).or_insert(LaunchStop::HeldReport(now));
+    }
+
+    pub(super) fn is_report_stop(&self, turn: u64, asked: Instant) -> bool {
+        matches!(self.stopped.get(&turn), Some(LaunchStop::HeldReport(when)) if *when == asked)
+    }
+
     pub(super) fn stop(&mut self, turn: Option<u64>, now: Instant) {
         if let Some(turn) = turn {
-            self.stopped.entry(turn).or_insert(now);
+            self.stopped.entry(turn).or_insert(LaunchStop::Requested(now));
             return;
         }
         let owners = self
@@ -115,7 +141,7 @@ impl SessionLaunches {
                 _ => None,
             });
         for turn in self.root.into_iter().chain(owners) {
-            self.stopped.entry(turn).or_insert(now);
+            self.stopped.entry(turn).or_insert(LaunchStop::Requested(now));
         }
     }
 

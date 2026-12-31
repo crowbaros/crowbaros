@@ -3585,15 +3585,16 @@ Apply these rules at each step of a
   arrive after the subagent ends.
 
   Track the cancellation sent to the parent session separately from
-  the hold on replies. Give a new turn under the hold time to respond
-  from its own first Stop. Its output cannot extend the deadline of
-  work already asked to stop. Retry a failed write without cancelling
-  the same work twice. A Stop for the whole session can follow one for
-  a prompt, helper or command without extending a deadline. Before
-  ending a harness, let each remaining turn, waiting prompt, helper
-  and command reach its own first Stop deadline. Ask a late helper
-  to stop even if its turn’s deadline has passed. Once the turn ends,
-  that late arrival alone cannot end work the person left running.
+  the hold on replies. A report that starts under the hold has its own
+  first Stop deadline. Its helpers and commands share that deadline.
+  They cannot extend the deadline of work already asked to stop.
+  Retry a failed write without cancelling the same work twice. A Stop
+  for the whole session can follow one for a prompt, helper or command
+  without extending an existing deadline. Before ending a harness,
+  let each remaining turn, waiting prompt, helper and command reach
+  its own first Stop deadline. Ask a late helper to stop even if its
+  turn’s deadline has passed. Once the turn ends, that late arrival
+  alone cannot end work the person left running.
 
   A subagent can outlive its turn. Keep each completed outcome. On
   harness loss, shutdown or restart, a saved Stop means `stopped` and

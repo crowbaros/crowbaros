@@ -336,7 +336,7 @@ fn a_late_report_that_keeps_streaming_under_a_held_stop_is_one_turn_with_one_dea
 }
 
 #[test]
-fn a_late_report_with_an_open_command_gets_time_to_stop_after_a_held_stop_expires() {
+fn a_late_report_keeps_its_response_time_when_its_command_moves_to_the_background() {
     let mut rig = held_after_stop(Duration::from_secs(1), false);
     rig.harness.push_event(HarnessEvent::TextChunk {
         thread_id: rig.thread.clone(),
@@ -347,6 +347,40 @@ fn a_late_report_with_an_open_command_gets_time_to_stop_after_a_held_stop_expire
     assert_eq!(task_cancellations(&rig.harness), ["s-1"]);
     assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
     assert_eq!(rig.record()["turns"][1]["state"], "working");
+    rig.act("background");
+    assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
+    let record = rig.record();
+    assert_eq!(record["turns"][1]["acts"][0]["state"], "background", "{record}");
+}
+
+#[test]
+fn a_late_reports_helper_gets_the_reports_response_time() {
+    let mut rig = held_after_stop(Duration::from_secs(1), false);
+    rig.harness.push_events([
+        HarnessEvent::TextChunk {
+            thread_id: rig.thread.clone(),
+            text: "Report.".into(),
+        },
+        HarnessEvent::SubagentUpdated {
+            thread_id: rig.thread.clone(),
+            harness_subagent_id: "fresh".into(),
+            title: Some("Reader".into()),
+            state: Some("working".into()),
+            error: None,
+            launch: Some(crowbar_lever::harness::SubagentLaunch {
+                turn: Some(2),
+                ..Default::default()
+            }),
+        },
+    ]);
+    rig.heard();
+    assert_eq!(task_cancellations(&rig.harness), ["s-1", "fresh"]);
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
+    let record = rig.record();
+    assert_eq!(record["turns"][1]["subagents"][0]["state"], "working", "{record}");
 }
 
 fn sent_call(thread: &str, call: u64) -> HarnessEvent {

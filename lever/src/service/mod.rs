@@ -2318,9 +2318,7 @@ impl Service {
         let mut overdue: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(thread, t)| {
-                self.stop_wait(thread, t.turn, None, t.stop_received(), &latest) == Some(Duration::ZERO)
-            })
+            .filter(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time(), &latest) == Some(Duration::ZERO))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
@@ -2389,7 +2387,7 @@ impl Service {
         let stop = self
             .turns
             .working_turns()
-            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_received(), &latest))
+            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time(), &latest))
             .chain(
                 self.turns
                     .working_subagents()

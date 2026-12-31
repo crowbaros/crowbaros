@@ -174,7 +174,6 @@ pub(super) struct RecoveryBinding {
 #[derive(Clone, Copy)]
 pub(super) struct TurnStop {
     asked: Instant,
-    received: Instant,
     whole_thread: bool,
 }
 
@@ -343,23 +342,15 @@ impl WorkingTurn {
         self.stop_asked.map(|stop| stop.asked)
     }
 
-    pub(super) fn stop_received(&self) -> Option<Instant> {
-        self.stop_asked.map(|stop| stop.received)
-    }
-
     pub(super) fn stopped_and_quiet(&self, last_heard: Instant, timeout: Duration) -> bool {
         self.stop_asked
-            .is_some_and(|stop| stop.received.elapsed() >= timeout && last_heard <= stop.received)
+            .is_some_and(|stop| stop.asked.elapsed() >= timeout && last_heard <= stop.asked)
     }
 
     fn request_stop(&mut self, whole_thread: bool, asked: Instant) -> bool {
         match &mut self.stop_asked {
             None => {
-                self.stop_asked = Some(TurnStop {
-                    asked,
-                    received: Instant::now(),
-                    whole_thread,
-                });
+                self.stop_asked = Some(TurnStop { asked, whole_thread });
                 true
             }
             Some(stop) if whole_thread && !stop.whole_thread => {
@@ -1517,23 +1508,29 @@ impl TurnTracker {
 
     pub(super) fn latest_stops(&self) -> HashMap<String, Instant> {
         let mut latest = HashMap::new();
-        let mut record = |thread: &str, asked: Option<Instant>| {
+        let mut record = |thread: &str, turn: u64, asked: Option<Instant>| {
             if let Some(asked) = asked
                 && latest.get(thread).is_none_or(|&prior| asked > prior)
+                && !self
+                    .launches
+                    .get(thread)
+                    .is_some_and(|session| session.is_report_stop(turn, asked))
             {
                 latest.insert(thread.to_owned(), asked);
             }
         };
         for (thread, turn) in self.working_turns() {
-            record(thread, turn.stop_time());
-            record(thread, turn.waiting_prompt().and_then(WorkingTurn::stop_time));
+            record(thread, turn.turn, turn.stop_time());
+            if let Some(prompt) = turn.waiting_prompt() {
+                record(thread, prompt.turn, prompt.stop_time());
+            }
         }
         for helper in self.working_subagents() {
-            record(&helper.thread_id, helper.thread_stop());
+            record(&helper.thread_id, helper.turn, helper.thread_stop());
         }
         for (thread, commands) in &self.moved_commands {
             for command in commands.values() {
-                record(thread, command.stop_asked.and_then(CommandStop::asked));
+                record(thread, command.turn, command.stop_asked.and_then(CommandStop::asked));
             }
         }
         latest
@@ -2053,7 +2050,7 @@ impl TurnTracker {
     }
 
     pub(super) fn launch_stop_time(&self, thread: &str, turn: u64) -> Option<Instant> {
-        self.launches.get(thread)?.stopped.get(&turn).copied()
+        self.launches.get(thread)?.stop_time(turn)
     }
 
     pub(super) fn inherited_stop(&self, thread: &str, turn: u64) -> Option<Instant> {
@@ -5129,9 +5126,9 @@ impl Service {
         };
         let mut active = WorkingTurn::harness(turn, meta, dispatch);
         if held {
-            let now = self.turns.held_stop_time(thread_id).unwrap_or_else(Instant::now);
+            let now = Instant::now();
             active.request_stop(thread_stopped, now);
-            self.turns.session_launches(thread_id).stop(Some(turn), now);
+            self.turns.session_launches(thread_id).stop_held_report(turn, now);
         } else {
             self.begin_process_tracking(thread_id, turn);
         }
@@ -6465,6 +6462,46 @@ mod tests {
             }
             assert_eq!(service.commands_overdue_to_stop(), [("thread".into(), None)]);
         }
+    }
+
+    #[test]
+    fn a_held_reports_work_cannot_renew_an_older_helpers_or_commands_stop() {
+        let dir = TempDir::new();
+        let (mut service, db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        db.execute("UPDATE turns SET state='done' WHERE turn_number=1", [])
+            .unwrap();
+        launch_reader(&mut service, "older", Some(1), &mut log);
+        assert!(service.track_command("thread", 1, None, "build", &ActState::Background));
+        let first = Instant::now().checked_sub(service.stop_timeout).unwrap();
+        assert_eq!(
+            service.turns.ask_subagents_to_stop("thread", None, first).sessions,
+            ["older"]
+        );
+        assert_eq!(
+            service.turns.ask_moved_commands_to_stop("thread", None, first),
+            ["build"]
+        );
+        service.turns.hold_stop("thread".into(), first);
+        let report = Instant::now();
+        service.turns.session_launches("thread").stop_held_report(2, report);
+        launch_reader(&mut service, "fresh", Some(2), &mut log);
+        assert!(service.track_command("thread", 2, None, "test", &ActState::Background));
+        let reader = service
+            .recorded()
+            .working_subagent_of_session("thread", "fresh")
+            .unwrap();
+        assert_eq!(reader.thread_stop(), Some(report));
+        let latest = service.turns.latest_stops();
+        assert_eq!(latest["thread"], first);
+        assert!(
+            service
+                .helper_stop_wait(reader, &latest)
+                .is_some_and(|wait| !wait.is_zero())
+        );
+        assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
+        assert_eq!(service.commands_overdue_to_stop(), [("thread".into(), None)]);
+        assert_eq!(service.turns.moved_command_stops(&latest).next(), Some(report));
     }
 
     #[test]
