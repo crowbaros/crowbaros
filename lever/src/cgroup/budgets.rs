@@ -533,7 +533,39 @@ impl CgroupManager {
         ))
     }
 
-    pub(super) fn simulated_owner(&self, pid: u32) -> Option<String> {
+    pub(super) fn pid_cgroup_owner(&self, pid: u32) -> io::Result<Option<String>> {
+        let Some(root) = self.root_dir.as_deref() else {
+            return Ok(None);
+        };
+        if let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root) {
+            let content = fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+            return self.verified_owner(&content, &subtree);
+        }
+        if let Some(owner) = self.simulated_owner(pid) {
+            return Ok(Some(owner));
+        }
+        let threads_dir = root.join(ipc_cgroup::THREADS_DIR_NAME);
+        let entries = fs::read_dir(&threads_dir)?;
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                continue;
+            }
+            let Some(tid) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !ipc_cgroup::is_valid_thread_cgroup_name(&tid) {
+                continue;
+            }
+            let mut group_pids = Vec::new();
+            super::collect_cgroup_pids(&entry.path(), &mut group_pids);
+            if group_pids.contains(&pid) {
+                return Ok(Some(tid));
+            }
+        }
+        Ok(None)
+    }
+
+    fn simulated_owner(&self, pid: u32) -> Option<String> {
         for (owner, leaf) in &self.groups.threads {
             if leaf.dir.current() {
                 let mut members = Vec::new();
