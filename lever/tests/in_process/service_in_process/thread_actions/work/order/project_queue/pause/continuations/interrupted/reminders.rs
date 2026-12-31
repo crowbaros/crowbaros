@@ -539,31 +539,6 @@ fn ownership_a_future_reminder_preserves_group_stop_when_queue_cleanup_fails() {
 }
 
 #[test]
-fn ownership_group_stop_holds_a_reminder_before_its_cancelled_assignment_settles() {
-    let (mut plan, middle) = reminder_with_sibling();
-    let sibling = plan.child(1).unwrap();
-    let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
-    plan.working.finishes(&middle, 1);
-    let parent = plan.working.parent.clone();
-    plan.working.cancels(&parent, &middle);
-    plan.working.follows_up(&middle, 2);
-    change(&mut plan, "stop-group");
-    plan.working.stops(&middle, 2);
-    plan.working.stops(&child, 1);
-    plan.working.stops(&sibling, 1);
-    plan.rest();
-    let mut plan = waiting::again(plan);
-    plan.working
-        .pair
-        .db
-        .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
-        .unwrap();
-    plan.rest();
-    assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
-}
-
-#[test]
 fn ownership_a_personal_turn_surviving_cancellation_releases_the_assignments_reminder() {
     for cancel_first in [true, false] {
         let (mut plan, middle, child) = nested_group();

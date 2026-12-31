@@ -3543,6 +3543,49 @@ fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
 }
 
 #[test]
+fn group_stop_holds_a_reminder_before_its_cancelled_assignment_settles() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO waits (id,thread_id,kind,spec,what,created_at)
+           VALUES ('later','one','time','{}','Read again',11);
+         INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
+        )
+        .unwrap();
+    store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+    store
+        .cancel_task(&crowbar_protocol::lever::TaskChild {
+            thread: "one".into(),
+            turn: 1,
+        })
+        .unwrap();
+    store
+        .begin_turn_with_attachments(
+            "one",
+            None,
+            "Another question.",
+            None,
+            super::TurnAttachments {
+                from_person: true,
+                ..Default::default()
+            },
+            13,
+        )
+        .unwrap();
+    store.lift_waits("one", 13).unwrap();
+    assert!(store.is_assigned_turn("one", 1).unwrap());
+    let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+    store.stop_group(&stop, 14).unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 15).unwrap();
+    assert_eq!(store.wait("later").unwrap().unwrap().held.as_deref(), Some("stop"));
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
