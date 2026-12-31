@@ -2859,40 +2859,73 @@ os.read(r, 1)
 #[test]
 fn one_cleanup_pass_keeps_a_moved_commands_split_fork_after_the_harness_exits() {
     if sys::in_reaper_test() {
-        surviving_generation(true);
+        surviving_generation("live");
     }
 }
 
 #[test]
 fn one_cleanup_pass_keeps_the_next_generation_of_an_unresolved_group() {
     if sys::in_reaper_test() {
-        surviving_generation(false);
+        surviving_generation("split");
     }
 }
 
-fn surviving_generation(live_harness: bool) {
+#[test]
+fn one_cleanup_pass_keeps_a_split_fork_after_two_exits_in_the_original_group() {
+    if sys::in_reaper_test() {
+        surviving_generation("original");
+    }
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_split_fork_after_two_exits_in_a_leaderless_group() {
+    if sys::in_reaper_test() {
+        surviving_generation("leaderless");
+    }
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_split_fork_across_another_project_move() {
+    if sys::in_reaper_test() {
+        surviving_generation("move");
+    }
+}
+
+fn surviving_generation(mode: &str) {
     let (mut service, dir) = test_service("next-generation");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
     prepare_fallback_projects(&mut service, &dir, &mut log);
-    let program = r#"import os, signal
+    let program = r#"import os, signal, sys
+mode = sys.argv[1]
 first = os.fork()
 if first:
     signal.alarm(30)
     os.waitpid(first, 0)
     signal.pause()
+if mode == "leaderless":
+    os.setpgid(0, 0)
 if os.fork():
     os._exit(0)
-while True:
+for generation in range(4):
     signal.alarm(30)
-    os.setpgid(0, 0)
+    if generation == 3 or mode not in ("original", "leaderless"):
+        os.setpgid(0, 0)
     print(os.getpid(), flush=True)
     input()
     if os.fork():
         os._exit(0)
 "#;
-    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, "later", program);
+    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, mode, program);
     until(|| sys::parent_group_session(worker).is_some_and(|(parent, _, _)| parent == std::process::id()));
-    service.cgroups.retire("thread", Some(harness.id()));
+    let leader = harness.id();
+    let live_harness = matches!(mode, "live" | "move");
+    if mode == "leaderless" {
+        let group = sys::process_group(worker).unwrap();
+        until(|| sys::pid_is_dead(group));
+    }
+    if mode != "move" {
+        service.cgroups.retire("thread", Some(leader));
+    }
     let mut retire = |service: &mut Service, log: &mut Log| {
         harness.kill().unwrap();
         harness.wait().unwrap();
@@ -2912,10 +2945,28 @@ while True:
         });
         if generation == 0 && live_harness {
             assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
+            if mode == "move" {
+                assert!(
+                    !service
+                        .cgroups
+                        .needs_new_group("thread", Some("later"), Default::default)
+                );
+                assert_eq!(service.cgroups.placed_project("thread"), Some("later"));
+                service.cgroups.retire("thread", Some(leader));
+            }
             assert_eq!(service.retirement("thread").map(|(_, count)| count), Some(Some(1)));
             retire(&mut service, &mut log);
         }
-        let (row, _) = thread_activity(&service, Some("trip"));
+        parent = child;
+        if mode == "original" && generation < 2 {
+            assert_eq!(sys::process_group(child), Some(leader));
+            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
+            assert!(service.processes_using_copy("thread"));
+            assert_eq!(service.cgroups.resources("book", None).cpu_ms, None);
+            continue;
+        }
+        let project = if mode == "move" { "later" } else { "trip" };
+        let (row, _) = thread_activity(&service, Some(project));
         protected.push((
             service.processes_using_copy("thread"),
             row.retired,
@@ -2924,7 +2975,6 @@ while True:
         ));
         assert_eq!(service.cgroups.thread_id_for_pid(child), None);
         assert!(!service.stop_process_group("thread"));
-        parent = child;
     }
     let exit = sys::PidFd::open(parent).unwrap();
     service.kill_thread_group("thread", &[]);
@@ -2932,5 +2982,6 @@ while True:
     assert!(!service.processes_using_copy("thread"));
     assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!(protected, [(true, true, true, None); 3]);
+    let expected = if mode == "original" { 1 } else { 3 };
+    assert_eq!(protected, vec![(true, true, true, None); expected], "{mode}");
 }

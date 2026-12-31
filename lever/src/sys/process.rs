@@ -1145,7 +1145,7 @@ pub(crate) struct LiveProcess {
     pub(crate) started: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GroupMember {
     pub(crate) pid: u32,
     pub(crate) group: u32,

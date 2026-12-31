@@ -107,12 +107,23 @@ struct History {
     unresolved: Mutex<HashMap<Identity, UnresolvedGroup>>,
 }
 
+#[derive(Clone)]
 struct UnresolvedGroup {
-    member: sys::GroupMember,
+    members: std::collections::HashSet<sys::GroupMember>,
     sources: std::collections::HashSet<Identity>,
     handle: Option<Arc<sys::GroupHandle>>,
 }
 
+impl UnresolvedGroup {
+    fn includes(&self, group: Identity, member: sys::GroupMember) -> bool {
+        self.members.contains(&member)
+            || member.belongs_to(group).unwrap_or(false)
+                && self.members.iter().any(|seen| seen.session == member.session)
+                && sys::GroupHandle::current(self.handle.as_deref(), group).unwrap_or(false)
+    }
+}
+
+#[derive(Clone)]
 struct EarlierProcess {
     origin: Origin,
     role: EarlierRole,
@@ -140,28 +151,39 @@ impl History {
         self.commands.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn unresolved(&self) -> MutexGuard<'_, HashMap<Identity, UnresolvedGroup>> {
+        self.unresolved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn carry_unresolved(&mut self, previous: &Self) {
+        let groups = previous.unresolved().clone();
+        for source in groups.values().flat_map(|group| &group.sources) {
+            self.earlier
+                .entry(*source)
+                .or_insert_with(|| previous.earlier[source].clone());
+        }
+        self.unresolved = Mutex::new(groups);
+    }
+
     fn unresolved_exit(&self, member: sys::GroupMember) -> Vec<Identity> {
-        let groups = self.unresolved.lock().unwrap_or_else(PoisonError::into_inner);
-        groups
+        self.unresolved()
             .iter()
-            .filter(|&(&id, group)| {
-                let observed = group.member;
-                observed.session == member.session
-                    && observed.group == member.group
-                    && ((observed.pid, observed.started) == (member.pid, member.started)
-                        || member.belongs_to(id).unwrap_or(false)
-                            && sys::GroupHandle::current(group.handle.as_deref(), id).unwrap_or(false))
-            })
+            .filter(|&(&id, group)| group.includes(id, member))
             .flat_map(|(_, group)| group.sources.iter().copied())
             .collect()
     }
 
     fn unresolved_sources(&self, manager: &CgroupManager) -> Vec<Identity> {
-        let mut groups = self.unresolved.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut groups = self.unresolved();
         groups.retain(|&id, group| sys::GroupHandle::current(group.handle.as_deref(), id).unwrap_or(true));
         groups
             .values()
-            .filter(|group| !matches!(manager.registered_owner(group.member, None), Ok(Some(_))))
+            .filter(|group| {
+                group
+                    .members
+                    .iter()
+                    .any(|&member| !matches!(manager.registered_owner(member, None), Ok(Some(_))))
+            })
             .flat_map(|group| group.sources.iter().copied())
             .collect()
     }
@@ -762,6 +784,9 @@ impl CgroupManager {
         {
             return false;
         }
+        if let Some(previous) = previous {
+            history.carry_unresolved(previous);
+        }
         let mut placement = Placement::new(project);
         placement.history = Some(Arc::new(history));
         self.groups.assign(thread, placement);
@@ -905,7 +930,7 @@ impl CgroupManager {
         };
         let mut unresolved = HashMap::new();
         if incomplete {
-            unresolved.insert(member.group, member);
+            unresolved.insert(member.group, vec![member]);
         }
         for process in survivors {
             let id = (process.pid, process.started);
@@ -924,27 +949,37 @@ impl CgroupManager {
                 .record_command_branch(thread, history, process, None)
                 .is_ok_and(|branch| matches!(branch, CommandBranch::Recorded | CommandBranch::EarlierPeer))
             {
-                unresolved.insert(process.group, process.member());
+                unresolved.entry(process.group).or_default().push(process.member());
             }
         }
         for (pid, observed) in unresolved {
-            let group = if member.pid == pid {
+            let id = if member.pid == pid {
                 (member.pid, member.started)
+            } else if let Some((id, _)) = self.registered_groups().find(|&(id, _)| {
+                id.0 == pid
+                    && observed
+                        .iter()
+                        .any(|&process| self.member_of(process, id).unwrap_or(false))
+            }) {
+                id
             } else {
                 (pid, sys::start_time(pid).unwrap_or_default())
             };
-            history
-                .unresolved
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(group)
-                .or_insert_with(|| UnresolvedGroup {
-                    member: observed,
-                    sources: Default::default(),
-                    handle: sys::GroupHandle::capture(group.0, group.1),
-                })
-                .sources
-                .extend(sources);
+            let mut groups = history.unresolved();
+            let group = groups.entry(id).or_insert_with(|| UnresolvedGroup {
+                members: Default::default(),
+                sources: Default::default(),
+                handle: self
+                    .group_handles
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| sys::GroupHandle::capture(id.0, id.1)),
+            });
+            group
+                .members
+                .retain(|seen| !sys::identity_ended(seen.pid, seen.started));
+            group.members.extend(observed);
+            group.sources.extend(sources);
         }
     }
 
