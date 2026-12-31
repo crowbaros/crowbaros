@@ -195,26 +195,40 @@ impl Store {
     }
 
     pub(crate) fn input_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
+        self.assignment_owners(thread, turn, false)
+    }
+
+    pub(crate) fn desktop_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
+        self.assignment_owners(thread, turn, true)
+    }
+
+    fn assignment_owners(&self, thread: &str, turn: u64, include_delivered: bool) -> Result<Vec<InputOwner>, String> {
         let Some(assigned) = self.input_assignment(thread, turn)? else {
             return Ok(Vec::new());
         };
         self.conn
             .prepare_cached(
-                "WITH RECURSIVE owners(id) AS (
-                     SELECT id FROM tasks WHERE child_thread=?1 AND child_turn=?2
+                "WITH RECURSIVE reports AS (
+                     SELECT *,NOT ?3 OR delivery NOT IN ('manual','delivered') AS stops_with_parent_turn
+                     FROM task_groups
+                 ), owners(id,stops_with_task) AS (
+                     SELECT id,1 FROM tasks WHERE child_thread=?1 AND child_turn=?2
                      UNION
-                     SELECT g.within_task FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id
-                     WHERE g.within_task IS NOT NULL AND g.delivery<>'delivered'
+                     SELECT g.within_task,o.stops_with_task AND g.stops_with_parent_turn
+                     FROM owners o JOIN tasks t ON t.id=o.id JOIN reports g ON g.id=t.group_id
+                     WHERE g.within_task IS NOT NULL AND (?3 OR g.delivery<>'delivered')
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)
                  )
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
-                        t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop,
-                        t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held'
-                 FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id",
+                        g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop
+                            OR o.stops_with_task AND t.stop_scope IS NOT NULL,
+                        t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held',o.stops_with_task,
+                        g.stops_with_parent_turn
+                 FROM owners o JOIN tasks t ON t.id=o.id JOIN reports g ON g.id=t.group_id",
             )
             .and_then(|mut query| {
                 query
-                    .query_map(rusqlite::params![thread, assigned as i64], |row| {
+                    .query_map(rusqlite::params![thread, assigned as i64, include_delivered], |row| {
                         Ok(InputOwner {
                             group: row.get(0)?,
                             parent: TaskChild {
@@ -228,6 +242,8 @@ impl Store {
                             stopped: row.get(5)?,
                             open: row.get(6)?,
                             interrupted_on_hold: row.get(7)?,
+                            stops_with_task: row.get(8)?,
+                            stops_with_parent_turn: row.get(9)?,
                         })
                     })?
                     .collect()

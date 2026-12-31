@@ -2447,14 +2447,18 @@ ACP today:
   answer and what the act did go to the thread as its next message, which
   begins a turn once nothing else holds the thread. An act is kept in
   Lever's record (`root_asks`) from the moment it is asked until the person
-  says yes and it begins (the root helper's `running`), so if Lever restarts
-  it sends every kept act again, as parked, and Fulcrum shows each afresh
-  with its half-second wait. If the record cannot be updated, Lever leaves
+  says yes and it begins (the root helper's `running`). After restart,
+  Lever checks the asking turn and its parents before sending a parked
+  ask again. For an assignment it also checks the original project,
+  folder, harness and current delegation rules. Lever withdraws the ask
+  if the work was stopped or lost access. If it cannot read the record,
+  it waits and checks again. Fulcrum shows each eligible ask afresh with
+  its half-second wait. If the record cannot be updated, Lever leaves
   an answered or withdrawn ask out of the decision list, the goals and
   the queue's count of tasks waiting for an answer. An assignment keeps
   its project place while the act runs. Lever retries the write on each
   wake and tells the person when it could not save a Stop. If the record
-  still holds the ask when Lever restarts, Fulcrum asks again. The earlier
+  still holds an eligible ask when Lever restarts, Fulcrum asks again. The earlier
   answer gives no permission to run it again. When the root helper is
   unavailable, as at boot, Lever keeps the ask and tries again every
   2 seconds.

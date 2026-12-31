@@ -172,8 +172,14 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ))
     .map_err(failed)?;
     conn.execute_batch(&format!(
-        "CREATE TEMP VIEW pending_root_asks AS
-         SELECT rowid AS position, * FROM main.root_asks WHERE NOT desktop_ask_ended(id);
+        "CREATE TEMP VIEW ended_root_asks AS
+         SELECT id FROM main.root_asks WHERE EXISTS (SELECT 1 FROM meta WHERE key='ended_desktop_ask:'||id);
+         CREATE TEMP TRIGGER forget_desktop_end AFTER DELETE ON main.root_asks BEGIN
+             DELETE FROM meta WHERE key='ended_desktop_ask:'||OLD.id;
+         END;
+         CREATE TEMP VIEW pending_root_asks AS
+         SELECT rowid AS position, * FROM main.root_asks
+         WHERE NOT desktop_ask_ended(id) AND id NOT IN (SELECT id FROM ended_root_asks);
          CREATE TEMP TABLE waiting_shares (thread_id TEXT, turn_number INTEGER, subagent_id TEXT, UNIQUE(thread_id,turn_number,subagent_id));
          CREATE TEMP VIEW pending_requests AS
          SELECT thread_id,turn_number,act_id,subagent_id,NOT request_deferred(id) AS blocking FROM main.requests

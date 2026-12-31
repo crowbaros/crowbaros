@@ -70,7 +70,7 @@ impl Store {
     pub(crate) fn root_asks_to_stop(&self, thread: &str) -> rusqlite::Result<Vec<(String, Option<u64>)>> {
         self.conn
             .prepare_cached(
-                "SELECT id,CASE WHEN NOT desktop_ask_ended(id) THEN turn_number END
+                "SELECT id,CASE WHEN id IN (SELECT id FROM pending_root_asks) THEN turn_number END
                  FROM root_asks WHERE thread_id=?1 ORDER BY id",
             )?
             .query_map([thread], |row| {
@@ -89,7 +89,7 @@ impl Store {
     /// Forgets an act as root: it was answered, stopped, or its thread went.
     /// Returns whether this call deleted the persisted ask.
     pub fn forget_root_ask(&self, id: &str) -> Result<bool, String> {
-        let result = self.delete_root_asks("id=?1", [id]);
+        let result = self.end_root_asks("id=?1", [id]);
         self.conn.desktop_end_pending(id, result.is_err());
         result
             .map(|removed| removed != 0)
@@ -101,7 +101,7 @@ impl Store {
             return Ok(());
         }
         let encoded = serde_json::to_string(ids).map_err(|err| err.to_string())?;
-        let result = self.delete_root_asks(
+        let result = self.end_root_asks(
             "thread_id=?1 AND id IN (SELECT value FROM json_each(?2))",
             [thread, encoded.as_str()],
         );
@@ -111,6 +111,27 @@ impl Store {
         result
             .map(drop)
             .map_err(|error| format!("could not forget the thread's acts as root: {error}"))
+    }
+
+    fn end_root_asks(&self, predicate: &str, values: impl rusqlite::Params + Copy) -> Result<usize, String> {
+        let result = self.delete_root_asks(predicate, values);
+        if result.is_err() {
+            self.conn
+                .execute(
+                    &format!(
+                        "INSERT OR IGNORE INTO meta(key,value)
+                         SELECT 'ended_desktop_ask:'||id,'1' FROM root_asks WHERE {predicate}"
+                    ),
+                    values,
+                )
+                .map_err(|e| format!("could not record which desktop questions ended: {e}"))?;
+        }
+        result
+    }
+
+    pub(crate) fn retry_ended_root_asks(&self) -> Result<(), String> {
+        self.delete_root_asks("id IN (SELECT id FROM ended_root_asks)", [])
+            .map(drop)
     }
 
     pub(in crate::store) fn delete_root_asks(

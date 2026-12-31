@@ -52,6 +52,13 @@ impl Store {
     }
 
     pub(crate) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
+        if !self.assignment_project_matches(child, turn)? {
+            return Err("The parent’s project changed. Give the work again.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn assignment_project_matches(&self, child: &str, turn: u64) -> Result<bool, String> {
         let binding: Option<(String, String)> = self
             .conn
             .prepare_cached(
@@ -66,12 +73,10 @@ impl Store {
                     .optional()
             })
             .map_err(failed)?;
-        if let Some((parent, project)) = binding
-            && self.delegation_project(&parent)?.as_ref() != Some(&project)
-        {
-            return Err("The parent’s project changed. Give the work again.".into());
+        match binding {
+            Some((parent, project)) => Ok(self.delegation_project(&parent)?.as_ref() == Some(&project)),
+            None => Ok(true),
         }
-        Ok(())
     }
 
     pub(super) fn group_project(&self, group: &str, parent: &str) -> Result<Option<String>, String> {

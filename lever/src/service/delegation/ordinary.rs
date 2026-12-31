@@ -1,10 +1,10 @@
 use super::super::delegate_access::{Giver, UNCONFIRMED, Unreviewed};
-use super::super::instances::{FolderRules, ProjectResult};
+use super::super::instances::{DesktopAccess, FolderRules, ProjectResult};
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{DelegateSession, Service, ThreadMeta, refused, storage};
 use crate::store::TaskEvidence;
-use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig};
+use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig, TaskChild};
 use std::borrow::Cow;
 
 pub(super) const CHANGED: &str =
@@ -26,6 +26,10 @@ impl Giving<'_> {
             unreviewed: self.unreviewed,
         }
     }
+}
+
+fn storage_failure(outcome: &RequestOutcome) -> bool {
+    outcome.reply.as_ref().and_then(|reply| reply.refusal_code()) == Some(&super::ErrorCode::StorageError)
 }
 
 impl Service {
@@ -123,6 +127,45 @@ impl Service {
         Ok(session.to_owned())
     }
 
+    pub(in crate::service) fn verify_desktop_assignment(
+        &self,
+        assignment: &TaskChild,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<DesktopAccess, String> {
+        let child = &assignment.thread;
+        let record = self.recorded();
+        let Some(meta) = record.meta(child)? else {
+            return Ok(DesktopAccess::Withdrawn);
+        };
+        let Some(link) = record.delegate_link(child)? else {
+            return Ok(DesktopAccess::Withdrawn);
+        };
+        let Some(parent) = record.meta(&link.parent)? else {
+            return Ok(DesktopAccess::Withdrawn);
+        };
+        if !self.project_settings_current(folders.revision)
+            || result.matches().is_none()
+            || matches!(
+                &result.destination,
+                Some(Err(
+                    crate::project::ProjectError::Filesystem(_) | crate::project::ProjectError::MissingFolder(_)
+                ))
+            )
+            || parent.has_pending_move()
+            || self.giver_changes(&link.parent)
+            || !thread_access::live_session(self, &link.parent, &parent)
+        {
+            return Ok(DesktopAccess::Retry);
+        }
+        let active = DelegateSession::saved(&meta, assignment.turn, assignment.turn);
+        match self.verify_delegate_access(child, active, &meta.harness_instance, folders, result) {
+            Ok(_) => Ok(DesktopAccess::Current),
+            Err(outcome) if storage_failure(&outcome) => Err("The assignment could not be read.".into()),
+            Err(_) => Ok(DesktopAccess::Withdrawn),
+        }
+    }
+
     pub(super) fn verify_delegate_access(
         &self,
         child: &str,
@@ -150,12 +193,16 @@ impl Service {
             || record.being_deleted(child)
             || link.archived
             || link.instance != instance
-            || record.check_assignment_project(child, assigned).is_err()
+            || self.instance_config(instance).is_none_or(|config| !config.enabled)
+            || !record.assignment_project_matches(child, assigned).map_err(storage)?
         {
             return Err(changed());
         }
         self.giving(&link.parent, &parent)?;
-        if self.over_parent(&link, std::slice::from_ref(active.mode), &self.troubles_above(&link)) {
+        if !self
+            .check_parent_access(&link, std::slice::from_ref(active.mode))
+            .map_err(storage)?
+        {
             return Err(refused(
                 "The harness did not confirm the access and Model this work was given. Nothing was sent.",
             ));
@@ -164,7 +211,7 @@ impl Service {
         self.delegate_permission(&link.instance, Some(&limits))
             .map_err(|status| refused(status.label()))?;
         self.delegate_directory(Some(child), active.cwd, result)
-            .map_err(|_| changed())?;
+            .map_err(|outcome| if storage_failure(&outcome) { outcome } else { changed() })?;
         let folder = result.folder().ok_or_else(changed)?;
         if folder.cwd != active.cwd
             || !record

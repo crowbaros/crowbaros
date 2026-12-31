@@ -87,6 +87,12 @@ pub(super) struct Recorder<'a> {
     turns: &'a mut TurnTracker,
 }
 
+pub(super) enum DesktopSource {
+    Withdrawn,
+    Personal,
+    Assigned(Vec<TaskChild>),
+}
+
 pub(super) struct ReadOnlyLink {
     pub(super) thread: String,
     pub(super) independent: bool,
@@ -980,6 +986,10 @@ impl<'a> Recorded<'a> {
         self.store.allows_unreviewed(thread)
     }
 
+    pub(super) fn assignment_project_matches(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.assignment_project_matches(child, turn)
+    }
+
     pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
         self.store.check_assignment_project(child, turn)
     }
@@ -1814,12 +1824,52 @@ impl<'a> Recorded<'a> {
         self.store.input_assignment(thread, turn)
     }
 
+    fn input_owner_stopped(&self, owner: &crate::store::InputOwner) -> bool {
+        owner.stopped || self.journal.input_stop_pending(self.store, owner)
+    }
+
+    pub(super) fn desktop_stop_pending(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.work_stop_pending(thread)
+            || self.stop_pending(None)
+                && self
+                    .threads_above(thread)?
+                    .iter()
+                    .any(|parent| self.stop_pending(Some(parent))))
+    }
+
+    pub(super) fn desktop_source(&self, thread: &str, turn: u64) -> Result<DesktopSource, String> {
+        if self.archived(thread)?
+            || self.being_deleted(thread)
+            || matches!(self.turn_state(thread, turn)?, None | Some(TurnState::Stopped))
+            || self.turn_stop_asked(thread, turn)
+            || matches!(self.goal_turn(thread, turn)?, crate::store::GoalTurn::Closed)
+        {
+            return Ok(DesktopSource::Withdrawn);
+        }
+        let owners = self.store.desktop_owners(thread, turn)?;
+        if owners.is_empty() {
+            return Ok(DesktopSource::Personal);
+        }
+        let mut assignments = Vec::with_capacity(owners.len());
+        for owner in owners {
+            if self.input_owner_stopped(&owner)
+                || !self.assignment_project_matches(&owner.child.thread, owner.child.turn)?
+            {
+                return Ok(DesktopSource::Withdrawn);
+            }
+            assignments.push(owner.child);
+        }
+        assignments.sort_by(|a, b| a.thread.cmp(&b.thread));
+        if !assignments.iter().any(|child| child.thread == thread) {
+            return Ok(DesktopSource::Withdrawn);
+        }
+        Ok(DesktopSource::Assigned(assignments))
+    }
+
     pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> bool {
         self.goal_closed(thread, turn)
             || match self.store.input_owners(thread, turn) {
-                Ok(owners) => owners
-                    .iter()
-                    .any(|owner| owner.stopped || self.journal.input_stop_pending(self.store, owner)),
+                Ok(owners) => owners.iter().any(|owner| self.input_owner_stopped(owner)),
                 Err(_) => true,
             }
     }

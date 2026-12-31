@@ -512,6 +512,10 @@ impl Service {
                     });
                     continue;
                 }
+                ProjectCheck::DesktopQuestion(check) => {
+                    self.resume_root_asks(Some((check, result)), log);
+                    continue;
+                }
                 ProjectCheck::ReleaseGroup(resume) => {
                     if peer_id.is_none() {
                         continue;
