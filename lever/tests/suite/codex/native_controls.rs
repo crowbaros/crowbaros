@@ -62,6 +62,38 @@ fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
 }
 
 #[test]
+fn a_wider_stop_interrupts_the_parent_without_repeating_an_individual_helper_stop() {
+    for numbered in [false, true] {
+        let dir = TempDir::new();
+        let hold = dir.0.join("hold-interrupt");
+        let interrupts = dir.0.join("interrupts");
+        std::fs::write(&hold, "").unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let (thread, turn) = send(&mut peer, None, "network: helper starts, parent says");
+        read_until(&mut peer, |v| v["event"] == "text");
+        let before = resume(&mut peer, &thread);
+        let helper = &before["turns"][0]["subagents"][0];
+        let stop =
+            json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":helper["controls"]["run"]});
+        assert_eq!(call(&mut peer, stop)["reply"], "ok");
+        wait_until("Codex to receive the helper Stop", || {
+            std::fs::read_to_string(&interrupts).is_ok_and(|log| log == "helper\n")
+        });
+        let mut stop = json!({"op":"stop","thread":thread});
+        if numbered {
+            stop["turn"] = json!(turn);
+        }
+        assert_eq!(call(&mut peer, stop)["reply"], "ok");
+        std::fs::remove_file(hold).unwrap();
+        assert_eq!(read_until(&mut peer, |v| v["event"] == "stopped")["thread"], thread);
+        assert_eq!(std::fs::read_to_string(&interrupts).unwrap(), "helper\nparent\n");
+        let saved = resume(&mut peer, &thread);
+        assert_eq!(saved["turns"][0]["subagents"][0]["state"], "stopped", "{saved}");
+    }
+}
+
+#[test]
 fn a_subagents_stop_is_only_acknowledged_after_the_selected_run_is_saved() {
     for block_update in [false, true] {
         let dir = TempDir::new();

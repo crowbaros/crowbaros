@@ -478,9 +478,11 @@ struct HelperStops {
 impl HelperStops {
     fn include(&mut self, sub: &mut WorkingSubagent, now: Instant) {
         self.matched = true;
+        if !sub.is_stopping() {
+            self.sessions.push(sub.harness_session_id.clone());
+        }
         if sub.thread_stop().is_none() {
             sub.stop_asked = Some(HelperStop::Thread(now));
-            self.sessions.push(sub.harness_session_id.clone());
         }
     }
 }
@@ -616,14 +618,15 @@ pub(super) enum CommandScope {
 enum CommandStop {
     Scoped(Instant),
     Thread(Instant),
-    TimedOut,
+    ScopedTimeout(Instant),
+    ThreadTimeout,
 }
 
 impl CommandStop {
     fn asked(self) -> Option<Instant> {
         match self {
             Self::Scoped(asked) | Self::Thread(asked) => Some(asked),
-            Self::TimedOut => None,
+            Self::ScopedTimeout(_) | Self::ThreadTimeout => None,
         }
     }
 }
@@ -1452,11 +1455,14 @@ impl TurnTracker {
             })
             .filter_map(|(call_id, command)| {
                 let previous = command.stop_asked;
-                if turn.is_none() && !matches!(previous, Some(CommandStop::Thread(_))) {
-                    command.stop_asked = Some(CommandStop::Thread(now));
-                } else if previous.is_none() {
-                    command.stop_asked = Some(CommandStop::Scoped(now));
-                }
+                command.stop_asked = match (previous, turn) {
+                    (None, Some(_)) => Some(CommandStop::Scoped(now)),
+                    (None, None) => Some(CommandStop::Thread(now)),
+                    (Some(CommandStop::Scoped(asked) | CommandStop::ScopedTimeout(asked)), None) => {
+                        Some(CommandStop::Thread(asked))
+                    }
+                    _ => previous,
+                };
                 previous.is_none().then(|| call_id.clone())
             })
             .collect()
@@ -1487,9 +1493,15 @@ impl TurnTracker {
         for (thread, commands) in &mut self.moved_commands {
             for (call, command) in commands {
                 let Some(stop) = command.stop_asked else { continue };
-                if stop.asked().is_some_and(|asked| asked.elapsed() >= timeout) {
-                    command.stop_asked = Some(CommandStop::TimedOut);
+                if let Some(asked) = stop.asked()
+                    && asked.elapsed() >= timeout
+                {
                     let scoped = matches!(stop, CommandStop::Scoped(_));
+                    command.stop_asked = Some(if scoped {
+                        CommandStop::ScopedTimeout(asked)
+                    } else {
+                        CommandStop::ThreadTimeout
+                    });
                     overdue.push((thread.clone(), scoped.then(|| call.clone())));
                     if !scoped {
                         break;
@@ -3156,6 +3168,7 @@ impl Service {
             return changed;
         }
         let ends_harness = self.turns.stop_deadline_ends_harness(thread, turn);
+        let launch_stop = self.turns.launch_stop_time(thread, turn);
         let stopped = match helper {
             Some(id) => self.recorded().subagent_stop_asked(id) || self.turns.stopped_helper(thread, id),
             None => self.recorded().turn_stopped(thread, turn),
@@ -3169,11 +3182,13 @@ impl Service {
                 .get_mut(thread)
                 .and_then(|commands| commands.get_mut(call))
         {
-            let now = Instant::now();
+            let asked = launch_stop
+                .or_else(|| command.stop_asked.and_then(CommandStop::asked))
+                .unwrap_or_else(Instant::now);
             command.stop_asked = Some(if ends_harness {
-                CommandStop::Thread(now)
+                CommandStop::Thread(asked)
             } else {
-                CommandStop::Scoped(now)
+                CommandStop::Scoped(asked)
             });
             self.stop_command(thread, call, CommandScope::Related);
         }
@@ -5289,6 +5304,43 @@ mod tests {
     }
 
     #[test]
+    fn a_wider_command_stop_keeps_the_first_deadline_before_and_after_timeout() {
+        for expired in [false, true] {
+            let mut turns = TurnTracker::default();
+            assert!(turns.note_moved_command("thread", 1, None, "command", &ActState::Background));
+            turns.bind_command("thread", 1, None, "command", "act");
+            assert_eq!(turns.ask_command_to_stop("thread", "act").as_deref(), Some("command"));
+            let first = turns.moved_command_stops().next().unwrap();
+            if expired {
+                assert_eq!(
+                    turns.overdue_commands(Duration::ZERO),
+                    [("thread".into(), Some("command".into()))]
+                );
+            }
+            let later = first + Duration::from_secs(1);
+            assert!(turns.ask_moved_commands_to_stop("thread", None, later).is_empty());
+            assert_eq!(turns.moved_command_stops().next(), Some(first));
+            assert_eq!(turns.overdue_commands(Duration::ZERO), [("thread".into(), None)]);
+            assert!(turns.ask_moved_commands_to_stop("thread", None, later).is_empty());
+            assert!(turns.overdue_commands(Duration::ZERO).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_wider_stop_gives_an_inherited_helper_stop_a_deadline_without_cancelling_again() {
+        let mut turns = TurnTracker::default();
+        let mut helper = worker("reader", 1);
+        helper.stop_asked = Some(HelperStop::Individual);
+        turns.hold_working_subagent("reader".into(), helper);
+        let first = Instant::now();
+        for (turn, asked) in [(Some(1), first), (None, first + Duration::from_secs(1))] {
+            let stops = turns.ask_subagents_to_stop("thread", turn, asked);
+            assert!(stops.matched && stops.sessions.is_empty());
+            assert_eq!(turns.working_subagents["reader"].thread_stop(), Some(first));
+        }
+    }
+
+    #[test]
     fn a_stop_only_marks_matching_launchers_until_their_session_is_resumed_or_forgotten() {
         let mut tracker = TurnTracker::default();
         let subagent = || WorkingSubagent {
@@ -6100,8 +6152,8 @@ mod tests {
     }
 
     #[test]
-    fn a_late_helper_keeps_its_turns_stop_deadline_even_after_the_parent_ends() {
-        for finished in [false, true] {
+    fn late_helpers_and_commands_keep_the_turns_stop_deadline_even_after_the_parent_ends() {
+        for (scope, finished) in [(Some(2), false), (Some(2), true), (None, false), (None, true)] {
             let dir = TempDir::new();
             let (mut service, _db) = stopped_launcher(&dir);
             let mut log = Log::open(dir.0.join("test.log")).unwrap();
@@ -6112,7 +6164,7 @@ mod tests {
             service
                 .turns
                 .begin_working_turn("thread".into(), WorkingTurn::harness(2, meta, dispatch));
-            let reply = service.handle_stop("thread", Some(2), &mut log).reply.unwrap();
+            let reply = service.handle_stop("thread", scope, &mut log).reply.unwrap();
             assert!(reply.refusal_code().is_none());
             let asked = service.turns.working_turn("thread").unwrap().stop_time().unwrap();
             if finished {
@@ -6125,8 +6177,8 @@ mod tests {
                     title: Some("Reader"),
                     state: Some(SubagentState::Working),
                     error: None,
-                    launch: Some(crate::harness::SubagentLaunch {
-                        turn: Some(2),
+                    launch: scope.map(|turn| crate::harness::SubagentLaunch {
+                        turn: Some(turn),
                         ..Default::default()
                     }),
                 },
@@ -6138,6 +6190,8 @@ mod tests {
                 .unwrap();
             assert_eq!(reader.turn, 2);
             assert_eq!(reader.thread_stop(), Some(asked), "finished = {finished}");
+            assert!(service.track_command("thread", 2, None, "build", &ActState::Background));
+            assert_eq!(service.turns.moved_command_stops().next(), Some(asked));
         }
     }
 
