@@ -50,7 +50,7 @@ pub(super) enum PendingStop {
         sender: Option<String>,
     },
     Subagent {
-        thread: String,
+        thread: Option<String>,
         id: String,
     },
     FindDesktopAsks(Option<String>),
@@ -71,6 +71,10 @@ pub(super) enum PendingStop {
 }
 
 impl PendingStop {
+    fn is_subagent(&self, subagent: &str) -> bool {
+        matches!(self, Self::Subagent { id, .. } if id == subagent)
+    }
+
     fn is_turn(&self, id: &str, number: u64) -> bool {
         matches!(self, Self::Turn {thread, turn, ..} if thread == id && *turn == number)
     }
@@ -80,7 +84,7 @@ impl PendingStop {
             Self::AllQueues => true,
             Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
-            Self::Subagent { thread, .. } => thread == id,
+            Self::Subagent { thread, .. } => thread.as_deref() == Some(id),
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
@@ -229,6 +233,17 @@ impl WriteBehindJournal {
 
     pub(super) fn take_withdrawals(&mut self) -> HashMap<String, HashSet<String>> {
         std::mem::take(&mut self.withdrawals)
+    }
+
+    pub(super) fn clear_subagent_stop(&mut self, id: &str) {
+        self.stops.retain(|stop| !stop.is_subagent(id));
+    }
+
+    pub(super) fn subagent_ending(&self, id: &str) -> Option<&SubagentState> {
+        self.unsaved_subagent_endings
+            .iter()
+            .rfind(|ending| ending.subagent_id == id)
+            .map(|ending| &ending.state)
     }
 
     pub(super) fn turn_stop_saved(&mut self, thread: &str, turn: u64) {
@@ -399,7 +414,7 @@ impl WriteBehindJournal {
                 .is_err()
         });
         self.unsaved_subagent_endings.retain(|ending| {
-            store
+            if store
                 .finish_subagent(
                     &ending.thread_id,
                     &ending.subagent_id,
@@ -408,6 +423,11 @@ impl WriteBehindJournal {
                     now,
                 )
                 .is_err()
+            {
+                return true;
+            }
+            self.stops.retain(|stop| !stop.is_subagent(&ending.subagent_id));
+            false
         });
         self.save_incomplete(store);
         if self.unsaved_endings.is_empty() {

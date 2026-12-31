@@ -521,10 +521,7 @@ impl Service {
             }),
             PendingStop::Queue(thread) => self.drop_queued(thread),
             PendingStop::Turn { thread, turn, .. } => self.record().retry_turn_stop(thread, *turn).map(|()| Vec::new()),
-            PendingStop::Subagent { id, .. } => {
-                self.record().save_subagent_stop(id, log);
-                Ok(Vec::new())
-            }
+            PendingStop::Subagent { id, .. } => self.record().retry_subagent_stop(id, log).map(|()| Vec::new()),
             PendingStop::FindDesktopAsks(scope) => {
                 let threads = match scope {
                     Some(thread) => vec![thread.clone()],

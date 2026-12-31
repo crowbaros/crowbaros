@@ -19,6 +19,25 @@ pub(super) struct SubagentUpdate<'a> {
     pub(super) launch: Option<SubagentLaunch>,
 }
 
+impl WorkingSubagent {
+    fn live_record(&self) -> SubagentRecord {
+        SubagentRecord {
+            parent: self.parent.clone(),
+            controls: self.controls.clone(),
+            id: self.subagent_id.clone(),
+            title: self.title.clone(),
+            state: SubagentState::Working,
+            error: None,
+            started: self.started,
+            ended: None,
+            at: None,
+            seq: None,
+            messages: Vec::new(),
+            acts: Vec::new(),
+        }
+    }
+}
+
 impl HelperStop {
     fn command_stop_time(self) -> Instant {
         match self {
@@ -86,7 +105,13 @@ impl Service {
             log,
         ));
         effects.broadcasts.extend(self.stop_subagent_images(thread, id));
-        let saved = self.record().confirm_subagent_stop(id, run, log);
+        let saved = self.recorded().working_subagent(id).is_some_and(|sub| {
+            sub.stop_saved == Some(true)
+                && sub
+                    .controls
+                    .as_ref()
+                    .is_some_and(|controls| controls.run == run && controls.stopping)
+        });
         RequestOutcome {
             reply: Some(if saved {
                 ok_reply()
@@ -442,7 +467,18 @@ impl Service {
             error: error.as_deref(),
         };
         let mut broadcasts = Vec::new();
-        let saved = self.record().subagent(&patch, now);
+        let saved = self.record().subagent(&patch, now).or_else(|err| {
+            let Some(active) = existing_id
+                .as_deref()
+                .and_then(|id| self.recorded().working_subagent(id))
+                .filter(|_| effective_state.is_none() && launch.is_none())
+            else {
+                return Err(err);
+            };
+            let live = (active.turn, active.live_record(), false);
+            self.record().could_not_save(thread_id, &err, log);
+            Ok(live)
+        });
         let (recorded_turn, mut record, ended_unsaved) = match saved {
             Ok(saved) => saved,
             Err(err) => {

@@ -357,7 +357,8 @@ impl Store {
     /// Stop outlasts Lever. The mark goes when the subagent ends.
     pub(crate) fn mark_subagent_stopping(&self, subagent_id: &str, stopping: bool) -> Result<(), String> {
         let sql = if stopping {
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('stopping_subagent:' || ?1, '1')"
+            "INSERT OR IGNORE INTO meta (key, value)
+             SELECT 'stopping_subagent:' || id, '1' FROM subagents WHERE id=?1 AND state='working'"
         } else {
             "DELETE FROM meta WHERE key = 'stopping_subagent:' || ?1"
         };

@@ -4720,6 +4720,8 @@ impl<'a> Recorder<'a> {
             store_failed(log, &err);
             self.journal
                 .push_subagent_ending(thread_id, subagent_id, state, error.map(str::to_string));
+        } else {
+            self.journal.clear_subagent_stop(subagent_id);
         }
         broadcasts
     }
@@ -4829,16 +4831,13 @@ impl<'a> Recorder<'a> {
         self.turns.hold_working_subagent(subagent.subagent_id.clone(), subagent);
     }
 
-    pub(super) fn confirm_subagent_stop(&mut self, id: &str, run: u64, log: &mut Log) -> bool {
-        if let Some(sub) = self.turns.working_subagent(id)
-            && !sub.is_stopping()
-        {
-            self.turns.note_individual_stop(id, run);
+    pub(super) fn retry_subagent_stop(&mut self, id: &str, log: &mut Log) -> Result<(), String> {
+        if self.turns.is_working_subagent(id) {
             self.save_subagent_stop(id, log);
+        } else if self.journal.subagent_ending(id) == Some(&SubagentState::Stopped) {
+            self.store.mark_subagent_stopping(id, true)?;
         }
-        self.turns
-            .working_subagent(id)
-            .is_some_and(|sub| sub.stop_saved == Some(true))
+        Ok(())
     }
 
     pub(super) fn save_subagent_stop(&mut self, subagent_id: &str, log: &mut Log) {
@@ -4846,6 +4845,7 @@ impl<'a> Recorder<'a> {
             return;
         };
         let stopping = subagent.is_stopping();
+        self.journal.clear_subagent_stop(subagent_id);
         if subagent.stop_saved == Some(stopping) {
             return;
         }
@@ -4855,7 +4855,7 @@ impl<'a> Recorder<'a> {
                 store_failed(log, &err);
                 if stopping || subagent.stop_saved == Some(true) {
                     self.journal.retry_stop(PendingStop::Subagent {
-                        thread: subagent.thread_id.clone(),
+                        thread: subagent.thread_stop().map(|_| subagent.thread_id.clone()),
                         id: subagent_id.into(),
                     });
                 }
@@ -4906,6 +4906,9 @@ impl<'a> Recorder<'a> {
             && !self.turns.is_working_subagent(&record.id)
         {
             self.turns.await_launcher(patch.thread_id, &record.id, run);
+        }
+        if record.state != SubagentState::Working {
+            self.journal.clear_subagent_stop(&record.id);
         }
         let ended_unsaved = self.journal.overlay_subagent(&mut record);
         Ok((turn, record, ended_unsaved))

@@ -1140,12 +1140,6 @@ impl TurnTracker {
         self.working_subagents.contains_key(subagent_id)
     }
 
-    pub(super) fn note_individual_stop(&mut self, id: &str, run: u64) {
-        if let Some(sub) = self.working_subagents.get_mut(id) {
-            sub.controls = Some(crowbar_protocol::lever::SubagentControls::stopping(run));
-        }
-    }
-
     /// Notes what the store holds of a working subagent's Stop.
     pub(super) fn subagent_stop_saved(&mut self, subagent_id: &str, stopping: bool) {
         if let Some(sub) = self.working_subagents.get_mut(subagent_id) {
@@ -5279,7 +5273,6 @@ mod tests {
             Some((2, None))
         );
         service.record().save_subagent_stop(&id, &mut log);
-        assert!(!service.record().confirm_subagent_stop(&id, 7, &mut log));
         let record = service.recorded();
         assert!(record.stop_pending(None));
         assert!(!record.work_stop_pending("thread"));
@@ -5311,7 +5304,6 @@ mod tests {
             )
             .unwrap();
             service.record().save_subagent_stop(&id, &mut log);
-            assert_eq!(service.record().confirm_subagent_stop(&id, 7, &mut log), block_clear);
             assert_eq!(service.recorded().stop_pending(None), !block_clear);
             service.handle_subagent_updated(
                 "thread",
