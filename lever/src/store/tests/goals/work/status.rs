@@ -1086,3 +1086,23 @@ fn goal_status_old_evidence_cannot_make_an_empty_or_stopped_new_turn_ready_to_re
     }
     tree.close();
 }
+
+#[test]
+fn a_turn_stop_reaches_the_goal_check_after_restart_without_finishing_the_goal() {
+    let (mut tree, query, [goal, _]) = setup("goal-check-stopping");
+    let turn = start(&tree, &message(&goal, 1, "check")).unwrap();
+    let id = command(&tree, "book", turn, "cargo test", ActState::Working, "");
+    tree.store.mark_turn_stopping("book", turn).unwrap();
+    for _ in 0..2 {
+        tree.reopen();
+        let page = tree.store.project_goals(&query, true).unwrap();
+        let check = page.status[&goal].check.as_ref().unwrap();
+        assert_eq!(check.id, id);
+        assert_eq!(check.state, ActState::Stopped);
+        assert_eq!(
+            page.goals.iter().find(|g| g.goal == goal).unwrap().state,
+            GoalState::Open
+        );
+    }
+    tree.close();
+}

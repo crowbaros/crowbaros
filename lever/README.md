@@ -11218,8 +11218,14 @@ Stops the thread's work and asks the harness to cancel its working turn.
 Naming its current turn, or its latest turn when idle, also stops background
 commands from earlier turns and holds the thread’s waits. Use
 [`stop-command`](#stop-command) to stop just one command or server.
-Lever acknowledges the request before the turn ends. While Stop is
-ending the thread's processes, a new message gets `working`. Send it
+Lever saves the Stop for each affected working turn before acknowledging
+it. If Lever shuts down or crashes before the harness confirms, the turn
+shows as `stopped` when Lever starts again. A working turn that lost its
+harness without a Stop shows as `interrupted`. A turn that already ended
+keeps its outcome. If Lever cannot save the Stop, it replies
+`storage-error` and retries the write while it runs.
+
+While Stop is ending the thread's processes, a new message gets `working`. Send it
 again when they have ended. A turn the harness had not begun is
 `stopped` at once, and one it was working on ends when the harness answers,
 as `stopped`, or as `failed` if the harness failed instead. A harness that has

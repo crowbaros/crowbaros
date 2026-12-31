@@ -4133,6 +4133,109 @@ fn an_imported_subagent_can_have_no_place_and_results_omit_at_and_order() {
 }
 
 #[test]
+fn a_turn_stop_covers_only_the_working_turn_that_was_chosen() {
+    for loss in ["restart", "shutdown", "harness"] {
+        let mut store = store_in_temp("turn-stop");
+        let path = store.path().to_owned();
+        begin_thread(&store, "book", "Chapter");
+        for state in [TurnState::Done, TurnState::Failed] {
+            let turn = store.latest_turn("book").unwrap().unwrap().0;
+            store.mark_turn_stopping("book", turn).unwrap();
+            store.finish_turn("book", turn, &state, None, 12).unwrap();
+            store.mark_turn_stopping("book", turn).unwrap();
+            store.create_turn("book", "", Some(TurnOrigin::Harness), 13).unwrap();
+        }
+        store.mark_turn_stopping("book", 3).unwrap();
+        store.finish_turn("book", 3, &TurnState::Done, None, 14).unwrap();
+        assert!(store.reopen_harness_turn("book", 3, 15).unwrap());
+        let prompt = store.create_turn("book", "Check", None, 16).unwrap();
+        store.mark_turn_stopping("book", prompt).unwrap();
+        store.mark_turn_stopping("book", prompt).unwrap();
+        store.create_turn("book", "", Some(TurnOrigin::Harness), 17).unwrap();
+        begin_thread(&store, "other", "Elsewhere");
+        store.mark_turn_stopping("other", 1).unwrap();
+        match loss {
+            "restart" => {
+                store.close().unwrap();
+                store = Store::open(&path, 20).unwrap();
+            }
+            "shutdown" => {
+                store.interrupt_all_working(20).unwrap();
+            }
+            _ => {
+                let ended = store.interrupt_thread_working("book", 20).unwrap();
+                assert_eq!(
+                    ended.turns,
+                    [
+                        (3, TurnState::Interrupted),
+                        (4, TurnState::Stopped),
+                        (5, TurnState::Interrupted)
+                    ]
+                );
+                assert_eq!(store.turn_state("other", 1).unwrap(), Some(TurnState::Working));
+                store.interrupt_thread_working("other", 20).unwrap();
+            }
+        }
+        for now in [30, 40] {
+            let book = store.get_thread("book").unwrap().unwrap();
+            let states: Vec<_> = book.turns.iter().map(|turn| turn.state.as_str()).collect();
+            assert_eq!(
+                states,
+                ["done", "failed", "interrupted", "stopped", "interrupted"],
+                "{loss}"
+            );
+            assert_eq!(store.turn_state("other", 1).unwrap(), Some(TurnState::Stopped));
+            let marks: i64 = store
+                .conn
+                .query_row("SELECT count(*) FROM meta WHERE key GLOB 'stopping_turn:*'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(marks, 0, "{loss}");
+            store.close().unwrap();
+            store = Store::open(&path, now).unwrap();
+        }
+        discard(store);
+    }
+}
+
+#[test]
+fn a_turn_stop_recovers_its_assignment_without_stopping_other_input() {
+    let mut store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.mark_turn_stopping("one", 1).unwrap();
+    store.mark_turn_stopping("two", 1).unwrap();
+    store.stop_tasks(Some("two"), None, None).unwrap();
+    store.mark_turn_stopping("three", 2).unwrap();
+    for now in [30, 40] {
+        store.close().unwrap();
+        store = Store::open(&path, now).unwrap();
+        let tasks = store.group_tasks("parent", "group").unwrap();
+        for (task, (id, state, queue)) in tasks.iter().zip([
+            ("one", "stopped", "queued"),
+            ("two", "stopped", "dropped"),
+            ("three", "interrupted", "queued"),
+        ]) {
+            assert_eq!(task.state.as_str(), state, "{id}");
+            assert_eq!(task.ended, Some(30));
+            assert_eq!(store.turn_state(id, 1).unwrap().unwrap().as_str(), state);
+            assert_eq!(store.queued_of(id, true).unwrap()[0].1.state.as_str(), queue);
+        }
+        assert_eq!(tasks.len(), 3);
+        let resumable: bool = store
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM resumable_tasks WHERE task IN ('first','second'))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!resumable);
+    }
+    discard(store);
+}
+
+#[test]
 fn native_controls_a_subagents_stop_outlasts_every_way_lever_loses_its_work() {
     for lost in ["Lever is killed", "Lever ends", "the harness is gone"] {
         let mut store = store_in_temp("subagent-stop");
