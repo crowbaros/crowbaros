@@ -437,6 +437,13 @@ fn an_approved_pair_replaces_the_same_two_choices_only_if_the_competing_retries_
             true,
         );
         let pair = &mut work.pair;
+        let originals = [0, 1, 2].map(|position| {
+            pair.db
+                .query_row("SELECT id FROM tasks WHERE position=?1", [position], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap()
+        });
         std::fs::write(pair.project.join("text"), "original").unwrap();
         copies::repository(&pair.project);
         pair.service.hold_copies_for_test(true);
@@ -479,5 +486,17 @@ fn an_approved_pair_replaces_the_same_two_choices_only_if_the_competing_retries_
             pair.count("meta WHERE key GLOB 'task_retry:*'"),
             if withdraw { 0 } else { 2 }
         );
+        let (link, positions) = if withdraw {
+            ("task_replaced_by:", [2, 0])
+        } else {
+            ("task_retry:", [0, 1])
+        };
+        for (index, source) in positions.into_iter().enumerate() {
+            let target = work.text(
+                "SELECT value FROM meta WHERE key=?1",
+                &format!("{link}{}", originals[source]),
+            );
+            assert_eq!(given["tasks"][index]["task"], target, "{given}");
+        }
     }
 }
