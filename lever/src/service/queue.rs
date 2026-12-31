@@ -10,7 +10,7 @@ use super::wire::{
 };
 use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::log::Log;
-use crate::store::{QueuedFolder, QueuedRecord};
+use crate::store::{QueuedFolder, QueuedRecord, SteerAcceptance};
 use crowbar_protocol::lever::{
     DocumentAttachmentWire, ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply,
     SteerWire, TurnDelegate, share_kind_is_use,
@@ -1074,11 +1074,11 @@ impl Service {
             delivery.check.cancel(self);
         }
         let thread_id = pending.thread_id;
-        let stopped = pending.stopped
-            || match self.turns.working_prompt(&thread_id, pending.turn) {
-                Some(prompt) => prompt.stop_asked.is_some(),
-                None => self.recorded().turn_stopped(&thread_id, pending.turn),
-            };
+        let acceptance = if pending.stopped {
+            SteerAcceptance::Stopped
+        } else {
+            self.recorded().steer_acceptance(&thread_id, pending.turn, log)
+        };
         let shares_json = (!pending.shares.is_empty())
             .then(|| serde_json::to_string(&pending.shares).ok())
             .flatten();
@@ -1100,7 +1100,7 @@ impl Service {
                 documents: documents_json.as_deref(),
                 now,
             },
-            stopped,
+            acceptance,
         ) {
             Ok(seq) => Some(seq),
             Err(err) => {
@@ -1129,7 +1129,7 @@ impl Service {
             thread_id: thread_id.clone(),
             message: event,
         }];
-        if !stopped {
+        if acceptance == SteerAcceptance::Immediate {
             broadcasts.extend(self.message_accepted(&thread_id, pending.caller, log));
         }
         Effects {

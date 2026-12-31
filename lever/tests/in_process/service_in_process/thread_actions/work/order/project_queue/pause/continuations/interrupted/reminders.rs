@@ -1,5 +1,7 @@
 use super::*;
 
+mod steers;
+
 #[test]
 fn group_pause_stops_a_reminder_set_during_a_resumed_desktop_reply_across_restart() {
     let (mut plan, child) = activity::sending_desktop_reply();
@@ -739,7 +741,7 @@ fn acknowledge_steer(plan: &mut Plan, steer: u64) {
     });
 }
 
-fn check_released_reminder(mut plan: Plan, thread: &str, turn: u64) {
+fn check_released_reminder(mut plan: Plan, thread: &str, turn: u64) -> Plan {
     plan.rest();
     assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
@@ -761,6 +763,7 @@ fn check_released_reminder(mut plan: Plan, thread: &str, turn: u64) {
         )),
         0
     );
+    plan
 }
 
 #[test]

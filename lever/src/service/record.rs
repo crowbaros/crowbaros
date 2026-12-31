@@ -1381,6 +1381,33 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn settled_steers(&self) -> Result<Vec<String>, String> {
+        self.store.settled_steers()
+    }
+
+    pub(super) fn steer_acceptance(&self, thread: &str, turn: u64, log: &mut Log) -> crate::store::SteerAcceptance {
+        use crate::store::SteerAcceptance;
+        if let Some(prompt) = self.turns.working_prompt(thread, turn) {
+            return if prompt.stop_asked.is_some() {
+                SteerAcceptance::AfterTurn
+            } else {
+                SteerAcceptance::Immediate
+            };
+        }
+        if self.journal.turn_ending(thread, turn) == Some(&TurnState::Stopped) {
+            return SteerAcceptance::Stopped;
+        }
+        match self.store.turn_state(thread, turn) {
+            Ok(Some(TurnState::Working)) => SteerAcceptance::AfterTurn,
+            Ok(Some(TurnState::Stopped) | None) => SteerAcceptance::Stopped,
+            Ok(Some(_)) => SteerAcceptance::Immediate,
+            Err(error) => {
+                store_failed(log, &error);
+                SteerAcceptance::Stopped
+            }
+        }
+    }
+
     pub(super) fn turn_stopped(&self, thread: &str, turn: u64) -> bool {
         matches!(self.turn_state(thread, turn), Ok(Some(TurnState::Stopped)))
     }
@@ -4174,9 +4201,9 @@ impl<'a> Recorder<'a> {
         &mut self,
         queued_id: &str,
         steer: crate::store::NewSteer<'_>,
-        stopped: bool,
+        acceptance: crate::store::SteerAcceptance,
     ) -> Result<u64, String> {
-        self.store.accept_queued_steer(queued_id, steer, stopped)
+        self.store.accept_queued_steer(queued_id, steer, acceptance)
     }
 
     /// Keeps a wait that outlasts its turn.

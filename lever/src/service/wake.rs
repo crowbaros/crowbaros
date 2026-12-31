@@ -228,6 +228,18 @@ impl Service {
         effects.broadcasts.extend(self.retry_stops(log));
         effects.broadcasts.extend(self.record().retry_withdrawals(log));
         self.record().save_endings();
+        match self.recorded().settled_steers() {
+            Ok(threads) => {
+                for thread in threads {
+                    if !self.recorded().stop_pending(Some(&thread)) {
+                        effects
+                            .broadcasts
+                            .extend(self.message_accepted(&thread, super::SendCaller::Person, log));
+                    }
+                }
+            }
+            Err(error) => wire::store_failed(log, &error),
+        }
         let pending_recoveries = self.record().take_recorded_recoveries();
         for thread_id in pending_recoveries {
             effects.broadcasts.extend(self.recover_recorded_thread(&thread_id, log));

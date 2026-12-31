@@ -242,7 +242,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 
     conn.execute_batch(
         "CREATE TEMP TRIGGER turn_quotes_removed AFTER DELETE ON main.turns BEGIN
-             DELETE FROM meta WHERE key IN ('turn_quotes:'||OLD.id,'stopping_turn:'||OLD.id,'personal_steer:'||OLD.id);
+             DELETE FROM meta WHERE key IN ('turn_quotes:'||OLD.id,'stopping_turn:'||OLD.id,
+                 'personal_steer:'||OLD.id,'deferred_steer:'||OLD.id);
          END;
          CREATE TEMP TRIGGER parked_inputs AFTER UPDATE OF ended_at ON main.tasks
          WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL AND NEW.stop_scope IS NULL
@@ -274,6 +275,23 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              DELETE FROM meta WHERE key=OLD.key;
              SELECT RAISE(ABORT,'Could not release the assignment input') WHERE EXISTS (
                  SELECT 1 FROM meta WHERE key=OLD.key);
+         END;
+         CREATE TEMP VIEW deferred_steers AS
+         SELECT m.key,t.thread_id,t.state FROM meta m CROSS JOIN turns t ON t.id=m.value
+         WHERE m.key GLOB 'deferred_steer:*' AND m.key='deferred_steer:'||t.id;
+         CREATE TEMP TRIGGER settle_steer AFTER UPDATE OF state ON main.turns
+         WHEN OLD.state='working' AND NEW.state<>'working'
+           AND EXISTS (SELECT 1 FROM meta WHERE key='deferred_steer:'||NEW.id)
+         BEGIN
+             DELETE FROM meta WHERE key='deferred_steer:'||NEW.id AND NEW.state='stopped';
+             INSERT OR IGNORE INTO meta(key,value) SELECT 'personal_steer:'||NEW.id,'1'
+             WHERE NEW.state<>'stopped' AND NOT NEW.from_person
+               AND EXISTS (SELECT 1 FROM tasks WHERE child_thread=NEW.thread_id);
+             DELETE FROM releasable_inputs WHERE thread_id=NEW.thread_id AND NEW.state<>'stopped';
+         END;
+         CREATE TEMP TRIGGER settle_steer_waits AFTER UPDATE OF waits_stopped ON main.threads BEGIN
+             DELETE FROM meta WHERE key IN (
+                 SELECT key FROM deferred_steers WHERE thread_id=NEW.id AND (NEW.waits_stopped OR state<>'working'));
          END;
          CREATE TEMP VIEW personal_follow_ups AS
          SELECT t.id AS task FROM tasks t JOIN turns a

@@ -88,6 +88,13 @@ pub(crate) struct TurnAttachments<'a> {
     pub(crate) access: Option<&'a super::SavedAccess>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SteerAcceptance {
+    Immediate,
+    AfterTurn,
+    Stopped,
+}
+
 pub(crate) struct NewSteer<'a> {
     pub(crate) thread_id: &'a str,
     pub(crate) turn_number: u64,
@@ -831,7 +838,7 @@ impl Store {
         &self,
         queued_id: &str,
         steer: NewSteer<'_>,
-        stopped: bool,
+        acceptance: SteerAcceptance,
     ) -> Result<u64, String> {
         self.all_or_none("record accepted steer", || {
             let thread_id = steer.thread_id;
@@ -852,7 +859,15 @@ impl Store {
             if let Some(input) = input {
                 self.inherit_goal_notes(input, thread_id, turn)?;
             }
-            if personal && !stopped {
+            if personal && acceptance == SteerAcceptance::AfterTurn {
+                self.conn
+                    .execute(
+                        "INSERT OR IGNORE INTO meta(key,value)
+                         SELECT 'deferred_steer:'||id,id FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                        params![thread_id, turn as i64],
+                    )
+                    .map_err(|e| format!("could not keep the person's message until the turn ends: {e}"))?;
+            } else if personal && acceptance == SteerAcceptance::Immediate {
                 self.conn
                     .execute(
                         "INSERT INTO meta(key,value)
@@ -868,6 +883,17 @@ impl Store {
             self.delete_queued(queued_id)?;
             Ok(seq)
         })
+    }
+
+    pub(crate) fn settled_steers(&self) -> Result<Vec<String>, String> {
+        let failed = |e| format!("could not check the accepted messages: {e}");
+        self.conn
+            .prepare_cached("SELECT DISTINCT thread_id FROM deferred_steers WHERE state NOT IN ('working','stopped')")
+            .map_err(failed)?
+            .query_map([], |row| row.get(0))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 
     pub(crate) fn turn_references(&self, thread: &str) -> Result<Vec<String>, String> {
