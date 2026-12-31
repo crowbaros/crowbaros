@@ -436,7 +436,8 @@ impl Service {
         let promoted = match task {
             Some(expected) => self
                 .record()
-                .promote(child, expected, (mode != before).then_some(&mode), &over),
+                .promote(child, expected, (mode != before).then_some(mode.as_str()), &over)
+                .map(|changes| self.publish_group_changes(changes)),
             None => self.record().promote_side(child, &source, &mode, &over).map(|changed| {
                 if changed {
                     vec![thread_updated(child, ThreadChange::default())]
@@ -449,9 +450,18 @@ impl Service {
             Ok(broadcasts) if broadcasts.is_empty() => {
                 refused("Check the thread’s access and Stop status before making it independent.")
             }
-            Ok(broadcasts) => {
+            Ok(mut broadcasts) => {
                 if task.is_some() {
                     self.release_promoted_prompt(child);
+                    if mode != before {
+                        broadcasts.push(thread_updated(
+                            child,
+                            ThreadChange {
+                                mode: Some(mode),
+                                ..ThreadChange::default()
+                            },
+                        ));
+                    }
                 }
                 RequestOutcome {
                     reply: Some(Reply::Ok.into()),

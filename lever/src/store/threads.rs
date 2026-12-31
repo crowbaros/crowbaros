@@ -867,7 +867,7 @@ impl Store {
             self.release_goal_branch(thread)?;
             self.forget_these_waiting_modes(thread, over)?;
             let mut assignments = self.assignments_for_child(thread, false)?;
-            assignments.extend(self.release_inherited_pause(task)?);
+            assignments.extend(self.release_inherited_pause(thread)?);
             Ok(assignments)
         })
     }

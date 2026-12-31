@@ -271,10 +271,10 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(super) fn release_inherited_pause(&self, task: &str) -> Result<Vec<(String, super::TaskSummary)>, String> {
+    pub(super) fn release_inherited_pause(&self, thread: &str) -> Result<Vec<(String, super::TaskSummary)>, String> {
         let groups = attached_groups(
             "SELECT g.id FROM task_groups g JOIN tasks t ON t.id=g.within_task
-             WHERE t.id=?1 AND t.group_id IN (SELECT id FROM paused_groups)
+             WHERE t.child_thread=?1 AND t.group_id IN (SELECT id FROM paused_groups)
                AND NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed')",
         );
         let released = self
@@ -283,7 +283,7 @@ impl Store {
                 "{groups} SELECT parent_thread,id FROM task_groups
                 WHERE id IN (SELECT id FROM attached) ORDER BY seq"
             ))
-            .and_then(|mut q| q.query_map([task], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+            .and_then(|mut q| q.query_map([thread], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
             .map_err(failed)?;
         self.pause_changed(released)
     }
