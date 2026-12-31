@@ -5,6 +5,7 @@ use crowbar_protocol::lever::{
     ClientRequest, CopyChange, GOAL_INTEGRATION_LIMITS, GoalRevision, GoalStatus, GoalTask, GoalWork,
     INTEGRATION_LIMITS, IntegrateCopies, IntegrationAction as Action, IntegrationGoal, IntegrationPreview,
     IntegrationReceipt, IntegrationResult, IntegrationSource, IntegrationState, ProjectScriptStatus, Reply,
+    integration_effects,
 };
 use std::io::Result;
 
@@ -136,8 +137,8 @@ fn change(row: &CopyChange) {
 
 fn limits(acts: u32) {
     println!("\n{INTEGRATION_LIMITS}");
-    if acts > 0 {
-        println!("The source threads also used {acts} commands or other tools. Effects outside these files stay.");
+    if let Some(effects) = integration_effects(acts) {
+        println!("{effects}");
     }
 }
 

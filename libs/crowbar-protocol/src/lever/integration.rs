@@ -9,6 +9,17 @@ pub const INTEGRATION_LIMITS: &str = "Only the selected files change. Copies, co
 pub const INTEGRATION_STALE: &str =
     "The files, copy or destination changed. Compare them again before applying anything.";
 
+pub fn integration_effects(acts: u32) -> Option<String> {
+    let tools = match acts {
+        0 => return None,
+        1 => "command or tool",
+        _ => "commands or other tools",
+    };
+    Some(format!(
+        "The source threads also used {acts} {tools}. Effects outside these files stay."
+    ))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntegrationNotice {
     Run(String),
