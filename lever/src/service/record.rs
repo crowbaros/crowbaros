@@ -1828,6 +1828,15 @@ impl<'a> Recorded<'a> {
         owner.stopped || self.journal.input_stop_pending(self.store, owner)
     }
 
+    pub(super) fn desktop_stop_pending(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.work_stop_pending(thread)
+            || self.stop_pending(None)
+                && self
+                    .threads_above(thread)?
+                    .iter()
+                    .any(|parent| self.stop_pending(Some(parent))))
+    }
+
     pub(super) fn desktop_source(&self, thread: &str, turn: u64) -> Result<DesktopSource, String> {
         if self.archived(thread)?
             || self.being_deleted(thread)

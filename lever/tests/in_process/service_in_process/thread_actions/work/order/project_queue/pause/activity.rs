@@ -563,6 +563,15 @@ fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
 
 #[test]
 fn recovery_keeps_a_desktop_question_while_its_parent_starts_a_turn() {
+    parent_during_desktop_check(false);
+}
+
+#[test]
+fn recovery_keeps_a_desktop_question_when_a_later_parent_stop_cannot_be_saved() {
+    parent_during_desktop_check(true);
+}
+
+fn parent_during_desktop_check(stopping: bool) {
     let (plan, _, _answer) = desktop_before_pause(false);
     let mut plan = waiting::again(plan);
     let parent = plan.working.parent.clone();
@@ -575,11 +584,30 @@ fn recovery_keeps_a_desktop_question_while_its_parent_starts_a_turn() {
     plan.until("the parent starts its next turn", |p| {
         p.working.pair.count("turns WHERE state='working'") > 0
     });
+    if stopping {
+        open_on(&mut plan.working, &parent, "main", FULL, MODEL);
+        assert!(plan.working.prompt_in(&parent, 2).is_some());
+        let pair = &mut plan.working.pair;
+        pair.db
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+              BEGIN SELECT RAISE(ABORT,'full'); END",
+            )
+            .unwrap();
+        let stop = json!({"op":"stop","thread":parent,"turn":2});
+        let reply = by_person(pair, &stop);
+        assert_eq!(reply["code"], "storage-error", "{reply}");
+    }
     release(&mut plan.working.pair.service);
     plan.rest();
     assert_eq!(plan.working.pair.count("root_asks"), 1);
     assert!(helper.requests().is_empty());
-    open_on(&mut plan.working, &parent, "main", FULL, MODEL);
+    if stopping {
+        plan.working.pair.db.execute_batch("DROP TRIGGER full").unwrap();
+        plan.working.stops(&parent, 2);
+    } else {
+        open_on(&mut plan.working, &parent, "main", FULL, MODEL);
+    }
     retry_desktop_question(&mut plan, &helper, false);
 }
 

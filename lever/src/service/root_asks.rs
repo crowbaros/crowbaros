@@ -850,7 +850,7 @@ impl Service {
         let thread = &record.thread_id;
         let saved = self.recorded();
         let source = saved.desktop_source(thread, record.turn)?;
-        if !matches!(source, DesktopSource::Withdrawn) && saved.work_stop_pending(thread) {
+        if !matches!(source, DesktopSource::Withdrawn) && saved.desktop_stop_pending(thread)? {
             self.retry_desktop_questions();
             return Ok(());
         }
