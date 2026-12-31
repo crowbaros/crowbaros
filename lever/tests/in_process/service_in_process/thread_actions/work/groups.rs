@@ -137,6 +137,19 @@ fn a_change_just_before_the_brief_stops_every_member_it_reaches() {
         ("project limits", false, false),
     ] {
         let mut pair = parent_of_codex("full-access");
+        let original_limits = if change == "project limits" {
+            let rules = json!([{"folder":pair.project,"allowed":["fake","codex"]}]);
+            let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+            let reply = pair
+                .service
+                .handle_request(PERSON, true, false, &set, &mut pair.log)
+                .reply
+                .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON));
+            assert_eq!(reply["reply"], "ok", "{reply}");
+            Some(rules)
+        } else {
+            None
+        };
         let [writer, reader] = mixed(&mut pair);
         let mut working = Working {
             parent: pair.caller.clone(),
@@ -158,14 +171,15 @@ fn a_change_just_before_the_brief_stops_every_member_it_reaches() {
             "unknown access" => columns(&working, "mode='configured'"),
             "another folder" => columns(&working, "cwd='/var'"),
             _ => {
-                let limits = json!({"op":"set-project-delegation","expected":[],
+                let expected = original_limits.expect("project limits initialized");
+                let limits = json!({"op":"set-project-delegation","expected":expected,
                     "projects":[{"folder":working.pair.project,"allowed":["fake"]}]});
                 let reply = working
                     .pair
                     .service
                     .handle_request(PERSON, true, false, &limits, &mut working.pair.log)
                     .reply
-                    .unwrap_or_else(|| project_reply(&mut working.pair.service, &mut working.pair.log, PERSON));
+                    .expect("existing project limit update is synchronous");
                 assert_eq!(reply["reply"], "ok", "{reply}");
             }
         }
