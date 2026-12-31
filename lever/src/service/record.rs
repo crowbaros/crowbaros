@@ -58,6 +58,11 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+pub(super) struct StandingChoices {
+    pub(super) saved: Vec<StandingChoice>,
+    pub(super) pending: bool,
+}
+
 pub(super) struct ProjectCatalog {
     pub(super) projects: Vec<ProjectSummary>,
     pub(super) hidden: Vec<ProjectSummary>,
@@ -2513,11 +2518,11 @@ impl<'a> Recorded<'a> {
             .map(|choice| (source, choice)))
     }
 
-    pub(super) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
-        if self.journal.standing_choices_wait_for_writes() {
-            return Err("how some work ended is not saved yet".into());
-        }
-        self.store.standing_choices(thread, turn)
+    pub(super) fn standing_choices(&self, thread: &str, turn: u64) -> Result<StandingChoices, String> {
+        Ok(StandingChoices {
+            saved: self.store.standing_choices(thread, turn)?,
+            pending: self.journal.standing_choices_wait_for_writes(),
+        })
     }
 
     pub(super) fn report_limits(

@@ -3636,8 +3636,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   cannot remove a refused teammate’s limit. Keep that limit with the
   member even when another task takes its place. Build the proposal,
   including any alternative placement, from one reading of these choices.
-  Refuse the request if they cannot be read. Check them again at admission
-  and ask before granting wider access.
+  Refuse the request if they cannot be read. While a Stop or ending
+  awaits a write, keep saved limits and ask before assigning any work.
+  Check the choices again at admission and ask before granting wider access.
 - **Return by thread identity.** A saved name carries no history. Keep
   the role and sources on the task. Only the same parent in the same
   project can explicitly continue an idle member with the same role,

@@ -266,7 +266,9 @@ impl Service {
             .members
             .iter()
             .any(|member| member.needs_the_person(proposal.freely));
-        if !(request.is_outgoing() || asks_first || proposal.unreviewed || access_asks || replaced.is_some()) {
+        let pending = matches!(&proposal.selection, Selection::Earlier { standing, .. } if standing.pending);
+        if !(request.is_outgoing() || asks_first || pending || proposal.unreviewed || access_asks || replaced.is_some())
+        {
             return None;
         }
         let starting = proposal
@@ -341,7 +343,8 @@ impl Service {
                 || self.has_pending_assign(thread, turn, &request.key)
         };
         let chosen = match &proposal.selection {
-            Selection::Earlier { standing, .. } => standing,
+            Selection::Earlier { standing, .. } if standing.pending => return None,
+            Selection::Earlier { standing, .. } => &standing.saved,
             Selection::Current(_, requested) => {
                 let exact = !request.is_outgoing() && matches_choice(request, &proposal.members, requested);
                 let already_assigned = other_group();

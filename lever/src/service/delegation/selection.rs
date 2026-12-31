@@ -1,4 +1,5 @@
 use super::super::proposed::{Given, Place, Proposed};
+use super::super::record::StandingChoices;
 use super::super::wire::RequestOutcome;
 use super::{Service, storage};
 use crate::store::{DelegateGroup, StandingChoice};
@@ -11,7 +12,7 @@ pub(super) fn in_system_copy(choice: &Assignment, shown: Option<&Place>) -> bool
 pub(super) enum Selection {
     Current(u64, Box<TurnDelegate>),
     Earlier {
-        standing: Vec<StandingChoice>,
+        standing: StandingChoices,
         limits: Vec<TurnDelegate>,
     },
 }
@@ -32,10 +33,11 @@ impl Selection {
             },
             Self::Earlier { standing, limits } => ChosenTargets {
                 limits,
-                standing,
+                standing: &standing.saved,
                 available: standing
+                    .saved
                     .iter()
-                    .filter(|item| item.remote.is_none() && item.system_copy)
+                    .filter(|item| !standing.pending && item.remote.is_none() && item.system_copy)
                     .collect(),
             },
         }
@@ -231,10 +233,11 @@ fn keep_refused(
 
 impl Selection {
     pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed]) {
-        if let Self::Earlier { standing: chosen, .. } = self
+        if let Self::Earlier { standing, .. } = self
             && request.replaces.is_empty()
         {
-            if chosen.iter().all(|item| item.remote.is_none()) {
+            let chosen = &standing.saved;
+            if !standing.pending && chosen.iter().all(|item| item.remote.is_none()) {
                 let mut remaining: Vec<_> = chosen.iter().collect();
                 request.retries = members
                     .iter()
@@ -252,8 +255,8 @@ impl Selection {
         request.unapproved = refused.iter().map(|&index| (index, None)).collect();
         match self {
             Self::Current(turn, target) => request.message_choice = Some((*turn, target.clone())),
-            Self::Earlier { standing: chosen, .. } if !refused.is_empty() => {
-                keep_refused(request, members, chosen, &starts, &refused);
+            Self::Earlier { standing, .. } if !refused.is_empty() => {
+                keep_refused(request, members, &standing.saved, &starts, &refused);
             }
             Self::Earlier { .. } => {}
         }
