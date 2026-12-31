@@ -24,6 +24,12 @@ impl Process {
 
 pub(super) struct ReportedProcess(pub(super) Option<Process>);
 
+impl ReportedProcess {
+    pub(super) fn id(&self) -> Option<ProcessId> {
+        self.0.as_ref().map(|process| process.id)
+    }
+}
+
 impl From<u32> for ReportedProcess {
     fn from(pid: u32) -> Self {
         Self(Process::open(pid))

@@ -1505,20 +1505,7 @@ impl TurnTracker {
             .or_insert(owner);
     }
 
-    fn command_for_process(
-        &mut self,
-        thread: &str,
-        helper: Option<&str>,
-        call: &str,
-        pid: u32,
-    ) -> Option<&MovedCommand> {
-        if self
-            .launches
-            .get_mut(thread)
-            .is_some_and(|session| session.defer_process(helper, call, pid))
-        {
-            return None;
-        }
+    fn command_for_process(&self, thread: &str, helper: Option<&str>, call: &str) -> Option<&MovedCommand> {
         let command = self.moved_commands.get(thread)?.get(call)?;
         let matches = match (helper, &command.subagent) {
             (None, None) => true,
@@ -3671,7 +3658,7 @@ impl Service {
         state: Option<&ActState>,
         source: Source,
     ) {
-        if state == Some(&ActState::Working)
+        if matches!(state, Some(ActState::Pending | ActState::Working))
             && self.turns.unrecorded_report(thread) == Some(source)
             && self.turns.report_command(thread, helper, call).is_none()
         {
@@ -3773,7 +3760,18 @@ impl Service {
     }
 
     pub(super) fn on_command_process(&mut self, thread: &str, helper: Option<&str>, call: &str, pid: u32) {
-        let Some(command) = self.turns.command_for_process(thread, helper, call, pid) else {
+        if let Some(report) = self
+            .turns
+            .launches
+            .get_mut(thread)
+            .and_then(|session| session.defer_process(helper, call, pid))
+        {
+            if let Some(id) = report.id() {
+                self.note_deferred_process(thread, id);
+            }
+            return;
+        }
+        let Some(command) = self.turns.command_for_process(thread, helper, call) else {
             return;
         };
         let stop = command.stop_asked;

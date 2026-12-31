@@ -214,14 +214,15 @@ impl SessionLaunches {
         can_stop
     }
 
-    pub(super) fn defer_process(&mut self, helper: Option<&str>, call: &str, pid: u32) -> bool {
+    pub(super) fn defer_process(&mut self, helper: Option<&str>, call: &str, pid: u32) -> Option<&ReportedProcess> {
         if helper.is_none() && self.unresolved.contains_key(call) || self.report_command(helper, call).is_some() {
-            self.deferred_processes
-                .entry(ReportCall::new(helper, call))
-                .or_insert_with(|| pid.into());
-            return true;
+            return Some(
+                self.deferred_processes
+                    .entry(ReportCall::new(helper, call))
+                    .or_insert_with(|| pid.into()),
+            );
         }
-        false
+        None
     }
 
     pub(super) fn clear_deferred_background(&mut self, call: &str) {

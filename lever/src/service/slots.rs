@@ -3,7 +3,7 @@
 mod limits;
 mod processes;
 
-use super::command_process::ReportedProcess;
+use super::command_process::{ProcessId, ReportedProcess};
 
 use super::compaction::{Candidate, LiveContext, shows_usage};
 use super::instance_resolve::LaunchSecrets;
@@ -1975,6 +1975,12 @@ impl Service {
     pub(super) fn check_thread_processes(&mut self, thread: &str) {
         if let Some(processes) = self.thread_processes(thread) {
             processes.check();
+        }
+    }
+
+    pub(super) fn note_deferred_process(&mut self, thread: &str, id: ProcessId) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.note_report(id);
         }
     }
 
@@ -4308,10 +4314,24 @@ mod tests {
         held_report_stops_process(ProcessArrival::Overdue, libc::SIGKILL);
     }
 
+    #[test]
+    fn a_held_reports_pending_shell_keeps_its_process_after_an_independent_command() {
+        held_report_stops_process(ProcessArrival::PendingShell, libc::SIGTERM);
+    }
+
+    #[test]
+    fn a_held_reports_process_precedes_a_helper_starting_in_the_same_tick() {
+        for scanned in [false, true] {
+            held_report_stops_process(ProcessArrival::BeforeHelper { scanned }, libc::SIGTERM);
+        }
+    }
+
     enum ProcessArrival {
         Deferred,
         Recovered,
         Overdue,
+        PendingShell,
+        BeforeHelper { scanned: bool },
     }
 
     fn held_report_stops_process(arrival: ProcessArrival, signal: i32) {
@@ -4368,19 +4388,28 @@ mod tests {
             "CREATE TRIGGER fail_insert BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
         )
         .unwrap();
-        service.apply_harness_event(
-            &key,
-            HarnessEvent::Act {
-                thread_id: thread.into(),
-                harness_call_id: "check".into(),
-                is_new: true,
-                kind: Some("command".into()),
-                title: None,
-                state: Some("background".into()),
-                detail: None,
-            },
-            &mut log,
-        );
+        let shell = |state: &str, is_new| HarnessEvent::Act {
+            thread_id: thread.into(),
+            harness_call_id: "check".into(),
+            is_new,
+            kind: Some("command".into()),
+            title: None,
+            state: Some(state.into()),
+            detail: None,
+        };
+        let pending = matches!(arrival, ProcessArrival::PendingShell);
+        if pending {
+            assert_eq!(
+                service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
+                None
+            );
+            service
+                .thread_processes(thread)
+                .unwrap()
+                .command(1, Some("independent"));
+            service.apply_harness_event(&key, shell("pending", true), &mut log);
+        }
+        service.apply_harness_event(&key, shell("background", !pending), &mut log);
         assert!(service.turns.has_unrecorded_report(thread));
         let mut child = cat(pid.try_into().unwrap());
         let event = HarnessEvent::CommandProcess {
@@ -4389,8 +4418,23 @@ mod tests {
             harness_call_id: "check".into(),
             pid: child.id(),
         };
-        if matches!(arrival, ProcessArrival::Deferred) {
+        let deferred = !matches!(arrival, ProcessArrival::Recovered | ProcessArrival::Overdue);
+        if deferred {
             service.apply_harness_event(&key, event.clone(), &mut log);
+        }
+        if let ProcessArrival::BeforeHelper { scanned } = arrival {
+            let processes = service.thread_processes(thread).unwrap();
+            processes.command(1, Some("independent"));
+            processes.start_last_prompt_at_for_test(crate::sys::start_time(child.id()).unwrap());
+            if scanned {
+                processes.check();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while service.thread_processes(thread).unwrap().checking() {
+                    assert!(Instant::now() < deadline);
+                    service.process_changes();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
         }
         db.execute_batch("DROP TRIGGER fail_insert;").unwrap();
         assert_eq!(
@@ -4404,7 +4448,7 @@ mod tests {
             );
             service.escalate_command_stop(thread, "check", &mut log);
         }
-        if !matches!(arrival, ProcessArrival::Deferred) {
+        if !deferred {
             service.apply_harness_event(&key, event, &mut log);
         }
         let deadline = Instant::now() + Duration::from_secs(3);
