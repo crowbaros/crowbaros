@@ -694,6 +694,35 @@ fn retry_desktop_question(plan: &mut Plan, helper: &FakeRootHelper, revoke: bool
 }
 
 #[test]
+fn recovery_withdraws_a_desktop_question_after_an_interrupted_copy_update() {
+    use super::super::super::super::copies::{copying, repository};
+    for nested in [false, true] {
+        let working = parent_on(HarnessKind::OpenCode, FULL);
+        std::fs::write(working.pair.project.join("text"), "Original.").unwrap();
+        repository(&working.pair.project);
+        let task = if nested { assign("fake") } else { copying(&json!({})) };
+        let mut plan = Plan::on(working, "group", &[task]);
+        let first = plan.started(0);
+        let child = if nested {
+            plan.working.opens(&first, 1, MODEL);
+            plan.working.child_of(&first, "index", &copying(&json!({}))).0
+        } else {
+            plan.open(0);
+            first
+        };
+        let (_, path) = plan.working.copy_of(&child);
+        let _answer = park_desktop_ask(&mut plan, &child);
+        change(&mut plan, "pause-group");
+        let mut plan = waiting::again(plan);
+        std::fs::create_dir(PathBuf::from(path).join(".git/lever-update")).unwrap();
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        retry_desktop_question(&mut plan, &helper, true);
+    }
+}
+
+#[test]
 fn recovery_checks_the_project_rule_for_the_middle_assignment() {
     for (delivered, revoke) in [(false, false), (false, true), (true, true), (true, false)] {
         let mut plan = Plan::new(FULL, "group", &[assign("opencode")]);
@@ -761,6 +790,31 @@ fn recovery_rechecks_the_first_assignments_rule_after_checking_the_second() {
     std::fs::remove_dir(&rule).unwrap();
     std::os::unix::fs::symlink(&pair.project, &rule).unwrap();
     second(&mut pair.service);
+    retry_desktop_question(&mut plan, &helper, true);
+}
+
+#[test]
+fn recovery_rechecks_access_after_checking_the_assignment_folders_together() {
+    let (mut plan, _, child) = nested_group();
+    let _answer = park_desktop_ask(&mut plan, &child);
+    change(&mut plan, "pause-group");
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    for _ in 0..2 {
+        let check = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+        check(&mut pair.service);
+        crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+        pair.service.on_wake(&mut pair.log);
+    }
+    let together = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":pair.project,"allowed":["codex"]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    together(&mut pair.service);
+    crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+    pair.service.on_wake(&mut pair.log);
     retry_desktop_question(&mut plan, &helper, true);
 }
 

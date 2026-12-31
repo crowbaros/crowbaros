@@ -904,27 +904,29 @@ impl Service {
         } else {
             None
         };
-        if next.is_some() || !rechecked && completed.len() > 1 {
-            let check = ProjectCheck::DesktopQuestion(DesktopCheck {
-                id: record.id,
-                turn: record.turn,
-                next,
-                completed,
-            });
-            if self.start_project_check(None, check).reply.is_some() {
-                self.retry_desktop_questions();
+        if next.is_none() {
+            for (assignment, folders, result) in &completed {
+                match self.verify_desktop_assignment(assignment, folders, result)? {
+                    DesktopAccess::Current => continue,
+                    DesktopAccess::Withdrawn => self.retire_desktop_question(&record),
+                    DesktopAccess::Retry => self.retry_desktop_questions(),
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
-        for (assignment, folders, result) in &completed {
-            match self.verify_desktop_assignment(assignment, folders, result)? {
-                DesktopAccess::Current => continue,
-                DesktopAccess::Withdrawn => self.retire_desktop_question(&record),
-                DesktopAccess::Retry => self.retry_desktop_questions(),
+            if completed.len() == 1 || rechecked {
+                self.restore_desktop_question(record, log);
+                return Ok(());
             }
-            return Ok(());
         }
-        self.restore_desktop_question(record, log);
+        let check = ProjectCheck::DesktopQuestion(DesktopCheck {
+            id: record.id,
+            turn: record.turn,
+            next,
+            completed,
+        });
+        if self.start_project_check(None, check).reply.is_some() {
+            self.retry_desktop_questions();
+        }
         Ok(())
     }
 
