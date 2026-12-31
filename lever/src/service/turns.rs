@@ -5254,6 +5254,55 @@ mod tests {
     }
 
     #[test]
+    fn native_controls_a_retry_after_a_refusal_cannot_stop_the_next_run() {
+        for block_clear in [false, true] {
+            let dir = TempDir::new();
+            let (mut service, id, mut log) = stopping_reader(&dir);
+            let db = rusqlite::Connection::open(dir.0.join("lever.sqlite")).unwrap();
+            let reject = if block_clear {
+                "DELETE ON meta WHEN OLD.key GLOB 'stopping_subagent:*'"
+            } else {
+                "INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'"
+            };
+            db.execute_batch(&format!(
+                "CREATE TRIGGER full BEFORE {reject} BEGIN SELECT RAISE(ABORT,'full'); END;"
+            ))
+            .unwrap();
+            assert_eq!(service.record().confirm_subagent_stop(&id, 7, &mut log), block_clear);
+            service.handle_subagent_updated(
+                "thread",
+                "reader",
+                crate::service::subagents::SubagentUpdate {
+                    title: None,
+                    state: None,
+                    error: None,
+                    launch: None,
+                },
+                &mut log,
+            );
+            assert!(!service.recorded().subagent_stop_asked(&id));
+            assert!(service.recorded().work_stop_pending("thread"));
+            let marks = "SELECT count(*) FROM meta WHERE key='stopping_subagent:'||?1";
+            let marked = || db.query_row(marks, [&id], |row| row.get::<_, bool>(0)).unwrap();
+            assert_eq!(marked(), block_clear);
+            service.turns.working_subagents.get_mut(&id).unwrap().controls =
+                Some(crowbar_protocol::lever::SubagentControls::stop_only(8, "Reading"));
+            db.execute_batch("DROP TRIGGER full").unwrap();
+            service.retry_stops(&mut log);
+            assert!(!service.recorded().work_stop_pending("thread"));
+            assert!(!marked());
+            assert!(!service.recorded().subagent_stop_asked(&id));
+            service.interrupt_thread("thread", &mut log);
+            let row = service
+                .recorded()
+                .subagent_summary("thread", "reader")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, SubagentState::Interrupted);
+        }
+    }
+
+    #[test]
     fn native_controls_a_stopping_reader_is_stopped_on_interrupt_and_exit() {
         for exit in [true, false] {
             let dir = TempDir::new();
