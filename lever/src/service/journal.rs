@@ -62,7 +62,7 @@ pub(super) enum PendingStop {
     Queue(String),
     GroupQueue {
         thread: String,
-        group: Option<String>,
+        groups: Vec<String>,
     },
     Turn {
         thread: String,
@@ -250,11 +250,14 @@ impl WriteBehindJournal {
     }
 
     pub(super) fn stopping_groups(&self) -> impl Iterator<Item = &str> {
-        self.stops.iter().filter_map(|stop| match stop {
-            PendingStop::Group(stop) => Some(stop.group.as_str()),
-            PendingStop::GroupQueue { group, .. } => group.as_deref(),
-            _ => None,
-        })
+        self.stops
+            .iter()
+            .flat_map(|stop| match stop {
+                PendingStop::Group(stop) => std::slice::from_ref(&stop.group),
+                PendingStop::GroupQueue { groups, .. } => groups.as_slice(),
+                _ => &[],
+            })
+            .map(String::as_str)
     }
 
     pub(super) fn group_stop_pending(&self, group: &str) -> bool {
@@ -729,9 +732,10 @@ mod tests {
         let mut journal = WriteBehindJournal::default();
         journal.retry_stop(PendingStop::GroupQueue {
             thread: "child".into(),
-            group: Some("group".into()),
+            groups: vec!["group".into(), "inner".into()],
         });
         assert!(journal.group_stop_pending("group"));
+        assert!(journal.group_stop_pending("inner"));
         assert!(!journal.group_stop_pending("other"));
         assert!(journal.work_stop_pending("child"));
         assert!(!journal.work_stop_pending("parent"));

@@ -1,5 +1,8 @@
 use super::*;
 
+mod continued;
+mod enclosing;
+
 #[test]
 fn group_pause_cancelling_one_assignment_withdraws_a_nested_replys_permission() {
     let (mut plan, middle, child) = nested_group();

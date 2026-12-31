@@ -295,7 +295,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END;
          CREATE TEMP VIEW stopping_messages AS
          SELECT id,thread_id FROM queued WHERE id IN (SELECT value FROM meta WHERE key GLOB 'stopping_queued:*');
-         CREATE TEMP TABLE stopped_group_inputs (thread_id TEXT NOT NULL, turn_number INTEGER NOT NULL, queued_id TEXT);
+         CREATE TEMP TABLE stopped_group_inputs (
+             thread_id TEXT NOT NULL, turn_number INTEGER NOT NULL, queued_id TEXT, group_id TEXT NOT NULL
+         );
          CREATE TEMP TRIGGER remember_stopped_message AFTER INSERT ON stopped_group_inputs
          WHEN NEW.queued_id IS NOT NULL BEGIN
              INSERT OR IGNORE INTO meta(key,value) VALUES ('stopping_queued:'||NEW.queued_id,NEW.queued_id);
@@ -499,9 +501,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHEN NEW.delivery='suppressed' AND OLD.id IN (SELECT id FROM stopping_groups)
          BEGIN
              INSERT INTO stopped_group_inputs
-             SELECT thread_id,turn_number,NULL FROM assigned_desktop_work WHERE group_id=OLD.id;
+             SELECT thread_id,turn_number,NULL,group_id FROM assigned_desktop_work WHERE group_id=OLD.id;
              INSERT INTO stopped_group_inputs
-             SELECT thread_id,turn_number,id FROM assignment_messages
+             SELECT thread_id,turn_number,id,group_id FROM assignment_messages
              WHERE group_id=OLD.id AND OLD.id IN (SELECT id FROM stopping_groups WHERE by_person);
              INSERT OR IGNORE INTO stopped_group_waits SELECT id FROM assignment_waits
              WHERE group_id=OLD.id AND held IS NULL AND (due OR OLD.id IN (SELECT id FROM stopping_groups WHERE by_person));

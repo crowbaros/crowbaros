@@ -109,7 +109,7 @@ impl Store {
             let mut query = self
                 .conn
                 .prepare_cached(
-                    "DELETE FROM stopped_group_inputs RETURNING thread_id,turn_number,queued_id IS NOT NULL",
+                    "DELETE FROM stopped_group_inputs RETURNING thread_id,turn_number,queued_id IS NOT NULL,group_id",
                 )
                 .map_err(failed)?;
             let mut rows = query.query([]).map_err(failed)?;
@@ -117,7 +117,8 @@ impl Store {
                 let thread: String = row.get(0).map_err(failed)?;
                 let turn: i64 = row.get(1).map_err(failed)?;
                 if row.get::<_, bool>(2).map_err(failed)? {
-                    stopped.queues.insert(thread);
+                    let group = row.get(3).map_err(failed)?;
+                    stopped.queues.entry(thread).or_default().push(group);
                 } else {
                     stopped.asks.push(TaskChild {
                         thread,
@@ -150,10 +151,11 @@ impl Store {
         self.conn
             .execute(
                 "INSERT INTO stopped_group_inputs
-                 SELECT thread_id,turn_number,id FROM queued q WHERE thread_id=?1 AND state='queued'
+                 SELECT q.thread_id,q.turn_number,q.id,t.group_id FROM queued q JOIN tasks t ON t.id=?2
+                 WHERE q.thread_id=?1 AND q.state='queued'
                    AND return_from IS NULL AND NOT EXISTS (SELECT 1 FROM meta WHERE key='queued_assignment:'||q.id)
                    AND NOT EXISTS (SELECT 1 FROM stopped_group_inputs WHERE queued_id=q.id)
-                   AND EXISTS (SELECT 1 FROM tasks WHERE id=?2 AND group_id IN (SELECT id FROM stopping_groups))",
+                   AND t.group_id IN (SELECT id FROM stopping_groups)",
                 [thread, task],
             )
             .map(drop)

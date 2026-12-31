@@ -914,7 +914,7 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO stopped_group_inputs
-                     SELECT thread_id,turn_number,NULL FROM assigned_desktop_work WHERE task=?1",
+                     SELECT thread_id,turn_number,NULL,group_id FROM assigned_desktop_work WHERE task=?1",
                     [&task],
                 )
                 .and_then(|_| {
@@ -936,9 +936,28 @@ impl Store {
         turn: Option<u64>,
         group: &str,
     ) -> Result<bool, String> {
+        let assignment = match turn {
+            Some(turn) => self.input_assignment(thread, turn)?.filter(|&end| turn <= end),
+            None => None,
+        };
+        let continued = branches::group_tree(
+            "SELECT g.id FROM task_groups g JOIN tasks t ON t.id=g.within_task
+             WHERE t.child_thread=?1 AND t.child_turn=?4 AND g.parent_turn<=?2",
+            true,
+        );
         self.conn
-            .prepare_cached(&format!("SELECT 1 WHERE ?3 IN ({})", thread_stop_groups()))
-            .and_then(|mut query| query.exists(params![thread, turn.map(|n| n as i64), group]))
+            .prepare_cached(&format!(
+                "{continued} SELECT 1 WHERE ?3 IN ({}) OR ?3 IN (SELECT id FROM attached)",
+                thread_stop_groups()
+            ))
+            .and_then(|mut query| {
+                query.exists(params![
+                    thread,
+                    turn.map(|n| n as i64),
+                    group,
+                    assignment.map(|n| n as i64)
+                ])
+            })
             .map_err(|e| format!("could not check the groups in the thread Stop: {e}"))
     }
 

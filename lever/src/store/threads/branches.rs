@@ -47,14 +47,14 @@ pub(super) fn attached_groups(roots: &str) -> String {
     group_tree(roots, false)
 }
 
-fn group_tree(roots: &str, include_stopped: bool) -> String {
+pub(super) fn group_tree(roots: &str, include_finished: bool) -> String {
     format!(
         "WITH RECURSIVE roots(id) AS ({roots}), attached(id,origin) AS (
              SELECT id,id FROM roots
              UNION
              SELECT g.id,a.origin FROM attached a CROSS JOIN tasks t ON t.group_id=a.id
                CROSS JOIN task_groups g ON g.within_task=t.id
-             WHERE ({include_stopped} OR NOT g.stopped) AND g.delivery IN ('collecting','ready','held','suppressed')
+             WHERE ({include_finished} OR NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed'))
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
          )"
     )

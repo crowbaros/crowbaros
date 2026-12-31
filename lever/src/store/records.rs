@@ -56,7 +56,7 @@ pub(crate) struct GoalPageOptions<'pending, 'data, F> {
 #[derive(Default)]
 pub(crate) struct StoppedGroupInputs {
     pub asks: Vec<TaskChild>,
-    pub queues: std::collections::BTreeSet<String>,
+    pub queues: BTreeMap<String, Vec<String>>,
     pub waits: Vec<super::WaitRecord>,
 }
 

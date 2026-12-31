@@ -705,12 +705,13 @@ impl Service {
                 for ask in inputs.asks {
                     self.withdraw_root_asks_for(&ask.thread, Some(ask.turn), "The assignment was stopped.", log);
                 }
-                for thread in inputs.queues {
-                    let group = match &stop {
-                        PendingStop::Group(stop) => Some(stop.group.clone()),
-                        _ => None,
-                    };
-                    saved &= self.record_stop(PendingStop::GroupQueue { thread, group }, &mut events, log);
+                for (thread, mut groups) in inputs.queues {
+                    if let PendingStop::Group(stop) = &stop {
+                        groups.push(stop.group.clone());
+                    }
+                    groups.sort_unstable();
+                    groups.dedup();
+                    saved &= self.record_stop(PendingStop::GroupQueue { thread, groups }, &mut events, log);
                 }
             }
             Ok(events)
