@@ -4222,9 +4222,14 @@ from what [Lever supports today](../lever/README.md#delegate).
   interrupted. Exclude a stopped turn. Record a personal message
   accepted during an automatic turn in `personal_steer:` with that
   turn’s ID. While a Stop is pending, mark the turn in `deferred_steer:`.
+  Record the holds and scheduled retry in effect when the harness
+  accepts that message. Use the turn ID and the wait’s sequence number
+  in `deferred_wait:`. A later Stop by the person supersedes the message
+  for the turns it covers. A new hold on a reminder supersedes the
+  earlier release for that reminder alone.
   The saved ending determines whether the message counts. If it does,
-  keep the marker until the store releases the hold on reminders.
-  Keep a held reminder with its owner until the hold lifts.
+  keep the marker until the store releases the eligible holds. Keep a
+  held reminder with its owner until the hold lifts.
   Record which assignment requested private input when the request opens.
   Keep pending delivery in the scope of Stop and recheck the assignment
   even after its turn ends. A person's own turn between
