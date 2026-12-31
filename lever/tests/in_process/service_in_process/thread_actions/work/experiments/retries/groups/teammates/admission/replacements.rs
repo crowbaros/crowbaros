@@ -568,3 +568,79 @@ fn a_wider_grant_for_a_displaced_reader_ends_with_the_assignment() {
         }
     }
 }
+
+fn kept_reader(has_role: bool) -> Working {
+    let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+    let copy = as_reviewer(experiment(), has_role);
+    let mut work = failed_group(&[reader, copy]);
+    let other = named(asking::asks("opencode", "files-only"), "researcher");
+    let missing = as_reviewer(
+        with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}})),
+        has_role,
+    );
+    approve_choices(&mut work, "partial", &[other, missing], Some(1));
+    finish_report(&mut work, 2);
+    assert_eq!(standing_limits(&work), 1);
+    work
+}
+
+#[test]
+fn replacing_a_kept_reader_clears_its_limit_even_after_a_teammate_took_its_copy() {
+    for has_role in [true, false] {
+        let mut work = kept_reader(has_role);
+        let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+        let mut choices = vec![writer.clone()];
+        if !has_role {
+            choices.push(asking::assign("fake"));
+        }
+        approve_choices(&mut work, "replace", &choices, None);
+        finish_report(&mut work, 3);
+        assert_eq!(standing_limits(&work), 0);
+        assert_eq!(
+            work.pair.count(
+                "tasks held JOIN meta m ON m.key='message_member:'||held.id
+             JOIN tasks original ON original.id=m.value->>'$.kept'
+             WHERE held.replaced_turn=3 AND original.replaced_turn=3"
+            ),
+            1
+        );
+        let reply = asking::reply(&mut work.pair, asking::request("after-approval", &[writer]));
+        assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], "parent", "{reply}");
+    }
+}
+
+#[test]
+fn approving_another_role_on_the_same_target_keeps_the_refused_readers_limit() {
+    for has_role in [true, false] {
+        let mut work = kept_reader(has_role);
+        let researcher = named(asking::asks("opencode", "parent"), "researcher");
+        approve_choices(&mut work, "other", &[researcher], None);
+        finish_report(&mut work, 3);
+        if has_role {
+            check_reviewer_limit(&mut work);
+        } else {
+            ask_for_more(&mut work);
+        }
+    }
+}
+
+#[test]
+fn replacing_a_kept_reader_requires_its_saved_limit_to_match_at_admission() {
+    let mut work = kept_reader(true);
+    let before = asking::tasks(&work.pair);
+    let writer = named(asking::asks("opencode", "parent"), "reviewer");
+    let card = group_card(&mut work, "write", &[writer]);
+    assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+    let changed = work
+        .pair
+        .db
+        .execute(
+            "UPDATE meta SET value=json_remove(value,'$.kept')
+         WHERE key GLOB 'message_member:*' AND value->>'$.kept' IS NOT NULL",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    nothing_admitted(&mut work, before);
+    assert_eq!(standing_limits(&work), 1);
+}

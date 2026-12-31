@@ -3647,16 +3647,21 @@ from what [Lever supports today](../lever/README.md#delegate).
   Match each chain of saved retry IDs to at most one member.
   Preserve or retire the whole chain together. A second member can
   have the same role, target and access without sharing that history.
-  Match approved starts before refusals. Give exact retries first
-  claim, then match role and placement on the same target. Two
-  unnamed members match each other. Before matching a change of
-  placement, reserve a refused member’s exact match if another
-  choice can cover the start. When a new role consumes the only
-  matching retry, keep the refused member’s ordinary access limit
-  in `message_member:` even when the member had no named role.
-  Only an exact, available system-copy retry can set that ordinary
-  limit aside. The limit still applies to later work, and access
-  limits from the current message or report always apply.
+  Match approved starts before refusals. Take exact retries first in
+  each group. On the same target, match the role and placement before
+  a change of placement, then consider a different role. Two unnamed
+  members match each other. Leave a closer match for a refused member
+  when another choice can cover the start. When all the choices have
+  closer matches, use the same order to cover the start.
+  When a new role takes a refused member’s place, keep the member’s
+  ordinary access limit in `message_member:`. Only an exact, available
+  system-copy retry can set that limit aside. The limit still applies
+  to later work. Access limits from the message or report always apply.
+  If the refused member keeps its ordinary choice, save its task ID
+  with the limit. Retire both when a card names that choice and the
+  person approves wider access for that member in the same placement.
+  Approval for a teammate or a one-time grant that names no
+  replacement leaves the limit in place.
   A member shown as refused keeps its retry and its access limit even
   when a teammate starts. Refuse the request if the choices cannot be
   read. While a Stop or ending awaits a write, keep the choices and ask

@@ -2,7 +2,7 @@ use super::super::proposed::{Given, Place, Proposed, ReviewedChoices};
 use super::super::record::AssignmentChoices;
 use super::super::wire::RequestOutcome;
 use super::{Service, storage};
-use crate::store::{DelegateGroup, StandingChoice};
+use crate::store::{DelegateGroup, RefusedLimit, StandingChoice};
 use crowbar_protocol::lever::{Assignment, DelegateAccess, LaunchWorkspace, SavedChoice, SavedMember, TurnDelegate};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +13,7 @@ pub(super) fn in_system_copy(choice: &Assignment, shown: Option<&Place>) -> bool
 #[derive(Default)]
 pub(super) struct ChosenTargets<'a> {
     limits: &'a [TurnDelegate],
-    ordinary_limits: &'a [TurnDelegate],
+    ordinary_limits: &'a [(String, RefusedLimit)],
     standing: &'a [StandingChoice],
     available: Vec<&'a StandingChoice>,
 }
@@ -23,15 +23,37 @@ impl AssignmentChoices {
         Box::new(ReviewedChoices {
             current: self.current.clone(),
             pending: self.pending.clone(),
+            ordinary: self.limits.ordinary.clone(),
         })
     }
 
     pub(in crate::service) fn matches_review(&self, review: &ReviewedChoices, replaces: &[String]) -> bool {
         self.current == review.current
             && review.pending.covers(&self.pending)
-            && replaces
-                .iter()
-                .all(|id| self.saved.iter().any(|choice| &choice.task == id))
+            && review.ordinary.iter().all(|entry| {
+                entry.1.kept.as_ref().is_none_or(|task| !replaces.contains(task))
+                    || self.limits.ordinary.contains(entry)
+            })
+            && replaces.iter().all(|id| {
+                self.saved.iter().any(|choice| &choice.task == id)
+                    || self.limits.ordinary.iter().any(|entry| {
+                        &entry.0 == id
+                            && review.ordinary.contains(entry)
+                            && self.kept_choice(&entry.1, replaces).is_some()
+                    })
+            })
+    }
+
+    fn kept_choice(&self, limit: &RefusedLimit, replaces: &[String]) -> Option<&StandingChoice> {
+        let kept = limit.kept.as_ref()?;
+        self.saved.iter().find(|choice| {
+            &choice.task == kept
+                && replaces.contains(kept)
+                && !choice.system_copy
+                && !choice.replaced
+                && choice.remote.is_none()
+                && choice.target == limit.target
+        })
     }
 
     pub(super) fn targets(&self) -> ChosenTargets<'_> {
@@ -76,7 +98,11 @@ impl ChosenTargets<'_> {
             .standing
             .iter()
             .filter(|item| item.remote.is_none() && (!retry || item.system_copy));
-        let ordinary = self.ordinary_limits.iter().filter(|_| !retry);
+        let ordinary = self
+            .ordinary_limits
+            .iter()
+            .filter(|_| !retry)
+            .map(|(_, limit)| &limit.target);
         let targets = self.limits.iter().chain(ordinary).chain(
             standing
                 .clone()
@@ -336,7 +362,14 @@ fn keep_unassigned_choices(
                 .chain(&kept)
                 .find(|(_, item)| same_role(item, index) && item.target.access.limited())
         {
-            request.unapproved.insert(index, Some(limit.target.clone()));
+            let kept = protected.contains(limit.task.as_str()).then(|| limit.task.clone());
+            request.unapproved.insert(
+                index,
+                Some(RefusedLimit {
+                    target: limit.target.clone(),
+                    kept,
+                }),
+            );
         }
     }
 }
@@ -368,8 +401,21 @@ impl AssignmentChoices {
             request.message_choice.clone_from(&self.current);
         } else if request.replaces.is_empty() {
             request.retries = self.retries(request, members);
-        } else if !refused.is_empty() || members.iter().any(|member| member.place() == Some(&Place::SystemCopy)) {
-            keep_unassigned_choices(request, members, &self.saved, &starts, &refused);
+        } else {
+            if !refused.is_empty() || members.iter().any(|member| member.place() == Some(&Place::SystemCopy)) {
+                keep_unassigned_choices(request, members, &self.saved, &starts, &refused);
+            }
+            for (task, limit) in &self.limits.ordinary {
+                if let Some(choice) = self.kept_choice(limit, &request.replaces)
+                    && starts.iter().any(|&index| {
+                        let member = &members[index];
+                        matches!(member, Proposed::Start { chosen: Some(access), .. } if *access == limit.target.access)
+                            && choice_match(choice, &request.assignments[index], member) == Some(ChoiceMatch::Placement)
+                    })
+                {
+                    request.replaces.push(task.clone());
+                }
+            }
         }
     }
 }

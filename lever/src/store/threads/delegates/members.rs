@@ -1,5 +1,5 @@
 use super::{Assignment, DelegateGroup, IN_OWN_COPY, LIMITED_ACCESS, Store, from_json, limited_to};
-use crate::store::{DelegatePlan, DelegateTools, PreviousRole, ResolvedRole};
+use crate::store::{DelegatePlan, DelegateTools, PreviousRole, RefusedLimit, ResolvedRole};
 use crowbar_protocol::lever::{
     DelegateAccess, MemberTarget, SavedChoice, SavedMember, TaskRole, Teammate, TurnDelegate,
 };
@@ -108,6 +108,8 @@ struct MemberIndex {
 #[derive(serde::Serialize)]
 pub(super) struct MessageMember {
     claim: MemberUse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept: Option<String>,
     #[serde(flatten)]
     index: Option<MemberIndex>,
     refused: bool,
@@ -118,13 +120,14 @@ pub(super) struct MessageMember {
 }
 
 impl MessageMember {
-    fn limit(target: &TurnDelegate) -> Self {
+    fn limit(limit: &RefusedLimit) -> Self {
         Self {
             claim: MemberUse::Limit,
+            kept: limit.kept.clone(),
             index: None,
             refused: true,
-            saved: target.saved.clone(),
-            access: Some(target.access),
+            saved: limit.target.saved.clone(),
+            access: Some(limit.target.access),
         }
     }
 
@@ -137,6 +140,7 @@ impl MessageMember {
         let access = refused.then(|| saved.as_ref().map_or(target.access, |choice| choice.members[0].access));
         Self {
             claim,
+            kept: None,
             index: Some(MemberIndex { turn, member }),
             refused,
             saved,

@@ -12,7 +12,7 @@ use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
 use crate::project::ProjectError;
 use crate::project::copies::version::StartingPaths;
-use crate::store::{NoteInput, NoteReplay};
+use crate::store::{NoteInput, NoteReplay, RefusedLimit};
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
@@ -713,7 +713,8 @@ impl Store {
             .prepare_cached(&chosen_tasks(
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
              m.value->>'$.saved' AS choice,NULL AS task_role,
-             m.value->>'$.turn' IS NULL AND m.value->>'$.member' IS NULL AS displaced",
+             m.value->>'$.turn' IS NULL AND m.value->>'$.member' IS NULL AS displaced,
+             t.id,m.value->>'$.kept' AS kept",
                 "m.value->>'$.claim'='limit'",
             ))
             .map_err(failed)?;
@@ -721,7 +722,9 @@ impl Store {
         while let Some(row) = rows.next().map_err(failed)? {
             let target = chosen_target(row).map_err(failed)?;
             if row.get::<_, bool>("displaced").map_err(failed)? {
-                limits.ordinary.push(target);
+                let task = row.get("id").map_err(failed)?;
+                let kept = row.get("kept").map_err(failed)?;
+                limits.ordinary.push((task, RefusedLimit { target, kept }));
             } else {
                 limits.report.push(target);
             }
@@ -1202,7 +1205,7 @@ impl Store {
                     .execute(
                         &format!(
                             "UPDATE tasks SET replaced_turn=?2 WHERE id=?3 AND id IN ({})",
-                            standing_choices_of("t.id")
+                            chosen_tasks("t.id", "(m.value->>'$.claim' IS NOT 'limit' OR m.value->>'$.kept' IS NOT NULL)")
                         ),
                         params![request.thread, request.turn as i64, task],
                     )

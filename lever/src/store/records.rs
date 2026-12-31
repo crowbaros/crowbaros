@@ -209,16 +209,22 @@ pub(crate) enum TaskEvidence<'a> {
     Discussion(&'a str),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RefusedLimit {
+    pub target: TurnDelegate,
+    pub kept: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct AssignmentLimits {
     pub report: Vec<TurnDelegate>,
-    pub ordinary: Vec<TurnDelegate>,
+    pub ordinary: Vec<(String, RefusedLimit)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
-    pub(super) replaced: bool,
+    pub replaced: bool,
     pub(super) retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,
@@ -342,7 +348,7 @@ pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub retries: BTreeMap<usize, String>,
     #[serde(skip)]
-    pub unapproved: BTreeMap<usize, Option<TurnDelegate>>,
+    pub unapproved: BTreeMap<usize, Option<RefusedLimit>>,
     #[serde(skip)]
     pub message_choice: Option<(u64, Box<TurnDelegate>)>,
 }
