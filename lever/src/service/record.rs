@@ -1846,7 +1846,7 @@ impl<'a> Recorded<'a> {
         {
             return Ok(DesktopSource::Withdrawn);
         }
-        let owners = self.store.input_owners(thread, turn)?;
+        let owners = self.store.desktop_owners(thread, turn)?;
         if owners.is_empty() {
             return Ok(DesktopSource::Personal);
         }

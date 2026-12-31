@@ -562,6 +562,54 @@ fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
 }
 
 #[test]
+fn recovery_keeps_a_desktop_question_until_the_parent_harness_settings_can_be_read() {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let file = plan.working.pair._dir.0.join("lever.json");
+    std::fs::write(&file, "{").unwrap();
+    let mut plan = plan.restart(|store, harness, fulcrum, dir, log| {
+        let settings = crowbar_lever::settings::SettingsManager::from_file(file.clone());
+        let keyring = crowbar_lever::keyring::MemoryKeyring::unlocked();
+        let mut service = waiting::serve_two(store, harness, fulcrum, dir, settings, &keyring);
+        catalog::settle_instances(&mut service, log);
+        service
+    });
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    plan.wake();
+    assert_eq!(plan.working.pair.count("root_asks"), 1);
+    assert!(helper.requests().is_empty());
+    let settings = json!({"instances":[{"id":"fake","name":"Fake","kind":"opencode","program":"fake-harness"}]});
+    std::fs::write(&file, settings.to_string()).unwrap();
+    let pair = &mut plan.working.pair;
+    pair.service.on_settings_changed(&mut pair.log);
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    retry_desktop_question(&mut plan, &helper, false);
+}
+
+#[test]
+fn recovery_keeps_a_desktop_question_while_the_parent_can_cancel_a_move() {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let mut plan = waiting::again(plan);
+    let parent = plan.working.parent.clone();
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    let release = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    let stage = json!({"op":"set-model","thread":parent,"instance":"opencode","model":"opencode/sample-free"});
+    assert_eq!(by_person(pair, &stage)["reply"], "model-set");
+    release(&mut pair.service);
+    crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+    pair.service.on_wake(&mut pair.log);
+    assert_eq!(pair.count("root_asks"), 1);
+    assert!(helper.requests().is_empty());
+    let cancel = json!({"op":"set-model","thread":parent,"instance":"fake","model":MODEL});
+    let reply = by_person(pair, &cancel);
+    assert_eq!(reply["reply"], "model-set", "{reply}");
+    retry_desktop_question(&mut plan, &helper, false);
+}
+
+#[test]
 fn recovery_keeps_a_desktop_question_while_its_parent_starts_a_turn() {
     parent_during_desktop_check(false);
 }
@@ -647,12 +695,20 @@ fn retry_desktop_question(plan: &mut Plan, helper: &FakeRootHelper, revoke: bool
 
 #[test]
 fn recovery_checks_the_project_rule_for_the_middle_assignment() {
-    for revoke in [false, true] {
+    for (delivered, revoke) in [(false, false), (false, true), (true, true), (true, false)] {
         let mut plan = Plan::new(FULL, "group", &[assign("opencode")]);
         let middle = plan.child(0).unwrap();
         plan.working.opens(&middle, 1, MODEL);
         let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
         let _answer = park_desktop_ask(&mut plan, &child);
+        if delivered {
+            plan.working.finishes(&child, 1);
+            plan.working.finishes(&middle, 1);
+            plan.until("the inner report reaches the middle assignment", |p| {
+                p.working.pair.count("task_groups WHERE delivery='delivered'") == 1
+            });
+            assert!(plan.working.prompt_in(&middle, 2).is_some());
+        }
         change(&mut plan, "pause-group");
         let mut plan = waiting::again(plan);
         let pair = &mut plan.working.pair;
@@ -664,6 +720,40 @@ fn recovery_checks_the_project_rule_for_the_middle_assignment() {
         pair.service.set_root_helper_socket(helper.path.clone());
         retry_desktop_question(&mut plan, &helper, revoke);
     }
+}
+
+#[test]
+fn recovery_rechecks_the_first_assignments_rule_after_checking_the_second() {
+    let mut plan = Plan::new(FULL, "group", &[assign("opencode")]);
+    let middle = plan.child(0).unwrap();
+    plan.working.opens(&middle, 1, MODEL);
+    let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
+    let _answer = park_desktop_ask(&mut plan, &child);
+    change(&mut plan, "pause-group");
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    let before_settings = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    let rule = pair._dir.0.join("rule");
+    std::fs::create_dir(&rule).unwrap();
+    let allowed = if middle < child { "fake" } else { "opencode" };
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":rule,"allowed":[allowed]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    before_settings(&mut pair.service);
+    crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+    pair.service.on_wake(&mut pair.log);
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    pair.service.retry_parked_questions_for_test();
+    let first = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    first(&mut pair.service);
+    crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+    pair.service.on_wake(&mut pair.log);
+    let second = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    std::fs::remove_dir(&rule).unwrap();
+    std::os::unix::fs::symlink(&pair.project, &rule).unwrap();
+    second(&mut pair.service);
+    retry_desktop_question(&mut plan, &helper, true);
 }
 
 #[test]

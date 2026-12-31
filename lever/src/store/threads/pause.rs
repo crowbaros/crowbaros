@@ -195,6 +195,14 @@ impl Store {
     }
 
     pub(crate) fn input_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
+        self.assignment_owners(thread, turn, false)
+    }
+
+    pub(crate) fn desktop_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
+        self.assignment_owners(thread, turn, true)
+    }
+
+    fn assignment_owners(&self, thread: &str, turn: u64, include_delivered: bool) -> Result<Vec<InputOwner>, String> {
         let Some(assigned) = self.input_assignment(thread, turn)? else {
             return Ok(Vec::new());
         };
@@ -204,7 +212,7 @@ impl Store {
                      SELECT id FROM tasks WHERE child_thread=?1 AND child_turn=?2
                      UNION
                      SELECT g.within_task FROM owners o JOIN tasks t ON t.id=o.id JOIN task_groups g ON g.id=t.group_id
-                     WHERE g.within_task IS NOT NULL AND g.delivery<>'delivered'
+                     WHERE g.within_task IS NOT NULL AND (?3 OR g.delivery<>'delivered')
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)
                  )
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
@@ -214,7 +222,7 @@ impl Store {
             )
             .and_then(|mut query| {
                 query
-                    .query_map(rusqlite::params![thread, assigned as i64], |row| {
+                    .query_map(rusqlite::params![thread, assigned as i64, include_delivered], |row| {
                         Ok(InputOwner {
                             group: row.get(0)?,
                             parent: TaskChild {

@@ -152,6 +152,7 @@ impl Service {
                     crate::project::ProjectError::Filesystem(_) | crate::project::ProjectError::MissingFolder(_)
                 ))
             )
+            || parent.has_pending_move()
             || self.giver_changes(&link.parent)
             || !thread_access::live_session(self, &link.parent, &parent)
         {

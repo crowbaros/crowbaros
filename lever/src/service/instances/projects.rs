@@ -325,8 +325,7 @@ pub(in super::super) enum DesktopAccess {
 pub(in super::super) struct DesktopCheck {
     pub(in super::super) id: String,
     pub(in super::super) turn: u64,
-    pub(in super::super) assignment: TaskChild,
-    pub(in super::super) folders: FolderRules,
+    pub(in super::super) next: Option<(TaskChild, FolderRules)>,
     pub(in super::super) completed: Vec<(TaskChild, FolderRules, ProjectResult)>,
 }
 
@@ -589,7 +588,7 @@ impl ProjectCheck {
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
             Self::Prompt { child, .. } | Self::ResumeGroup { child, .. } => Some(child),
-            Self::DesktopQuestion(check) => Some(&check.assignment.thread),
+            Self::DesktopQuestion(check) => Some(&check.next.as_ref()?.0.thread),
             Self::Discussion { call, .. } => Some(&call.scope.sender.thread),
             Self::Steer { request, .. } => request.thread.as_deref(),
             _ => None,
@@ -606,6 +605,7 @@ impl ProjectCheck {
             | Self::Automatic { .. }
             | Self::ReportFolder { .. }
             | Self::ReleaseGroup(_)
+            | Self::DesktopQuestion(DesktopCheck { next: None, .. })
             | Self::Capture { .. }
             | Self::Catalog { .. }
             | Self::Probe { .. }
@@ -625,7 +625,10 @@ impl ProjectCheck {
             | Self::Assign(AssignmentCheck { folders, .. })
             | Self::StartTask(StartCheck { folders, .. })
             | Self::Prompt { folders, .. }
-            | Self::DesktopQuestion(DesktopCheck { folders, .. })
+            | Self::DesktopQuestion(DesktopCheck {
+                next: Some((_, folders)),
+                ..
+            })
             | Self::ResumeGroup { folders, .. }
             | Self::Discussion { folders, .. }
             | Self::Steer { folders, .. }
@@ -2049,7 +2052,7 @@ impl Service {
                 ..
             })
             | ProjectCheck::DesktopQuestion(DesktopCheck {
-                folders: FolderRules { cwd, .. },
+                next: Some((_, FolderRules { cwd, .. })),
                 ..
             })
             | ProjectCheck::ResumeGroup {
@@ -2069,12 +2072,31 @@ impl Service {
             },
             _ => None,
         };
-        let release = if let ProjectCheck::ReleaseGroup(resume) = &check {
+        let checked_folders: Option<Vec<_>> = match &check {
+            ProjectCheck::ReleaseGroup(resume) => Some(
+                resume
+                    .waiting
+                    .iter()
+                    .zip(&resume.checked)
+                    .map(|((child, _), (rules, result))| (child, rules, result))
+                    .collect(),
+            ),
+            ProjectCheck::DesktopQuestion(DesktopCheck {
+                next: None, completed, ..
+            }) => Some(
+                completed
+                    .iter()
+                    .map(|(child, rules, result)| (child, rules, result))
+                    .collect(),
+            ),
+            _ => None,
+        };
+        let release = if let Some(checked_folders) = checked_folders {
             let Ok(roots) = self.recorded().reserved_project_folders() else {
                 return failed();
             };
             let mut pending = Vec::new();
-            for ((child, _), (rules, checked)) in resume.waiting.iter().zip(&resume.checked) {
+            for (child, rules, checked) in checked_folders {
                 let Some(folder) = checked.folder() else {
                     return failed();
                 };

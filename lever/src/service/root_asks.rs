@@ -799,10 +799,13 @@ impl Service {
     }
 
     pub(super) fn resume_root_asks(&mut self, mut checked: Option<(DesktopCheck, ProjectResult)>, log: &mut Log) {
-        if checked
-            .as_ref()
-            .is_some_and(|(check, result)| result.unanswered || !self.project_settings_current(check.folders.revision))
-        {
+        if checked.as_ref().is_some_and(|(check, result)| {
+            result.unanswered
+                || match &check.next {
+                    Some((_, folders)) => !self.project_settings_current(folders.revision),
+                    None => !result.resume_valid,
+                }
+        }) {
             self.retry_desktop_questions();
             return;
         }
@@ -850,7 +853,11 @@ impl Service {
         let thread = &record.thread_id;
         let saved = self.recorded();
         let source = saved.desktop_source(thread, record.turn)?;
-        if !matches!(source, DesktopSource::Withdrawn) && saved.desktop_stop_pending(thread)? {
+        if !matches!(source, DesktopSource::Withdrawn)
+            && (saved.desktop_stop_pending(thread)?
+                || self.delegation_settings().is_none()
+                    && saved.held_link(thread)?.is_some_and(|link| !link.independent))
+        {
             self.retry_desktop_questions();
             return Ok(());
         }
@@ -870,9 +877,14 @@ impl Service {
             return Ok(());
         };
         let mut completed = Vec::new();
+        let mut rechecked = false;
         if let Some((check, result)) = checked {
             completed = check.completed;
-            completed.push((check.assignment, check.folders, result));
+            if let Some((assignment, folders)) = check.next {
+                completed.push((assignment, folders, result));
+            } else {
+                rechecked = true;
+            }
             if check.turn != record.turn
                 || !assignments
                     .iter()
@@ -883,16 +895,20 @@ impl Service {
                 return Ok(());
             }
         }
-        if let Some(assignment) = assignments.get(completed.len()) {
+        let next = if let Some(assignment) = assignments.get(completed.len()) {
             let Some(meta) = saved.meta(&assignment.thread)? else {
                 self.retire_desktop_question(&record);
                 return Ok(());
             };
+            Some((assignment.clone(), self.folder_rules(meta.cwd)))
+        } else {
+            None
+        };
+        if next.is_some() || !rechecked && completed.len() > 1 {
             let check = ProjectCheck::DesktopQuestion(DesktopCheck {
                 id: record.id,
                 turn: record.turn,
-                assignment: assignment.clone(),
-                folders: self.folder_rules(meta.cwd),
+                next,
                 completed,
             });
             if self.start_project_check(None, check).reply.is_some() {
