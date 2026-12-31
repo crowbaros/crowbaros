@@ -2,7 +2,7 @@ use super::observation::number;
 use super::{CgroupManager, Directory, GroupState, ProcessOwners, create_cgroup_dir, enable_controllers, ipc_cgroup};
 use crate::sys;
 use crowbar_protocol::lever::{ProjectBudgets, ProjectResources, ResourceBudget, ResourceLimit};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -18,7 +18,7 @@ pub(crate) use recovery::{CopyRelease, SavedGroup};
 pub(super) struct Groups {
     projects: HashMap<String, Project>,
     threads: HashMap<String, Leaf>,
-    unverified: HashSet<String>,
+    unverified: HashMap<String, SavedGroup>,
     reserved_copies: Vec<recovery::ReservedCopy>,
     assigned: HashMap<String, Placement>,
     pub(super) placements: PlacementWatch,
@@ -542,14 +542,11 @@ impl CgroupManager {
     }
 
     pub(super) fn expected_dir(&self, thread: &str) -> Option<Option<PathBuf>> {
-        if self.groups.unverified.contains(thread) {
+        if self.unverified_thread(thread) {
             return Some(None);
         }
         let leaf = self.groups.threads.get(thread)?;
-        Some(
-            (leaf.dir.current() || leaf.dir.path.try_exists().is_ok_and(|exists| !exists))
-                .then(|| leaf.dir.path.clone()),
-        )
+        Some(leaf.dir.current_or_missing().then(|| leaf.dir.path.clone()))
     }
 
     pub(super) fn verified_owner(&self, proc: &str, root: &str) -> io::Result<Option<String>> {
@@ -718,7 +715,12 @@ impl CgroupManager {
         enable_controllers(&base);
         let path = base.join(project);
         if !self.groups.projects.get(project).is_some_and(|p| p.dir.current()) {
-            if self.groups.projects.contains_key(project) && path.try_exists()? {
+            if self
+                .groups
+                .projects
+                .get(project)
+                .is_some_and(|group| !group.dir.current_or_missing())
+            {
                 return Err(io::Error::other("The project control group was replaced."));
             }
             let dir = Directory::claim(path.clone())?;
@@ -755,10 +757,11 @@ impl CgroupManager {
     pub(super) fn clear_empty_retirement(&mut self, thread: &str) {
         if self.retired_groups.contains_key(thread)
             && !self.has_fallback_work(thread)
-            && self.groups.threads.get(thread).is_none_or(|leaf| {
-                leaf.dir.path.try_exists().is_ok_and(|present| !present)
-                    || (leaf.dir.current() && confirmed_empty(&leaf.dir.path))
-            })
+            && self
+                .groups
+                .threads
+                .get(thread)
+                .is_none_or(|leaf| GroupState::verified(&leaf.dir).vacant())
         {
             self.clear_unreserved_retirement(thread);
         }
@@ -772,11 +775,12 @@ impl CgroupManager {
     ) -> io::Result<Option<PathBuf>> {
         valid(thread)?;
         self.clear_empty_retirement(thread);
-        if self.groups.unverified.contains(thread) {
+        if self.unverified_thread(thread) {
             return Err(io::Error::other(
                 "Could not verify the previous control group. Check it before starting work.",
             ));
         }
+        self.groups.unverified.remove(thread);
         if self.changed_project(thread, project) && self.has_fallback_work(thread) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -784,8 +788,7 @@ impl CgroupManager {
             ));
         }
         if let Some(leaf) = self.groups.threads.get(thread)
-            && !leaf.dir.current()
-            && leaf.dir.path.try_exists()?
+            && !leaf.dir.current_or_missing()
         {
             return Err(io::Error::other("The thread control group was replaced."));
         }

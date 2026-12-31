@@ -204,6 +204,7 @@ impl Service {
         let mut hash = Sha256::new();
         let mut targets = Vec::new();
         let mut live = false;
+        let mut unverified = false;
         for id in std::iter::once(thread).chain(ids.iter().map(String::as_str)) {
             let Some((mut row, work)) = rows.remove(id) else {
                 return Err(PreviewFailure::Changed(
@@ -223,14 +224,19 @@ impl Service {
                 .cloned()
                 .collect();
             let generation = self.activity_generation(id);
+            row.session_processes = row.turn.is_none() && self.session_processes_to_stop(id);
+            let active = !setups.is_empty() || row.can_stop() || self.has_work_to_stop(id);
             let (retired, background_processes) = match self.retirement(id) {
                 EarlierWork::Empty => (None, Some(0)),
-                EarlierWork::Unverified => return Err(PreviewFailure::Changed(UNAVAILABLE)),
+                EarlierWork::Unverified if thread == id || active => return Err(PreviewFailure::Changed(UNAVAILABLE)),
+                EarlierWork::Unverified => {
+                    unverified = true;
+                    (None, None)
+                }
                 EarlierWork::Present(token, count) => (Some(token), count),
             };
             row.retired = background_processes.is_none();
-            row.session_processes = row.turn.is_none() && self.session_processes_to_stop(id);
-            let running = retired.is_some() || !setups.is_empty() || row.can_stop() || self.has_work_to_stop(id);
+            let running = retired.is_some() || active;
             live |= running;
             let title = std::mem::take(&mut row.title);
             row.project_name = None;
@@ -269,6 +275,9 @@ impl Service {
                     queued: queue.len(),
                 });
             }
+        }
+        if !live && unverified {
+            return Err(PreviewFailure::Changed(UNAVAILABLE));
         }
         if !live {
             return Err(PreviewFailure::Changed("This work has finished. Refresh Activity."));

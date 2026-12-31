@@ -6,6 +6,7 @@ use crowbar_protocol::lever::{
     ResourceLimit::{Maximum, Unlimited},
 };
 use proptest::prelude::*;
+use std::collections::HashSet;
 use std::process::{Command, Stdio};
 
 fn manager(root: &Path) -> CgroupManager {
@@ -1171,7 +1172,12 @@ fn replacement_after_absence(reuse: bool, failure: Option<&str>) {
     let mut later = manager(root.path());
     assert!(store.recover_groups(|saved| later.recover_work(&known, saved)).is_err());
     assert!(later.leaf_dir("writer").is_none());
-    assert!(matches!(later.retirement("writer", None, &[]), EarlierWork::Unverified));
+    let earlier = later.retirement("writer", None, &[]);
+    if failure.is_some() {
+        assert!(matches!(earlier, EarlierWork::Unverified));
+    } else {
+        assert!(matches!(earlier, EarlierWork::Empty));
+    }
     assert!(later.thread_dir("writer").is_none());
     assert!(!later.project_action_idle("writer"));
     assert!(later.project_action_running("writer"));

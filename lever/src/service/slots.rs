@@ -114,6 +114,7 @@ struct Departure {
 
 enum RetiredWork {
     None,
+    Unverified,
     Commands,
     Recheck(Vec<(u32, u64)>),
 }
@@ -2101,22 +2102,36 @@ impl Service {
         active.chain(
             self.cgroups
                 .retired_threads()
-                .filter(|thread| !matches!(self.retired_work(thread), RetiredWork::None))
+                .filter(|thread| {
+                    matches!(
+                        self.retired_work(thread),
+                        RetiredWork::Commands | RetiredWork::Recheck(_)
+                    )
+                })
                 .cloned(),
         )
     }
 
     pub(super) fn processes_block_end_wait(&self, thread: &str) -> bool {
-        self.cgroups.session_has_other_work(thread) || self.threads_with_processes().any(|id| id == thread)
+        let key = HarnessKey::Thread(thread.into());
+        self.cgroups.session_has_other_work(thread)
+            || !matches!(self.retired_work(thread), RetiredWork::None)
+            || self
+                .harnesses
+                .slots
+                .get(&key)
+                .is_some_and(|slot| self.slot_has_children(&key, slot))
     }
 
     fn retired_work(&self, thread: &str) -> RetiredWork {
-        if !self.cgroups.retired(thread) {
-            return RetiredWork::None;
-        }
+        use crate::cgroup::EarlierWork;
+
         let _pass = crate::sys::cleanup_pass();
-        if self.retirement(thread).confirmed().is_some() {
-            return RetiredWork::Commands;
+        match self.retirement(thread) {
+            EarlierWork::Unverified => return RetiredWork::Unverified,
+            EarlierWork::Present(..) => return RetiredWork::Commands,
+            EarlierWork::Empty if !self.cgroups.retired(thread) => return RetiredWork::None,
+            EarlierWork::Empty => {}
         }
         let groups = self
             .cgroups
@@ -2145,6 +2160,7 @@ impl Service {
     pub(super) fn stop_process_group(&mut self, thread: &str) -> bool {
         self.check_idle_group(thread);
         match self.retired_work(thread) {
+            RetiredWork::Unverified => return false,
             RetiredWork::Commands => return true,
             RetiredWork::Recheck(groups) => {
                 let next = Instant::now() + Duration::from_millis(1);

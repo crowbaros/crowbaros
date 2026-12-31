@@ -97,6 +97,7 @@ pub(crate) enum EarlierWork<'a> {
     Present(&'a str, Option<usize>),
 }
 
+#[cfg(test)]
 impl<'a> EarlierWork<'a> {
     pub(crate) fn confirmed(self) -> Option<(&'a str, Option<usize>)> {
         match self {
@@ -862,7 +863,7 @@ impl CgroupManager {
                         .and_then(|group| group.departing)
                         .is_some_and(|(pid, started)| !sys::identity_ended(pid, started));
                     found = Membership::earlier(dir, session, departing);
-                } else if self.expected_dir(thread_id) == Some(None) {
+                } else if self.unverified_work(thread_id) {
                     found = Membership::unverified();
                 }
             }

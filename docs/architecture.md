@@ -1232,9 +1232,12 @@ that takes no other program's word for who is asking.
   its original `threads/<id>/project-action` path.
   Lever keeps the last verified placement for the life of the thread,
   even if the group empties or disappears. If recovery finds the group
-  missing or replaced, it retires the recorded identity. A group that
-  later appears at the same path cannot inherit the old placement,
-  even if its device and inode match. Before inspecting the groups,
+  missing or replaced, it retires the recorded identity. An empty
+  replacement cannot establish that earlier work ended. Once Lever
+  confirms the original group is gone, losing access or finding a new
+  occupant does not bring the earlier work back. A group that later
+  appears at the same path cannot inherit the old placement, even if
+  its device and inode match. Before inspecting the groups,
   recovery marks their records in the store. It clears those marks
   when it commits the results. If it cannot mark the records, Lever stops before
   accepting work. An interrupted recovery leaves marked placements
@@ -3561,8 +3564,11 @@ Apply these rules at each step of a
   unresolved work visible and its copy reserved. Show an unknown
   count when it cannot be measured. A verified, populated group can
   have an unknown count. If even membership is uncertain, keep the work
-  in Activity and refuse the Stop preview until Lever can check again.
-  Recheck the same evidence on confirmation and at every restart.
+  in Activity and refuse to target that thread. When a parent has
+  independently verified work, leave an attached thread with only
+  unverified work out of the Stop targets. Include its status when
+  checking that the preview still matches. Recheck the same evidence
+  on confirmation and at every restart.
   Signal only verified members.
   Stop the whole group only when every member falls within the scope
   the person chose.
