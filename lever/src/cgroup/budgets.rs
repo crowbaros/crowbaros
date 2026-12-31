@@ -838,7 +838,12 @@ impl CgroupManager {
 
     pub(super) fn observe_exiting_command(&self, thread: &str, member: sys::GroupMember) {
         let root = (member.pid, member.started);
-        if member.pid != member.group || self.command_owner(root) != Some(thread) {
+        if self.command_owner(root) != Some(thread)
+            || member.pid != member.group
+                && self
+                    .registered_groups()
+                    .any(|(group, _)| group.0 == member.group && self.member_of(member, group).unwrap_or(false))
+        {
             return;
         }
         let Some(history) = self.command_history(thread) else {
@@ -865,12 +870,17 @@ impl CgroupManager {
             }
         }
         if unresolved {
-            let handle = sys::GroupHandle::capture(root.0, root.1);
+            let group = if member.pid == member.group {
+                root
+            } else {
+                (member.group, sys::start_time(member.group).unwrap_or_default())
+            };
+            let handle = sys::GroupHandle::capture(group.0, group.1);
             history
                 .unresolved
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(root, UnresolvedGroup { source, handle });
+                .insert(group, UnresolvedGroup { source, handle });
         }
     }
 
