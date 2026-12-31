@@ -224,12 +224,27 @@ fn goal_ordering_a_new_session_or_retired_call_cannot_match_an_earlier_launch() 
     }
 }
 
+fn queue_steer(h: &mut ClaudeHarness) -> String {
+    h.session_to_thread.insert("s".into(), "t".into());
+    assert!(h.can_steer("s"));
+    h.steer("t", 1, "s", None, Default::default(), "An assignment finished.");
+    h.pending_steers[0].uuid.clone()
+}
+
 fn steering() -> (ClaudeHarness, String, String) {
     let (mut h, command) = person();
-    h.session_to_thread.insert("s".into(), "t".into());
-    h.steer("t", 1, "s", None, Default::default(), "An assignment finished.");
-    let uuid = h.pending_steers[0].uuid.clone();
+    let uuid = queue_steer(&mut h);
     (h, command, uuid)
+}
+
+fn result_without_prompt_start() -> (ClaudeHarness, String) {
+    let (mut h, command) = sending();
+    let uuid = queue_steer(&mut h);
+    let mut begin = init();
+    begin["user_message_uuids"] = json!([command]);
+    assert!(heard(&mut h, begin).is_empty());
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+    (h, uuid)
 }
 
 fn start_steer(h: &mut ClaudeHarness, uuid: &str) {
@@ -254,28 +269,67 @@ fn steering_result(h: &mut ClaudeHarness, uuid: &str, expected: TurnOutcome) {
     assert_eq!(*outcome, expected);
 }
 
+fn reply_to_steer(h: &mut ClaudeHarness, uuid: &str) {
+    start_steer(h, uuid);
+    heard(h, hook("lever-prompt", "UserPromptSubmit", "late"));
+    let mut start = init();
+    start["user_message_uuids"] = json!([uuid]);
+    assert!(heard(h, start).is_empty());
+    let text = heard(h, crate::claude::tests::spoken());
+    assert!(matches!(text.as_slice(), [HarnessEvent::TextChunk { .. }]), "{text:?}");
+}
+
 #[test]
 fn a_steer_started_after_the_result_keeps_its_reply_with_the_same_turn() {
     let (mut h, command, uuid) = steering();
     assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
-    start_steer(&mut h, &uuid);
-    heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "late"));
-    let mut start = init();
-    start["user_message_uuids"] = json!([uuid]);
-    assert!(heard(&mut h, start).is_empty());
-    let text = heard(&mut h, crate::claude::tests::spoken());
-    assert!(matches!(text.as_slice(), [HarnessEvent::TextChunk { .. }]), "{text:?}");
-    for event in calling("late-call", "late") {
-        heard(&mut h, event);
+    for (mut h, uuid) in [(h, uuid), result_without_prompt_start()] {
+        reply_to_steer(&mut h, &uuid);
+        for event in calling("late-call", "late") {
+            heard(&mut h, event);
+        }
+        assert!(!claim(&mut h, "late-call"));
+        steering_result(&mut h, &uuid, TurnOutcome::Done);
+        let command = send(&mut h, 8);
+        let next = heard(&mut h, lifecycle(&command, "started"));
+        assert!(matches!(
+            next.as_slice(),
+            [HarnessEvent::PromptAccepted { turn: 8, .. }]
+        ));
     }
-    assert!(!claim(&mut h, "late-call"));
-    steering_result(&mut h, &uuid, TurnOutcome::Done);
-    let command = send(&mut h, 8);
-    let next = heard(&mut h, lifecycle(&command, "started"));
-    assert!(matches!(
-        next.as_slice(),
-        [HarnessEvent::PromptAccepted { turn: 8, .. }]
-    ));
+}
+
+#[test]
+fn stop_reaches_a_late_steer_even_when_the_prompt_had_no_start_event() {
+    let (mut h, uuid) = result_without_prompt_start();
+    h.cancel_prompt("s", Some(7));
+    start_steer(&mut h, &uuid);
+    assert!(h.stop_requested);
+    steering_result(&mut h, &uuid, TurnOutcome::Stopped);
+    assert!(!h.stop_requested);
+}
+
+#[test]
+fn a_refused_prompt_does_not_wait_for_a_late_steer_result() {
+    let (mut h, command) = sending();
+    let uuid = queue_steer(&mut h);
+    assert!(heard(&mut h, lifecycle(&command, "refused")).is_empty());
+    let events = heard(&mut h, lifecycle(&uuid, "started"));
+    let [
+        HarnessEvent::SteerAnswered {
+            steer: 1,
+            taken: Ok(()),
+        },
+        HarnessEvent::PromptFinished {
+            turn: 7,
+            outcome: TurnOutcome::Failed(failure),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert!(failure.prompt_refused);
 }
 
 #[test]
@@ -286,14 +340,8 @@ fn a_late_steer_on_a_failed_turn_cannot_answer_the_next_prompt() {
         result["is_error"] = json!(true);
         result["errors"] = json!(["Original failure."]);
         assert!(heard(&mut h, result).is_empty());
-        start_steer(&mut h, &uuid);
-        heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "late"));
-        let mut start = init();
-        start["user_message_uuids"] = json!([uuid]);
-        assert!(heard(&mut h, start).is_empty());
+        reply_to_steer(&mut h, &uuid);
         assert!(!h.can_steer("s"));
-        let text = heard(&mut h, crate::claude::tests::spoken());
-        assert!(matches!(text.as_slice(), [HarnessEvent::TextChunk { .. }]), "{text:?}");
         if stop {
             h.cancel_prompt("s", Some(7));
             steering_result(&mut h, &uuid, TurnOutcome::Stopped);

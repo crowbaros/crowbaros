@@ -2538,6 +2538,8 @@ impl ClaudeHarness {
             self.resume_pending_prompt();
             return;
         };
+        self.prompt_taken = true;
+        self.pending_prompt.request = None;
         self.finish_prompt(turn, thread_id, outcome, events);
     }
 
