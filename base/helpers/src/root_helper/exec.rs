@@ -693,14 +693,24 @@ pub(super) fn failure_detail<'a>(act: &ResolvedAct, stderr: &'a str, last_stdout
 }
 
 pub(super) fn run_approved_plan(
-    plan: ResolvedPlan,
+    mut plan: ResolvedPlan,
     op: String,
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
     emit: &mut dyn FnMut(RootReply),
     take_turn: TakeTurn<'_>,
+    selection_current: &mut dyn FnMut(String) -> bool,
 ) -> (RootReply, String, String) {
     let mut running = Some(hold_acts());
+    if let ResolvedPlan::Files(act) = &mut plan
+        && let Err((code, message)) = backend.files().confirm_selection(act, selection_current)
+    {
+        return (
+            RootReply::Error { code, message },
+            op,
+            "refused:selection_changed".into(),
+        );
+    }
     if plan.changes_software()
         && let Err((code, message)) = refuse_while_a_restore_waits(backend)
     {

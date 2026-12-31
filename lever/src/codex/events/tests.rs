@@ -740,6 +740,7 @@ fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first
     let mut codex = codex_with_closed_stdin();
     codex.protocol.initialized = false;
     codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
+        system_copy: false,
         cwd: "/tmp".into(),
         model: "sample".into(),
         effort: "high".into(),
@@ -769,6 +770,7 @@ fn a_helper_beside_an_unused_fork_ends_only_a_read_only_session() {
         let mut codex = test_codex("cat >/dev/null", None);
         codex.protocol.limited = read_only.then(|| {
             review::Limited::new(crate::harness::LimitedSession {
+                system_copy: false,
                 cwd: "/tmp".into(),
                 model: "sample".into(),
                 effort: "high".into(),
@@ -1182,6 +1184,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
 fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() {
     let mut codex = test_codex("cat >/dev/null", None);
     codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
+        system_copy: false,
         collaborate: false,
         delegates: false,
         access: crowbar_protocol::lever::DelegateAccess::Commands,
@@ -1432,6 +1435,7 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
     codex.protocol.clear_discard();
 
     codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
+        system_copy: false,
         collaborate: false,
         delegates: false,
         access: crowbar_protocol::lever::DelegateAccess::Commands,
@@ -2102,6 +2106,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     let held = || {
         let mut codex = test_codex("cat >/dev/null", None);
         codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
+            system_copy: false,
             collaborate: true,
             delegates: false,
             access: crowbar_protocol::lever::DelegateAccess::Commands,

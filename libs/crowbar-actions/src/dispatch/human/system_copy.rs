@@ -41,7 +41,8 @@ pub(super) fn list(output: &Value) -> String {
                     .map_or_else(|| "yours".to_owned(), |thread| format!("thread {}", printable(thread)));
                 let created = copy.created.as_deref().unwrap_or("time unknown");
                 let in_use = if copy.in_use { "  in use" } else { "" };
-                format!("{}  {created}  {whose}{in_use}", copy.id)
+                let delegated = if copy.delegated { "  delegated experiment" } else { "" };
+                format!("{}  {created}  {whose}{delegated}{in_use}", copy.id)
             })
             .collect();
         lines.extend(list.unfinished.iter().map(|id| {

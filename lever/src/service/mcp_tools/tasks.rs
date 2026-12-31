@@ -448,13 +448,15 @@ impl Service {
                     {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
                     }
-                    if proposal.unreviewed {
-                        proposal.request.allow_unreviewed = Some(proposal.parent.mode.clone());
-                    }
-                    proposal.allowed = true;
                     if let Some(elsewhere) = allowed.elsewhere {
                         proposal.members = elsewhere;
                     }
+                    if proposal.unreviewed
+                        && self.needs_unreviewed_consent(thread, &proposal.parent, &proposal.members)?
+                    {
+                        proposal.request.allow_unreviewed = Some(proposal.parent.mode.clone());
+                    }
+                    proposal.allowed = true;
                 }
                 TaskTool::Give(Box::new(proposal))
             }

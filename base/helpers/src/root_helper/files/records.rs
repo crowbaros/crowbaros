@@ -12,6 +12,7 @@ use crowbar_ipc::root_helper::{
     AppliedFile, AppliedFileState, AppliedRecord, AppliedState, RootErrorCode, SystemCopyEdit, is_valid_applied_record,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -113,6 +114,17 @@ fn random_id() -> io::Result<String> {
     Ok(format!("a-{}", name.iter().collect::<String>()))
 }
 
+fn order_simultaneous_undos(records: &mut [Kept]) {
+    for start in 0..records.len().saturating_sub(1) {
+        let remaining = &mut records[start..];
+        let undone: BTreeSet<_> = remaining.iter().filter_map(|act| act.undoes.as_deref()).collect();
+        let Some(next) = remaining.iter().position(|act| !undone.contains(act.record.as_str())) else {
+            break;
+        };
+        remaining[..=next].rotate_right(1);
+    }
+}
+
 impl Records {
     fn at(&self, record: &str, ending: &str) -> PathBuf {
         self.folder.join(format!("{record}{ending}"))
@@ -165,6 +177,9 @@ impl Records {
             .map_err(|error| failed("The records could not be read", error))?;
         let mut every: Vec<Kept> = names.iter().filter_map(|record| self.read(record).ok()).collect();
         every.sort_by(|a, b| (b.created_ms, &b.record).cmp(&(a.created_ms, &a.record)));
+        for tied in every.chunk_by_mut(|a, b| a.created_ms == b.created_ms) {
+            order_simultaneous_undos(tied);
+        }
         Ok(every)
     }
 
@@ -210,14 +225,29 @@ impl Records {
         Ok(())
     }
 
+    pub(super) fn next_id(&self) -> Result<String, Refusal> {
+        loop {
+            let id = random_id().map_err(|error| failed("Nothing changed. Its record could not be named", error))?;
+            if !self.at(&id, ENDING).exists() {
+                return Ok(id);
+            }
+        }
+    }
+
     /// Writes the record of an act that is about to begin.
     pub(super) fn begin(&self, act: &FilesAct, tree: &Tree) -> Result<Kept, Refusal> {
         self.make_room(tree, act.undoes.as_deref())?;
         let unwritten = |error| failed("Nothing changed. Its record could not be written", error);
-        let mut record = random_id().map_err(unwritten)?;
-        while self.at(&record, ENDING).exists() {
-            record = random_id().map_err(unwritten)?;
-        }
+        let record = match &act.pending_record {
+            Some(id) if !self.at(id, ENDING).exists() => id.clone(),
+            Some(_) => {
+                return Err((
+                    RootErrorCode::Conflict,
+                    "This selection already has a record. No files changed.".into(),
+                ));
+            }
+            None => self.next_id()?,
+        };
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let kept = Kept {
             version: VERSION,

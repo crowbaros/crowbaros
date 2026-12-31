@@ -6,13 +6,14 @@ use super::copies::{Taken, not_made};
 use super::ordinary::{CHANGED, Giving};
 use super::place::{ONLY_READS, chosen_place, still_possible};
 use super::refusal::{Refusal, UNVERIFIED, denied};
+use super::selection::{ChosenTargets, in_system_copy};
 use super::{
     CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint, ProjectError,
     Service, ThreadMeta, factory, refused, storage, told_to_agent,
 };
 use crate::store::{ChosenCopy, CopyRoot, DelegateGroup};
 use crowbar_protocol::lever::{
-    Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, Teammate, TurnDelegate,
+    Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, LaunchWorkspace, ProjectDelegation, Teammate,
     mode_can_write, same_access,
 };
 
@@ -33,23 +34,6 @@ pub(in crate::service) enum DelegatePlans {
     CheckBindings,
     Copies(CopyOrders, usize),
     Ready(Vec<DelegatePlan>, Option<FolderFingerprint>, u8),
-}
-
-fn chosen_access(targets: &[TurnDelegate], choice: &Assignment) -> Option<DelegateAccess> {
-    let same_role = |target: &TurnDelegate| {
-        target.saved.as_ref().is_some_and(|saved| {
-            saved.members.iter().any(|member| {
-                choice.role.as_ref() == Some(&member.role)
-                    && member.target.matches(&choice.instance, &choice.model, &choice.effort)
-            })
-        })
-    };
-    let named = targets.iter().any(same_role);
-    targets
-        .iter()
-        .filter(|target| !named || target.saved.is_none() || same_role(target))
-        .filter_map(|target| target.chosen_access(choice))
-        .reduce(|one, other| if one.exceeds(other) { other } else { one })
 }
 
 fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
@@ -172,56 +156,41 @@ impl Service {
             )));
         }
         let giving = self.giving(&request.thread, parent)?;
-        let chosen = match requester {
-            DelegateRequester::Person => Vec::new(),
+        let mut chosen = match requester {
+            DelegateRequester::Person => ChosenTargets::default(),
             DelegateRequester::Agent { .. } => self.chosen_targets(request)?,
         };
-        let mut proposed = request
-            .assignments
-            .iter()
-            .enumerate()
-            .map(|(index, choice)| {
-                let place = shown.and_then(|shown| shown.get(index)?.place());
-                let chosen = chosen_access(&chosen, choice);
-                match self.propose_one(&giving, parent, request, (index, place), chosen) {
-                    Ok(Proposed::Start {
-                        given: Given::Limited(access, Some(why)),
-                        ..
-                    }) if matches!(requester, DelegateRequester::Person) => Err(refused(&format!(
+        let mut proposed = Vec::with_capacity(needed);
+        for (index, choice) in request.assignments.iter().enumerate() {
+            let place = shown.and_then(|shown| shown.get(index)?.place());
+            let chosen = chosen.take_access(request, index, place);
+            let mut member = match self.propose_one(&giving, parent, request, (index, place), chosen) {
+                Ok(Proposed::Start {
+                    given: Given::Limited(access, Some(why)),
+                    ..
+                }) if matches!(requester, DelegateRequester::Person) => {
+                    return Err(refused(&format!(
                         "{why} Nothing was sent. Give an access this harness offers, such as {}, to go on.",
                         access.id()
-                    ))),
-                    Ok(proposed) => Ok(proposed),
-                    Err(refusal) => refusal.recorded(choice.access.or(chosen)),
+                    )));
                 }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        for (index, choice) in request.assignments.iter().enumerate() {
-            let (earlier, rest) = proposed.split_at_mut(index);
-            rest[0].refuse_after(&choice.after, earlier);
+                Ok(member) => member,
+                Err(refusal) => refusal.recorded(choice.access.or(chosen))?,
+            };
+            member.refuse_after(&choice.after, &proposed);
+            if place.is_none()
+                && let (Proposed::Refused { access, .. }, Some(limit)) = (&mut member, chosen)
+                && access.exceeds(limit)
+            {
+                *access = limit;
+            }
+            proposed.push(member);
         }
         if shown.is_none() {
             self.choose_places(parent, request, &mut proposed)?;
         }
         starting(requester, request, &proposed)?;
         Ok(proposed)
-    }
-
-    fn chosen_targets(&self, request: &DelegateGroup) -> Result<Vec<TurnDelegate>, RequestOutcome> {
-        let record = self.recorded();
-        if let Some(target) = record.turn_delegate(&request.thread, request.turn).map_err(storage)? {
-            return Ok(vec![target]);
-        }
-        let mut limits = record.report_limits(&request.thread, request.turn).map_err(storage)?;
-        if let Ok(choices) = record.standing_choices(&request.thread, request.turn) {
-            limits.extend(
-                choices
-                    .into_iter()
-                    .filter(|choice| choice.remote.is_none())
-                    .map(|choice| choice.target),
-            );
-        }
-        Ok(limits)
     }
 
     fn return_mode(
@@ -306,6 +275,23 @@ impl Service {
                 Refusal::Access(reason)
             }
         })?;
+        let system_copy = in_system_copy(choice, shown);
+        let given = if system_copy {
+            if earlier.is_some()
+                || request.messages
+                || request.alternatives
+                || request.fleet.is_some()
+                || !choice.files.is_empty()
+                || !given.writes()
+                || chosen.is_some_and(DelegateAccess::limited)
+            {
+                return Err(denied(super::system::REQUIRES_WRITE));
+            }
+            let access = self.system_copy_access(giving, inst, &parent.cwd).map_err(denied)?;
+            Given::Limited(access, None)
+        } else {
+            given
+        };
         let given = match given {
             Given::Limited(access, why) => {
                 self.check_read_only_brief(request)?;
@@ -353,6 +339,14 @@ impl Service {
                 return Err(denied(format!("{}. {reason}", role.offer.name)));
             }
         }
+        if system_copy {
+            return Ok(Proposed::Start {
+                given,
+                chosen: None,
+                less: None,
+                place: Place::SystemCopy,
+            });
+        }
         let writes = given.writes();
         let copied = || {
             let copied = self.copied_folder(&request.thread, parent, &giving.mode, None)?;
@@ -380,11 +374,9 @@ impl Service {
                 place
             }
             (None, Some(shown)) => still_possible(shown, writes, copied)?,
-            (None, None) if request.alternatives && choice.workspace.is_none() => chosen_place(
-                Some(&crowbar_protocol::lever::LaunchWorkspace::Copy(Box::default())),
-                writes,
-                copied,
-            )?,
+            (None, None) if request.alternatives && choice.workspace.is_none() => {
+                chosen_place(Some(&LaunchWorkspace::Copy(Box::default())), writes, copied)?
+            }
             (None, None) => chosen_place(choice.workspace.as_ref(), writes, copied)?,
         };
         let gets = given.access();
@@ -489,6 +481,9 @@ impl Service {
             let why = member.why();
             if let Proposed::Start { given, place, .. } = member {
                 let planned = self.plan_delegate(&planning, choice, given).and_then(|mut plan| {
+                    if *place == Place::SystemCopy {
+                        plan.place_in_system_copy().map_err(denied)?;
+                    }
                     if places == 0 && (request.fleet.is_some() || request.messages || choice.continue_child.is_some()) {
                         return Err(Refusal::Request(refused(
                             "This project has too few places to start this group. Wait for a place or give fresh tasks without messages.",
@@ -498,7 +493,7 @@ impl Service {
                         return Ok(DelegatePlan::Waits {
                             access: plan.access(),
                             mode: plan.mode(),
-                            carries_tools: plan.carries_tools(),
+                            tools: plan.tools(),
                             allowed: check.allowed,
                             why,
                             copy: self.later_copy(check, index, parent, place, &plan, result)?,
@@ -535,7 +530,7 @@ impl Service {
                         continue;
                     }
                     Err(refusal) => {
-                        *member = refusal.recorded(Some(given.access()))?;
+                        *member = refusal.recorded(Some(given.chosen_access(place)))?;
                     }
                 }
             }
@@ -547,8 +542,13 @@ impl Service {
                     } if !access.limited() => Some(mode.clone()),
                     _ => None,
                 };
+                let selected = matches!(requester, DelegateRequester::Person) || index < request.retries.len();
+                let system_copy = !access.limited()
+                    && (selected && in_system_copy(choice, None)
+                        || check.allowed && check.proposed[index].place() == Some(&Place::SystemCopy));
                 plans.push(DelegatePlan::Refused {
                     access: *access,
+                    system_copy,
                     chosen_mode,
                     reason: reason.clone(),
                 });
@@ -591,7 +591,7 @@ impl Service {
         result: &ProjectResult,
     ) -> Result<Option<Box<ChosenCopy>>, Refusal> {
         match (place, plan) {
-            (Place::Folder, _) => Ok(None),
+            (Place::Folder | Place::SystemCopy, _) => Ok(None),
             (Place::Copy { options, why, .. }, DelegatePlan::Parent { .. }) => {
                 let choice = &check.request.assignments[index];
                 let project = match self.taken(check, index, place, result)? {
@@ -660,7 +660,7 @@ impl Service {
                     return self.continue_limited(planning, choice, inst, child, *access, name);
                 }
                 Ok(DelegatePlan::Limited {
-                    carries_tools: factory::can_collaborate(inst.kind),
+                    tools: crate::store::DelegateTools::for_harness(factory::can_collaborate(inst.kind)),
                     child: format!("t-{}", crate::sys::random_hex(6)),
                     name,
                     access: *access,
@@ -748,7 +748,7 @@ impl Service {
         let task = record
             .task_for_child(child)
             .map_err(storage)?
-            .filter(|(of, task)| of == parent && !task.independent)
+            .filter(|(of, task)| of == parent && !task.independent && task.system_copy.is_none())
             .map(|(_, task)| task)
             .ok_or_else(|| denied(NOT_CONTINUED))?;
         if self.machine_turns_stopped(child)
@@ -860,10 +860,10 @@ impl Service {
         record
             .limited_session(child, &inst.id)
             .map_err(storage)?
-            .filter(|session| session.access == access)
+            .filter(|session| !session.system_copy && session.access == access)
             .ok_or_else(unavailable)?;
         Ok(DelegatePlan::Limited {
-            carries_tools: factory::can_collaborate(inst.kind),
+            tools: crate::store::DelegateTools::for_harness(factory::can_collaborate(inst.kind)),
             child: child.into(),
             name,
             access,

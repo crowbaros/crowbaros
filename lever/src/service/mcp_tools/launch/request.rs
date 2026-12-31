@@ -17,6 +17,9 @@ pub(super) fn validate(args: &LaunchThread) -> Result<(), RequestOutcome> {
             "Choose one destination. Give a project, one of its registered folders as cwd or plain_talk set to true.",
         ));
     }
+    if matches!(args.workspace, Some(LaunchWorkspace::SystemCopy {})) {
+        return Err(invalid("Only a fresh delegate can work in a system copy."));
+    }
     if args.create_folder {
         return Err(invalid("Launch cannot create folders. Open the project first."));
     }

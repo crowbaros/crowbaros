@@ -1,7 +1,10 @@
 use super::{Assignment, DelegateGroup, IN_OWN_COPY, LIMITED_ACCESS, Store, from_json, limited_to};
-use crate::store::{DelegatePlan, PreviousRole, ResolvedRole};
-use crowbar_protocol::lever::{MemberTarget, SavedChoice, SavedMember, TaskRole, Teammate};
+use crate::store::{DelegatePlan, DelegateTools, PreviousRole, ResolvedRole};
+use crowbar_protocol::lever::{
+    DelegateAccess, MemberTarget, SavedChoice, SavedMember, TaskRole, Teammate, TurnDelegate,
+};
 use rusqlite::{OptionalExtension, params};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(serde::Serialize)]
 struct AssignedRole {
@@ -49,7 +52,11 @@ pub(super) fn assigned_role(
                 model: assignment.model.clone(),
                 effort: assignment.effort.clone(),
             },
-            access: plan.access(),
+            access: if plan.tools() == DelegateTools::SystemCopy {
+                DelegateAccess::Parent
+            } else {
+                plan.access()
+            },
             mode: match plan {
                 DelegatePlan::Refused { chosen_mode, .. } => chosen_mode.clone(),
                 _ => (!plan.access().limited()).then(|| plan.mode()),
@@ -58,6 +65,278 @@ pub(super) fn assigned_role(
         }],
     });
     serde_json::to_string(&AssignedRole { task, choice }).map_err(|error| error.to_string())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum MemberUse {
+    Chosen,
+    Alternate,
+    Limit,
+}
+
+#[derive(serde::Serialize)]
+struct MemberIndex {
+    turn: u64,
+    member: usize,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct MessageMember {
+    claim: MemberUse,
+    #[serde(flatten)]
+    index: Option<MemberIndex>,
+    refused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved: Option<Box<SavedChoice>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access: Option<DelegateAccess>,
+}
+
+impl MessageMember {
+    fn limit(target: &TurnDelegate) -> Self {
+        Self {
+            claim: MemberUse::Limit,
+            index: None,
+            refused: true,
+            saved: target.saved.clone(),
+            access: Some(target.access),
+        }
+    }
+
+    fn new(turn: u64, target: &TurnDelegate, member: usize, refused: bool, claim: MemberUse) -> Self {
+        let saved = target.saved.as_ref().filter(|_| refused).map(|choice| {
+            let mut selected = choice.clone();
+            selected.members = vec![choice.members[member].clone()];
+            selected
+        });
+        let access = refused.then(|| saved.as_ref().map_or(target.access, |choice| choice.members[0].access));
+        Self {
+            claim,
+            index: Some(MemberIndex { turn, member }),
+            refused,
+            saved,
+            access,
+        }
+    }
+}
+
+struct EarlierMember {
+    task: String,
+    refused: bool,
+    alternate: bool,
+}
+
+fn named_member(target: &TurnDelegate, choice: &Assignment) -> Option<usize> {
+    let Some(saved) = &target.saved else {
+        return target
+            .matches_assignment(&choice.instance, &choice.model, &choice.effort)
+            .then_some(0);
+    };
+    saved.members.iter().position(|member| {
+        choice.role.as_ref() == Some(&member.role)
+            && member.target.matches(&choice.instance, &choice.model, &choice.effort)
+    })
+}
+
+impl Store {
+    fn earlier_members(&self, request: &DelegateGroup, turn: u64) -> Result<BTreeMap<usize, EarlierMember>, String> {
+        let failed = |e| format!("could not check the chosen members: {e}");
+        self.conn
+            .prepare_cached(
+                "SELECT m.value->>'$.member', t.id, m.value->>'$.refused',
+                coalesce(m.value->>'$.claim'='alternate', NOT EXISTS (SELECT 1 FROM meta WHERE key='task_role:'||t.id))
+                  AND NOT EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id)
+             FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN meta m ON m.key='message_member:'||t.id
+             WHERE g.parent_thread=?1 AND g.parent_turn BETWEEN ?2 AND ?3 AND t.replaced_turn IS NULL
+               AND m.value->>'$.turn'=?2 AND m.value->>'$.retry' IS NULL AND m.value->>'$.claim' IS NOT 'limit'",
+            )
+            .map_err(failed)?
+            .query_map(params![request.thread, turn as i64, request.turn as i64], |row| {
+                Ok((
+                    usize::from(row.get::<_, u16>(0)?),
+                    EarlierMember {
+                        task: row.get(1)?,
+                        refused: row.get(2)?,
+                        alternate: row.get(3)?,
+                    },
+                ))
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    fn reserve_named_members(
+        &self,
+        turn: u64,
+        target: &TurnDelegate,
+        reserved: &BTreeSet<usize>,
+        starts: &BTreeSet<usize>,
+        prior: &mut BTreeMap<usize, EarlierMember>,
+    ) -> Result<(), String> {
+        let Some(saved) = &target.saved else {
+            return Ok(());
+        };
+        for &named in starts.iter().chain(reserved.difference(starts)) {
+            let Some(previous) = prior.get(&named).filter(|member| member.alternate) else {
+                continue;
+            };
+            let original = &saved.members[named];
+            let free = saved
+                .members
+                .iter()
+                .enumerate()
+                .filter(|(index, other)| {
+                    !starts.contains(index)
+                        && (!reserved.contains(index) || starts.contains(&named) && !previous.refused)
+                        && !prior.contains_key(index)
+                        && original.target == other.target
+                        && original.continue_child == other.continue_child
+                })
+                .min_by_key(|(index, other)| {
+                    (
+                        reserved.contains(index),
+                        original.access != other.access,
+                        original.mode != other.mode,
+                    )
+                });
+            if let Some((next, _)) = free {
+                let pick = MessageMember::new(turn, target, next, previous.refused, MemberUse::Alternate);
+                self.save_message_member(&previous.task, &pick)?;
+                if let Some(previous) = prior.remove(&named) {
+                    prior.insert(next, previous);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn message_members(&self, request: &DelegateGroup) -> Result<BTreeMap<usize, MessageMember>, String> {
+        let Some((turn, target)) = &request.message_choice else {
+            return Ok(request
+                .unapproved
+                .iter()
+                .filter_map(|(&index, limit)| Some((index, MessageMember::limit(limit.as_ref()?))))
+                .collect());
+        };
+        let mut result = BTreeMap::new();
+        let mut order = request
+            .assignments
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| {
+                (
+                    index,
+                    request.unapproved.contains_key(&index),
+                    named_member(target, choice),
+                )
+            })
+            .collect::<Vec<_>>();
+        let reserved = order
+            .iter()
+            .filter_map(|&(_, _, member)| member)
+            .collect::<BTreeSet<_>>();
+        let mut prior = self.earlier_members(request, *turn)?;
+        let starts = order
+            .iter()
+            .filter(|(_, refused, _)| !refused)
+            .filter_map(|&(_, _, member)| member)
+            .collect();
+        self.reserve_named_members(*turn, target, &reserved, &starts, &mut prior)?;
+        let mut assigned = BTreeSet::new();
+        for (_, refused, named) in &mut order {
+            if !*refused
+                && named.is_some_and(|at| prior.get(&at).is_some_and(|old| !old.refused) || !assigned.insert(at))
+            {
+                *named = None;
+            }
+        }
+        order.sort_by_key(|&(_, refused, named)| (refused, named.is_none()));
+        let mut used = BTreeSet::new();
+        let mut alternates = BTreeSet::new();
+        let limited = |at: usize| {
+            target
+                .saved
+                .as_ref()
+                .is_some_and(|saved| saved.members[at].access.limited())
+        };
+        for (index, refused, named) in order {
+            let choice = &request.assignments[index];
+            if let Some(at) = named
+                && refused
+                && limited(at)
+                && (alternates.contains(&at) || prior.get(&at).is_some_and(|old| old.alternate && !old.refused))
+            {
+                result.insert(index, MessageMember::new(*turn, target, at, true, MemberUse::Limit));
+                continue;
+            }
+            let member = named.or_else(|| {
+                let limit = target.chosen_access(choice)?;
+                target
+                    .saved
+                    .as_ref()?
+                    .members
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, member)| {
+                        member.target.matches(&choice.instance, &choice.model, &choice.effort)
+                            && !used.contains(at)
+                            && prior.get(at).is_none_or(|old| !refused && old.refused)
+                    })
+                    .min_by_key(|(at, member)| {
+                        (
+                            reserved.contains(at),
+                            prior.contains_key(at),
+                            member.access != limit,
+                            choice.continue_child != member.continue_child,
+                        )
+                    })
+                    .map(|(at, _)| at)
+            });
+            let Some(member) = member.filter(|m| used.insert(*m)) else {
+                continue;
+            };
+            if let Some(old) = prior.get(&member) {
+                if !old.refused || refused {
+                    continue;
+                }
+                if named.is_none() && !old.alternate && limited(member) {
+                    let limit = MessageMember::new(*turn, target, member, true, MemberUse::Limit);
+                    self.save_message_member(&old.task, &limit)?;
+                } else {
+                    self.conn
+                        .execute(
+                            "UPDATE tasks SET replaced_turn=?2 WHERE id=?1 AND replaced_turn IS NULL",
+                            params![old.task, request.turn as i64],
+                        )
+                        .map_err(|e| format!("could not replace the chosen member: {e}"))?;
+                }
+            }
+            let claim = if named.is_some() {
+                MemberUse::Chosen
+            } else {
+                if !refused {
+                    alternates.insert(member);
+                }
+                MemberUse::Alternate
+            };
+            result.insert(index, MessageMember::new(*turn, target, member, refused, claim));
+        }
+        Ok(result)
+    }
+
+    pub(super) fn save_message_member(&self, id: &str, member: &MessageMember) -> Result<(), String> {
+        let data = serde_json::to_string(member).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO meta (key,value) VALUES ('message_member:'||?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![id, data],
+            )
+            .map_err(|e| format!("could not save the chosen member: {e}"))?;
+        Ok(())
+    }
 }
 
 fn failed(error: rusqlite::Error) -> String {
@@ -116,7 +395,7 @@ impl Store {
                 FROM task_groups g JOIN tasks t ON g.id=t.group_id
                 JOIN meta m ON m.key='task_role:'||t.id
                 JOIN meta p ON p.key='task_project:'||g.id AND p.value=?2
-                WHERE g.parent_thread=?1 AND t.state<>'refused'
+                WHERE g.parent_thread=?1 AND t.state<>'refused' AND t.system_copy IS NULL
                   AND NOT EXISTS (SELECT 1 FROM waiting_tasks w WHERE w.task=t.id)
             )
             SELECT r.team,r.role,t.child_thread,t.id,t.limited_to,t.instance,t.model,t.effort,

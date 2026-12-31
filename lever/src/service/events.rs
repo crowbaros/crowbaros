@@ -134,6 +134,7 @@ impl Service {
                 if key.thread_id() != Some(thread_id.as_str()) {
                     return Effects::default();
                 }
+                self.invalidate_child_isolation(&thread_id);
                 if let Err(err) = self
                     .record()
                     .set_planning(&thread_id, on.then_some(session_id.as_str()))
@@ -176,7 +177,10 @@ impl Service {
                     .record()
                     .effective_access(&thread_id, session_id.as_deref(), &mode, &configured, source)
                 {
-                    Ok(Some(change)) => effects.broadcasts.push(thread_updated(&thread_id, change)),
+                    Ok(Some(change)) => {
+                        self.invalidate_child_isolation(&thread_id);
+                        effects.broadcasts.push(thread_updated(&thread_id, change));
+                    }
                     Ok(None) => {}
                     Err(err) => {
                         store_failed(log, &err);
@@ -1040,6 +1044,7 @@ impl Service {
                 if reconciled_mode == crowbar_protocol::lever::CHOOSE_ACCESS {
                     needs_access = true;
                 } else if tightened && reconciled_mode != active_mode {
+                    self.invalidate_child_isolation(thread_id);
                     self.record().session_mode(thread_id, &reconciled_mode, log);
                     mc.mode_changed_to = Some(reconciled_mode.clone());
                     effects.broadcasts.push(thread_updated(
@@ -1595,12 +1600,8 @@ impl Service {
             let levels = harness.session_effort(session_id).map_or_default(|s| s.options.clone());
             self.note_efforts(inst_id, CatalogSource::Session(thread_id), &model, levels, log);
         }
-        let moving = self
-            .recorded()
-            .meta(thread_id)
-            .ok()
-            .flatten()
-            .filter(ThreadMeta::has_pending_move);
+        let meta = self.recorded().meta(thread_id).ok().flatten();
+        let moving = meta.as_ref().filter(|meta| meta.has_pending_move());
         if !self.settling(thread_id) && moving.is_none() {
             let mut model_changed = false;
             if let Some(model) = current_model {
@@ -1620,10 +1621,13 @@ impl Service {
             }
         }
         if let Some(mode) = current_mode {
+            if meta.as_ref().is_none_or(|meta| meta.mode != mode) {
+                self.invalidate_child_isolation(thread_id);
+            }
             if let Some(meta) = moving {
                 effects.broadcasts.extend(self.session_mode_before_move(
                     thread_id,
-                    &meta,
+                    meta,
                     instance_id.as_deref(),
                     &mode,
                     log,
@@ -1640,12 +1644,7 @@ impl Service {
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
             if !crate::factory::is_auto(&mode)
                 && self.turns.working_turn(thread_id).is_none()
-                && self
-                    .recorded()
-                    .meta(thread_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|meta| crate::factory::is_auto(&meta.mode))
+                && meta.as_ref().is_some_and(|meta| crate::factory::is_auto(&meta.mode))
             {
                 return effects;
             }

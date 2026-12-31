@@ -341,6 +341,108 @@ fn a_return_shows_both_the_access_and_messages_in_a_narrow_drawer_at_large_text(
 }
 
 #[test]
+fn a_team_draft_names_each_access_and_lets_the_person_review_it_without_sending() {
+    use crate::agent::AgentEvent;
+    let (mut cx, model) = super::large_text_drawer(new_thread_before_inventory);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let draft = "Check @\"/work/reviewer\" ";
+    win.simulate_input(&format!("{draft}@second-look"));
+    win.run_until_parked();
+    let refresh = |win: &mut VisualTestContext| {
+        let menu = model.read_with(win, |m, _| m.agent.render_snapshot().menu.unwrap());
+        assert_eq!(menu.wants, Some(crate::agent::slash::Wants::DelegateTargets));
+        model.update(win, |m, _| {
+            let saved = serde_json::from_value(json!({
+            "roles":{"work":[{"name":"researcher","requires":"none"}],"reader":[{"name":"reviewer","requires":"none"}]},
+            "teams":[{"name":"second-look","members":[{"role":"researcher"},{"role":"reviewer"}]}]
+        }))
+        .unwrap();
+            let models = json!([{"id":"one","efforts":["high"]}]);
+            let targets = serde_json::from_value(json!([
+            {"instance":"work","name":"Work","status":"available","access":"parent","mode":"ask-first","models":models},
+            {"instance":"reader","name":"Reader","status":"available","access":"commands","models":models,
+            "why":"Only read-only commands are available.",
+            "read_only":{"status":"available","access":["commands"],"messages":true,"models":models}}
+        ]))
+        .unwrap();
+            m.agent.handle_event(AgentEvent::DelegateTargets {
+                saved: Some(Box::new(saved)),
+                key: m.agent.state().delegate_targets_key(),
+                targets,
+                parent_mode: "ask-first".into(),
+                capacity: None,
+            });
+        });
+        win.update(|w, _| w.refresh());
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    };
+    refresh(win);
+    for id in [
+        "team:second-look",
+        "pick:researcher:work:one:high:parent",
+        "pick:reviewer:reader:one:high:commands",
+    ] {
+        assert!(control_bounds(&view, win, id).is_some(), "{id}");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+    }
+    let staged = model.read_with(win, |m, _| m.agent.render_snapshot().staged_delegate.unwrap());
+    for keyboard in [false, true] {
+        let tray = win.debug_bounds("staged-material").unwrap();
+        let nodes = Nodes::shown(win);
+        let researcher = nodes.named(Role::Label, "researcher · one · Ask first");
+        let reviewer = nodes.named(Role::Label, "reviewer · one · Read-only commands · No project edits");
+        let lock = win.debug_bounds("team-read-only:1").unwrap();
+        assert!(inside(lock, reviewer));
+        assert!(win.debug_bounds("team-read-only:0").is_none());
+        let review = nodes.named(Role::Button, "Review access");
+        let next = win.debug_bounds("team-review-arrow").unwrap();
+        assert!(inside(next, review));
+        assert!(review.bottom() < researcher.top());
+        let remove = control_bounds(&view, win, "remove-staged-delegate").unwrap();
+        let rows = [
+            ("researcher".into(), researcher),
+            ("reviewer".into(), reviewer),
+            ("review".into(), review),
+            ("remove".into(), remove),
+        ];
+        assert_apart("team", &rows);
+        for (key, bounds) in rows {
+            assert!(inside(bounds, tray), "{key}: {bounds:?} in {tray:?}");
+        }
+        if keyboard {
+            super::focus_button(win, "Review access");
+            win.simulate_keystrokes("enter");
+        } else {
+            win.simulate_click(review.center(), Default::default());
+        }
+        win.run_until_parked();
+        refresh(win);
+        assert!(control_bounds(&view, win, "member:reviewer").is_some());
+        if !keyboard {
+            let review = Nodes::shown(win).named(Role::Button, "Review access");
+            win.simulate_click(review.center(), Default::default());
+            win.run_until_parked();
+            assert!(control_bounds(&view, win, "member:reviewer").is_some());
+        }
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert!(control_bounds(&view, win, "member:reviewer").is_none());
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), draft);
+            assert_eq!(m.agent.render_snapshot().staged_delegate.as_ref(), Some(&staged));
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[test]
 fn the_delegate_picker_keeps_keyboard_help_in_a_narrow_drawer_at_large_text() {
     let (mut cx, model) = super::large_text_drawer(new_thread_before_inventory);
     cx.update(crate::ui::bind_keys);
@@ -357,6 +459,123 @@ fn the_delegate_picker_keeps_keyboard_help_in_a_narrow_drawer_at_large_text() {
         .find(|(role, text, _)| *role == Role::Label && text.contains("Enter") && text.contains("Esc"))
         .expect("keyboard help for picking and closing");
     assert_hint_fits(&view, win, hint, *bounds);
+}
+
+#[test]
+fn a_narrow_role_picker_distinguishes_read_only_projects_from_unreviewed_access_at_large_text() {
+    use crate::agent::AgentEvent;
+    for (count, warning_id, limited_id) in [
+        (1, "target-access-warning:1", "target-access-limited:1"),
+        (16, "target-access-warning:16", "target-access-limited:16"),
+    ] {
+        let (mut cx, model) = super::large_text_drawer(new_thread_before_inventory);
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(960.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Check @reviewer");
+        win.run_until_parked();
+        model.update(win, |m, _| {
+            let role = json!([{"name":"reviewer","requires":"none"}]);
+            let saved = serde_json::from_value(json!({"roles":{"work":role,"other":role}})).unwrap();
+            let models = (0..count)
+                .map(|n| json!({"id":format!("model-{n}"),"efforts":["high"]}))
+                .collect::<Vec<_>>();
+            let target = serde_json::from_value(
+                json!({"instance":"work","name":"Work","status":"available","access":"commands",
+            "why":"Only read-only commands are available.","models":models,
+            "read_only":{"status":"available","access":["commands"],"messages":true,"models":models}}),
+            )
+            .unwrap();
+            let other = serde_json::from_value(json!({
+                "instance":"other","name":"Other","status":"available","access":"parent",
+                "mode":"unrestricted","why":"No automatic review.",
+                "models":[{"id":"writer","efforts":["high"]}]
+            }))
+            .unwrap();
+            m.agent.handle_event(AgentEvent::DelegateTargets {
+                saved: Some(Box::new(saved)),
+                key: m.agent.state().delegate_targets_key(),
+                targets: vec![target, other],
+                parent_mode: "auto".into(),
+                capacity: None,
+            });
+        });
+        win.update(|w, _| w.refresh());
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let id = "pick:reviewer:work:model-0:high:commands";
+        let row = control_bounds(&view, win, id).unwrap();
+        let warning = "Read-only commands · No project edits";
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|name| name.ends_with(warning)))
+        );
+        let width = shaped(
+            &view,
+            win,
+            warning,
+            text_size(20).scale(style::META),
+            FontWeight::NORMAL,
+        );
+        assert!(px(width) > row.size.width - px(16.));
+        let line = view.read_with(win, |v, cx| v.palette(cx).interface.line(16.));
+        let detail = win.debug_bounds("target-detail:0").unwrap();
+        let mark = win
+            .debug_bounds("target-access-limited:0")
+            .expect("the project stays read-only");
+        assert!(win.debug_bounds("target-access-warning:0").is_none());
+        assert!(inside(mark, detail), "{mark:?} in {detail:?}");
+        let nodes = Nodes::shown(win);
+        let parent = nodes.named(Role::Label, "Parent access · Auto");
+        assert!(parent.bottom() <= row.top());
+        let (_, hint, bounds) = nodes
+            .0
+            .iter()
+            .find(|(role, text, _)| *role == Role::Label && text.contains("Enter") && text.contains("Esc back"))
+            .expect("Escape returns to roles");
+        assert_hint_fits(&view, win, hint, *bounds);
+        assert!(
+            inside(detail, row) && detail.size.height >= line * 2.,
+            "{detail:?} in {row:?}"
+        );
+        for _ in 0..count {
+            win.simulate_keystrokes("down");
+            win.run_until_parked();
+        }
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let other = control_bounds(&view, win, "pick:reviewer:other:writer:high:parent").unwrap();
+        let alert = win.debug_bounds(warning_id).unwrap();
+        assert!(inside(alert, other), "{alert:?} in {other:?}");
+        assert!(win.debug_bounds(limited_id).is_none());
+        win.simulate_keystrokes("down");
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let back = control_bounds(&view, win, "team-action:back").unwrap();
+        let composer = win.debug_bounds("composer-surround").unwrap();
+        assert!(
+            back.top() >= px(0.) && back.bottom() < composer.top(),
+            "{back:?} {composer:?}"
+        );
+        if count == 1 {
+            assert!(!overlap(back, row));
+        }
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert!(control_bounds(&view, win, "role:reviewer").is_some());
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+            "Check @reviewer"
+        );
+    }
 }
 
 fn assert_hint_fits(view: &Entity<AgentSurface>, win: &mut VisualTestContext, hint: &str, bounds: Bounds<Pixels>) {

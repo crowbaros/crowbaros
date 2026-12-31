@@ -29,6 +29,7 @@ impl Given {
 
     fn link(&self) -> TaskParent {
         TaskParent {
+            system_copy: None,
             fleet: None,
             access: DelegateAccess::Parent,
             mode: "full-access".into(),
@@ -66,6 +67,7 @@ impl Given {
     fn task(&self, position: u64) -> TaskSummary {
         TaskSummary {
             role: None,
+            system_copy: None,
             fleet: None,
             access: DelegateAccess::Parent,
             mode: "full-access".into(),

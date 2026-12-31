@@ -1074,9 +1074,10 @@ pub fn run_json_streaming_in(
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::SystemCopyCreate => {
-            let _: SystemCopyCreateArgs = serde_json::from_value(args)
-                .map_err(|_| ActionError::invalid_input("System-copy create takes no arguments."))?;
-            serde_json::json!(system_copies()?.create(ctx.cancelled)?)
+            let parsed: SystemCopyCreateArgs = serde_json::from_value(args).map_err(|_| {
+                ActionError::invalid_input("Give only the optional delegated setting for system-copy create.")
+            })?;
+            serde_json::json!(system_copies()?.create_for(parsed, ctx.cancelled)?)
         }
         ActionId::SystemCopyList => {
             let _: SystemCopyListArgs = serde_json::from_value(args)

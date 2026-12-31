@@ -71,11 +71,14 @@ pub(super) fn is_tight(ask: &agent::PendingAskSnapshot, available: Pixels, p: Pa
 fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
     match (key, label) {
         ("once", "Allow once" | "Share once") => "Once",
+        ("once", "In this folder") => "This folder",
+        ("once" | "elsewhere", "In a project copy") => "Project copy",
         ("once", "Use this turn" | "Allow for this turn") => "This turn",
         ("once", "Allow for this session") => "This session",
         ("cancel", "Cancel turn") => "End turn",
         ("always", "Always allow" | "Allow always") => "Always",
         ("allowance", "Allow in thread") => "In thread",
+        ("in-system-copy", "Allow in a system copy" | "In a system copy") => "System copy",
         ("elsewhere", "Allow in separate copies" | "In separate copies") => "In copies",
         ("elsewhere", "Allow in the project folder" | "In the project folder") => "In folder",
         ("elsewhere", "Allow in the shared copy" | "In the shared copy") => "Shared copy",
@@ -86,11 +89,59 @@ fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
 
 fn compact_choice<'a>(key: &str, label: &'a str, compact: bool) -> &'a str {
     match (key, label) {
+        ("in-system-copy", "Allow in a system copy") if compact => "In a system copy",
         ("elsewhere", "Allow in separate copies") if compact => "In separate copies",
         ("elsewhere", "Allow in the project folder") if compact => "In the project folder",
         ("elsewhere", "Allow in the shared copy") if compact => "In the shared copy",
         _ => label,
     }
+}
+
+fn system_copy_option(req: &agent::Request) -> Option<&str> {
+    if !req.gives_work() || !req.answers.iter().any(|answer| answer.answer == "in-system-copy") {
+        return None;
+    }
+    req.detail
+        .strip_suffix(crowbar_protocol::lever::TaskSystemCopy::PLACEMENT)?
+        .strip_suffix("\n\n")
+}
+
+fn placement_choice<'a>(request: &agent::Request, key: &str, label: &'a str) -> &'a str {
+    match (key, label) {
+        ("once", "Allow once") => match request
+            .answers
+            .iter()
+            .find(|a| a.answer == "elsewhere")
+            .map(|a| a.name.as_str())
+        {
+            Some("Allow in separate copies") => "In this folder",
+            Some("Allow in the project folder" | "Allow in the shared copy") => "In a project copy",
+            _ => "As shown",
+        },
+        ("elsewhere", "Allow in separate copies") => "In a project copy",
+        _ => compact_choice(key, label, true),
+    }
+}
+
+fn placement_effect<'a>(key: &str, name: &'a str) -> &'a str {
+    match (key, name) {
+        ("once", "In this folder") => "Edit this folder",
+        ("once" | "elsewhere", "In a project copy") => "Edit a project copy",
+        ("elsewhere", "In the project folder") => "Edit project folder",
+        ("elsewhere", "In the shared copy") => "Edit shared copy",
+        ("in-system-copy", "In a system copy") => "Root in a system copy",
+        _ => name,
+    }
+}
+
+fn emphasize_start(text: &str, lead: &str, p: Palette) -> StyledText {
+    let style = HighlightStyle {
+        color: Some(rgb(p.text).into()),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let heading = (!lead.is_empty() && text.starts_with(lead)).then_some((0..lead.len(), style));
+    StyledText::new(text.to_owned()).with_highlights(heading)
 }
 
 struct ChoiceColors {
@@ -458,9 +509,12 @@ impl AgentSurface {
         heading: &str,
         p: Palette,
     ) -> E {
+        let brief = system_copy_option(req);
         if req.gives_work() {
             let warning = if req.title == crowbar_protocol::lever::HANDOFF_TITLE {
                 "A Model on the other machine can receive the brief and files it reads there. You can’t recall them."
+            } else if brief.is_some() {
+                "You can’t recall the brief or files sent to a Model."
             } else {
                 "A Model can receive the brief and files it reads. You can’t recall them."
             };
@@ -473,6 +527,10 @@ impl AgentSurface {
                     .w_full()
                     .text_size(p.interface.px(style::UI))
                     .line_height(p.interface.line(19.))
+                    .when(brief.is_some(), |d| {
+                        d.text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.line(16.))
+                    })
                     .text_color(rgb(p.warning()))
                     .child(warning),
             );
@@ -530,7 +588,23 @@ impl AgentSurface {
         if req.kind == "plan" && !req.detail.trim().is_empty() {
             container = container.child(Self::render_plan_card_body(&req.detail, p));
         } else if req.gives_work() || req.asks_to_search() {
-            container = container.child(Self::render_request_text(req, p));
+            if brief.is_some() {
+                let scope = crowbar_protocol::lever::TaskSystemCopy::PLACEMENT;
+                container = container.child(
+                    div()
+                        .id(SharedString::from(format!("system-copy-option:{}", req.id)))
+                        .debug_selector(|| "system-copy-option".into())
+                        .role(Role::Label)
+                        .aria_label(scope)
+                        .flex_none()
+                        .w_full()
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.line(16.))
+                        .text_color(rgb(p.text))
+                        .child(emphasize_start(scope, "In a system copy", p)),
+                );
+            }
+            container = container.child(Self::render_request_text(req, brief, p));
         } else if let Some(detail) = Self::render_request_detail_box(req, p) {
             container = container.child(detail);
         }
@@ -584,21 +658,44 @@ impl AgentSurface {
         box_div
     }
 
-    fn render_request_text(req: &agent::Request, p: Palette) -> Stateful<Div> {
+    fn render_request_text(req: &agent::Request, brief: Option<&str>, p: Palette) -> Stateful<Div> {
+        let detail = SharedString::from(brief.unwrap_or(&req.detail).to_owned());
+        let (size, line) = if brief.is_some() {
+            (style::SMALL, 16.)
+        } else {
+            (style::UI, 20.)
+        };
         div()
             .id(SharedString::from(format!("request-detail:{}", req.id)))
+            .debug_selector(|| "request-detail".into())
             .role(Role::Label)
-            .aria_label(req.detail.clone())
+            .aria_label(detail.clone())
             .flex_none()
             .w_full()
             .px(px(10.))
-            .py(px(8.))
+            .py(px(if brief.is_some() { 6. } else { 8. }))
             .rounded(px(style::RADIUS_S))
             .bg(rgb(p.canvas))
-            .text_size(p.interface.px(style::UI))
-            .line_height(p.interface.line(20.))
+            .text_size(p.interface.px(size))
+            .line_height(p.interface.line(line))
             .text_color(rgb(p.text))
-            .child(req.detail.clone())
+            .map(|body| {
+                if let Some((start, rest)) = brief.and_then(|text| text.split_once("\n\n")) {
+                    let heading = start.lines().next().unwrap_or_default();
+                    body.flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w_full()
+                                .text_color(rgb(p.muted))
+                                .child(emphasize_start(start, heading, p)),
+                        )
+                        .child(div().w_full().child(rest.to_owned()))
+                } else {
+                    body.child(detail)
+                }
+            })
     }
 
     fn render_request_detail_box(req: &agent::Request, p: Palette) -> Option<Stateful<Div>> {
@@ -727,6 +824,7 @@ impl AgentSurface {
             dismiss,
         } = header;
         let toggle = if collapsed { "Expand" } else { "Collapse" };
+        let show_question = !collapsed && crowbar_protocol::lever::gives_work(&label);
         let mut description = format!("{toggle} {label}");
         if let Some(topic) = &topic {
             description.push_str(" · ");
@@ -769,7 +867,11 @@ impl AgentSurface {
                 div()
                     .min_w_0()
                     .overflow_hidden()
-                    .text_ellipsis()
+                    .when_else(
+                        show_question,
+                        |d| d.line_height(p.interface.line(17.)).line_clamp(2),
+                        Styled::text_ellipsis,
+                    )
                     .flex_shrink(1.0)
                     .text_size(p.interface.px(style::UI))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -900,10 +1002,33 @@ impl AgentSurface {
         } = row;
         let answerable = waiting && self.reachable;
         let once = answer_key == "once";
-        let shown_label = compact_choice(answer_key, &label, compact);
+        let placement_request = match &shown.kind {
+            agent::PendingAskKind::Request { request, .. } if system_copy_option(request).is_some() => Some(request),
+            _ => None,
+        };
+        let placement = placement_request.is_some();
+        let short = compact || placement;
+        let shown_label = match placement_request {
+            Some(request) => placement_choice(request, answer_key, &label),
+            _ => compact_choice(answer_key, &label, short),
+        };
         let (name, warning) =
             choice_warning(shown_label).map_or((shown_label, None), |(name, note)| (name, Some(note)));
-        let name = if narrow { brief_choice(answer_key, name) } else { name };
+        let accessible = match (placement, answer_key, label.as_str()) {
+            (true, "once", "Allow once") => format!("Allow once · {name}"),
+            (true, "elsewhere", "Allow in separate copies") => "Allow in a project copy".to_owned(),
+            _ => label.clone(),
+        };
+        let effect = if placement {
+            placement_effect(answer_key, name)
+        } else {
+            name
+        };
+        let name = if narrow || placement && compact {
+            brief_choice(answer_key, name)
+        } else {
+            effect
+        };
         let long = long_choice_name(shown_label, compact);
         let separate = long || warning.is_some_and(|note| warning_in_details(note, compact));
         let caption = long.then_some(match answer_key {
@@ -913,7 +1038,8 @@ impl AgentSurface {
             "no" | "never" => "Reject as shown",
             _ => "Choose",
         });
-        let colors = choice_colors(p, once);
+        let colors = choice_colors(p, once && !placement);
+        let quiet = placement && answer_key == "no";
         let shown = Arc::clone(shown);
         let answer = answer_key.to_owned();
         let choose = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
@@ -940,15 +1066,24 @@ impl AgentSurface {
         let mut row_btn = div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
-            .aria_label(label.clone())
+            .when(placement && effect != accessible, |d| {
+                d.aria_description(effect.to_owned())
+            })
+            .aria_label(accessible)
             .aria_disabled(!answerable)
             .relative()
             .when(answerable, |d| {
                 self.decision_button(d.tab_index(0), DecisionButton::Choice(index), cx)
             })
-            .when(!compact, |d| d.w_full().min_h(p.grow(36.)).px(px(10.)).gap(px(8.)))
+            .when(!compact, |d| {
+                d.w_full()
+                    .min_h(if placement { px(36.) } else { p.grow(36.) })
+                    .px(px(10.))
+                    .gap(px(8.))
+            })
             .when(compact, |d| d.flex_1().min_w_0().flex_col().px(px(4.)).gap(px(2.)))
-            .py(px(if compact { 4. } else { 6. }))
+            .py(px(if short { 4. } else { 6. }))
+            .when(placement && !compact, |d| d.py(px(3.)))
             .when(tight, |d| d.p(px(2.)).gap_0())
             .when(narrow, |b| b.py_0().px(px(1.)))
             .rounded(px(style::RADIUS_S))
@@ -956,7 +1091,7 @@ impl AgentSurface {
             .border_color(transparent_black())
             .when(answerable, |b| {
                 b.cursor_pointer()
-                    .bg(rgb(colors.fill))
+                    .when(!quiet, |d| d.bg(rgb(colors.fill)))
                     .hover(move |s| s.bg(rgb(colors.hover)))
                     .focus(style::button_focus(p))
             })
@@ -971,19 +1106,19 @@ impl AgentSurface {
                         narrow && caption.unwrap_or(name).chars().count() <= 6,
                         Styled::whitespace_nowrap,
                     )
-                    .line_height(p.interface.line(if compact { 18. } else { 22. }))
+                    .line_height(p.interface.line(if short { 18. } else { 22. }))
                     .when_some(caption, |text, caption| {
                         text.debug_selector(move || format!("decision-caption:{caption}"))
                     })
                     .min_w_0()
                     .text_size(p.interface.px(if tight {
                         style::SMALL
-                    } else if compact {
+                    } else if short {
                         style::UI
                     } else {
                         style::BODY
                     }))
-                    .font_weight(if once && answerable {
+                    .font_weight(if once && answerable && !placement {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
@@ -1366,6 +1501,7 @@ impl AgentSurface {
                             .map(str::to_string)
                     });
 
+                let placement = system_copy_option(request).is_some();
                 let mut panel = decision(interactive).child(
                     self.docked_ask_header(
                         DockedAskHeader {
@@ -1373,7 +1509,8 @@ impl AgentSurface {
                             toggle_id: format!("pending-ask-toggle:{}", request.id),
                             lead,
                             label,
-                            topic: None,
+                            topic: (placement && !ask.collapsed && request.subagent.is_none())
+                                .then(|| "Delegate once?".to_owned()),
                             collapsed: ask.collapsed,
                             collapsed_summary: summary.filter(|_| !small),
                             badges,
@@ -1393,17 +1530,23 @@ impl AgentSurface {
                 let mut body = div()
                     .id("pending-ask-scroll")
                     .w_full()
-                    .max_h(if request.gives_work() || request.asks_to_search() {
+                    .max_h(if placement {
+                        available
+                    } else if request.gives_work() || request.asks_to_search() {
                         px(220.).max(available * 0.5)
                     } else {
                         px(220.)
                     })
                     .overflow_y_scroll()
                     .px(px(12.))
-                    .pb(px(if tight { 0. } else { 8. }))
+                    .pb(px(if tight || placement { 0. } else { 8. }))
                     .flex()
                     .flex_col()
-                    .gap(px(detail_gap));
+                    .gap(px(if placement {
+                        f32::min(detail_gap, 6.)
+                    } else {
+                        detail_gap
+                    }));
                 body = self.append_request_meta_and_body(body, request, question, p);
                 let labels = request
                     .answers
@@ -1442,7 +1585,7 @@ impl AgentSurface {
                 panel = panel.child(request_details(body, scroll, minimal, p, self.decision_focus()));
 
                 if !request.answers.is_empty() {
-                    let mut choices_col = choices();
+                    let mut choices_col = choices().when(placement && !compact, |d| d.gap(px(6.)));
                     for (i, (choice, label)) in request.answers.iter().zip(labels).enumerate() {
                         let id = format!("answer:{}:{}", request.id, choice.answer);
                         choices_col = choices_col.child(self.docked_choice_row(

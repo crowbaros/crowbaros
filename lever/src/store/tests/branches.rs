@@ -112,7 +112,7 @@ impl Tree {
                 DelegatePlan::Waits {
                     access: plan.access(),
                     mode: plan.mode(),
-                    carries_tools: plan.carries_tools(),
+                    tools: plan.tools(),
                     allowed: true,
                     why: None,
                     copy: None,
@@ -771,7 +771,7 @@ fn a_new_restricted_session_gets_the_tools_when_its_harness_carries_them_and_a_l
                     continuation_key,
                     session_id,
                     why,
-                    carries_tools: at == 2,
+                    tools: crate::store::DelegateTools::for_harness(at == 2),
                 },
                 plan => plan,
             });
@@ -823,7 +823,7 @@ fn whether_a_restricted_session_can_delegate_stays_with_the_child() {
     let mut request = tree.request("top", 1, &TaskReport::Each);
     request.assignments[0].continue_child = Some("a".into());
     let plan = crate::store::DelegatePlan::Limited {
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         why: None,
         access: DelegateAccess::Commands,
         child: "a".into(),

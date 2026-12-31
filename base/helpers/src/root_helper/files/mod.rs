@@ -18,8 +18,8 @@ mod words;
 
 use super::quote::quote_word;
 use crowbar_ipc::root_helper::{
-    ARG_CHANGES, ARG_RECORD, AppliedChanges, AppliedFileState, AppliedRecords, AppliedState, AskAct, CallerIdentity,
-    RootErrorCode, SystemCopyEdit,
+    ARG_CHANGES, ARG_DELEGATED_COPY, ARG_RECORD, AppliedChanges, AppliedFileState, AppliedRecords, AppliedState,
+    AskAct, CallerIdentity, RootErrorCode, SystemCopyEdit,
 };
 use edits::{Edit, checked, recorded};
 use records::{Kept, Records};
@@ -38,6 +38,8 @@ const RECORDS: &str = "/var/lib/crowbar-root-helper/applied";
 /// One act that changes files, as its ask shows it and as it is carried out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FilesAct {
+    delegated_copy: Option<String>,
+    pending_record: Option<String>,
     edits: Vec<Edit>,
     /// The record this takes back, for an undo.
     undoes: Option<String>,
@@ -48,7 +50,12 @@ pub(super) struct FilesAct {
 
 impl FilesAct {
     pub(super) fn words(&self) -> AskAct {
-        words::ask(&self.edits, self.undoes.is_some(), &self.left)
+        words::ask(
+            &self.edits,
+            self.undoes.is_some(),
+            &self.left,
+            self.delegated_copy.as_deref(),
+        )
     }
 
     pub(super) fn audit_label(&self) -> &'static str {
@@ -149,8 +156,24 @@ impl Files {
     /// what it expects. Its files are in the order of their paths, whatever
     /// order the caller gave.
     pub(super) fn apply(&self, args: &Value, asked_by: &CallerIdentity) -> Result<FilesAct, Refusal> {
+        let mut args = args.clone();
+        let delegated_copy = args
+            .as_object_mut()
+            .and_then(|fields| fields.remove(ARG_DELEGATED_COPY))
+            .map(|id| {
+                id.as_str()
+                    .filter(|id| crowbar_ipc::root_helper::is_valid_system_copy(id))
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        (
+                            RootErrorCode::InvalidInput,
+                            "Give the ID of the delegated system copy.".into(),
+                        )
+                    })
+            })
+            .transpose()?;
         let mut changes: Vec<SystemCopyEdit> =
-            serde_json::from_value(one_argument(args, ARG_CHANGES)?).map_err(|error| {
+            serde_json::from_value(one_argument(&args, ARG_CHANGES)?).map_err(|error| {
                 (
                     RootErrorCode::InvalidInput,
                     format!("'{ARG_CHANGES}' is not a list of file changes: {error}"),
@@ -158,6 +181,8 @@ impl Files {
             })?;
         changes.sort_by(|a, b| a.path.cmp(&b.path));
         let act = FilesAct {
+            delegated_copy,
+            pending_record: None,
             edits: checked(changes)?,
             undoes: None,
             left: Vec::new(),
@@ -221,6 +246,8 @@ impl Files {
         left.append(&mut again);
         left.sort();
         Ok(FilesAct {
+            delegated_copy: None,
+            pending_record: None,
             edits: checked(back.iter().map(Edit::written).collect())?,
             undoes: Some(record.to_owned()),
             left,
@@ -264,8 +291,32 @@ impl Files {
         }
     }
 
+    pub(super) fn confirm_selection(
+        &self,
+        act: &mut FilesAct,
+        current: &mut dyn FnMut(String) -> bool,
+    ) -> Result<(), Refusal> {
+        if act.delegated_copy.is_some() {
+            let record = self.records.next_id()?;
+            if !current(record.clone()) {
+                return Err((
+                    RootErrorCode::Conflict,
+                    "The selection or the delegate’s access could not be confirmed. No files changed.".into(),
+                ));
+            }
+            act.pending_record = Some(record);
+        }
+        Ok(())
+    }
+
     /// Carries out an act the person said yes to, while no other act runs.
     pub(super) fn run(&self, act: &FilesAct) -> Result<AppliedChanges, Refusal> {
+        if act.delegated_copy.is_some() && act.pending_record.is_none() {
+            return Err((
+                RootErrorCode::Conflict,
+                "The selection was not confirmed. No files changed.".into(),
+            ));
+        }
         self.check(act)?;
         if let Some(undone) = &act.undoes
             && let Ok(mut kept) = self.records.load(undone)
@@ -274,7 +325,14 @@ impl Files {
             self.look_again(&mut kept)?;
         }
         let _running = Running::begin(&self.running);
-        let mut kept = self.records.begin(act, &self.tree)?;
+        let mut kept = self.records.begin(act, &self.tree).map_err(|(code, message)| {
+            if act.delegated_copy.is_none() {
+                (code, message)
+            } else {
+                let why = message.strip_prefix("Nothing changed. ").unwrap_or(&message);
+                (RootErrorCode::NotApplied, format!("Nothing changed. {why}"))
+            }
+        })?;
         let mut steps = act
             .edits
             .iter()

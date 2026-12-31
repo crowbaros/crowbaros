@@ -56,6 +56,8 @@ pub struct ActWords {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BatchWords {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_person: bool,
     pub title: String,
     pub acts: Vec<ActWords>,
 }
@@ -69,11 +71,16 @@ pub enum AskAct {
 }
 
 impl AskAct {
+    pub fn requires_person(&self) -> bool {
+        matches!(self, Self::Batch(batch) if batch.require_person)
+    }
+
     /// A batch of `count` acts, shown as `parts` in order. Its title says how
     /// many acts there are, and how many parts where an act has more than one.
     pub fn batch(count: usize, parts: Vec<ActWords>) -> Self {
         let title = batch_title(count);
         Self::Batch(BatchWords {
+            require_person: false,
             title: if parts.len() == count {
                 title
             } else {

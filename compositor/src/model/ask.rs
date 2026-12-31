@@ -393,7 +393,7 @@ impl Asks {
         for queue in [&mut self.queue, &mut self.thread_queue] {
             let mut kept = VecDeque::with_capacity(queue.len());
             for ask in queue.drain(..) {
-                if ask.own.is_none() && passes(&ask.caller) {
+                if ask.act.sent().is_some_and(|act| !act.requires_person()) && passes(&ask.caller) {
                     answered.push(ask);
                 } else {
                     kept.push_back(ask);

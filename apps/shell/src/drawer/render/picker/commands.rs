@@ -33,10 +33,15 @@ struct Choices {
     menu: Arc<Menu>,
     highlight: usize,
     summarize: bool,
+    wrap_targets: bool,
     palette: Palette,
 }
 
 impl Choices {
+    fn variable_height(&self) -> bool {
+        self.wrap_targets && self.menu.items.len() <= LIST_ROWS
+    }
+
     fn row(&self, at: usize, surface: &AgentSurface, cx: &Context<AgentSurface>) -> Stateful<Div> {
         let p = self.palette;
         let item = &self.menu.items[at];
@@ -67,24 +72,6 @@ impl Choices {
             .flex_none()
             .w_full()
             .when(!modes && !delegate, |r| r.h(p.grow(ROW_HEIGHT)))
-            .when(delegate, |r| {
-                r.h(p.grow(48.)).pb(p.grow(18.)).child(
-                    div()
-                        .absolute()
-                        .left(px(8.))
-                        .right(px(8.))
-                        .bottom(p.grow(4.))
-                        .text_size(p.interface.px(style::META))
-                        .line_height(p.interface.line(16.))
-                        .text_color(rgb(p.muted))
-                        .truncate()
-                        .child(style::clipped_text(
-                            detail.clone().into(),
-                            explanation.clone().into(),
-                            p,
-                        )),
-                )
-            })
             .when(modes, |r| {
                 r.min_h(p.grow(ROW_HEIGHT)).py(px(4.)).aria_toggled(if item.current {
                     Toggled::True
@@ -97,6 +84,13 @@ impl Choices {
             .flex()
             .items_center()
             .gap(px(8.))
+            .when(delegate, |r| {
+                r.flex_wrap().gap_y_0().py(p.grow(4.)).when_else(
+                    self.variable_height(),
+                    |r| r.min_h(p.grow(48.)),
+                    |r| r.h(p.grow(if self.wrap_targets { 64. } else { 48. })),
+                )
+            })
             .rounded(px(6.))
             .when(on, |r| {
                 r.bg(rgb(p.surface)).child(
@@ -109,6 +103,9 @@ impl Choices {
                         .rounded_full()
                         .bg(rgb(p.focus)),
                 )
+            })
+            .when(matches!(item.take, agent::slash::Take::Run(Run::TeamBack)), |r| {
+                r.child(icon("chevron-left", p.muted, 14.).flex_none())
             })
             .when(!refused, Styled::cursor_pointer)
             .when(explanation != detail || targets, |r| {
@@ -126,6 +123,7 @@ impl Choices {
                     .when(!commands, |d| d.text_size(p.interface.px(style::UI)))
                     .when(modes && !summarize, |d| d.w(p.grow(88.)))
                     .when(summarize, |d| d.flex_1().min_w_0())
+                    .when(delegate, |d| d.min_w(px(1.)))
                     .text_color(rgb(if refused { p.muted } else { p.text }))
                     .when_else(
                         modes,
@@ -167,6 +165,53 @@ impl Choices {
             })
             .when(item.current, |r| {
                 r.child(div().flex_none().child(icon("check", p.focus, 14.)))
+            })
+            .when(delegate, |r| {
+                let mismatch = item.access_mismatch.filter(|_| !refused);
+                let ink = if mismatch.is_some_and(|access| !access.limited()) {
+                    crowbar_theme::ensure_contrast(p.warning(), if on { p.surface } else { p.elevated() }, 4.5)
+                } else {
+                    p.muted
+                };
+                r.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .debug_selector(move || format!("target-detail:{at}"))
+                        .flex()
+                        .items_start()
+                        .gap(px(5.))
+                        .text_size(p.interface.px(style::META))
+                        .line_height(p.interface.line(16.))
+                        .text_color(rgb(ink))
+                        .when_some(mismatch, |d, access| {
+                            let (kind, glyph) = if access.limited() {
+                                ("limited", p.icon(crowbar_ui::Icon::Lock, ink, 14.))
+                            } else {
+                                ("warning", icon("alert", ink, 14.))
+                            };
+                            d.child(
+                                div()
+                                    .debug_selector(move || format!("target-access-{kind}:{at}"))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .h(p.interface.line(16.))
+                                    .child(glyph),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when_else(self.wrap_targets, |d| d.line_clamp(2), Styled::truncate)
+                                .child(style::clipped_text(
+                                    detail.clone().into(),
+                                    explanation.clone().into(),
+                                    p,
+                                )),
+                        ),
+                )
             })
             .child(surface.visible_control(item.id.clone()))
             .on_mouse_move(cx.listener(move |this, _, w, cx| {
@@ -257,10 +302,13 @@ impl AgentSurface {
             )
         });
         let summarize = modes && (short || state.configured_access(state.active_instance()));
+        let narrow = column < f32::from(p.grow(400.));
+        let narrow_targets = menu.kind == MenuKind::Targets && narrow;
         let choices = Choices {
             menu: menu.clone(),
             highlight,
             summarize,
+            wrap_targets: narrow_targets,
             palette: p,
         };
         let scrolling = window.use_state(cx, |_, _| {
@@ -295,15 +343,15 @@ impl AgentSurface {
             .is_some_and(|item| matches!(&item.take, agent::slash::Take::Run(Run::ReferenceFiles { .. })));
         let first_scrollable = usize::from(files);
         let file_row = files.then(|| choices.row(0, self, cx));
-        let rows = if modes {
+        let rows = if modes || choices.variable_height() {
             let rows = div()
-                .id("command-modes")
+                .id("command-rows")
                 .min_h_0()
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .children((0..menu.items.len()).map(|at| {
+                .children((first_scrollable..menu.items.len()).map(|at| {
                     choices.row(at, self, cx).when(reveal && at == highlight, |row| {
                         row.child(reveal_picker_row(&[&scroll]))
                     })
@@ -384,11 +432,13 @@ impl AgentSurface {
         }
 
         body = body.child(rows.flex_1());
-        let narrow = column < f32::from(p.grow(400.));
-        let narrow_targets = menu.kind == MenuKind::Targets && narrow;
         let narrow_commands = (menu.kind == MenuKind::Commands || menu.inline.is_some()) && narrow;
         let show_count = !narrow_targets && !narrow_commands && menu.items.len() > LIST_ROWS;
         let resolves_drawer = menu.enter_sends && agent::slash::is_drawer_command(controller.draft.trim_end());
+        let team_step = matches!(
+            menu.items.last().map(|item| &item.take),
+            Some(agent::slash::Take::Run(Run::TeamBack))
+        );
         let keys: &[&str] = match menu.items.get(highlight).map(|item| &item.take) {
             Some(agent::slash::Take::Unavailable) if resolves_drawer && menu.takes_arrows() => &["↑↓ move  Esc close"],
             Some(agent::slash::Take::Refuse(_)) if resolves_drawer && menu.takes_arrows() => {
@@ -413,6 +463,9 @@ impl AgentSurface {
             Some(_) if menu.enter_sends => &["↑↓ move  Tab pick", "Enter send  Esc close"],
             None if menu.enter_sends => &["Enter send  Esc close"],
             None if menu.empty_completion(&controller.draft) => &["Esc close and keep text"],
+            Some(agent::slash::Take::Refuse(_)) if team_step => &["↑↓  Enter info  Esc back"],
+            Some(agent::slash::Take::Run(Run::TeamBack)) => &["↑↓  Enter or Esc back"],
+            Some(_) if team_step => &["↑↓  Enter pick  Esc back"],
             Some(agent::slash::Take::Run(_)) if narrow_targets => &["↑↓  Enter pick  Esc close"],
             Some(agent::slash::Take::Refuse(_)) if narrow_targets => &["↑↓  Enter info  Esc close"],
             Some(agent::slash::Take::Refuse(_)) if narrow_commands => &["↑↓ move", "Enter details  Esc close"],
@@ -450,6 +503,26 @@ impl AgentSurface {
                         .child(title),
                 )
             })
+            .when(
+                !compact
+                    && menu.kind == MenuKind::Targets
+                    && menu.items.iter().any(|item| item.access_mismatch.is_some()),
+                |d| {
+                    let parent = agent::mode_name(state.delegate_parent_mode(), state.modes());
+                    let label = format!("Parent access · {parent}");
+                    d.child(
+                        div()
+                            .id("delegate-parent-access")
+                            .role(Role::Label)
+                            .aria_label(label.clone())
+                            .flex_none()
+                            .px(px(8.))
+                            .text_size(p.interface.px(style::META))
+                            .text_color(rgb(p.muted))
+                            .child(label),
+                    )
+                },
+            )
             .child(body)
             .when_some(menu.note.clone(), |d, note| {
                 d.child(

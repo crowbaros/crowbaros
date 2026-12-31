@@ -1594,6 +1594,7 @@ impl AgentSurface {
             .filter(|_| self.reachable && !stopping && !asks && !sending);
         let mut clock = None;
         let mut detail = None;
+        let experiment = subagent.is_none() && turn.tasks.iter().any(|task| task.system_copy.is_some());
         let (phase, header_color) = if !self.reachable {
             ("Paused".to_string(), p.muted)
         } else if stopping {
@@ -1620,6 +1621,8 @@ impl AgentSurface {
                 && !turn.has_agent_activity()
             {
                 "Waiting for first response"
+            } else if experiment {
+                "Parent working"
             } else {
                 "Working"
             };
@@ -1638,7 +1641,7 @@ impl AgentSurface {
                 } else {
                     format!("{phase}…")
                 },
-                p.focus,
+                if experiment { p.muted } else { p.focus },
             )
         };
         let mut header_label = phase.clone();

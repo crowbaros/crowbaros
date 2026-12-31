@@ -237,6 +237,10 @@ impl Service {
         let due = Instant::now() + wait_before(self.turns.start_again_after.unwrap_or(START_AGAIN_AFTER), start);
         if let Some(active) = self.turns.working_turn_mut(thread) {
             active.dispatch = TurnDispatch::WaitingToStartAgain { due };
+            if active.system_copy.take().is_some() {
+                self.pending_actions
+                    .cancel_for_turn(thread, Some(turn), "Retrying system copy setup.");
+            }
             active.auto_verified = false;
             active.model_before_switch = None;
             active.heard_before_prompt = false;

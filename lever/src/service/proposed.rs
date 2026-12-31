@@ -8,6 +8,7 @@ pub(super) struct AllowedWork {
     pub(super) definition_blobs: Vec<Option<String>>,
     pub(super) members: Vec<Proposed>,
     pub(super) elsewhere: Option<Vec<Proposed>>,
+    pub(super) system_copy: Option<Vec<Proposed>>,
 }
 
 pub(super) struct RoleCall {
@@ -19,6 +20,7 @@ pub(super) struct RoleCall {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Place {
     Folder,
+    SystemCopy,
     Copy {
         of: String,
         options: Box<LaunchCopy>,
@@ -34,6 +36,7 @@ impl Place {
 
     pub(super) fn line(&self, folder: &str, others_separate: bool, waits: bool) -> String {
         match self {
+            Self::SystemCopy => crowbar_protocol::lever::TaskSystemCopy::PLACEMENT.to_owned(),
             Self::Folder if !others_separate => folder.to_owned(),
             Self::Folder => format!("Works in {folder}, shared with this thread"),
             Self::Copy { of, options, why } => {
@@ -90,6 +93,13 @@ impl Given {
     pub(super) fn writes(&self) -> bool {
         matches!(self, Self::Parent(mode) if mode_can_write(mode))
     }
+
+    pub(super) fn chosen_access(&self, place: &Place) -> DelegateAccess {
+        match place {
+            Place::SystemCopy => DelegateAccess::Parent,
+            _ => self.access(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,7 +119,7 @@ pub(super) enum Proposed {
 
 impl Proposed {
     pub(super) fn refuse_after(&mut self, after: &[u32], earlier: &[Self]) {
-        let Self::Start { given, .. } = self else { return };
+        let Self::Start { given, place, .. } = self else { return };
         let refused = after
             .iter()
             .find_map(|&position| match earlier.get((position as usize).checked_sub(1)?)? {
@@ -118,7 +128,7 @@ impl Proposed {
             });
         if let Some((position, unavailable)) = refused {
             *self = Self::Refused {
-                access: given.access(),
+                access: given.chosen_access(place),
                 reason: format!("It waits for assignment {position}, which can’t start."),
                 unavailable,
             };
@@ -168,14 +178,17 @@ impl Proposed {
     }
 
     pub(super) fn needs_the_person(&self, parent_acts_freely: bool) -> bool {
-        let Self::Start { given, chosen, .. } = self else {
+        let Self::Start {
+            given, chosen, place, ..
+        } = self
+        else {
             return false;
         };
         let (less_than_expected, acts) = match given {
             Given::Parent(_) => (false, true),
             Given::Limited(access, why) => (why.is_some(), access.runs_commands()),
         };
-        chosen.is_some() || less_than_expected || acts && !parent_acts_freely
+        chosen.is_some() || less_than_expected || (acts || *place == Place::SystemCopy) && !parent_acts_freely
     }
 }
 

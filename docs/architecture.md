@@ -885,7 +885,8 @@ that takes no other program's word for who is asking.
   has shown for half a second. Input an app or the Agent's pointer made
   answers no ask ([`compositor/src/ask/`](../compositor/src/ask/)).
 - **Fulcrum answers yes without drawing in two cases**: the thread holds a
-  root allowance, or YOLO mode is on. Only a yes turns either on.
+  root allowance, or YOLO mode is on. Only a yes turns either on. Neither can
+  answer for a change from a delegate's system copy.
 - **Off the desktop the person's password stands in for the ask.** At a text
   console or over SSH, or with Fulcrum away, the person's own act takes their
   password at the caller's terminal. A thread's act never does: it waits for
@@ -1010,12 +1011,28 @@ that takes no other program's word for who is asking.
   - An undo is an act like any other, with the same checks and an ask of its
     own.
 
-  A root allowance and YOLO mode mean here what they mean for every act: Fulcrum
-  answers yes without drawing, so the person sees none of these lines first. The
-  record is kept all the same. The files are not changed as one, so a stop
-  partway can leave some of each. An undo gives back files, not what a running
-  program did with them. Another program of root's could still change a file in
-  the moment between the last check and the write.
+  A delegate's system copy carries its owner and `delegated` in its record.
+  While holding the copy lock, `crowbar` reads that record and binds the
+  copy ID to the act as `delegated_copy`, even when the person selects files
+  from a retained copy. Refuse application if the record is unreadable.
+  The root helper names the copy in the ask and sets `require_person` on
+  the batch. Fulcrum waits for the person's own yes even under a root allowance
+  or YOLO mode. The helper checks the full echo and refuses an automatic yes.
+  It takes no password in place of this ask, even from the person's terminal.
+  With the person's yes and the lock on acts, the helper sends
+  `check_selection` with the ID it will use for the recovery record.
+  Lever checks the live assignment, repeats `--prepare` against its original
+  digest and compares every edit. It records the ID before confirming that
+  the selection is current. For the person's own selection, `crowbar` checks
+  the copy, digest and edits again. A missing or negative confirmation stops
+  the act. The helper checks the originals once more before changing any file.
+  If it cannot begin the record, `not-applied` confirms no writes began.
+  A lost answer gives no such assurance.
+  For other selections and undo, allowances still apply. A stop partway
+  through an application can leave some files changed and others as they
+  were. An undo can restore the files. A program may already have acted on
+  them. Another program of root's could still change a file in the moment
+  between the last check and the write.
 - **An update of everything is one act.** `software update-everything` takes a
   snapshot, updates Void's packages and installs the Void packages vendor apps
   need, behind one ask with a title of its own ([what it does, in
@@ -3550,9 +3567,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   Keep ordinary thread launches separate. Discovery describes what can be
   verified. Reject a missing requirement before sending text, including after
   a restart or change of settings. Give exactly the limit that was asked for
-  or refuse it. Add nothing to these restricted sessions that a delegate with
-  its parent's access already has. The one addition is Lever's task tools,
-  where Lever can verify the session's exact tool list.
+  or refuse it. Only where Lever can verify the session's exact tool list
+  may it add its task tools or, for a system experiment, the three tools
+  for the assigned system copy. Never give a session both.
 - **Bind the access to the child.** Record with each task whether its
   delegate has the parent's access or which limit it has, in the assignment
   transaction. That record alone decides which session opens. A value Lever
@@ -3681,7 +3698,28 @@ from what [Lever supports today](../lever/README.md#delegate).
   has more access or the modes can't be compared. Keep checks on the main
   session, folder, setup, shares and root allowances. Auto still asks for
   saved project actions and image generation.
-- **A copy is ready before its child starts.** A delegate shares the parent's
+- **A system experiment stays in the child's system copy.** Check authority
+  for a fresh local assignment that can edit, then give the child a verified
+  read-only session. It can run a command as root in its own disposable
+  system copy, compare files and ask to apply a selection. Create the copy
+  under the child's identity. Verify ownership and isolation before sending
+  the brief. Make one copy at a time. Retry only a busy store, with a delay.
+  Count the deadline from the first attempt. Check it in the queue and at
+  launch. While the parent opens its session or changes Model or access,
+  hold the next step until access can be checked again. Repeat any selection
+  check that succeeded during the wait. Discard the isolation result for an
+  unsent brief as soon as the parent starts changing Model or access.
+  After a hold or a child restart, verify ownership and isolation of the same
+  copy again. Resume only work known to be unsent with no selection or
+  application history. Return the saved results of any other interruption.
+  Keep the owner, copy ID, selection and outcomes with the assignment through
+  Stop, restart and deletion of the child.
+  [Applying files](#an-act-as-root) requires the person's own answer. Bind
+  the selection to the live main session and repeat the access and file
+  checks after the yes. Save the helper's record ID before authorizing it
+  to begin. Never replay the selection. Recover only the matching journal
+  entry for this owner and these paths. Leave discard to the person.
+- **A project copy is ready before its child starts.** A delegate shares the parent's
   folder or works in [its own copy](../lever/README.md#where-a-delegate-works)
   of the project. [One rule](../lever/src/service/delegation/place.rs) decides
   which, once and before the person sees a card. Later checks ask only whether

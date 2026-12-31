@@ -304,7 +304,7 @@ impl Service {
     ) -> Result<Taken, Refusal> {
         let choice = &check.request.assignments[member];
         match place {
-            Place::Folder => Ok(Taken::Folder),
+            Place::Folder | Place::SystemCopy => Ok(Taken::Folder),
             Place::Own(copy) => {
                 let child = choice.continue_child.as_ref().ok_or_else(|| denied(UNVERIFIED))?;
                 let checked = result

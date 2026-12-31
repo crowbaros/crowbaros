@@ -380,6 +380,7 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
         return invalid.into();
     }
     match args.workspace {
+        Some(LaunchWorkspace::SystemCopy {}) => return invalid.into(),
         Some(LaunchWorkspace::Copy(options)) => {
             let Ok(start) = crate::project::copies::launch_start(&options) else {
                 return invalid.into();
@@ -455,13 +456,19 @@ fn delegate_workspace_schema() -> Value {
     let choice = json!({"type":"string","minLength":1});
     let mut start = copy_start_schema();
     start["description"] = json!(
-        "Omit for current files including uncommitted and untracked work. revision takes HEAD or a full commit ID, branch a local name, remote-default the last fetched default. recovery-point takes a thread ID and turn number for files saved here before that turn."
+        "Omit for current files including uncommitted and untracked work. revision takes HEAD or a full commit ID, branch a local name, remote-default the last fetched default."
     );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Use root to share this folder. Only writable delegates can use copy to isolate builds, tests, competing versions or overlapping edits. First builds can take longer. Default is root unless the project prefers copies or another thread may edit the same files. A change and its dependent check share root by default. If only the check asks for a copy, the change stays here. With after, copies of current work include root edits at task start and exclude edits in other copies.",
+        "description":"root shares this folder. It is the default unless the project prefers copies or edits may overlap. \
+                       Only writers can isolate builds or edits with copy. First builds may be slower. \
+                       A change and its check normally share root. Copying just the check leaves the change here. \
+                       With after, copies of current work include root edits at task start and exclude edits in other copies. \
+                       system_copy lets a fresh local writer run as root offline in a disposable copy. \
+                       The project stays read-only. Only the person can approve applying selected files to the real system. \
+                       Omit files, messages and project copy options.",
         "properties":{
-            "type":{"type":"string","enum":["root","copy"]},
+            "type":{"type":"string","enum":["root","copy","system_copy"]},
             "start":start,
             "branch":{"type":"string","minLength":1,"description":"New branch name."},
             "exclude":{"type":"array","maxItems":32,"items":choice,"description":"Relative paths to leave out."},
@@ -512,6 +519,7 @@ pub(crate) fn launch_tool_definition() -> Value {
 
 pub(crate) const THREAD_ACTIONS: &[&str] = &[TOOL_SEND_THREAD, TOOL_STOP_THREAD];
 pub(crate) const DISCUSSION_TOOLS: &[&str] = &[TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES];
+pub(crate) const SYSTEM_COPY_TOOLS: &[&str] = &["system_copy_run", "system_copy_changes", "system_copy_apply"];
 pub(crate) const LIMITED_TASK_TOOLS: &[&str] = &[
     TOOL_TASK_MESSAGE,
     TOOL_TASK_MESSAGES,

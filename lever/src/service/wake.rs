@@ -154,6 +154,7 @@ impl Service {
             self.next_project_check(),
             self.next_copy_deadline(),
             self.next_copy_retention(),
+            self.pending_actions.next_copy_retry(),
             self.next_preparing(),
             self.next_thread_action(),
             self.next_discussion_wait(),
@@ -242,8 +243,11 @@ impl Service {
         effects.extend(root_effects);
         let recording_effects = self.process_recordings(log);
         effects.extend(recording_effects);
+        self.pending_actions
+            .cancel_stale_copies(|child, turn| self.copy_assignment(child, turn).is_some());
         let super::action_worker::FinishedActions {
             mut replies,
+            copies,
             offers,
             prepared,
             sessions,
@@ -251,6 +255,11 @@ impl Service {
         } = self.pending_actions.finished();
         for read in sessions {
             effects.extend(self.instructions_read(read, log));
+        }
+        for copy in copies {
+            let peer = copy.step.peer();
+            let outcome = self.advance_system_copy(copy, log);
+            effects.push_outcome(peer, outcome);
         }
         replies.extend(skills.into_iter().map(|read| self.finish_personal_skill(read)));
         for ready in prepared {

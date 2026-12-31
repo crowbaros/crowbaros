@@ -1017,6 +1017,8 @@ Cover copies from threads the person started, with the
 Use a system copy for a system experiment. Inside the copy the Agent can act
 as root without an ask. Wait for the person’s yes to the protected ask
 before applying the selection to the real machine.
+See [system experiments](../../lever/README.md#system-experiments) for
+placement, review and recovery.
 
 - Try a change inside a disposable system copy. Refuse the ask and verify
   the original is unchanged. Repeat with a yes and verify that only the

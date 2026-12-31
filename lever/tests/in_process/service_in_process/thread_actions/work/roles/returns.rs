@@ -28,6 +28,33 @@ fn finished_on(kind: HarnessKind, parent_mode: &str, instance: &str, role: &str)
     (work, member)
 }
 
+#[test]
+fn a_system_experiment_leaves_the_previous_reviewer_available_to_return() {
+    let (mut work, reviewer) = finished_on(HarnessKind::OpenCode, FULL, "opencode", "reviewer");
+    experiments::install_copy_tools(&mut work.pair);
+    let assignment = asking::with(
+        "opencode",
+        &json!({"role":"reviewer","access":"parent","workspace":{"type":"system_copy"}}),
+    );
+    let call = json!({"op":"delegate","thread":work.parent,"turn":1,"key":"try","assignments":[assignment]});
+    let receipt = service_request(&mut work.pair, &call);
+    let task = &receipt["tasks"][0];
+    assert_eq!(task["system_copy"]["state"], "preparing", "{receipt}");
+    let child = task["child"].as_str().unwrap();
+    assert_ne!(child, reviewer["child"]);
+    groups::open_on(
+        &mut work,
+        child,
+        "try",
+        asking::READS,
+        assignment["model"].as_str().unwrap(),
+    );
+    work.prompt_in(child, 1).unwrap();
+    work.end(child, 1);
+    let listed = targets(&mut work.pair);
+    assert_eq!(listed["saved"]["members"], json!([reviewer]), "{listed}");
+}
+
 fn send_again(work: &mut Working, member: &Value) -> Value {
     send_member(
         work,

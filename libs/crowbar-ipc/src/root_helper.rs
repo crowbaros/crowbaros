@@ -41,10 +41,10 @@ mod update;
 
 pub use act_words::{ActRow, ActWords, AskAct, BatchWords, batch_title};
 pub use actions::{
-    APPLIED_ANSWER_LOST, ARG_CHANGES, ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_RECORD, ARG_SYNC, ARG_ZONE, CoreCopy,
-    PowerAct, PowerActResult, RootAction, ServiceAct, ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory,
-    SoftwareResult, SoftwareUpdateResult, TimeZoneChange, UPDATE_THE_SYSTEM_FIRST, batch_failure, if_no_update_waits,
-    refusal_of_an_install, waits_for_an_update, without_its_batch,
+    APPLIED_ANSWER_LOST, ARG_CHANGES, ARG_DELEGATED_COPY, ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_RECORD, ARG_SYNC,
+    ARG_ZONE, CoreCopy, PowerAct, PowerActResult, RootAction, ServiceAct, ServiceActResult, Snapshot, SnapshotChange,
+    SnapshotInventory, SoftwareResult, SoftwareUpdateResult, TimeZoneChange, UPDATE_THE_SYSTEM_FIRST, batch_failure,
+    if_no_update_waits, refusal_of_an_install, waits_for_an_update, without_its_batch,
 };
 pub use ask::{AskRefusal, ask_refusal};
 pub use exchange::{BeginError, Exchange};
@@ -52,6 +52,7 @@ pub use system_copy::{
     AppliedChanges, AppliedFile, AppliedFileRule, AppliedFileState, AppliedRecord, AppliedRecords, AppliedState,
     MAX_APPLIED_BYTES, MAX_APPLIED_FILES, MAX_APPLIED_PATH, MAX_APPLIED_TEXT, SystemCopyEdit, SystemCopyFile,
     applied_attributes, applied_mode, applied_owner, applied_path, applied_text, is_valid_applied_record,
+    is_valid_system_copy,
 };
 pub use system_files::{
     GroupProgram, ListedPackage, ListedRelease, MAX_ACTS_BESIDE_SYSTEM_FILES, MAX_GROUP_PROGRAMS, MAX_SYSTEM_FILES,
@@ -334,6 +335,20 @@ pub enum RootRequest {
 }
 
 impl RootRequest {
+    pub fn delegated_copy(&self) -> Option<&str> {
+        let Self::Act {
+            act: RootAct::Action { thing, act, args },
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if thing != "system-copy" || act != "apply" {
+            return None;
+        }
+        args.get(ARG_DELEGATED_COPY)?.as_str()
+    }
+
     /// Optional thread tag carried by Lever or `crowbar` (`CROWBAR_THREAD_ID`).
     pub fn thread_id(&self) -> Option<&str> {
         match self {
@@ -349,6 +364,7 @@ impl RootRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RootErrorCode {
+    NotApplied,
     InvalidInput,
     Conflict,
     Unavailable,
@@ -362,6 +378,7 @@ impl RootErrorCode {
     /// Stable kebab-case identifier matching JSON serialization and audit logs.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::NotApplied => "not-applied",
             Self::InvalidInput => "invalid-input",
             Self::Conflict => "conflict",
             Self::Unavailable => "unavailable",
@@ -381,6 +398,12 @@ pub enum OutputStream {
     Stderr,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectionCheck {
+    pub current: bool,
+}
+
 /// Root helper -> client reply frame sent after the version-1 handshake.
 ///
 /// Intermediate [`RootReply::Output`] frames stream live output directly from
@@ -389,6 +412,9 @@ pub enum OutputStream {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RootReply {
+    CheckSelection {
+        record: String,
+    },
     Status {
         version: u32,
         caller: CallerIdentity,
@@ -1122,6 +1148,7 @@ mod tests {
         let threads_act = AskAct::One(install("ripgrep"));
         let persons_batch = AskAct::batch(2, vec![install("tree"), restart]);
         let persons_update = AskAct::Batch(BatchWords {
+            require_person: false,
             title: "Update everything".into(),
             acts: vec![
                 ActWords {
@@ -1176,6 +1203,17 @@ mod tests {
         };
         let mut read = std::collections::BTreeSet::new();
 
+        let (delegated, written) = ask_contract!("ask.delegate.request");
+        let request: FulcrumAskRequest = serde_json::from_str(written).unwrap();
+        let FulcrumAskRequest::Ask { act: selection, .. } = &request else {
+            panic!()
+        };
+        assert!(selection.requires_person());
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::from_str::<Value>(written).unwrap()
+        );
+        read.insert(delegated);
         let (longest, written) = ask_contract!("ask.files.request");
         let ask: FulcrumAskRequest = serde_json::from_str(written).unwrap();
         assert_eq!(
@@ -1235,6 +1273,10 @@ mod tests {
             (
                 ask_contract!("ask.yes.reply"),
                 answer(PERSONS_ASK, FulcrumAskDecision::Yes, None, &persons_act),
+            ),
+            (
+                ask_contract!("ask.yes.delegate.reply"),
+                answer("rh-4242-6", FulcrumAskDecision::Yes, None, selection),
             ),
             (
                 ask_contract!("ask.no.refused.reply"),

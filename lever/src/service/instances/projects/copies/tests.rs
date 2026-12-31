@@ -620,7 +620,7 @@ fn wait_for_saved_copy(desk: &mut Desk, root: &CopyFolder, start: CopyStart) -> 
     let waiting = DelegatePlan::Waits {
         access: DelegateAccess::Parent,
         mode: "ask-first".into(),
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         allowed: true,
         why: None,
         copy: Some(Box::new(ChosenCopy {
@@ -1847,7 +1847,7 @@ fn a_stalled_removal_does_not_hide_a_copy_claimed_by_a_new_or_waiting_task() {
     let later = DelegatePlan::Waits {
         access: DelegateAccess::Parent,
         mode: "ask-first".into(),
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         allowed: true,
         why: None,
         copy: Some(Box::new(ChosenCopy {
@@ -2427,6 +2427,8 @@ fn group(key: &str) -> DelegateGroup {
         assignments: Vec::new(),
         replaces: Vec::new(),
         retries: Vec::new(),
+        unapproved: Default::default(),
+        message_choice: None,
     }
 }
 

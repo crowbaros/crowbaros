@@ -96,6 +96,10 @@ impl RecoveryAction {
             || task.ended.is_none()
             || task.independent
             || task.child.is_none()
+            || task.system_copy.as_ref().is_some_and(|copy| {
+                matches!(self, Self::SendAgain { .. })
+                    || task.child.as_ref().is_none_or(|child| !copy.can_prepare(&child.thread))
+            })
         {
             return false;
         }
@@ -158,6 +162,7 @@ mod proofs {
             && matches!(state, TaskState::Interrupted);
         let task = TaskSummary {
             role: None,
+            system_copy: None,
             fleet: None,
             access: DelegateAccess::Commands,
             mode: String::new(),

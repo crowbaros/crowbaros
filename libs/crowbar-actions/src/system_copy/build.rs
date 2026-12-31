@@ -86,9 +86,7 @@ const fn unreadable(error: Errno) -> bool {
 }
 
 fn no_sharing() -> ActionError {
-    ActionError::unavailable(
-        "This disk cannot share a file's blocks between two copies, so a system copy would fill it. None was made.",
-    )
+    ActionError::unavailable(crowbar_protocol::describe::SYSTEM_COPY_NO_SHARING)
 }
 
 fn new_folder(parent: &File, name: &OsStr) -> rustix::io::Result<File> {

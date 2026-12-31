@@ -1579,6 +1579,16 @@ impl Service {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_prompt_folder_for_test(&mut self, thread: &str) -> Option<impl FnOnce(&mut Self) + use<>> {
+        let projects = &mut self.instances.projects;
+        let index = projects
+            .iter()
+            .position(|job| matches!(&job.request, Some((_, ProjectCheck::Prompt { child, .. })) if child == thread))?;
+        let job = projects.remove(index);
+        Some(move |service: &mut Self| service.instances.projects.push(job))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_probe_checks_held_for_test(&mut self, work: impl FnOnce(&mut Self)) {
         let checks: Vec<_> = self
             .instances

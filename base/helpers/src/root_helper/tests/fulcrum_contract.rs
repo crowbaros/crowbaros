@@ -130,6 +130,22 @@ fn each_answer_of_fulcrums_ask_contract_is_the_outcome_it_stands_for() {
 }
 
 #[test]
+fn a_delegate_needs_the_persons_own_yes_to_the_exact_selection() {
+    let request = ask_contract!("ask.delegate.request");
+    let yes = ask_contract!("ask.yes.delegate.reply");
+    let answer = |reply| ask_a_fulcrum_that_answers(&request, Some(reply), true).outcome;
+    assert_eq!(answer(yes.clone()), AskOutcome::Approved);
+    for reason in ["root-allowance", "yolo-mode"] {
+        let mut automatic = yes.clone();
+        automatic["reason"] = json!(reason);
+        assert_eq!(answer(automatic), AskOutcome::MismatchedAct);
+    }
+    let mut other = yes;
+    other["act"].as_object_mut().unwrap().remove("require_person");
+    assert_eq!(answer(other), AskOutcome::MismatchedAct);
+}
+
+#[test]
 fn the_root_helper_words_each_act_as_fulcrums_ask_contract_writes_it() {
     assert_eq!(
         ResolvedPlan::Single(install_tree()).ask_act(),

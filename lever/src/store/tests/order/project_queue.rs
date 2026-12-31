@@ -25,7 +25,7 @@ fn queue(store: &Store, request: &DelegateGroup) -> TaskSummary {
     let plan = DelegatePlan::Waits {
         access: LIMITED,
         mode: limited("any", LIMITED).mode(),
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         allowed: true,
         why: None,
         copy: None,

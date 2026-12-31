@@ -54,6 +54,13 @@ if is_limited and (home / "exit-early").exists():
 if is_limited:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     (home / "review-opened").touch()
+    if (home / "exit-during-probe").exists():
+        def leave_during_probe():
+            while not (home / "probing-copy").exists():
+                time.sleep(.01)
+            (home / "exit-during-probe").unlink()
+            os._exit(9)
+        threading.Thread(target=leave_during_probe, daemon=True).start()
 
 
 def open_shared_server(config):

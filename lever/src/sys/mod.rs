@@ -50,6 +50,12 @@ pub use process::{
 pub use signals::{SignalPipe, signal_name};
 #[cfg(test)]
 pub(crate) use spawn::spawn_harness;
+
+#[cfg(test)]
+pub(crate) fn hold_worker_registry() -> impl Drop {
+    spawn::worker_children()
+}
+
 pub use spawn::{
     BoundedOutput, SpawnHarnessError, TIMED_OUT, WorkerChild, bounded_output, harness_command, spawn_harness_in_cgroup,
     spawn_harness_in_cgroup_cwd,

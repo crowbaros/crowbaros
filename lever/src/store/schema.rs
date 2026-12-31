@@ -288,7 +288,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END;
          CREATE TEMP TRIGGER forget_task_choices AFTER DELETE ON main.tasks
          BEGIN
-             DELETE FROM meta WHERE key IN ('task_role:'||OLD.id,'task_retry:'||OLD.id);
+             DELETE FROM meta WHERE key IN ('task_role:'||OLD.id,'task_retry:'||OLD.id,'refused_system_copy:'||OLD.id,
+                                          'message_member:'||OLD.id);
          END;
          CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
          BEGIN
@@ -1213,6 +1214,7 @@ CREATE TABLE tasks (
     why TEXT,
     files TEXT,
     copy TEXT,
+    system_copy TEXT CHECK (system_copy IS NULL OR (copy IS NULL AND limited_to<>'parent' AND can_delegate=0)),
     progress_turn INTEGER,
     starts INTEGER NOT NULL DEFAULT 1,
     start_failure TEXT,

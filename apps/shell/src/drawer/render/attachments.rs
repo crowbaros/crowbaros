@@ -5,7 +5,7 @@ use super::{
     turn::field_fill,
     *,
 };
-use crowbar_protocol::lever::TurnDelegate;
+use crowbar_protocol::lever::{SavedChoice, TurnDelegate};
 
 const TRAY_LEAST: f32 = 34.;
 
@@ -198,6 +198,109 @@ impl Tray<'_, '_> {
         ))
     }
 
+    fn team_access(&mut self, choice: &SavedChoice, description: String) -> Div {
+        let p = self.palette;
+        let ink = crowbar_theme::ensure_contrast(p.focus, p.surface, 4.5);
+        let review = self
+            .action("review-team-access".into(), "Review access".into(), |this, w, cx| {
+                this.dispatch_intent(
+                    AgentIntent::Pick(crate::agent::slash::Run::ManageTeam(String::new())),
+                    w,
+                    cx,
+                );
+            })
+            .aria_description("Team members have different access. Review or change the team with /team.")
+            .w_full()
+            .flex_none()
+            .min_h(p.grow(24.))
+            .gap(px(6.))
+            .px(px(8.))
+            .mt(px(4.))
+            .bg(rgb(p.surface))
+            .text_color(rgb(ink))
+            .hover(Styled::underline)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Review access"))
+            .child(
+                div()
+                    .ml_auto()
+                    .font(literal_font(p.mono))
+                    .text_size(p.mono.px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child("/team"),
+            )
+            .child(
+                icon("chevron-right", ink, 14.)
+                    .flex_none()
+                    .debug_selector(|| "team-review-arrow".into()),
+            );
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .text_size(p.interface.px(style::META))
+            .line_height(p.interface.line(16.))
+            .child(review)
+            .children(choice.members.iter().enumerate().map(|(at, member)| {
+                let mut access = member.access_label();
+                if member.access.limited() {
+                    access.push_str(" · No project edits");
+                }
+                let label = format!("{} · {} · {access}", member.role, member.target.model);
+                let tip = description.clone();
+                div()
+                    .id(("team-access", at))
+                    .role(Role::Label)
+                    .aria_label(label)
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .text_color(rgb(p.text))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(8.))
+                            .justify_between()
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(member.role.clone()),
+                            )
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .text_color(rgb(p.muted))
+                                    .child(member.target.model.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(px(5.))
+                            .when(member.access.limited(), |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || format!("team-read-only:{at}"))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .h(p.interface.line(16.))
+                                        .child(p.icon(crowbar_ui::Icon::Lock, p.muted, 14.)),
+                                )
+                            })
+                            .child(div().flex_1().min_w_0().child(access)),
+                    )
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+            }))
+    }
+
     fn delegate(&mut self, delegate: &TurnDelegate) -> Stateful<Div> {
         let p = self.palette;
         let full = delegate.label();
@@ -208,6 +311,7 @@ impl Tray<'_, '_> {
         let mut model = delegate.model.clone();
         let mut tools = access.label().to_owned();
         let mut description = access.description().to_owned();
+        let mut mixed = None;
         if let Some(choice) = &delegate.saved {
             description = choice.details();
             if let Some(team) = &choice.team {
@@ -217,22 +321,22 @@ impl Tray<'_, '_> {
                     1 => "1 role".into(),
                     n => format!("{n} roles"),
                 };
-                model = choice
-                    .members
-                    .iter()
-                    .map(|member| member.role.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                tools = if let Some(first) = choice.members.first()
+                if let Some(first) = choice.members.first()
                     && choice
                         .members
                         .iter()
                         .all(|member| member.access == first.access && member.mode == first.mode)
                 {
-                    format!("{} · /team to change", first.access_label())
+                    model = choice
+                        .members
+                        .iter()
+                        .map(|member| member.role.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    tools = format!("{} · /team to change", first.access_label());
                 } else {
-                    "Different access · /team to review".into()
-                };
+                    mixed = Some(choice.as_ref());
+                }
             } else if let Some(member) = choice.members.first() {
                 kind = if member.continue_child.is_some() {
                     "Return"
@@ -262,7 +366,7 @@ impl Tray<'_, '_> {
             .border_1()
             .border_color(rgb(style::mix(p.line, p.focus, 0.45)))
             .flex()
-            .items_center()
+            .when_else(mixed.is_some(), Styled::items_start, Styled::items_center)
             .gap(px(6.))
             .child(
                 div()
@@ -309,32 +413,37 @@ impl Tray<'_, '_> {
                                     .child(effort),
                             ),
                     )
-                    .child(
-                        div()
-                            .id("delegate-model")
-                            .debug_selector(|| "staged-delegate-model".into())
-                            .role(Role::Label)
-                            .aria_label(model.clone())
-                            .w_full()
-                            .truncate()
-                            .text_ellipsis_middle()
-                            .text_size(p.interface.px(style::SMALL))
-                            .line_height(p.interface.line(16.))
-                            .text_color(rgb(p.text))
-                            .child(style::clipped_text(model.into(), description.clone().into(), p)),
-                    )
-                    .child(
-                        div()
-                            .id("delegate-tools")
-                            .role(Role::Label)
-                            .aria_label(description.clone())
-                            .w_full()
-                            .text_size(p.interface.px(style::META))
-                            .line_height(p.interface.line(16.))
-                            .text_color(rgb(p.muted))
-                            .child(tools)
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into()),
-                    ),
+                    .map(|body| {
+                        if let Some(choice) = mixed {
+                            return body.child(self.team_access(choice, description));
+                        }
+                        body.child(
+                            div()
+                                .id("delegate-model")
+                                .debug_selector(|| "staged-delegate-model".into())
+                                .role(Role::Label)
+                                .aria_label(model.clone())
+                                .w_full()
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .text_size(p.interface.px(style::SMALL))
+                                .line_height(p.interface.line(16.))
+                                .text_color(rgb(p.text))
+                                .child(style::clipped_text(model.into(), description.clone().into(), p)),
+                        )
+                        .child(
+                            div()
+                                .id("delegate-tools")
+                                .role(Role::Label)
+                                .aria_label(description.clone())
+                                .w_full()
+                                .text_size(p.interface.px(style::META))
+                                .line_height(p.interface.line(16.))
+                                .text_color(rgb(p.muted))
+                                .child(tools)
+                                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into()),
+                        )
+                    }),
             )
             .child(self.remove(
                 "remove-staged-delegate".into(),

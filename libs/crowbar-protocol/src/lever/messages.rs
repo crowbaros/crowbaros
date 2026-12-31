@@ -123,6 +123,8 @@ pub enum DelegateOutcome {
         /// The child's own copy, or none when it works in the thread's folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         copy: Option<Box<super::TaskCopy>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system_copy: Option<Box<super::TaskSystemCopy>>,
     },
     /// Admitted and waiting for prerequisites or a project place.
     Waits {
@@ -140,6 +142,8 @@ pub enum DelegateOutcome {
         /// The copy it will work in, which Lever makes once it can start.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         copy: Option<Box<super::TaskCopy>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system_copy: Option<Box<super::TaskSystemCopy>>,
     },
     Refused {
         refusal: String,

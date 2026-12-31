@@ -19,6 +19,7 @@ mod research;
 mod running_commands;
 mod shared_mcp;
 mod side;
+mod system_copy;
 mod thread_search;
 mod trust;
 mod unanswered;

@@ -14,6 +14,7 @@
 use super::{Watch, isolation, tree};
 use crate::error::ActionError;
 use crate::root_helper::{UnknownCaller, thread_of};
+use crowbar_protocol::describe::{SYSTEM_COPY_BUSY, SYSTEM_COPY_FULL, SYSTEM_COPY_THREAD_FULL};
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, RenameFlags, flock, mkdirat, openat, renameat_with, unlinkat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -82,14 +83,17 @@ impl Caller {
 pub(super) struct Record {
     pub(super) version: u32,
     pub(super) created: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) delegated: bool,
     pub(super) thread: Option<String>,
 }
 
 impl Record {
-    pub(super) fn new(caller: &Caller) -> Self {
+    pub(super) fn new(caller: &Caller, delegated: bool) -> Self {
         Self {
             version: 1,
             created: jiff::Timestamp::now().as_second(),
+            delegated,
             thread: caller.thread().map(str::to_owned),
         }
     }
@@ -105,10 +109,7 @@ impl Record {
     }
 }
 
-pub(super) fn valid_id(id: &str) -> bool {
-    id.strip_prefix(ID_PREFIX)
-        .is_some_and(|random| random.len() == ID_RANDOM && random.bytes().all(|b| b.is_ascii_alphanumeric()))
-}
+pub(super) use crowbar_ipc::root_helper::is_valid_system_copy as valid_id;
 
 pub(super) fn failed(what: &str, error: impl Into<std::io::Error>) -> ActionError {
     let error = error.into();
@@ -179,6 +180,7 @@ fn unfinished(name: &OsStr) -> Option<(&str, &str)> {
 }
 
 pub(super) struct Held {
+    pub(super) record: Option<Record>,
     pub(super) folder: File,
     pub(super) path: PathBuf,
     _lock: Lock,
@@ -236,7 +238,7 @@ impl Store {
     fn alone(&self) -> Result<Lock, ActionError> {
         lock_soon(&self.folder, OFlags::CREATE)
             .map_err(|error| failed("lock the folder for system copies", error))?
-            .ok_or_else(|| ActionError::conflict("Another system copy is being made. Try again once it is ready."))
+            .ok_or_else(|| ActionError::conflict(SYSTEM_COPY_BUSY))
     }
 
     pub(super) fn begin(&self, cancelled: &dyn Fn() -> bool) -> Result<Lock, ActionError> {
@@ -336,14 +338,10 @@ impl Store {
             .filter(|(_, _, record)| caller.may_use(record.as_ref()))
             .count();
         if matches!(caller, Caller::Thread(_)) && own >= MAX_COPIES_OF_A_THREAD {
-            return Err(ActionError::conflict(format!(
-                "This thread already has {MAX_COPIES_OF_A_THREAD} system copies. Discard one first."
-            )));
+            return Err(ActionError::conflict(SYSTEM_COPY_THREAD_FULL));
         }
         if every.len() >= MAX_COPIES {
-            return Err(ActionError::conflict(format!(
-                "There are already {MAX_COPIES} system copies. The person can list and discard them with crowbar system-copy."
-            )));
+            return Err(ActionError::conflict(SYSTEM_COPY_FULL));
         }
         Ok(())
     }
@@ -397,10 +395,15 @@ impl Store {
         let lock = lock.ok_or_else(|| {
             ActionError::corrupt_state(format!("This system copy lost its lock. Delete {}.", path.display()))
         })?;
+        let record = Record::read(&folder);
+        if !caller.may_use(record.as_ref()) {
+            return Err(not_the_callers());
+        }
         if let Ok(root) = tree::open(&folder, Path::new(ROOT), OFlags::PATH | OFlags::DIRECTORY) {
             isolation::end_leftovers(&root)?;
         }
         Ok(Held {
+            record,
             folder,
             path,
             _lock: lock,

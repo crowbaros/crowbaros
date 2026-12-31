@@ -296,6 +296,7 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=h.id AND state='working')",
                     params![task.id, LIMITED_ACCESS.id()],
                     |r| Ok(RecoveryTurn {
+                        system_copy_revision: task.system_copy.as_ref().map(|copy| copy.revision),
                         child: child.clone(),
                         task: task.id.clone(),
                         instance: task.instance.clone(),

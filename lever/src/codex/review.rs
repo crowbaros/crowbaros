@@ -394,6 +394,7 @@ mod tests {
 
     fn session() -> LimitedSession {
         LimitedSession {
+            system_copy: false,
             cwd: "/project".into(),
             model: "sample".into(),
             effort: "medium".into(),
@@ -405,6 +406,7 @@ mod tests {
 
     fn with(collaborate: bool, delegates: bool) -> Limited {
         Limited::new(LimitedSession {
+            system_copy: false,
             collaborate,
             delegates,
             ..session()
@@ -499,12 +501,23 @@ mod tests {
             named(vec![]),
             named(mcp::DISCUSSION_TOOLS.iter().map(ToString::to_string).collect()),
             named(mcp::LIMITED_TASK_TOOLS.iter().map(ToString::to_string).collect()),
+            named(mcp::SYSTEM_COPY_TOOLS.iter().map(ToString::to_string).collect()),
             named(mcp::LIMITED_TASK_TOOLS[1..].iter().map(ToString::to_string).collect()),
+            named(mcp::SYSTEM_COPY_TOOLS[1..].iter().map(ToString::to_string).collect()),
             named(vec!["click".into()]),
         ];
-        let children = [(0, false, false), (1, true, false), (2, false, true), (2, true, true)];
-        for (kind, collaborate, delegates) in children {
-            let child = with(collaborate, delegates);
+        let experiment = Limited::new(LimitedSession {
+            system_copy: true,
+            ..session()
+        });
+        let children = [
+            (0, with(false, false)),
+            (1, with(true, false)),
+            (2, with(false, true)),
+            (2, with(true, true)),
+            (3, experiment),
+        ];
+        for (kind, child) in children {
             for (set, tools) in sets.iter().enumerate() {
                 let status = json!({"nextCursor":null,"data":[{"name":mcp::MCP_SERVER_NAME,
                     "runtimeStatus":"connected","tools":tools,"resources":[],"resourceTemplates":[]}]});

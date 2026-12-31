@@ -16,6 +16,10 @@
 //! withdraws a thread's acts as root, as do archiving and deleting it. A
 //! thread's act never falls back to a password.
 
+mod applications;
+mod recovery;
+mod selection;
+
 use super::Service;
 use super::wire::{Effects, PeerReply, RequestOutcome, default_cwd, mcp_result, unix_now};
 use crate::actions::IN_TURN_ROOT_WAIT;
@@ -57,19 +61,29 @@ const ROOT_HELPER_UNAVAILABLE: &str = "The root helper is unavailable";
 /// What the root helper said of a thread's act.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum RootOutcome {
+    NotApplied(String),
+    Stale(String),
     /// The person said yes, and it ran.
-    Ran { result: Value, output: String },
+    Ran {
+        result: Value,
+        output: String,
+    },
     /// The person said no. Nothing ran.
     Refused,
     /// A Stop refused it at Fulcrum. Nothing ran, and nothing more is to
     /// start from it: a parked act's answer begins no turn.
     Stopped,
     /// It did not run, or it ran and failed.
-    Failed { message: String, output: String },
+    Failed {
+        message: String,
+        output: String,
+    },
 }
 
 /// What a worker tells Lever of its act.
 enum WorkerNews {
+    Records(u8, Option<crowbar_ipc::root_helper::AppliedRecords>),
+    CheckSelection(String, mpsc::Sender<bool>),
     /// The person said yes, and the act begins.
     Running,
     /// The root helper's last word on it.
@@ -83,6 +97,7 @@ struct InTurn {
 }
 
 struct RootAskEntry {
+    delegated: bool,
     record: RootAskRecord,
     in_turn: Option<InTurn>,
     /// The person said yes and the act began: it is no longer kept in
@@ -95,6 +110,8 @@ struct RootAskEntry {
 
 /// The acts as root that threads wait on.
 pub(super) struct RootAskCoordinator {
+    records_after: Option<(Instant, u8)>,
+    reading_records: bool,
     socket: PathBuf,
     wake_rx: Option<UnixStream>,
     wake_tx: Option<UnixStream>,
@@ -131,6 +148,8 @@ impl Default for RootAskCoordinator {
             Err(_) => (None, None),
         };
         Self {
+            records_after: None,
+            reading_records: false,
             socket: crowbar_ipc::root_helper::resolve_socket_path(),
             wake_rx,
             wake_tx,
@@ -165,11 +184,22 @@ impl RootAskCoordinator {
         let now = Instant::now();
         self.asks
             .values()
+            .filter(|ask| !ask.delegated || !ask.running)
             .filter_map(|ask| ask.in_turn.as_ref())
             .map(|in_turn| in_turn.deadline)
             .chain(self.resume_retry_at)
+            .chain(self.records_after.map(|(at, _)| at).filter(|_| !self.reading_records))
             .map(|at| at.saturating_duration_since(now))
             .min()
+    }
+
+    pub(super) fn cancel_copy_peer(&mut self, peer: u64) {
+        for ask in self.asks.values_mut().filter(|ask| ask.delegated && !ask.running) {
+            if let Some(call) = ask.in_turn.as_mut().filter(|call| call.peer_id == peer) {
+                call.deadline = Instant::now();
+                let _ = ask.connection.shutdown(Shutdown::Both);
+            }
+        }
     }
 
     pub(super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
@@ -196,6 +226,7 @@ impl RootAskCoordinator {
     fn start(&mut self, record: RootAskRecord, in_turn: Option<InTurn>) -> Result<(), String> {
         let request: RootRequest =
             serde_json::from_str(&record.request).map_err(|e| format!("The act as root could not be read: {e}"))?;
+        let delegated = request.delegated_copy().is_some();
         let connection = UnixStream::connect(&self.socket).map_err(|e| format!("{ROOT_HELPER_UNAVAILABLE}: {e}"))?;
         let worker_stream = connection
             .try_clone()
@@ -212,13 +243,23 @@ impl RootAskCoordinator {
                         let _ = wake.write(&[1]);
                     }
                 };
-                let outcome = run_root_request(worker_stream, &request, &mut || tell(WorkerNews::Running));
+                let outcome = run_root_request(
+                    worker_stream,
+                    &request,
+                    &mut || tell(WorkerNews::Running),
+                    &mut |record| {
+                        let (sender, receiver) = mpsc::channel();
+                        tell(WorkerNews::CheckSelection(record, sender));
+                        receiver.recv_timeout(Duration::from_secs(28)) == Ok(true)
+                    },
+                );
                 tell(WorkerNews::Done(outcome));
             })
             .map_err(|e| format!("Lever could not wait on the act as root: {e}"))?;
         self.asks.insert(
             record.id.clone(),
             RootAskEntry {
+                delegated,
                 record,
                 in_turn,
                 running: false,
@@ -259,7 +300,12 @@ impl RootAskCoordinator {
 /// Sends `request` to the root helper on `stream` and waits, with no time
 /// limit, for its last word. Output is kept to its last [`MAX_OUTPUT_TAIL`]
 /// bytes.
-fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut dyn FnMut()) -> RootOutcome {
+fn run_root_request(
+    stream: UnixStream,
+    request: &RootRequest,
+    on_running: &mut dyn FnMut(),
+    current: &mut dyn FnMut(String) -> bool,
+) -> RootOutcome {
     let framed = FramedStream::from_stream(stream, MAX_REPLY_FRAME);
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let lost = |e: FrameError, output: String| {
@@ -279,9 +325,32 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
             output: String::new(),
         };
     }
+    let delegated = request.delegated_copy().is_some();
+    let mut confirmed = false;
     let mut output = String::new();
     loop {
         match exchange.next_reply() {
+            Ok(RootReply::CheckSelection { record }) => {
+                if !delegated || confirmed || !crowbar_ipc::root_helper::is_valid_applied_record(&record) {
+                    return RootOutcome::Failed {
+                        message: "Unexpected selection check.".into(),
+                        output,
+                    };
+                }
+                confirmed = current(record);
+                if let Err(error) = exchange.answer_selection(confirmed, Instant::now() + HANDSHAKE_TIMEOUT) {
+                    return lost(error, output);
+                }
+                if !confirmed {
+                    return RootOutcome::Stale("The selection or access changed. No files were applied.".into());
+                }
+            }
+            Ok(RootReply::Running | RootReply::Ok { .. }) if delegated && !confirmed => {
+                return RootOutcome::Failed {
+                    message: "The root helper did not check the selection.".into(),
+                    output,
+                };
+            }
             Ok(RootReply::Running) => on_running(),
             Ok(RootReply::Step { .. }) => {}
             Ok(RootReply::Output { text, .. }) => {
@@ -295,6 +364,18 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
                     result,
                     output: tail(&output, MAX_OUTPUT_TAIL).to_string(),
                 };
+            }
+            Ok(RootReply::Error {
+                code: crowbar_ipc::root_helper::RootErrorCode::NotApplied,
+                message,
+            }) if delegated => {
+                return RootOutcome::NotApplied(message);
+            }
+            Ok(RootReply::Error {
+                code: crowbar_ipc::root_helper::RootErrorCode::Conflict,
+                message,
+            }) if delegated => {
+                return RootOutcome::Stale(message);
             }
             Ok(RootReply::Error { code, message }) => {
                 return match ask_refusal(code, &message) {
@@ -351,6 +432,7 @@ pub(super) fn outcome_text(title: &str, outcome: &RootOutcome) -> (bool, String)
             }
             (true, text)
         }
+        RootOutcome::Stale(message) | RootOutcome::NotApplied(message) => (false, message.clone()),
         RootOutcome::Refused => (
             false,
             format!("The person refused this act as root, and nothing ran: {title}."),
@@ -581,14 +663,53 @@ impl Service {
     pub(super) fn process_root_asks(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         let retry_due = self.root_asks.resume_retry_at.is_some_and(|at| Instant::now() >= at);
+        if !self.root_asks.resumed {
+            self.schedule_system_check();
+        }
         if !self.root_asks.resumed || retry_due {
             self.root_asks.resumed = true;
             self.root_asks.resume_retry_at = None;
             self.resume_root_asks(log);
         }
+        effects.broadcasts.extend(self.check_system_records(log));
+        let expired = self
+            .root_asks
+            .asks
+            .values()
+            .filter(|ask| ask.delegated && !ask.running)
+            .filter(|ask| {
+                ask.in_turn.as_ref().is_none_or(|call| Instant::now() >= call.deadline)
+                    || !self.can_apply_selection(&ask.record.thread_id, ask.record.turn)
+            })
+            .map(|ask| (ask.record.thread_id.clone(), ask.record.turn))
+            .collect::<Vec<_>>();
+        for (child, turn) in expired {
+            self.withdraw_root_asks_for(
+                &child,
+                Some(turn),
+                "The assignment is no longer available or the ask timed out.",
+                log,
+            );
+            effects.broadcasts.extend(self.record().task_changed(&child, turn, log));
+        }
         self.root_asks.drain_wake();
         while let Ok((id, news)) = self.root_asks.rx.try_recv() {
             let outcome = match news {
+                WorkerNews::Records(attempt, records) => {
+                    effects
+                        .broadcasts
+                        .extend(self.receive_system_records(attempt, records.as_ref(), log));
+                    continue;
+                }
+                WorkerNews::CheckSelection(pending, answer) => {
+                    if let Some(ask) = self.root_asks.asks.get(&id).filter(|ask| ask.delegated) {
+                        let record = ask.record.clone();
+                        effects
+                            .broadcasts
+                            .extend(self.recheck_selection(&record, pending, answer, log));
+                    }
+                    continue;
+                }
                 WorkerNews::Running => {
                     if let Some(ask) = self.root_asks.asks.get_mut(&id) {
                         ask.running = true;
@@ -605,6 +726,13 @@ impl Service {
             let Some(ask) = self.root_asks.asks.remove(&id) else {
                 continue;
             };
+            let applied = if ask.delegated {
+                let (events, applied) = self.record_copy_answer(&ask.record, Some(&outcome), log);
+                effects.broadcasts.extend(events);
+                applied
+            } else {
+                false
+            };
             let removal = self.record().end_desktop_ask(&id);
             if let Err(err) = &removal {
                 let _ = log.write(
@@ -619,7 +747,11 @@ impl Service {
             }
             match ask.in_turn {
                 Some(in_turn) => {
-                    let (ok, text) = outcome_text(&ask.record.title, &outcome);
+                    let (ok, text) = match &outcome {
+                        RootOutcome::Ran { result, .. } if applied => (true, result.to_string()),
+                        RootOutcome::Ran { .. } if ask.delegated => (false, APPLIED_ANSWER_LOST.to_owned()),
+                        _ => outcome_text(&ask.record.title, &outcome),
+                    };
                     effects.replies.push(PeerReply {
                         peer_id: in_turn.peer_id,
                         message: mcp_result(ok, text, None),
@@ -635,6 +767,9 @@ impl Service {
         }
         let now = Instant::now();
         for ask in self.root_asks.asks.values_mut() {
+            if ask.delegated {
+                continue;
+            }
             if ask.in_turn.as_ref().is_some_and(|in_turn| now >= in_turn.deadline)
                 && let Some(in_turn) = ask.in_turn.take()
             {
@@ -668,6 +803,14 @@ impl Service {
                 || self.recorded().finding_desktop_asks(&record.thread_id)
                 || self.recorded().desktop_ask_ended(&record.id)
             {
+                continue;
+            }
+            if serde_json::from_str::<RootRequest>(&record.request)
+                .is_ok_and(|request| request.delegated_copy().is_some())
+            {
+                let _ = self.record_copy_answer(&record, None, log);
+                let _ = self.record().end_desktop_ask(&record.id);
+                self.desktop_ask_changed(&record.thread_id, record.turn);
                 continue;
             }
             let id = record.id.clone();

@@ -2390,6 +2390,9 @@ fn a_narrow_sidebar_leaves_room_for_the_project_name_and_request_shortcut(cx: &m
         "{request:?}"
     );
     assert!(has(win, Role::Button, "Open 1 waiting request in work/Books"));
+    assert!(has(win, Role::Status, "1 waiting"));
+    assert!(has(win, Role::Label, "1 waiting here"));
+    assert!(has(win, Role::Button, "Open 1 waiting request"));
 }
 
 #[gpui::test]

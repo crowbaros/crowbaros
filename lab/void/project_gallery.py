@@ -354,6 +354,12 @@ def teams(*args):
         capture(14, 'return-selected')
 
 
+def system_copies(*args):
+    for number, step in enumerate(('placement', 'selection', 'recovery', 'kept', 'child')):
+        with gallery_scene(f'delegate-system-{step}', *args) as (_, capture, _, _):
+            capture(number, step)
+
+
 def open_delegate(*args):
     with gallery_scene('delegate-editing', *args) as (_, capture, _, _):
         capture(0, 'first-editor')
@@ -467,6 +473,8 @@ def main(argv=None):
                        help='Follow a workflow, stop one reader and write to a subagent with the keyboard')
     group.add_argument('--delegates', action='store_true',
                        help='Check what delegates did, their access, keyboard focus and evidence')
+    group.add_argument('--system-copies', action='store_true',
+                       help='Check delegated system copy placement, selection, recovery, retention and ownership')
     group.add_argument('--open-delegate', action='store_true',
                        help='Check overlapping edits, Stop and keyboard mode choices inside a delegate')
     group.add_argument('--paired-tasks', action='store_true',
@@ -498,6 +506,9 @@ def main(argv=None):
     elif options.delegates:
         prefix, check, steps = 'delegates', delegates, 19
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
+    elif options.system_copies:
+        prefix, check, steps = 'system-copies', system_copies, 5
+        layouts = (LAYOUTS[0], ('drawer', 360, 'large'), LAYOUTS[1])
     elif options.open_delegate:
         prefix, check, steps = 'open-delegate', open_delegate, 12
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])

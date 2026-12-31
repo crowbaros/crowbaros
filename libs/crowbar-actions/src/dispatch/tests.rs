@@ -1053,4 +1053,8 @@ fn a_system_copy_that_is_not_whole_is_shown_with_the_way_to_its_cause() {
     let whole = json!({"id": "c-11111111", "in_use": false});
     let list = shown(json!({"copies": [whole], "unfinished": []}));
     assert!(!list.contains("not whole"), "{list}");
+    assert!(!list.contains("delegated"), "{list}");
+    let delegated = json!({"id":"c-22222222", "in_use":true, "delegated":true, "thread":"child"});
+    let list = shown(json!({"copies":[delegated]}));
+    assert!(list.contains("thread child  delegated experiment  in use"), "{list}");
 }

@@ -128,18 +128,14 @@ impl AgentSurface {
                         );
                         record = record.child(message(&scope, &turn.message, turn.sender.as_ref(), w, cx));
                     }
+                    let waiting = turn.has_waiting_ask();
+                    let parent_working = matches!(turn.state, agent::TurnState::Working)
+                        && !waiting
+                        && !turn.is_background_compaction()
+                        && turn.tasks.iter().any(|task| task.system_copy.is_some());
                     let activity = match &turn.state {
-                        agent::TurnState::Working
-                            if turn
-                                .requests
-                                .iter()
-                                .any(|r| agent::request_view(&turn.state, r) == agent::RequestView::Waiting)
-                                || turn.share_requests.iter().any(|r| {
-                                    agent::share_request_view(&turn.state, r) == agent::RequestView::Waiting
-                                }) =>
-                        {
-                            Some(("Waiting for you", p.warning()))
-                        }
+                        agent::TurnState::Working if waiting => Some(("Waiting for you", p.warning())),
+                        agent::TurnState::Working if parent_working => None,
                         agent::TurnState::Working if !turn.is_background_compaction() => Some(("Working…", p.focus)),
                         agent::TurnState::Failed(_) if !turn.is_background_compaction() => Some(("Failed", p.danger())),
                         agent::TurnState::Stopped if !turn.is_background_compaction() => Some(("Stopped", p.muted)),
@@ -359,6 +355,22 @@ impl AgentSurface {
                                 );
                             }
                         }
+                    }
+                    if parent_working {
+                        let label = turn.elapsed(now).filter(|&elapsed| elapsed > 0).map_or_else(
+                            || "Parent working…".to_owned(),
+                            |elapsed| format!("Parent working · {}", agent::format_elapsed(elapsed)),
+                        );
+                        record = record.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(p.interface.px(style::UI))
+                                .text_color(rgb(p.muted))
+                                .child(style::state_dot(p.muted))
+                                .child(label),
+                        );
                     }
                     body = body.child(reading.track(turn.turn, record));
                 }

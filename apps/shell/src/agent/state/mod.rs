@@ -2141,6 +2141,18 @@ impl AgentState {
         self.thread_instance.parent.as_deref()
     }
 
+    pub(crate) fn assignment_access_limit(&self) -> Option<String> {
+        use crowbar_protocol::lever::TaskSystemCopy;
+
+        let parent = self.task_parent().filter(|parent| parent.access.limited())?;
+        let description = parent.access.description();
+        Some(match parent.system_copy.as_deref() {
+            Some(copy) if copy.ended => format!("{description} {}", TaskSystemCopy::FOLLOW_UP),
+            Some(_) => TaskSystemCopy::SCOPE.into(),
+            None => description.into(),
+        })
+    }
+
     pub(crate) fn mode_of(&self, thread: &str) -> Option<&str> {
         if self.thread.as_deref() == Some(thread) {
             return self.mode.as_deref();

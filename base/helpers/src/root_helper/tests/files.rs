@@ -83,6 +83,76 @@ fn result(reply: RootReply) -> Value {
 }
 
 #[test]
+fn a_delegated_selection_names_its_copy_and_only_changes_the_file_shown_after_a_yes() {
+    let (dir, mut backend) = machine(THREAD);
+    let RootAct::Action { args, .. } = change_both() else {
+        panic!()
+    };
+    let changes: Vec<SystemCopyEdit> = serde_json::from_value(args["changes"].clone()).unwrap();
+    let selected = |id| act(RootAct::delegated_system_copy_apply(id, &changes[..1]));
+    let call = |backend: &FakeBackend, id| {
+        exchange_stream(thread_cred(), PERSON_UID, backend, selected(id))
+            .unwrap()
+            .1
+    };
+    assert_eq!(code_of(&call(&backend, "bad")), RootErrorCode::InvalidInput);
+    assert!(backend.asked_acts.lock().unwrap().is_empty());
+    let id = "c-1a2B3c4D";
+    backend.ask_outcome = AskOutcome::Refused;
+    assert_eq!(code_of(&call(&backend, id)), RootErrorCode::PermissionDenied);
+    assert_eq!(both(&dir), BEFORE);
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../../../compositor/tests/fixtures/root-helper-ask/ask.delegate.request.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&backend.asked_acts.lock().unwrap()[0]).unwrap(),
+        expected["act"]
+    );
+    backend.ask_outcome = AskOutcome::Approved;
+    let checked = |current| {
+        use crowbar_ipc::frames::FramedStream;
+        use crowbar_ipc::root_helper::{Exchange, MAX_REPLY_FRAME};
+        let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let req = selected(id);
+        let reply = std::thread::spawn(move || {
+            let mut link = Exchange::begin(
+                FramedStream::from_stream(client, MAX_REPLY_FRAME),
+                &req,
+                super::patience(),
+            )
+            .unwrap();
+            let RootReply::CheckSelection { record } = link.next_reply().unwrap() else {
+                panic!()
+            };
+            assert!(crowbar_ipc::root_helper::is_valid_applied_record(&record));
+            link.answer_selection(current, super::patience()).unwrap();
+            let mut reply = link.next_reply().unwrap();
+            if current {
+                assert_eq!(reply, RootReply::Running);
+                reply = link.next_reply().unwrap();
+                let RootReply::Ok { result } = &reply else {
+                    panic!("{reply:?}")
+                };
+                assert_eq!(result["record"], record);
+            }
+            reply
+        });
+        super::super::session::serve_connection(server, thread_cred(), PERSON_UID, &backend);
+        reply.join().unwrap()
+    };
+    assert_eq!(code_of(&checked(false)), RootErrorCode::Conflict);
+    assert_eq!(both(&dir), BEFORE);
+    assert!(matches!(call(&backend, id), RootReply::CheckSelection { .. }));
+    assert_eq!(both(&dir), BEFORE);
+    let changed: AppliedChanges = serde_json::from_value(result(checked(true))).unwrap();
+    assert_eq!(changed.changed, ["/etc/motd"]);
+    assert_eq!(both(&dir), [AFTER[0], BEFORE[1]]);
+    assert_eq!(code_of(&call(&backend, id)), RootErrorCode::Conflict);
+    assert_eq!(backend.asked_acts.lock().unwrap().len(), 4);
+}
+
+#[test]
 fn a_yes_changes_the_files_the_ask_showed_and_an_undo_is_asked_for_too() {
     let (dir, mut backend) = machine(THREAD);
     backend.ask_outcome = AskOutcome::Approved;
@@ -273,4 +343,61 @@ fn the_persons_own_act_is_asked_for_as_theirs() {
     assert!(matches!(backend.asked_acts.lock().unwrap()[0], AskAct::Batch(_)));
     assert_eq!(both(&dir), AFTER);
     assert_eq!(backend.files.applied().unwrap().records[0].thread, None);
+}
+
+#[test]
+fn yolo_cannot_approve_a_persons_direct_application_of_a_retained_delegated_copy() {
+    for logged_in in [true, false] {
+        let (dir, mut backend) = machine(PERSON);
+        backend.logged_in = logged_in;
+        backend.yolo_on = true;
+        backend.ask_outcome = AskOutcome::Refused;
+        let RootAct::Action { args, .. } = change_both() else {
+            panic!()
+        };
+        let changes: Vec<SystemCopyEdit> = serde_json::from_value(args["changes"].clone()).unwrap();
+        let request = act(RootAct::delegated_system_copy_apply("c-1a2B3c4D", &changes[..1]));
+        let (_, reply) = exchange_stream(person_cred(), PERSON_UID, &backend, request).unwrap();
+        assert_eq!(code_of(&reply), RootErrorCode::PermissionDenied, "{reply:?}");
+        assert_eq!(both(&dir), BEFORE);
+        let asks = backend.asked_acts.lock().unwrap();
+        assert_eq!(asks.len(), 1);
+        assert!(asks[0].requires_person());
+    }
+}
+
+#[test]
+fn a_delegated_first_record_failure_confirms_that_no_files_were_touched() {
+    use crowbar_ipc::frames::FramedStream;
+    use crowbar_ipc::root_helper::{Exchange, MAX_REPLY_FRAME};
+    let (dir, mut backend) = machine(THREAD);
+    backend.ask_outcome = AskOutcome::Approved;
+    let RootAct::Action { args, .. } = change_both() else {
+        panic!()
+    };
+    let changes: Vec<SystemCopyEdit> = serde_json::from_value(args["changes"].clone()).unwrap();
+    let request = act(RootAct::delegated_system_copy_apply("c-1a2B3c4D", &changes));
+    let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+    let state = dir.path().join("state");
+    let reader = std::thread::spawn(move || {
+        let mut link = Exchange::begin(
+            FramedStream::from_stream(client, MAX_REPLY_FRAME),
+            &request,
+            super::patience(),
+        )
+        .unwrap();
+        let RootReply::CheckSelection { .. } = link.next_reply().unwrap() else {
+            panic!()
+        };
+        fs::write(state, "unavailable").unwrap();
+        link.answer_selection(true, super::patience()).unwrap();
+        assert_eq!(link.next_reply().unwrap(), RootReply::Running);
+        serde_json::to_value(link.next_reply().unwrap()).unwrap()
+    });
+    super::super::session::serve_connection(server, thread_cred(), PERSON_UID, &backend);
+    let result = reader.join().unwrap();
+    assert_eq!(both(&dir), BEFORE);
+    assert_eq!(result["reply"], "error", "{result}");
+    assert_eq!(result["code"], "not-applied", "{result}");
+    assert!(result["message"].as_str().unwrap().contains("Nothing changed"));
 }

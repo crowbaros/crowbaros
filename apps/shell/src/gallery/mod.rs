@@ -225,6 +225,11 @@ pub(crate) const SCENES: &[&str] = &[
     "delegate-copies",
     "delegate-copies-done",
     "delegate-copy-refused",
+    "delegate-system-placement",
+    "delegate-system-selection",
+    "delegate-system-recovery",
+    "delegate-system-kept",
+    "delegate-system-child",
     "delegate-copy-child",
     "delegate-copy-stale",
     "delegate-copy-recheck",
@@ -1171,6 +1176,24 @@ mod tests {
                         .contains("Read there and change nothing in it.");
                     assert_eq!(asks, name == "delegate-copy-recheck", "{name}");
                 }
+                "delegate-system-child" => {
+                    let copy = state.task_parent().unwrap().system_copy.as_ref().unwrap();
+                    assert_eq!(copy.owner.as_deref(), state.thread());
+                }
+                "delegate-system-selection" | "delegate-system-recovery" | "delegate-system-kept" => {
+                    let task = &state.turns()[0].tasks[0];
+                    let copy = task.system_copy.as_ref().unwrap();
+                    assert_eq!(copy.id.as_deref(), Some("c-7f3a91d2"));
+                    assert_eq!(task.child.is_none(), name == "delegate-system-kept");
+                }
+                "delegate-system-placement" => {
+                    let ask = controller.pending_ask().unwrap();
+                    let crate::agent::PendingAskKind::Request { request, .. } = &ask.kind else {
+                        panic!("{name}")
+                    };
+                    assert!(request.gives_work());
+                    assert!(request.answers.iter().any(|choice| choice.answer == "in-system-copy"));
+                }
                 "delegate-copy-ask" => {
                     let ask = controller.pending_ask().unwrap();
                     let crate::agent::PendingAskKind::Request { request, .. } = &ask.kind else {
@@ -1364,7 +1387,7 @@ mod tests {
                         assert_eq!(state.delegate_capacity().unwrap().available, 2);
                         let access: Vec<_> = menu.items.iter().map(|item| item.detail.as_str()).collect();
                         assert_eq!(access[1], "Ask first");
-                        assert_eq!(access[2], "Read-only commands · Can’t match Ask first");
+                        assert_eq!(access[2], "Read-only commands · No project edits");
                     }
                 }
                 "delegate-ask" | "delegate-ask-group" | "delegate-paired-ask" => {

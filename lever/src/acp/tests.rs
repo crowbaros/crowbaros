@@ -1331,6 +1331,7 @@ fn limited_harness() -> AcpHarness {
     harness.session_modes.limited = Some(AcpLimited::new(
         "t".into(),
         crate::harness::LimitedSession {
+            system_copy: false,
             collaborate: false,
             delegates: false,
             access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
@@ -1368,19 +1369,22 @@ impl AcpDialect for NamesItsTools {
 
 #[test]
 fn a_limited_session_may_call_exactly_the_task_tools_it_was_opened_with() {
-    use crate::mcp::{DISCUSSION_TOOLS, LIMITED_TASK_TOOLS};
-    for (collaborate, delegates, may_call) in [
-        (false, false, &[][..]),
-        (true, false, DISCUSSION_TOOLS),
-        (false, true, LIMITED_TASK_TOOLS),
-        (true, true, LIMITED_TASK_TOOLS),
+    use crate::mcp::{DISCUSSION_TOOLS, LIMITED_TASK_TOOLS, SYSTEM_COPY_TOOLS};
+    for (collaborate, delegates, system_copy, may_call) in [
+        (false, false, false, &[][..]),
+        (true, false, false, DISCUSSION_TOOLS),
+        (false, true, false, LIMITED_TASK_TOOLS),
+        (true, true, false, LIMITED_TASK_TOOLS),
+        (false, false, true, SYSTEM_COPY_TOOLS),
     ] {
         let mut harness = limited_harness();
         let limited = harness.session_modes.limited.as_mut().unwrap();
         (limited.target.collaborate, limited.target.delegates) = (collaborate, delegates);
+        limited.target.system_copy = system_copy;
         for (at, tool) in LIMITED_TASK_TOOLS
             .iter()
-            .chain(&["read_thread", "launch_thread"])
+            .chain(SYSTEM_COPY_TOOLS)
+            .chain(&["read_thread", "launch_thread", "system_copy_discard", "run_as_root"])
             .enumerate()
         {
             let name = crowbar_protocol::lever::prefixed_tool_name(tool);
@@ -1388,7 +1392,7 @@ fn a_limited_session_may_call_exactly_the_task_tools_it_was_opened_with() {
             assert_eq!(
                 limited.accept_tool(&NamesItsTools, &call),
                 may_call.contains(tool),
-                "{collaborate} {delegates} {tool}"
+                "{collaborate} {delegates} {system_copy} {tool}"
             );
         }
         Box::new(harness).kill_tree(&[]);

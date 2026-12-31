@@ -67,13 +67,24 @@ impl SystemCopies {
     /// since `digest` was given, or a path that cannot be applied, is a
     /// conflict.
     pub fn to_apply(&self, args: &SystemCopyApplyArgs, cancelled: &dyn Fn() -> bool) -> Result<RootAct, ActionError> {
+        self.prepare_selection(args, cancelled).map(|(act, _)| act)
+    }
+
+    fn prepare_selection(
+        &self,
+        args: &SystemCopyApplyArgs,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(RootAct, bool), ActionError> {
         let chosen: BTreeSet<&str> = args.paths.iter().map(String::as_str).collect();
         if chosen.is_empty() || args.paths.len() > MAX_APPLIED_FILES || chosen.len() < args.paths.len() {
             return Err(ActionError::invalid_input(format!(
                 "Choose between 1 and {MAX_APPLIED_FILES} files, each once."
             )));
         }
-        let changes = self.compared(&args.id, cancelled)?;
+        let (changes, record) = self.compared(&args.id, cancelled)?;
+        let record = record.ok_or_else(|| {
+            ActionError::corrupt_state("The system copy’s owner could not be checked. No files were selected.")
+        })?;
         if compare::digest(&changes)? != args.digest {
             return Err(ActionError::conflict(
                 "The system copy is not what this digest names. Read its changes again. Nothing was asked for.",
@@ -115,7 +126,12 @@ impl SystemCopies {
                 MAX_APPLIED_BYTES >> 10
             )));
         }
-        Ok(RootAct::system_copy_apply(&edits))
+        let act = if record.delegated {
+            RootAct::delegated_system_copy_apply(&args.id, &edits)
+        } else {
+            RootAct::system_copy_apply(&edits)
+        };
+        Ok((act, record.delegated))
     }
 
     /// Brings chosen changes to the real system (`system-copy apply`),
@@ -127,7 +143,27 @@ impl SystemCopies {
         cancelled: &dyn Fn() -> bool,
         on_output: impl FnMut(OutputStream, &str),
     ) -> Result<AppliedChanges, ActionError> {
-        change_files(socket, self.to_apply(args, cancelled)?, on_output)
+        let (act, delegated) = self.prepare_selection(args, cancelled)?;
+        if !delegated {
+            return change_files(socket, act, on_output);
+        }
+        if self.caller != super::Caller::Person {
+            return Err(ActionError::permission_denied(
+                "Ask to apply files from this experiment through its assignment.",
+            ));
+        }
+        let current = || self.to_apply(args, cancelled).is_ok_and(|selection| selection == act) && !cancelled();
+        let (record, result) = root_helper::apply_selection(socket, &act, current)?;
+        let applied: AppliedChanges = read(result)?;
+        let paths = |names: &[String]| names.iter().cloned().collect::<BTreeSet<_>>();
+        if applied.record != record
+            || !applied.left.is_empty()
+            || args.paths.len() != applied.changed.len()
+            || paths(&applied.changed) != paths(&args.paths)
+        {
+            return Err(ActionError::corrupt_state(APPLIED_ANSWER_LOST));
+        }
+        Ok(applied)
     }
 }
 

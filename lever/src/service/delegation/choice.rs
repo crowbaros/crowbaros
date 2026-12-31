@@ -105,6 +105,22 @@ impl Service {
         }
     }
 
+    pub(super) fn system_copy_instead(
+        &self,
+        parent: &ThreadMeta,
+        request: &DelegateGroup,
+        shown: &[Proposed],
+    ) -> Option<Vec<Proposed>> {
+        let [one] = shown else { return None };
+        one.writes_in()?;
+        let mut moved = one.clone();
+        moved.moved_to(Place::SystemCopy);
+        let members = self
+            .propose(&self.agent_of(&request.thread), parent, request, Some(&[moved]))
+            .ok()?;
+        (members.first()?.place()? == &Place::SystemCopy).then_some(members)
+    }
+
     pub(super) fn elsewhere(
         &self,
         parent: &ThreadMeta,

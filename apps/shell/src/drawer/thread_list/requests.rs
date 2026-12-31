@@ -572,6 +572,8 @@ impl AgentSurface {
             name.push_str(" in ");
             name.push_str(owner);
         }
+        let project_wait = count > 0 && kind == Kind::Waiting && matches!(scope, Scope::Project(..));
+        let label = if project_wait { format!("{label} here") } else { label };
         let ink = match kind {
             Kind::Waiting | Kind::Held => p.warning(),
             Kind::Working => p.focus,
@@ -619,9 +621,9 @@ impl AgentSurface {
             .font_weight(FontWeight::MEDIUM)
             .gap(px(4.))
             .when(count > 0, |r| {
-                r.bg(rgb(style::mix(p.canvas, ink, 0.11)))
+                r.when(!project_wait, |r| r.bg(rgb(style::mix(p.canvas, ink, 0.11))))
                     .text_color(rgb(ink))
-                    .when(kind == Kind::Waiting, |r| {
+                    .when(kind == Kind::Waiting && !project_wait, |r| {
                         r.child(p.icon(crowbar_ui::Icon::Clock, ink, 13.).flex_none())
                     })
                     .when(kind == Kind::Working, |r| r.child(style::state_dot(ink)))

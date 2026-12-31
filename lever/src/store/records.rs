@@ -197,6 +197,8 @@ pub(crate) enum TaskEvidence<'a> {
 pub(crate) struct StandingChoice {
     pub task: String,
     pub retried: bool,
+    pub(super) message_member: Option<(i64, u16)>,
+    pub system_copy: bool,
     pub target: TurnDelegate,
     pub remote: Option<Box<FleetTaskView>>,
 }
@@ -206,13 +208,22 @@ impl StandingChoice {
         self.remote.as_ref().map(|view| &view.machine().id)
     }
 
-    fn role(&self) -> Option<&str> {
+    pub(crate) fn role(&self) -> Option<&str> {
         Some(&self.target.saved.as_ref()?.members.first()?.role)
+    }
+
+    pub(crate) fn same_member(&self, other: &Self) -> bool {
+        self.message_member.is_some() && self.message_member == other.message_member
     }
 
     pub(super) fn same_target(&self, other: &Self) -> bool {
         self.machine() == other.machine()
-            && self.role().zip(other.role()).is_none_or(|(one, two)| one == two)
+            && self.system_copy == other.system_copy
+            && match (self.role(), other.role()) {
+                (Some(one), Some(two)) => one == two,
+                (None, None) => true,
+                _ => self.same_member(other),
+            }
             && self
                 .target
                 .matches_assignment(&other.target.instance, &other.target.model, &other.target.effort)
@@ -299,6 +310,10 @@ pub(crate) struct DelegateGroup {
     pub replaces: Vec<String>,
     #[serde(skip)]
     pub retries: Vec<String>,
+    #[serde(skip)]
+    pub unapproved: BTreeMap<usize, Option<TurnDelegate>>,
+    #[serde(skip)]
+    pub message_choice: Option<(u64, Box<TurnDelegate>)>,
 }
 
 impl From<DelegateRequest> for DelegateGroup {
@@ -323,6 +338,8 @@ impl From<DelegateRequest> for DelegateGroup {
             assignments: request.assignments,
             replaces: Vec::new(),
             retries: Vec::new(),
+            unapproved: BTreeMap::new(),
+            message_choice: None,
         }
     }
 }
@@ -408,6 +425,8 @@ impl DelegateGroup {
             history: None,
             replaces: Vec::new(),
             retries: Vec::new(),
+            unapproved: BTreeMap::new(),
+            message_choice: None,
         }
     }
 
@@ -612,6 +631,19 @@ impl TakenCopy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DelegateTools {
+    None,
+    Tasks,
+    SystemCopy,
+}
+
+impl DelegateTools {
+    pub(crate) fn for_harness(collaborates: bool) -> Self {
+        if collaborates { Self::Tasks } else { Self::None }
+    }
+}
+
 pub(crate) enum DelegatePlan {
     Paired {
         access: DelegateAccess,
@@ -622,7 +654,7 @@ pub(crate) enum DelegatePlan {
         access: DelegateAccess,
         continuation_key: Option<String>,
         session_id: Option<String>,
-        carries_tools: bool,
+        tools: DelegateTools,
         why: Option<&'static str>,
     },
     Parent {
@@ -637,13 +669,14 @@ pub(crate) enum DelegatePlan {
     Waits {
         access: DelegateAccess,
         mode: String,
-        carries_tools: bool,
+        tools: DelegateTools,
         allowed: bool,
         why: Option<&'static str>,
         copy: Option<Box<ChosenCopy>>,
     },
     Refused {
         access: DelegateAccess,
+        system_copy: bool,
         chosen_mode: Option<String>,
         reason: String,
     },
@@ -668,10 +701,24 @@ impl DelegatePlan {
         }
     }
 
-    pub(crate) fn carries_tools(&self) -> bool {
+    pub(crate) fn tools(&self) -> DelegateTools {
         match self {
-            Self::Limited { carries_tools, .. } | Self::Waits { carries_tools, .. } => *carries_tools,
-            Self::Paired { .. } | Self::Parent { .. } | Self::Refused { .. } => false,
+            Self::Limited { tools, .. } | Self::Waits { tools, .. } => *tools,
+            Self::Paired { .. } | Self::Parent { .. } | Self::Refused { .. } => DelegateTools::None,
+        }
+    }
+
+    pub(crate) fn place_in_system_copy(&mut self) -> Result<(), &'static str> {
+        match self {
+            Self::Limited {
+                tools,
+                session_id: None,
+                ..
+            } if *tools == DelegateTools::Tasks => {
+                *tools = DelegateTools::SystemCopy;
+                Ok(())
+            }
+            _ => Err("A system copy needs a fresh, verified read-only session with a private tool connection."),
         }
     }
 
@@ -768,6 +815,7 @@ pub(crate) struct RecoveryPlan {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct RecoveryTurn {
+    pub system_copy_revision: Option<u64>,
     pub child: crowbar_protocol::lever::TaskChild,
     pub task: String,
     pub instance: String,

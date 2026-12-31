@@ -1,10 +1,11 @@
 use super::super::proposed::{Given, Place, Proposed};
 use super::super::thread_access::{acts_freely, has_auto};
 use super::choice::Elsewhere;
+use super::selection::{Selection, matches_choice};
 use super::{Service, ThreadMeta};
-use crate::store::{DelegateGroup, FleetGroup, StandingChoice};
+use crate::store::{DelegateGroup, FleetGroup};
 use crowbar_protocol::lever::{
-    Assignment, DelegationWhen, HANDOFF_TITLE, SavedChoice, SavedMember, TurnDelegate, full_mode_name, mode_description,
+    Assignment, DelegationWhen, HANDOFF_TITLE, TurnDelegate, full_mode_name, mode_description,
 };
 use std::fmt::Write as _;
 
@@ -17,11 +18,6 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) unreviewed: bool,
     freely: bool,
     selection: Result<Selection, String>,
-}
-
-enum Selection {
-    Current(Box<TurnDelegate>),
-    Earlier(Vec<StandingChoice>),
 }
 
 impl Proposal {
@@ -40,6 +36,7 @@ pub(in crate::service) struct Card {
     pub(in crate::service) detail: String,
     pub(in crate::service) replaces: Vec<String>,
     pub(in crate::service) elsewhere: Option<Elsewhere>,
+    pub(in crate::service) system_copy: Option<Vec<Proposed>>,
 }
 
 struct Replaced {
@@ -74,80 +71,6 @@ fn requested_label(target: &TurnDelegate) -> String {
     label
 }
 
-fn matches_team(saved: &SavedChoice, request: &DelegateGroup) -> bool {
-    saved.team == request.team
-        && saved.messages == request.messages
-        && saved.team_source.as_ref()
-            == request
-                .team_offer
-                .as_ref()
-                .and_then(|team| team.source.as_ref())
-                .map(|source| &source.selected)
-        && saved.team_blob.as_ref() == request.team_offer.as_ref().and_then(|team| team.blob.as_ref())
-}
-
-impl Proposal {
-    fn matches_member(&self, pick: &SavedMember, index: usize) -> bool {
-        let choice = &self.request.assignments[index];
-        pick.matches(choice)
-            && pick.mode.as_ref().is_none_or(|mode| {
-                matches!(&self.members[index], Proposed::Start {given: Given::Parent(actual), ..} if actual == mode)
-            })
-            && self.request.role(choice).is_some_and(|role| {
-                role.offer.source.as_ref().map(|source| &source.selected) == pick.source.as_ref()
-                    && pick.blob == role.offer.blob
-            })
-    }
-
-    fn matches_choice(&self, target: &TurnDelegate) -> bool {
-        match &target.saved {
-            Some(saved) => {
-                matches_team(saved, &self.request)
-                    && saved.members.len() == self.request.assignments.len()
-                    && saved
-                        .members
-                        .iter()
-                        .enumerate()
-                        .all(|(index, pick)| self.matches_member(pick, index))
-            }
-            None => self.request.assignments.len() == 1 && self.matches_retry(target, 0),
-        }
-    }
-
-    fn matches_retry(&self, target: &TurnDelegate, index: usize) -> bool {
-        let request = &self.request;
-        let choice = &request.assignments[index];
-        match &target.saved {
-            Some(saved) => {
-                saved.messages == request.messages
-                    && (request.team.is_none() || matches_team(saved, request))
-                    && matches!(saved.members.as_slice(), [pick]
-                        if (pick.access.limited() || pick.mode.is_some()) && self.matches_member(pick, index))
-            }
-            None => {
-                request.team.is_none()
-                    && choice.role.is_none()
-                    && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
-            }
-        }
-    }
-
-    fn retry_tasks(&self, chosen: &[StandingChoice]) -> Option<Vec<String>> {
-        if chosen.iter().any(|choice| choice.remote.is_some()) {
-            return None;
-        }
-        let mut remaining: Vec<_> = chosen.iter().filter(|item| !item.retried).collect();
-        (0..self.request.assignments.len())
-            .map(|index| {
-                let matched = remaining
-                    .iter()
-                    .position(|item| self.matches_retry(&item.target, index))?;
-                Some(remaining.swap_remove(matched).task.clone())
-            })
-            .collect()
-    }
-}
-
 fn starts_after(after: &[u32]) -> Option<String> {
     let positions = std::collections::BTreeSet::from_iter(after);
     let named: Vec<_> = positions.iter().map(ToString::to_string).collect();
@@ -174,7 +97,7 @@ impl Service {
         let selection = record
             .turn_delegate(&request.thread, request.turn)
             .and_then(|current| match current {
-                Some(target) => Ok(Selection::Current(Box::new(target))),
+                Some((turn, target)) => Ok(Selection::Current(turn, Box::new(target))),
                 None => record
                     .standing_choices(&request.thread, request.turn)
                     .map(Selection::Earlier),
@@ -209,10 +132,8 @@ impl Service {
             request,
             members,
         };
-        if let Ok(Selection::Earlier(chosen)) = &proposal.selection
-            && proposal.request.replaces.is_empty()
-        {
-            proposal.request.retries = proposal.retry_tasks(chosen).unwrap_or_default();
+        if let Ok(selection) = &proposal.selection {
+            selection.apply(&mut proposal.request, &proposal.members);
         }
         Ok(proposal)
     }
@@ -227,7 +148,7 @@ impl Service {
             .is_some_and(|instance| has_auto(instance.kind, &self.access_now(thread, &parent.mode)))
     }
 
-    pub(super) fn needs_unreviewed_consent(
+    pub(in crate::service) fn needs_unreviewed_consent(
         &self,
         thread: &str,
         parent: &ThreadMeta,
@@ -297,8 +218,7 @@ impl Service {
                 Given::Parent(mode) => (full_mode_name(mode), mode_description(mode)),
                 Given::Limited(access, _) => (access.label().to_owned(), access.description().to_owned()),
             };
-            let place = place.line(&parent.cwd, separate, !choice.after.is_empty());
-            let _ = write!(text, "{place}");
+            text.push_str(&place.line(&parent.cwd, separate, !choice.after.is_empty()));
             if choice.continue_child.is_some()
                 && let Some(id) = choice.workspace.as_ref().and_then(|place| place.update_revision())
             {
@@ -307,7 +227,11 @@ impl Service {
                     "\nUpdates the copy to commit {id} and keeps ignored build output."
                 );
             }
-            let _ = write!(text, "\nAccess: {access}\n{allows}");
+            if *place == Place::SystemCopy {
+                let _ = write!(text, "\nOutside the copy · {access}\n{allows}");
+            } else {
+                let _ = write!(text, "\nAccess: {access}\n{allows}");
+            }
             if let Some(why) = member.why() {
                 let _ = write!(text, "\n{why}");
             }
@@ -372,6 +296,7 @@ impl Service {
                 detail,
                 replaces,
                 elsewhere: None,
+                system_copy: None,
             });
         }
         if let Some(revision) = request.roles.iter().find_map(|role| role.revision.as_ref()) {
@@ -393,11 +318,17 @@ impl Service {
                 detail.push_str(" Lever makes a waiting task’s copy when it starts.");
             }
         }
+        let system_copy = self.system_copy_instead(&proposal.parent, request, &proposal.members);
+        if system_copy.is_some() {
+            detail.push_str("\n\n");
+            detail.push_str(crowbar_protocol::lever::TaskSystemCopy::PLACEMENT);
+        }
         Some(Card {
             title: crowbar_protocol::lever::give_work_title(starting),
             detail,
             replaces,
             elsewhere: self.elsewhere(&proposal.parent, request, &proposal.members),
+            system_copy,
         })
     }
 
@@ -412,8 +343,8 @@ impl Service {
         };
         let chosen = match proposal.selection.as_ref().map_err(Clone::clone)? {
             Selection::Earlier(chosen) => chosen,
-            Selection::Current(requested) => {
-                let exact = !request.is_outgoing() && proposal.matches_choice(requested);
+            Selection::Current(_, requested) => {
+                let exact = !request.is_outgoing() && matches_choice(request, &proposal.members, requested);
                 let already_assigned = other_group();
                 if exact && !already_assigned {
                     return Ok(None);
@@ -442,7 +373,10 @@ impl Service {
             } else if let Some(instance) = self.instance_config(&target.instance) {
                 target.name.clone_from(&instance.name);
             }
-            let label = requested_label(&target);
+            let mut label = requested_label(&target);
+            if choice.system_copy {
+                label.push_str(" · System copy");
+            }
             if !requested.contains(&label) {
                 requested.push(label);
             }

@@ -737,7 +737,8 @@ Links are copied and never followed. Copies are in
 `~/.local/state/crowbaros/system-copies/<id>/`, which only the account may
 open. A thread may have 2 and use only its own. There may be 16 in all, and
 the person may use any of them. A copy lasts until it is discarded, even after
-its thread is deleted.
+its thread is deleted. For a delegated experiment, Lever sets `delegated`
+on `create`. The copy keeps this with its owner and `list` shows it.
 
 `create`, `changes` and `discard` stop when they are told to, or after 150
 seconds. A stopped `create` clears its copy for 3 seconds at most. What it, a
@@ -827,6 +828,12 @@ person sees every file first, then every line that goes or comes, and one yes
 covers all of it. If a real file is not what the copy began with, none of them
 changes.
 
+For a delegate's copy, the person must answer Fulcrum's ask even after
+the assignment ends. An allowance, YOLO mode and a terminal password
+cannot answer it. The person's own `crowbar system-copy apply` checks
+the copy, digest and selection again after the yes. A delegate can ask
+only through its live assignment. An unreadable copy record stops the act.
+
 The answer names the files that `changed` and the `record`, which
 `system-copy undo` takes. An undo also asks, and lists under `left` the files
 something else changed since. It gives back files, not what a running program
@@ -839,9 +846,11 @@ never came, as the error says when the root helper went away during an act. An u
 
 The act as root holds text from the copy, which its arguments do not. The
 catalog names such an action in `prepared`. With `--prepare`, `crowbar` prints
-that act and asks for nothing. Lever does this and sends the act itself, so an
-ask that outlives the turn or a restart of Lever stays the same act. A second
-send of an act that was applied is a `conflict` and changes nothing.
+that act and asks for nothing. Lever does this and sends the act itself.
+An ordinary ask that outlives the turn or a restart of Lever stays the same
+act. A second send of an act that was applied is a `conflict` and changes
+nothing. Lever withdraws an experiment's ask when the turn ends or Lever
+restarts. It checks the record of an application that may have begun.
 
 ## Spelling
 

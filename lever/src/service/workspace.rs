@@ -94,6 +94,10 @@ impl Service {
             Some(LaunchWorkspace::Root { folder: chosen }) => {
                 Ok(Workspace::Root(chosen.as_deref().unwrap_or(folder).to_owned()))
             }
+            Some(LaunchWorkspace::SystemCopy {}) => Err(error_outcome(
+                ErrorCode::InvalidRequest,
+                "Only a fresh delegate can work in a system copy.",
+            )),
             Some(LaunchWorkspace::Copy(options)) => new_copy(project, folder, options),
             Some(LaunchWorkspace::ExistingCopy { id, path }) => {
                 let id = copy_id(id.as_deref(), path.as_deref())?;

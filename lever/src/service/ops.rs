@@ -4504,6 +4504,7 @@ impl Service {
     }
 
     pub(super) fn check_prompt_folders(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        self.invalidate_held_isolation_checks();
         let ready: Vec<_> = self
             .ready_for_folder_check()
             .map(|(thread, active)| {
@@ -4881,10 +4882,29 @@ impl Service {
                 return self.fail_turn(child, turn, why, log);
             }
         };
+        let experiment = self
+            .limited_slot(child)
+            .is_some_and(|(_, session, _)| session.system_copy);
+        let follow_up = experiment
+            && active.from_person
+            && self
+                .recorded()
+                .task_parent(child)
+                .ok()
+                .flatten()
+                .and_then(|parent| parent.system_copy)
+                .is_some_and(|copy| copy.ended && copy.owner.as_deref() == Some(child));
+        if experiment && !follow_up && !self.system_copy_ready(child, turn) {
+            return self.prepare_system_copy(child, turn, log);
+        }
         let mut message = active.message.clone();
-        let (guide, inputs) = match self.delegate_guide(child, turn) {
-            Ok(guide) => guide,
-            Err(err) => return self.fail_turn(child, turn, &err, log),
+        let (guide, inputs) = if follow_up {
+            (Some(crate::handoff::AFTER_EXPERIMENT.into()), Vec::new())
+        } else {
+            match self.delegate_guide(child, turn) {
+                Ok(guide) => guide,
+                Err(err) => return self.fail_turn(child, turn, &err, log),
+            }
         };
         let side = match self.recorded().side_origin(child) {
             Ok(side) => side,
@@ -5543,6 +5563,7 @@ impl Service {
             target.thread_id.clone(),
             WorkingTurn {
                 launch,
+                system_copy: None,
                 turn,
                 message: message.text.into_owned(),
                 harness_command: is_slash,
@@ -5621,6 +5642,8 @@ impl Service {
             .is_some_and(|h| h.is_initialized() && !h.has_background_archive())
         {
             broadcasts.extend(self.dispatch_turn(&target.thread_id, log));
+        } else {
+            self.invalidate_held_isolation_checks();
         }
 
         RequestOutcome {

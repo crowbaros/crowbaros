@@ -646,9 +646,13 @@ fn check_workspace(choice: &crowbar_protocol::lever::Assignment) -> Result<(), R
     }
     match workspace {
         LaunchWorkspace::Root { folder: None } => return Ok(()),
+        LaunchWorkspace::SystemCopy {} if choice.files.is_empty() => {}
+        LaunchWorkspace::SystemCopy {} => return invalid("A system copy has no project files. Leave out files."),
         LaunchWorkspace::Copy(options) if options.folder.is_none() => {}
         _ => {
-            return invalid("Give workspace as root for this thread’s folder or copy for a new copy of it.");
+            return invalid(
+                "Give workspace as root for this folder, copy for a project copy or system_copy for a system experiment.",
+            );
         }
     }
     if choice.access.is_some_and(DelegateAccess::limited) {
@@ -706,6 +710,10 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
             return invalid("Choose a role by name from the available roles.");
         }
         check_workspace(choice)?;
+        if matches!(choice.workspace, Some(LaunchWorkspace::SystemCopy {})) && (group.messages || group.fleet.is_some())
+        {
+            return invalid("A system copy needs a local delegate without group messages.");
+        }
     }
     let mut continued = std::collections::HashSet::new();
     for choice in &group.assignments {
@@ -2109,6 +2117,9 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         Some(raw) if continuing => Some(expected_workspace(raw)?),
         None | Some(Value::Null) => None,
         Some(raw) if project.is_some() => match serde_json::from_value(raw.clone()) {
+            Ok(LaunchWorkspace::SystemCopy {}) => {
+                return refused("Only a fresh delegate can work in a system copy.");
+            }
             Ok(LaunchWorkspace::Copy(_)) => {
                 return refused("Prepare the copy with create-project-copy, then send the message there.");
             }

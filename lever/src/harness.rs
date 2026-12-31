@@ -145,6 +145,7 @@ pub struct LaunchSession {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitedSession {
+    pub system_copy: bool,
     pub collaborate: bool,
     pub delegates: bool,
     pub access: crowbar_protocol::lever::DelegateAccess,
@@ -155,6 +156,9 @@ pub struct LimitedSession {
 
 impl LimitedSession {
     pub(crate) fn tools(&self) -> &'static [&'static str] {
+        if self.system_copy {
+            return crate::mcp::SYSTEM_COPY_TOOLS;
+        }
         match (self.delegates, self.collaborate) {
             (true, _) => crate::mcp::LIMITED_TASK_TOOLS,
             (false, true) => crate::mcp::DISCUSSION_TOOLS,

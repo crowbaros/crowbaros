@@ -497,7 +497,7 @@ fn lay_out_card(
         };
     let (mut body_texts, mut panels) = (body.texts, body.panels);
 
-    let allow = thread && active.own.is_none();
+    let allow = thread && active.act.sent().is_some_and(|act| !act.requires_person());
     let answers = Answers {
         no: (look::NO_WORD, look::NO_KEY),
         yes: (look::YES_WORD, look::YES_KEY),

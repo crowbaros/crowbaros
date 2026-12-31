@@ -27,7 +27,7 @@ fn folder() -> CheckedFolder {
 
 pub(super) fn limited(child: &str, access: DelegateAccess) -> DelegatePlan {
     DelegatePlan::Limited {
-        carries_tools: false,
+        tools: crate::store::DelegateTools::None,
         why: None,
         access,
         child: child.into(),
@@ -206,6 +206,7 @@ fn a_refused_member_keeps_the_access_it_asked_for() {
         request.assignments.extend(task().assignments);
         plans.push(DelegatePlan::Refused {
             access,
+            system_copy: false,
             chosen_mode: None,
             reason: "Not here.".into(),
         });

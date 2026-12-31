@@ -330,7 +330,12 @@ fn typing_at_offers_delegate_targets_beside_file_references_and_ignores_paths_an
     assert!(ids.contains(&"target-unavailable:claude-code"), "{ids:?}");
     for row in &menu.items {
         if let slash::Take::Run(Run::PickDelegate { delegate, .. }) = &row.take {
-            assert_eq!(row.tag.as_deref(), Some(delegate.effort.as_str()));
+            let label = match delegate.effort.as_str() {
+                "low" => "Low",
+                "high" => "High",
+                other => panic!("unexpected effort {other}"),
+            };
+            assert_eq!(row.tag.as_deref(), Some(label));
         }
     }
     let unavailable = menu
@@ -888,21 +893,28 @@ fn each_choice_says_what_a_delegate_could_do_and_why_that_is_less() {
             DelegateAccess::Commands,
             "read-only+never",
             Some(WHY),
-            "Read-only commands · Can’t match Ask first",
+            "Read-only commands · No project edits",
         ),
         (
             "workspace-write+network",
             DelegateAccess::FilesOnly,
             "read-only+never",
             Some(WHY),
-            "Files only · Can’t match Workspace write",
+            "Files only · No project edits",
         ),
         (
             "read-only+never",
             DelegateAccess::FilesOnly,
             "read-only+never",
             Some(WHY),
-            "Files only · Can’t match Read only",
+            "Files only · No project edits",
+        ),
+        (
+            "auto",
+            DelegateAccess::CommandsWithScratch,
+            "read-only+never",
+            Some(WHY),
+            "Commands and scratch space · No project edits",
         ),
     ] {
         let mut targets = sample_delegate_targets();
@@ -920,8 +932,16 @@ fn each_choice_says_what_a_delegate_could_do_and_why_that_is_less() {
         let id = format!("target:codex:gpt-5.4:high:{}", access.id());
         let row = menu.items.iter().find(|item| item.id == id).unwrap();
         assert_eq!(row.detail, shown);
+        assert_eq!(row.access_mismatch, why.map(|_| access));
         let explanation = row.explanation.as_deref().unwrap();
         assert_eq!(explanation.contains(WHY), why.is_some(), "{explanation}");
+        if why.is_some() {
+            let requested = crowbar_protocol::lever::mode_name(parent, ctrl.state().modes());
+            assert!(
+                explanation.contains(&format!("Can’t match {requested}")),
+                "{explanation}"
+            );
+        }
         assert!(explanation.contains("Can change files"), "{explanation}");
     }
 }

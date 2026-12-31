@@ -303,6 +303,7 @@ impl ResolvedAct {
                 let mut acts = self.sections();
                 acts[0].title = "What changes".into();
                 AskAct::Batch(BatchWords {
+                    require_person: false,
                     title: act.title(),
                     acts,
                 })

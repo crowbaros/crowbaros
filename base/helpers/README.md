@@ -637,6 +637,15 @@ to the real files, and `system-copy undo` takes them back
 {"thing":"system-copy","act":"applied","args":{}}
 ```
 
+For a delegate's copy the act also names its `delegated_copy` ID. The
+helper shows it and sets `require_person` on the ask. Only Fulcrum can
+return the person's own yes, including when the person is using the
+terminal to apply a retained copy. The helper refuses automatic approval
+and never takes a password for that selection. After a yes it holds the
+act lock, reserves a record ID and sends `check_selection` to the caller.
+The caller must confirm the selection is still current. If writing the
+initial record fails, `not-applied` confirms that no files were changed.
+
 **What may be asked for.** The helper decides this from the request alone,
 before it looks at the system. The rules are in
 [`crowbar-ipc`](../../libs/crowbar-ipc/README.md), where `crowbar-actions`

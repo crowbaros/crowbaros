@@ -17,7 +17,7 @@ pub(crate) enum Answer {
     /// The person said no.
     No,
     /// It failed with this message.
-    Fail(String),
+    Fail { message: String, nothing_applied: bool },
     /// A Stop refused it at Fulcrum.
     Stopped,
     /// The person said yes: the act begins (`running`), then goes on as the
@@ -80,8 +80,11 @@ impl FakeRootHelper {
                                 }
                             },
                             Answer::Yes(result) => {
-                                let _ = framed
-                                    .write_frame(&json!({ "reply": "output", "stream": "stdout", "text": "ran\n" }));
+                                if request["act"]["act"] != "applied" {
+                                    let _ = framed.write_frame(
+                                        &json!({ "reply": "output", "stream": "stdout", "text": "ran\n" }),
+                                    );
+                                }
                                 let _ = framed.write_frame(&json!({ "reply": "ok", "result": result }));
                                 return;
                             }
@@ -92,6 +95,16 @@ impl FakeRootHelper {
                                 return;
                             }
                             Answer::Begin(next) => {
+                                if request["act"]["args"]["delegated_copy"].is_string() {
+                                    let _ =
+                                        framed.write_frame(&json!({"reply":"check_selection","record":"a-1a2b3c4d"}));
+                                    let check =
+                                        framed.read_frame_before::<Value>(Instant::now() + Duration::from_secs(10));
+                                    if !check.is_ok_and(|check| check == json!({"current":true})) {
+                                        gone.lock().unwrap().push(request.clone());
+                                        return;
+                                    }
+                                }
                                 let _ = framed.write_frame(&json!({ "reply": "running" }));
                                 decided = *next;
                             }
@@ -102,10 +115,12 @@ impl FakeRootHelper {
                                 }));
                                 return;
                             }
-                            Answer::Fail(message) => {
-                                let _ = framed.write_frame(&json!({
-                                    "reply": "error", "code": "io-error", "message": message
-                                }));
+                            Answer::Fail {
+                                message,
+                                nothing_applied,
+                            } => {
+                                let code = if nothing_applied { "not-applied" } else { "io-error" };
+                                let _ = framed.write_frame(&json!({"reply":"error","code":code,"message":message}));
                                 return;
                             }
                             Answer::Password => {

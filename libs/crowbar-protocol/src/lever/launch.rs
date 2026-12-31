@@ -16,6 +16,7 @@ pub enum LaunchWorkspace {
         folder: Option<String>,
     },
     Copy(Box<LaunchCopy>),
+    SystemCopy {},
     ExistingCopy {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,

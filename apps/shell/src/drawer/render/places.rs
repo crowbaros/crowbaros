@@ -5,6 +5,7 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorksIn<'a> {
+    SystemCopy(&'a crowbar_protocol::lever::TaskSystemCopy),
     Project(&'a str),
     ParentsCopy(&'a ThreadCopy),
     OwnCopy {
@@ -15,6 +16,9 @@ pub(super) enum WorksIn<'a> {
 
 impl<'a> WorksIn<'a> {
     pub(super) fn of_task(controller: &'a AgentRenderSnapshot, task: &'a TaskSummary, parent: &str) -> Option<Self> {
+        if let Some(copy) = task.system_copy.as_deref() {
+            return Some(Self::SystemCopy(copy));
+        }
         if let Some(copy) = task.copy.as_deref() {
             return Some(Self::OwnCopy {
                 made: copy.made.as_ref(),
@@ -30,7 +34,10 @@ impl<'a> WorksIn<'a> {
 
     pub(super) fn of_open_child(controller: &'a AgentRenderSnapshot) -> Option<Self> {
         let state = &controller.state;
-        state.task_parent()?;
+        let parent = state.task_parent()?;
+        if let Some(copy) = parent.system_copy.as_deref() {
+            return Some(Self::SystemCopy(copy));
+        }
         let row = state.open_thread_summary()?;
         match row.copy.as_deref() {
             Some(copy) => Some(Self::OwnCopy {
@@ -70,6 +77,7 @@ impl<'a> WorksIn<'a> {
             return "Copy removed";
         }
         match self {
+            Self::SystemCopy(..) => "System copy",
             Self::Project(_) => "Project folder",
             Self::ParentsCopy(_) => "Parent’s copy",
             Self::OwnCopy { .. } => "Own copy",
@@ -85,6 +93,7 @@ impl<'a> WorksIn<'a> {
             return crowbar_protocol::lever::COPY_REMOVED;
         }
         match self {
+            Self::SystemCopy(..) => crowbar_protocol::lever::TaskSystemCopy::SCOPE,
             Self::Project(_) => "Reads the project folder.",
             Self::ParentsCopy(_) => "Reads its parent’s copy.",
             Self::OwnCopy { .. } => "Reads its own copy.",
@@ -96,6 +105,7 @@ impl<'a> WorksIn<'a> {
             return crowbar_protocol::lever::COPY_REMOVED.into();
         }
         let (whose, made, why) = match self {
+            Self::SystemCopy(copy) => return copy.details().join("\n"),
             Self::Project(folder) => {
                 return format!("Works in the project folder.\n{}", display_folder_path(folder, home));
             }

@@ -378,8 +378,9 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit,
                     coalesce((SELECT summary FROM fleet_outbox WHERE task=t.id),
                              (SELECT summary FROM fleet_inbox WHERE task=t.id)) AS fleet,
-                    t.stop_scope IS NOT NULL AS stopping,t.used_goal_notes,
-                    (SELECT value FROM meta WHERE key='task_role:'||t.id) AS task_role";
+                    t.stop_scope IS NOT NULL AS stopping,t.used_goal_notes,t.system_copy,
+                    (SELECT value FROM meta WHERE key='task_role:'||t.id) AS task_role,
+                    CASE WHEN t.ended_at IS NOT NULL THEN t.state END AS copy_end";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -431,6 +432,26 @@ fn single_line_preview(raw: Option<String>) -> Option<String> {
         out.push('…');
     }
     Some(out)
+}
+
+fn task_system_copy(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<crowbar_protocol::lever::TaskSystemCopy>>> {
+    use crowbar_protocol::lever::SystemCopyState as State;
+    let Some(saved) = row.get::<_, Option<String>>("system_copy")? else {
+        return Ok(None);
+    };
+    let mut copy: crowbar_protocol::lever::TaskSystemCopy = from_json(row, "system_copy", &saved)?;
+    let end = row.get::<_, Option<String>>("copy_end")?.map(TaskState::from);
+    copy.ended = end.is_some();
+    let stopped = match copy.state {
+        State::Preparing => end == Some(TaskState::Stopped),
+        State::Running | State::Comparing | State::Selecting | State::Asking | State::Checking => copy.ended,
+        _ => false,
+    };
+    if stopped {
+        copy.state = State::Stopped;
+        copy.pending_record = None;
+    }
+    Ok(Some(Box::new(copy)))
 }
 
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
@@ -529,6 +550,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     Ok(TaskSummary {
         role,
         fleet,
+        system_copy: task_system_copy(r)?,
         access: limited_to(r)?,
         mode: r.get("mode")?,
         why: r.get("why")?,
@@ -603,6 +625,7 @@ fn limited_to(row: &rusqlite::Row<'_>) -> rusqlite::Result<DelegateAccess> {
 
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
     Ok(TaskParent {
+        system_copy: task_system_copy(row)?,
         fleet: row
             .get::<_, Option<String>>("fleet")?
             .map(|data| from_json(row, "fleet", &data))
@@ -670,6 +693,47 @@ impl Store {
         Ok(tasks)
     }
 
+    pub(crate) fn interrupted_system_copies(&self) -> Result<Vec<(String, TaskSummary)>, String> {
+        let failed = |e| format!("could not read interrupted system changes: {e}");
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS} FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             WHERE t.system_copy IS NOT NULL AND t.system_copy->>'$.state' IN ('applying','interrupted')"
+            ))
+            .map_err(failed)?
+            .query_map([], |row| Ok((row.get(0)?, task_summary(row)?)))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+            .and_then(|tasks| self.with_changes(tasks))
+    }
+
+    pub(crate) fn save_system_copy(
+        &self,
+        child: &str,
+        turn: Option<u64>,
+        task: Option<&str>,
+        copy: &mut crowbar_protocol::lever::TaskSystemCopy,
+    ) -> Result<(), String> {
+        let before = copy.revision;
+        copy.revision = before.checked_add(1).ok_or("Too many changes to this system copy.")?;
+        let saved = serde_json::to_string(copy).map_err(|error| error.to_string())?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE tasks SET system_copy=?3 WHERE (child_thread=?1 AND child_turn=?2 OR id=?5)
+             AND system_copy->>'$.owner'=?1 AND ?3->>'$.owner'=?1
+             AND (system_copy->>'$.id' IS NULL OR system_copy->>'$.id'=?3->>'$.id')
+             AND system_copy->>'$.revision'=?4",
+                params![child, turn.map(|turn| turn as i64), saved, before as i64, task],
+            )
+            .map_err(|error| format!("could not save the system copy: {error}"))?;
+        if changed != 1 {
+            return Err("The system copy or its owner changed.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn active_task_for_child(&self, child_thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
         self.conn
             .prepare_cached(&format!(
@@ -685,7 +749,12 @@ impl Store {
     pub(crate) fn delegate_thread(&self, thread: &str) -> Result<Option<DelegateThread>, String> {
         self.conn
             .query_row(
-                &format!("{DELEGATE_THREADS} SELECT *,{CHILD_MODE} FROM delegates WHERE child_thread=?1"),
+                &format!(
+                    "{DELEGATE_THREADS} SELECT *,{CHILD_MODE},
+                    (SELECT system_copy FROM tasks WHERE id=delegates.task_id) AS system_copy,
+                    (SELECT state FROM tasks WHERE id=delegates.task_id AND ended_at IS NOT NULL) AS copy_end
+                 FROM delegates WHERE child_thread=?1"
+                ),
                 [thread],
                 |row| {
                     Ok(DelegateThread {
@@ -725,7 +794,7 @@ impl Store {
                         CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,{CHILD_FOLDER_ID},r.discussion_profile,r.can_delegate,r.fleet
                  FROM delegates r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
-                 WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
+                 WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0 AND t.system_copy IS NULL
                    AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)
                    AND c.harness_instance=r.instance AND (c.cwd=r.cwd OR {IN_OWN_COPY})
                    AND (r.limited_to='parent' OR c.model=r.model AND c.effort=r.effort AND c.mode=r.access AND r.access=?3)"),
@@ -3600,7 +3669,8 @@ impl Store {
                         t.finished, {result_on_hold} AS result_on_hold,
                         EXISTS(SELECT 1 FROM project_conversations pc
                             WHERE pc.project=t.project_id AND pc.thread=t.id) AS conversation,
-                        activity.turn_number AS current_turn,
+                        activity.turn_number AS current_turn, a.system_copy,
+                        CASE WHEN a.ended_at IS NOT NULL THEN a.state END AS copy_end,
                         t.archived AND EXISTS(SELECT 1 FROM meta WHERE key='thread_departure:'||t.id) AS moved_away
                  FROM threads t
                  JOIN thread_activity activity ON activity.thread_id=t.id

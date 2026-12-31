@@ -75,7 +75,9 @@ fn row(task: &TaskSummary) -> ThreadSummary {
     row.turns = 1;
     row.parent = link().map(|mut link| {
         link.task.clone_from(&task.id);
+        link.group.clone_from(&task.group);
         link.access = task.access;
+        link.system_copy.clone_from(&task.system_copy);
         link
     });
     row.copy = task.copy.as_ref().and_then(|copy| copy.made.clone()).map(Box::new);
@@ -239,7 +241,105 @@ fn saved_copy() -> Option<Box<ProjectCopy>> {
     )
 }
 
+fn system_copy_scene(step: &str) -> Option<Scene> {
+    let title = "Try a login notice";
+    let owner = "t-d746ce823bd9";
+    let brief = "Try a new login notice. Show me the files before applying them.";
+    let mut work = turn(1, brief, "", TurnState::Working, (34, 0));
+    let mut top = summary("top", title, FOLDER, "working", 0, 0);
+    let mut threads = Vec::new();
+    let mut child = None;
+    if step == "placement" {
+        let mut ask = request();
+        ask.title = give_work_title(1);
+        ask.detail = format!(
+            "OpenCode · Sonnet · high\n{FOLDER}\nAccess: Ask first\nAsks before commands and edits unless already allowed.\n\n{brief}\n\n{}",
+            crowbar_protocol::lever::TaskSystemCopy::PLACEMENT
+        );
+        ask.answers.insert(
+            2,
+            RequestAnswer {
+                answer: "in-system-copy".into(),
+                name: "Allow in a system copy".into(),
+            },
+        );
+        work.requests.push(ask);
+        top.waiting = true;
+    } else {
+        let (state, progress) = match step {
+            "selection" | "child" => ("working", "asking"),
+            "recovery" => ("interrupted", "partial"),
+            "kept" => ("done", "ready"),
+            _ => return None,
+        };
+        let mut info = json!({"id":"c-7f3a91d2","owner":owner,"state":progress, "ended":state!="working"});
+        if step != "kept" {
+            info["selected"] = json!(["/etc/issue", "/etc/motd"]);
+        }
+        if step == "recovery" {
+            info["applied"] = json!([{"record":"a-52anm465","changed":["/etc/issue"],"unchanged":["/etc/motd"]}]);
+        }
+        let mut entry = task(
+            owner,
+            title,
+            state,
+            json!({"group":"g-notice","group_purpose":"Login notice","access":"commands",
+            "mode":"read-only+never","system_copy":info}),
+        );
+        if step == "kept" {
+            entry["child"] = Value::Null;
+        }
+        let entry: TaskSummary = of(entry)?;
+        if entry.child.is_some() {
+            let row = row(&entry);
+            if step == "child" {
+                let report = "The copy contains both notices. I’ve asked you to review the selection.";
+                let mut open = resumed(
+                    owner,
+                    title,
+                    FOLDER,
+                    vec![turn(1, brief, report, TurnState::Working, (29, 0))],
+                );
+                open.mode.clone_from(&row.mode);
+                open.parent.clone_from(&row.parent);
+                child = Some(open);
+            }
+            threads.push(row);
+        }
+        work.tasks = vec![entry];
+    }
+    threads.insert(0, top);
+    let parent = resumed("top", title, FOLDER, vec![work]);
+    let mut events = match child {
+        Some(child) => vec![
+            connected(Some(child)),
+            AgentEvent::TaskParent {
+                thread: owner.into(),
+                parent: Some(Box::new(parent)),
+            },
+        ],
+        None => vec![connected(Some(parent))],
+    };
+    events.extend([
+        home(),
+        instances(),
+        AgentEvent::Threads {
+            threads,
+            finished: true,
+        },
+        offer(),
+        efforts(),
+    ]);
+    Some(Scene {
+        events,
+        then: Vec::new(),
+    })
+}
+
 pub(super) fn scene(name: &str) -> Option<Scene> {
+    if let Some(step) = name.strip_prefix("delegate-system-") {
+        return system_copy_scene(step);
+    }
     let given = match name {
         "delegate-copies" | "delegate-copies-done" | "delegate-copy-refused" | "delegate-copy-child" => tasks(name),
         "delegate-copy-stale" | "delegate-copy-recheck" => {
