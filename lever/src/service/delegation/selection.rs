@@ -208,6 +208,10 @@ fn keep_unassigned_choices(
             && item.role() == assignment.role.as_deref()
             && item.target.chosen_access(assignment).is_some()
     };
+    let starts_copy = starts
+        .iter()
+        .any(|&index| members[index].place() == Some(&Place::SystemCopy));
+    let ordinary_limit = |item: &StandingChoice| starts_copy && !item.system_copy && item.target.access.limited();
     let mut claim = |indices: &[usize]| {
         let mut claimed = Vec::new();
         let mut changed = Vec::new();
@@ -229,6 +233,11 @@ fn keep_unassigned_choices(
                 .iter()
                 .enumerate()
                 .filter(|(_, item)| {
+                    if !was_refused && ordinary_limit(item) {
+                        return members[index].place() != Some(&Place::SystemCopy)
+                            && item.role() == assignment.role.as_deref()
+                            && item.target.chosen_access(assignment).is_some();
+                    }
                     item.target.chosen_access(assignment).is_some() && (!keep_role || names(item, assignment))
                 })
                 .min_by_key(|(_, item)| {
@@ -248,15 +257,7 @@ fn keep_unassigned_choices(
     };
     let started = claim(starts);
     let kept = claim(refused);
-    let ordinary_limits = remaining.iter().filter(|item| {
-        !item.system_copy
-            && item.target.access.limited()
-            && started.iter().any(|(index, prior)| {
-                prior.system_copy
-                    && members[*index].place() == Some(&Place::SystemCopy)
-                    && item.target.chosen_access(&request.assignments[*index]).is_some()
-            })
-    });
+    let ordinary_limits = remaining.iter().filter(|item| ordinary_limit(item));
     request.replaces.retain(|task| {
         kept.iter().all(|(_, item)| task != &item.task) && ordinary_limits.clone().all(|item| task != &item.task)
     });

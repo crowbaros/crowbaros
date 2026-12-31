@@ -535,21 +535,49 @@ fn a_pending_system_copy_retry_is_not_offered_on_an_ordinary_retry_card() {
 
 #[test]
 fn a_system_copy_retry_beside_new_work_keeps_the_ordinary_reviewers_limit() {
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    for (instance, extra) in [
+        ("opencode", asking::assign("fake")),
+        ("opencode", named(asking::asks("opencode", "files-only"), "researcher")),
+        ("opencode", asking::asks("opencode", "files-only")),
+        ("codex", asking::assign("fake")),
+    ] {
+        let system = named(
+            with(instance, &json!({"access":"parent","workspace":{"type":"system_copy"}})),
+            "reviewer",
+        );
+        let mut work = failed_group(&[reader.clone(), system.clone()]);
+        let assignments = [system, extra];
+        let card = group_card(&mut work, "again", &assignments);
+        let given = allow_group(&mut work, &card);
+        assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
+        let sibling = given["tasks"][1]["child"].as_str().unwrap();
+        work.opens(sibling, 1, assignments[1]["model"].as_str().unwrap());
+        work.finishes(sibling, 1);
+        finish_experiment(&mut work, &given["tasks"][0], &assignments[0]);
+        finish_report(&mut work, 2);
+        check_reviewer_limit(&mut work);
+        assert_eq!(
+            work.pair
+                .count("tasks WHERE limited_to='files-only' AND system_copy IS NULL AND replaced_turn IS NOT NULL"),
+            0
+        );
+    }
+}
+
+#[test]
+fn approving_an_ordinary_reviewer_alongside_a_system_copy_can_replace_its_limit() {
     let mut work = failed_reviewers(false);
+    let writer = named(asking::asks("opencode", "parent"), "reviewer");
     let system = named(experiment(), "reviewer");
-    let card = group_card(&mut work, "again", &[system, asking::assign("fake")]);
+    let card = group_card(&mut work, "again", &[writer, system]);
     let given = allow_group(&mut work, &card);
-    assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
-    let sibling = given["tasks"][1]["child"].as_str().unwrap();
-    work.opens(sibling, 1, MODEL);
-    work.finishes(sibling, 1);
-    finish_experiment(&mut work, &given["tasks"][0]);
-    finish_report(&mut work, 2);
-    check_reviewer_limit(&mut work);
+    assert_eq!(given["tasks"][0]["access"], "parent", "{given}");
+    assert!(given["tasks"][1]["system_copy"].is_object(), "{given}");
     assert_eq!(
         work.pair
             .count("tasks WHERE limited_to='files-only' AND system_copy IS NULL AND replaced_turn IS NOT NULL"),
-        0
+        1
     );
 }
 
@@ -665,19 +693,19 @@ fn finishing_a_system_copy_retry_keeps_the_ordinary_reviewers_limit() {
     assert!(task["system_copy"].is_object(), "{given}");
     assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 0);
     assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
-    finish_experiment(&mut work, task);
+    finish_experiment(&mut work, task, &experiment());
     finish_report(&mut work, 2);
     check_reviewer_limit(&mut work);
 }
 
-fn finish_experiment(work: &mut Working, task: &Value) {
+fn finish_experiment(work: &mut Working, task: &Value, assignment: &Value) {
     let child = task["child"].as_str().unwrap();
     open_on(
         work,
         child,
         "trial",
         task["mode"].as_str().unwrap(),
-        experiment()["model"].as_str().unwrap(),
+        assignment["model"].as_str().unwrap(),
     );
     until(work, "system copy ready", |work| {
         work.pair.count("tasks WHERE system_copy->>'$.state'='ready'") == 1
