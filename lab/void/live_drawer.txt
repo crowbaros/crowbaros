@@ -1,0 +1,45 @@
+# The drawer in the states most changes touch. Play it before and after a change, then compare.
+up --mode ask-first --held turn
+look threads
+new
+look new
+type "A draft of two lines\nthat has not been sent"
+look draft
+new
+press picker
+wait control picker-model:stub/quick
+look picker
+key escape
+send "A long one"
+wait idle
+look long-end
+scroll 1060 400 -40
+look long-start
+new
+send "ask me"
+wait request
+look request
+press threads
+look threads-waiting
+press list-back
+look request-again
+key alt+1
+wait idle
+look allowed
+new
+send "please fail"
+wait idle
+look failed
+send "crash"
+wait idle
+look crashed
+new
+send "hold on"
+wait text "Before the hold"
+press stop
+wait idle
+look stopped
+press pop-out
+look window
+press dock
+look docked

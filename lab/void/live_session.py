@@ -14,6 +14,7 @@ Real harnesses spend the quota of the person they are signed in as.
 import argparse
 from contextlib import contextmanager, suppress
 import ctypes
+from datetime import datetime, timezone
 import hashlib
 import itertools
 import json
@@ -26,6 +27,7 @@ import shlex
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -36,6 +38,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
 
 import live_accounts
+import live_compare
 from live_input import Input
 import live_picture
 
@@ -51,12 +54,13 @@ DISPLAY = Path('/run/display')
 WATCHER = Path('/run/watcher')
 INSIDE = Path('/session')
 SCRIPT = Path(__file__).with_name('live_script.json')
+CLOCK = Path(__file__).with_name('live_clock.c')
 STUB = 'stub'
 AGENT_WINDOW = 'com.crowbaros.Agent'
 SHOWN = 'agent surface shown '
 WATCHED = {'fulcrum': FULCRUM / 'crowbar-compositor', 'lever': PROGRAMS / 'crowbar-lever',
            'shell': PROGRAMS / 'crowbaros-shell'}
-TOOLS = ('bwrap', 'sway', 'grim', 'xkbcli')
+TOOLS = ('bwrap', 'sway', 'grim', 'xkbcli', 'cc')
 IDLE_LIMIT = 2 * 3600
 STEP_LIMIT = 20
 START_LIMIT = 60
@@ -71,6 +75,8 @@ MOST_FRAMES = 400
 SESSION_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 NEW_KEYRING = 1
 KEYCTL = {'x86_64': 250, 'aarch64': 219}
+FIRST_MINUTE = datetime(2026, 1, 5, 9, 41, tzinfo=timezone.utc)
+SECONDS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 HIDDEN_BUS = 'unix:path=/nonexistent'
 OUTER = {'PATH': '/usr/local/bin:/usr/bin:/bin'}
 HOLDS = ('models', 'turn')
@@ -89,8 +95,10 @@ STEPS = (
     ('send', 'text', 'type a message, press Enter and wait until Lever has it'),
     ('wait', 'what *value', 'wait for the last turn: idle, request or text <words>; or for control <id>, gone <id> or state <field> <value>'),
     ('motion', 'seconds *then', 'take a step, and say how content moved from its start until these seconds after it'),
+    ('clock', 'ahead', "move a scripted session's clock ahead, as in 90s, 30m, 1h or 2d"),
     ('hold', 'point', 'make the scripted harness wait at models or turn'),
     ('release', 'point', 'let it go on'),
+    ('logs', '?lines', 'print what Lever, the shell, Fulcrum and the harness logged since the last time'),
     ('restart', '+programs', 'restart lever, shell or both, keeping the threads'),
     ('run', 'command', "run a shell command where the harness runs, and print what it says"),
     ('app', 'command', "start an app on the session's desktop, in place of the last one"),
@@ -221,6 +229,7 @@ class Session:
         self.children = {}
         self.shots = 0
         self.listed = None
+        self.read = {}
         self.started = {}
         self.input = None
         self.env = {name: os.environ[name] for name in ('PATH', 'HOME', 'TMPDIR', 'XDG_RUNTIME_DIR', 'LC_ALL',
@@ -228,14 +237,23 @@ class Session:
         self.trusted = RUNTIME / 'fulcrum'
         self.surface = RUNTIME / 'lever-surface'
         self.control = RUNTIME / 'crowbaros-shell/control.sock'
+        self.clock = INSIDE / 'clock' if (INSIDE / 'clock.so').exists() else None
+        if self.clock:
+            self.set_clock(FIRST_MINUTE.timestamp() - time.time())
+            self.env.update(LD_PRELOAD=str(INSIDE / 'clock.so'), LIVE_CLOCK=str(self.clock), TZ='UTC')
         self.write_settings(harnesses, model, effort, mode)
-        self.display = dict(self.env, WAYLAND_DISPLAY=str(display_socket(DISPLAY)))
+        self.display = dict({name: value for name, value in self.env.items() if name != 'LD_PRELOAD'}, WAYLAND_DISPLAY=str(display_socket(DISPLAY)))
         self.input = Input(self.display['WAYLAND_DISPLAY'], SIZE)
         self.measure()
         self.start_fulcrum()
         self.start_lever()
         self.start_shell()
         self.connected()
+
+    def set_clock(self, seconds):
+        self.ahead = seconds
+        with self.clock.open('r+b' if self.clock.exists() else 'wb') as file:
+            file.write(struct.pack('=q', round(seconds * 1e9)))
 
     @staticmethod
     def write_settings(harnesses, model, effort, mode):
@@ -394,10 +412,13 @@ class Session:
         raise LookupError(f"No control {control!r} in view. In view: {' '.join(entry['id'] for entry in view['controls'])}")
 
     def picture(self, name, *options):
+        self.settled()
+        return self.take(name, *options)
+
+    def take(self, name, *options):
         self.shots += 1
         path = INSIDE / f"{self.shots:03}{f'-{name}' if name else ''}.png"
-        self.settled()
-        self.grab(*options, str(path))
+        path.write_bytes(live_picture.png(live_picture.ppm_rows(self.grab(*options, '-t', 'ppm', '-'))))
         return str(path)
 
     def do_shot(self, name=None):
@@ -405,13 +426,12 @@ class Session:
 
     def do_look(self, name=None):
         self.settled()
-        view = self.view()
         try:
-            place = self.drawer(view)
+            place = self.drawer(self.view())
         except LookupError:
             place = None
         area = ('-g', '{},{} {}x{}'.format(*place)) if place else ()
-        path = self.picture(name, *area)
+        path = self.take(name, *area)
         view = self.view()
         controls = [control['id'] for control in view['controls']]
         lines = [*summary(view), 'controls: ' + (
@@ -601,6 +621,15 @@ class Session:
         return [*said, *live_picture.report(read), *full, f'{samples} samples. Every frame is in {folder}',
                 f"{path} shows {', '.join(map(str, shown))} ms"]
 
+    def do_clock(self, ahead):
+        if not self.clock:
+            raise ValueError('A session with a real harness keeps the real time')
+        if not re.fullmatch(r'[0-9]+[smhd]', ahead):
+            raise ValueError('Move the clock by a number and s, m, h or d, as in 30m')
+        self.set_clock(self.ahead + int(ahead[:-1]) * SECONDS[ahead[-1]])
+        now = datetime.fromtimestamp(time.time() + self.ahead, timezone.utc)
+        return [f'It is {now:%A %d %B %Y, %H:%M:%S}']
+
     def do_hold(self, name):
         if name not in HOLDS:
             raise ValueError(f"Hold one of: {', '.join(HOLDS)}")
@@ -642,6 +671,18 @@ class Session:
                 said = log.read_text(errors='replace')[-1000:]
                 raise RuntimeError(f"It ended with {self.children['app'].returncode} as it started. {said}".strip())
             time.sleep(0.02)
+
+    def do_logs(self, lines='40'):
+        said = []
+        for path in sorted(INSIDE.glob('*.log')):
+            with path.open('rb') as log:
+                log.seek(self.read.get(path.name, 0))
+                fresh = log.read()
+                self.read[path.name] = log.tell()
+            fresh = [f'{path.stem}: {shortened(line, 300)}' for line in fresh.decode(errors='replace').splitlines() if line]
+            said += [f'{path.stem}: {len(fresh) - int(lines)} earlier lines are in {path}'] if len(fresh) > int(lines) else []
+            said += fresh[-int(lines):]
+        return said or ['Nothing was logged']
 
     def do_restart(self, *names):
         for name in names:
@@ -1013,6 +1054,10 @@ def keep(request):
                 print(f'{name}: could not clear what the session left beside its login: {error}', flush=True)
 
 
+def build_clock(folder):
+    subprocess.run(['cc', '-shared', '-fPIC', '-O1', '-o', str(folder / 'clock.so'), str(CLOCK)], check=True)
+
+
 def lock_session(folder):
     return live_accounts.lock(folder.with_name(f'.{folder.name}.lock'),
                               f'The session {folder.name} is already running. Use it, or stop it with: down')
@@ -1048,6 +1093,8 @@ def up(folder, options):
         (folder / 'released' / name).touch()
     for path in files:
         (folder / 'home' / path).parent.mkdir(mode=0o700, exist_ok=True)
+    if names == [STUB]:
+        build_clock(folder)
     request = dict(folder=str(folder), window=window, logins=logins, files=files, network=names != [STUB],
                    session=dict(harnesses=harnesses, model=options.model, effort=options.effort, mode=options.mode))
     with (folder / 'session.log').open('wb') as log:
@@ -1096,6 +1143,33 @@ def reload(folder, limit):
     drive(folder, ['restart', *changed], limit)
     print(f"Restarted {' and '.join(changed)}")
     show(drive(folder, ['look'], limit))
+
+
+def read_play(path):
+    """The options of `up` and the steps in a file of one step a line, all read before anything starts."""
+    lines = [line.strip().replace('\\n', '\n') for line in path.read_text().splitlines()]
+    lines = [line for line in lines if line and not line.startswith('#')]
+    starts = shlex.split(lines.pop(0))[1:] if lines and lines[0].split()[0] == 'up' else []
+    return starts, lines, read_steps(lines)
+
+
+def play(folder, options):
+    starts, lines, steps = read_play(options.file)
+    words = [*starts, *(['--no-build'] if options.no_build else [])]
+    up(folder, command_line().parse_args(['up', *words]))
+    try:
+        for line, (step, limit) in zip(lines, steps):
+            print(f'> {line}'.replace('\n', '\\n'), flush=True)
+            show(drive(folder, step, limit or options.limit))
+    finally:
+        down(folder)
+
+
+def compare(before, after):
+    for folder in (before, after):
+        if not folder.is_dir():
+            raise SystemExit(f'No session named {folder.name} has run')
+    show(live_compare.compare(before, after, after / f'against-{before.name}'))
 
 
 def accounts():
@@ -1153,6 +1227,12 @@ def command_line():
     add('reload', 'build, restart what changed, and look')
     add('accounts', 'say how each real harness would sign in')
     add('sign-in', 'sign a harness in for lab sessions').add_argument('name', choices=live_accounts.HARNESSES)
+    saved = add('play', 'start a session, take the steps in a file, one a line, and stop')
+    saved.add_argument('file', type=Path)
+    saved.add_argument('--no-build', action='store_true')
+    pair = add('compare', 'say where the pictures of two sessions that took the same steps differ')
+    pair.add_argument('before', type=session_folder)
+    pair.add_argument('after', type=session_folder)
     add('do', 'take several steps in one call').add_argument(
         'steps', nargs='+', metavar='step', help="each step quoted, as in: do 'press new-thread' 'type \"Hello\"' look")
     steps.add_parser('keep')
@@ -1172,6 +1252,12 @@ def step_words(options):
     values = [getattr(options, word.lstrip('?*+')) for word in names.split()]
     return [options.step, *(word for value in values if value is not None
                             for word in (value if isinstance(value, list) else [value]))]
+
+
+def session_folder(name):
+    if not SESSION_NAME.fullmatch(name):
+        raise SystemExit('A session name is letters, digits, dots, dashes and underscores')
+    return SESSIONS / name
 
 
 def limit_above_zero(limit):
@@ -1204,10 +1290,8 @@ def show(lines):
 
 def main(argv=None):
     options = command_line().parse_args(argv, argparse.Namespace(session='main', limit=STEP_LIMIT))
-    if not SESSION_NAME.fullmatch(options.session):
-        raise SystemExit('A session name is letters, digits, dots, dashes and underscores')
     limit_above_zero(options.limit)
-    folder = SESSIONS / options.session
+    folder = session_folder(options.session)
     if options.step == 'serve':
         serve(json.loads(options.request))
         return
@@ -1216,6 +1300,10 @@ def main(argv=None):
         return
     if options.step == 'up':
         up(folder, options)
+    elif options.step == 'play':
+        play(folder, options)
+    elif options.step == 'compare':
+        compare(options.before, options.after)
     elif options.step == 'accounts':
         accounts()
     elif options.step == 'sign-in':

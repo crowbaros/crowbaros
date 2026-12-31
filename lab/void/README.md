@@ -148,6 +148,32 @@ seconds after it. It says when the drawer changed and how far content moved,
 counts the times it came straight back, and puts up to eight frames side by
 side in one picture. Use it for text that jumps, which a still cannot show.
 
+#### Compare before and after
+
+Save steps in a file, one a line, and play them. The first line can be `up`
+with its options. [`live_drawer.txt`](live_drawer.txt) takes the drawer through
+15 of its main states in about 15 seconds.
+
+```sh
+lab/void/live_session.py play lab/void/live_drawer.txt --session before
+# make the change
+lab/void/live_session.py play lab/void/live_drawer.txt --session after
+lab/void/live_session.py compare before after
+```
+
+`compare` says where each picture differs and puts the pairs that do side by
+side with the difference outlined. A scripted session has a clock of its own
+that starts at 9:41 on 5 January 2026, so times of day do not differ. `play`
+stops at the first step that fails, and `wait` fails when what it names does
+not come, so a file of steps is also a check. Two plays of one build should
+give the same pictures: play a new file twice before you trust it, and end on
+states that stand still. A permission card takes no keys for a moment after it
+appears, so `look` before you answer it with one.
+
+`clock 1h` moves that clock ahead, for ages in the list, reminders and long
+turns. It moves the time of day only: a program that sleeps for an hour still
+sleeps. `logs` prints what each program logged since the last time.
+
 #### Real harnesses
 
 Many faults show only with a real harness and Model:
@@ -197,7 +223,7 @@ One user runs every program, so checks between accounts are not exercised.
 There is no launcher service, so saved themes, text size and starting apps are
 missing. Software draws the display, so use the [timing
 checks](#measure-interaction-performance) for any claim about speed. The host
-needs `bwrap`, `sway`, `grim` and `xkbcli`.
+needs `bwrap`, `sway`, `grim`, `xkbcli` and `cc`.
 
 ### Measure launch performance
 
@@ -1800,7 +1826,7 @@ tell us whether a live Model would notice or correct the defect.
 | Path | Contents |
 | --- | --- |
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
-| `live_session.py` | Runs and drives a [live session](#drive-a-live-session), with `live_input.py` for its keyboard and pointer, `live_picture.py` to read captured frames, `live_accounts.py` for sign-in and `live_script.json` for the scripted harness |
+| `live_session.py` | Runs and drives a [live session](#drive-a-live-session), with `live_input.py` for its keyboard and pointer, `live_picture.py` to read captured frames, `live_accounts.py` for sign-in, `live_compare.py` for pairs of pictures, `live_clock.c` for the time of day, `live_script.json` for the scripted harness and `live_drawer.txt` as steps to play |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
