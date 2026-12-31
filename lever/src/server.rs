@@ -1383,6 +1383,9 @@ mod tests {
                 .action_uses_copy("book", "draft");
             assert!(immediate, "interrupted={interrupted}, sibling={sibling}");
             assert!(saved_json["copy"].is_null(), "{saved_json}");
+            if sibling {
+                assert_eq!(saved_json["absent"], interrupted, "{saved_json}");
+            }
             assert!(!after_restart_no_access);
         }
     }
@@ -1791,6 +1794,7 @@ mod tests {
             assert!(name.len() <= avail, "avail={avail}, name={name}");
         }
     }
+
     #[test]
     fn recovered_sibling_keeps_its_verified_placement_after_copy_retry() {
         for (copy, refusal) in [(true, false), (false, true), (true, true)] {
@@ -1820,6 +1824,14 @@ mod tests {
             assert!(!groups.action_uses_copy("book", "draft"));
             assert!(groups.retired("writer"));
             assert!(groups.group_draining("writer"));
+            if copy {
+                let mut restarted = recover_control_groups(&store, root, &mut log).unwrap();
+                assert_eq!(restarted.thread_dir("writer").as_ref(), Some(&leaf));
+                assert_eq!(
+                    restarted.prepare_work("writer", Some("book"), None).unwrap().as_ref(),
+                    Some(&leaf)
+                );
+            }
             let action = groups.project_action_running("writer");
             let known = groups.thread_dir("writer").as_ref() == Some(&leaf);
             let ready = groups.prepare_work("writer", Some("book"), None);

@@ -743,3 +743,82 @@ fn machine_activity_a_leaf_empty_at_recovery_stays_finished_without_access() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn machine_activity_keeps_a_repopulated_group_unresolved_after_saving_its_vacancy() {
+    let (mut service, dir, mut log) = fixture();
+    let group = project_leaf(&mut service);
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    for _ in 0..2 {
+        check_unknown(&mut service, &mut log);
+        assert!(service.cgroups.prepare_work(THREAD, Some("book"), None).is_err());
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+        recover(&mut service, dir.join("groups"), &mut log);
+    }
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    check_finished(&mut service, &mut log);
+    assert_eq!(
+        service.cgroups.prepare_work(THREAD, Some("book"), None).unwrap(),
+        Some(group)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_cleanup_removes_only_the_original_vacant_group() {
+    for replaced in [false, true] {
+        let (mut service, dir, mut log) = fixture();
+        let group = project_leaf(&mut service);
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        recover(&mut service, dir.join("groups"), &mut log);
+        check_finished(&mut service, &mut log);
+        if replaced {
+            fs::rename(&group, dir.join("original")).unwrap();
+            fs::create_dir(&group).unwrap();
+        } else {
+            fs::remove_file(group.join("cgroup.events")).unwrap();
+            fs::remove_file(group.join("cgroup.kill")).unwrap();
+        }
+        service.cgroups.remove_if_empty(THREAD);
+        assert_eq!(group.exists(), replaced);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn machine_activity_a_replacement_after_a_group_drained_cannot_revive_it() {
+    let (mut service, dir, mut log) = fixture();
+    let group = project_leaf(&mut service);
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    replace(&dir, &group, true);
+    check_finished(&mut service, &mut log);
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    assert!(service.prepare_work_group(THREAD).is_err());
+    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_drained_group_cannot_return_after_confirmed_absence() {
+    let (mut service, dir, mut log) = fixture();
+    let group = project_leaf(&mut service);
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    fs::rename(&group, dir.join("old")).unwrap();
+    check_finished(&mut service, &mut log);
+    fs::rename(dir.join("old"), &group).unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    check_finished(&mut service, &mut log);
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    assert!(service.prepare_work_group(THREAD).is_err());
+    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}

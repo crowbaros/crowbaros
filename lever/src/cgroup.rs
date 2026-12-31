@@ -410,6 +410,8 @@ impl CgroupManager {
         if let Some(dir) = self.leaf_dir(thread_id) {
             remove_empty_sessions(&dir);
             let _ = fs::remove_dir(dir);
+        } else if let Some(leaf) = self.vacated_leaf(thread_id) {
+            let _ = fs::remove_dir(leaf.path);
         }
     }
 

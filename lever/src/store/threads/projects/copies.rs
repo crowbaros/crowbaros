@@ -154,6 +154,10 @@ impl Store {
                 "UPDATE meta SET value=json_remove(value,'$.copy')
                  WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND NOT json_extract(value,'$.standalone')"
             }
+            CopyRelease::RecoveredThread => {
+                "UPDATE meta SET value=json_remove(value,'$.copy','$.recovering')
+                 WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND NOT json_extract(value,'$.standalone')"
+            }
             CopyRelease::AbsentThread => {
                 "UPDATE meta SET value=json_set(json_remove(value,'$.copy'),'$.absent',json('true'))
                  WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND NOT json_extract(value,'$.standalone')"

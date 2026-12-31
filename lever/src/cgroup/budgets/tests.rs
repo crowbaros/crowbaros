@@ -661,6 +661,10 @@ fn project_budgets_restart_stops_only_the_recorded_standalone_action() {
 fn project_budgets_releases_an_unreadable_standalone_copy_after_its_leaf_is_removed() {
     use std::os::unix::fs::PermissionsExt;
 
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+
     let root = tempfile::tempdir().unwrap();
     let mut before = manager(root.path());
     let project = fixture(root.path(), "book");
@@ -685,6 +689,36 @@ fn project_budgets_releases_an_unreadable_standalone_copy_after_its_leaf_is_remo
     });
     assert!(!groups.action_uses_copy("book", "draft"));
     assert!(released);
+}
+
+#[test]
+fn project_budgets_forget_a_standalone_action_that_drains_during_recovery() {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut before = manager(root.path());
+    let project = fixture(root.path(), "book");
+    let run = "a-run";
+    let action = before.action_dir("book", None, run, Some("draft"), None).unwrap();
+    let mut value = serde_json::to_value(before.saved_group(run).unwrap()).unwrap();
+    value["absent"] = true.into();
+    let saved = HashMap::from([(run.into(), serde_json::from_value(value).unwrap())]);
+    fs::write(project.join(run).join("cgroup.kill"), "").unwrap();
+    drop(action);
+    let events = project.join(run).join("cgroup.events");
+    mkfifoat(CWD, &events, Mode::RUSR | Mode::WUSR).unwrap();
+    let mut groups = manager(root.path());
+    let updates = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut first = OpenOptions::new().write(true).open(&events).unwrap();
+            fs::remove_file(&events).unwrap();
+            fs::write(&events, "populated 0\n").unwrap();
+            writeln!(first, "populated 1").unwrap();
+        });
+        groups.recover_work(&HashSet::new(), &saved)
+    });
+    assert!(!groups.action_uses_copy("book", "draft"));
+    assert!(matches!(updates.as_slice(), [(owner, None)] if owner == run));
 }
 
 #[test]
