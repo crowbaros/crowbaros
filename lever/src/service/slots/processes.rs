@@ -3,6 +3,7 @@ use crate::sys::{self, PidFd, ProcessExitStatus, WakePipe};
 use crowbar_protocol::lever::ActState;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
 }
 
 const RECHECK: Duration = Duration::from_secs(1);
+static NEXT_PROMPT_ID: AtomicU64 = AtomicU64::new(1);
 
 type CommandRoots = HashMap<ProcessId, ProcessId>;
 
@@ -30,13 +32,14 @@ pub(in crate::service) struct Owner {
 }
 
 struct Prompt {
+    id: u64,
     owner: Option<Owner>,
     began: u64,
     held: bool,
 }
 
 struct PendingReport {
-    start: usize,
+    start: u64,
     members: HashSet<ProcessId>,
 }
 
@@ -161,6 +164,11 @@ pub(in crate::service) struct ProcessChange {
 }
 
 impl Processes {
+    fn new_prompt(&mut self, owner: Option<Owner>, began: u64, held: bool) -> u64 {
+        let id = NEXT_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+        self.prompts.push(Prompt { id, owner, began, held });
+        id
+    }
     #[cfg(test)]
     pub(super) fn start_last_prompt_at_for_test(&mut self, began: u64) {
         self.prompts.last_mut().unwrap().began = began;
@@ -173,20 +181,26 @@ impl Processes {
     }
 
     pub(super) fn await_report(&mut self) -> ReportOpening {
-        let report = self.unrecorded_report.get_or_insert_with(|| PendingReport {
-            start: self.prompts.len(),
-            members: HashSet::new(),
-        });
+        let report = match self.unrecorded_report.as_ref() {
+            Some(report) => report.start,
+            None => {
+                let start = match self.prompts.last() {
+                    Some(prompt) if prompt.owner.is_none() => prompt.id,
+                    _ => self.new_prompt(None, sys::boot_ticks(), true),
+                };
+                self.unrecorded_report = Some(PendingReport {
+                    start,
+                    members: HashSet::new(),
+                });
+                start
+            }
+        };
         if self.prompts.last().is_none_or(|prompt| prompt.owner.is_some()) {
-            self.prompts.push(Prompt {
-                owner: None,
-                began: sys::boot_ticks(),
-                held: true,
-            });
+            self.new_prompt(None, sys::boot_ticks(), true);
         }
         ReportOpening {
-            report: report.start,
-            command: Some(self.prompts.len() - 1),
+            report,
+            command: self.prompts.last().map(|prompt| prompt.id),
         }
     }
 
@@ -198,27 +212,35 @@ impl Processes {
     }
 
     pub(super) fn start_report_command(&mut self, opening: &mut ReportOpening) {
-        let Some(report) = self.prompts.get(opening.report).filter(|prompt| prompt.held) else {
+        let Some(report) = self
+            .prompts
+            .iter()
+            .find(|prompt| prompt.id == opening.report)
+            .filter(|prompt| prompt.held)
+        else {
             return;
         };
         if let Some(owner) = &report.owner {
-            self.prompts.push(Prompt {
-                owner: Some(owner.clone()),
-                began: sys::boot_ticks(),
-                held: true,
-            });
-            opening.command = Some(self.prompts.len() - 1);
+            opening.command = Some(self.new_prompt(Some(owner.clone()), sys::boot_ticks(), true));
         } else if self
             .unrecorded_report
             .as_ref()
             .is_some_and(|pending| pending.start == opening.report)
         {
-            *opening = self.await_report();
+            opening.command = Some(self.new_prompt(None, sys::boot_ticks(), true));
         }
     }
 
     pub(super) fn forget_report(&mut self) {
         if let Some(PendingReport { start, .. }) = self.unrecorded_report.take() {
+            let Some(start) = self.prompts.iter().position(|prompt| prompt.id == start) else {
+                self.prompts.retain(|prompt| prompt.owner.is_some());
+                let length = self.prompts.len();
+                self.prompts_at_report
+                    .values_mut()
+                    .for_each(|limit| *limit = (*limit).min(length));
+                return;
+            };
             for limit in self.prompts_at_report.values_mut().filter(|n| **n > start) {
                 *limit -= self.prompts[start..*limit].iter().filter(|p| p.owner.is_none()).count();
             }
@@ -229,8 +251,20 @@ impl Processes {
     pub(super) fn track_report(&mut self, turn: u64, recovered: bool) {
         let owner = Owner { turn, helper: None };
         if recovered && let Some(PendingReport { start, members }) = self.unrecorded_report.take() {
+            let Some(start) = self.prompts.iter().position(|prompt| prompt.id == start) else {
+                self.prompts.retain(|prompt| prompt.owner.is_some());
+                let length = self.prompts.len();
+                self.prompts_at_report
+                    .values_mut()
+                    .for_each(|limit| *limit = (*limit).min(length));
+                self.new_prompt(Some(owner), sys::boot_ticks(), false);
+                return;
+            };
             for id in members {
                 self.prompts_at_report.entry(id).or_insert(start + 1);
+            }
+            if let Some(prompt) = self.prompts.get_mut(start) {
+                prompt.held = false;
             }
             for prompt in &mut self.prompts[start..] {
                 prompt.owner.get_or_insert_with(|| owner.clone());
@@ -238,11 +272,7 @@ impl Processes {
             return;
         }
         self.forget_report();
-        self.prompts.push(Prompt {
-            owner: Some(owner),
-            began: sys::boot_ticks(),
-            held: false,
-        });
+        self.new_prompt(Some(owner), sys::boot_ticks(), false);
     }
 
     pub(super) fn command(&mut self, turn: u64, helper: Option<&str>) {
@@ -272,11 +302,9 @@ impl Processes {
                 }
                 *previous = owner.clone();
             }
-            _ => self.prompts.push(Prompt {
-                owner: Some(owner.clone()),
-                began: sys::boot_ticks(),
-                held: false,
-            }),
+            _ => {
+                self.new_prompt(Some(owner.clone()), sys::boot_ticks(), false);
+            }
         }
         self.commands.insert(owner);
     }
@@ -307,27 +335,27 @@ impl Processes {
         }
     }
 
-    pub(super) fn note_report(&mut self, id: ProcessId, opening: Option<ReportOpening>) {
-        self.prompts_at_report.entry(id).or_insert_with(|| {
+    pub(super) fn note_report(&mut self, process_id: ProcessId, opening: Option<ReportOpening>) {
+        self.prompts_at_report.entry(process_id).or_insert_with(|| {
             if let Some(opening) = opening
-                && self
-                    .prompts
-                    .get(opening.report)
-                    .is_some_and(|report| report.began <= id.started)
-                && opening.command.is_none_or(|index| {
-                    self.prompts
-                        .get(index)
-                        .is_some_and(|command| id.started < command.began)
-                })
+                && let Some(report) = self.prompts.iter().position(|prompt| prompt.id == opening.report)
+                && self.prompts[report].began <= process_id.started
+                && (self.unrecorded_report.is_some()
+                    || opening.command.is_none_or(|command_id| {
+                        self.prompts
+                            .iter()
+                            .find(|prompt| prompt.id == command_id)
+                            .is_none_or(|command| process_id.started < command.began)
+                    }))
             {
-                return opening.report + 1;
+                return report + 1;
             }
             self.prompts
                 .iter()
                 .enumerate()
-                .rposition(|(index, prompt)| {
-                    prompt.began <= id.started
-                        && (!prompt.held || opening.and_then(|opening| opening.command) == Some(index))
+                .rposition(|(_, prompt)| {
+                    prompt.began <= process_id.started
+                        && (!prompt.held || opening.and_then(|opening| opening.command) == Some(prompt.id))
                 })
                 .map_or(0, |index| index + 1)
         });

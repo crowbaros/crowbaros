@@ -2,8 +2,8 @@ use crate::sys::{self, PidFd};
 
 #[derive(Clone, Copy)]
 pub(super) struct ReportOpening {
-    pub(super) report: usize,
-    pub(super) command: Option<usize>,
+    pub(super) report: u64,
+    pub(super) command: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
