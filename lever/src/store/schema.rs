@@ -1,6 +1,8 @@
 //! SQLite schema definition and startup crash recovery.
 
-use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK, assignment_continuations, paused_groups};
+use super::threads::{
+    ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK, assignment_continuations, paused_groups, suppressed_groups_to_stop,
+};
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -225,6 +227,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          SELECT task AS id,state='working' AND origin IS NOT 'harness' AS whole_thread FROM live_assignment_inputs
          UNION ALL SELECT id,1 FROM paused_assignments WHERE ended_at IS NOT NULL
            AND EXISTS (SELECT 1 FROM meta WHERE key='pause_interruption:'||id);
+         CREATE TEMP VIEW assignments_to_stop AS
+         SELECT t.id,t.group_id,t.position,t.child_thread,t.child_turn,t.ended_at FROM tasks t
+         WHERE (t.ended_at IS NULL OR EXISTS (SELECT 1 FROM assignment_inputs_to_stop i WHERE i.id=t.id))
+           AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+           AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id AND f.summary->>'$.independent');
+         CREATE TEMP VIEW suppressed_groups_to_stop AS {};
+         CREATE TEMP VIEW suppressed_groups_to_refresh AS
+         SELECT id FROM task_groups WHERE report_only_stop
+             OR within_task IS NOT NULL AND delivery='suppressed' AND NOT stopped;
          CREATE TEMP VIEW assignment_waits AS
          SELECT w.id,w.thread_id,t.id AS task,t.group_id,t.child_turn,w.held,w.pending IS NOT NULL AS due
          FROM waits w JOIN meta m ON m.key='wait_source:'||w.id
@@ -232,7 +243,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=w.thread_id);",
         crate::mcp::TOOL_REQUEST_SECRET,
         assignment_continuations(),
-        paused_groups()
+        paused_groups(),
+        suppressed_groups_to_stop()
     ))
     .map_err(|e| format!("could not follow the work of delegates: {e}"))?;
     conn.execute_batch(
@@ -804,6 +816,27 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHEN NEW.delivery='held' OR OLD.recovery_version>0
          BEGIN
              UPDATE task_groups SET recovery_version=recovery_version+1 WHERE id=NEW.id;
+         END;
+         CREATE TEMP TRIGGER suppressed_group_result AFTER UPDATE OF ended_at ON main.tasks
+         WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM suppressed_groups_to_refresh
+             WHERE id=NEW.group_id ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER suppressed_group_detachment AFTER UPDATE OF summary ON main.fleet_outbox
+         WHEN NEW.summary->>'$.independent' AND NOT coalesce(OLD.summary->>'$.independent',0)
+         BEGIN
+             INSERT INTO changed_recoveries SELECT g.id FROM tasks t JOIN suppressed_groups_to_refresh g ON g.id=t.group_id
+             WHERE t.id=NEW.task ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER suppressed_group_input BEFORE DELETE ON main.meta
+         WHEN OLD.key GLOB 'queued_assignment:*' OR OLD.key GLOB 'wait_source:*' OR OLD.key GLOB 'deferred_wait:*'
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM suppressed_groups_to_refresh
+             WHERE id IN (
+                 SELECT group_id FROM tasks WHERE id=OLD.value AND OLD.key NOT GLOB 'deferred_wait:*'
+                 UNION ALL SELECT group_id FROM deferred_group_holds WHERE key=OLD.key)
+             ON CONFLICT DO NOTHING;
          END;
          CREATE TEMP TRIGGER report_interrupted AFTER UPDATE OF state ON main.turns
          WHEN NEW.origin='task-result' AND NEW.state='interrupted'

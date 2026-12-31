@@ -204,6 +204,43 @@ fn closing_a_lost_nested_stop_preserves_the_unknown_outcome_for_the_parent() {
 }
 
 #[test]
+fn stopping_a_nested_group_after_a_missed_contact_clears_stop_on_the_outer_row() {
+    let mut work = Nested::start("wait");
+    let sent = call(
+        &mut work.origin.person,
+        json!({"op":"send","thread":work.parent,"text":"wait"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let stop = json!({"op":"stop","thread":work.parent,"turn":sent["turn"]});
+    assert_eq!(call(&mut work.origin.person, stop)["reply"], "ok");
+    wait_until("the parent to stop", || {
+        resume(&mut work.origin.person, &work.parent)["turns"][1]["state"] == "stopped"
+    });
+    let middle = work.outer().id;
+    std::mem::swap(&mut work.parent, &mut work.origin.thread);
+    let reply = lifecycle::cancel(&mut work.origin, json!({"task":middle}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    std::mem::swap(&mut work.parent, &mut work.origin.thread);
+    work.origin.wait_for("stopped", 1);
+    lifecycle::miss_contact(&mut work.origin, &work.task);
+    let before = work.outer();
+    assert!(before.group_work_pending && before.can_stop_group(), "{before:?}");
+    let mut watcher = handshake(&work.origin.lever.person);
+    watcher.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    resume(&mut watcher, &work.parent);
+    let group = work.origin.tasks().remove(0)["group"].clone();
+    let request = json!({"op":"stop-group","thread":work.origin.thread,"group":group});
+    assert_eq!(call(&mut work.origin.person, request)["reply"], "ok");
+    let after = work.outer();
+    assert!(!after.can_stop_group() && after.supersedes(&before), "{after:?}");
+    assert_eq!(work.owner.tasks()[0]["state"], "working");
+    let expected = serde_json::to_value(after).unwrap();
+    read_until(&mut watcher, |event| {
+        event["event"] == "task" && event["task"] == expected
+    });
+}
+
+#[test]
 fn stopping_only_the_inner_group_updates_an_interrupted_outer_assignment() {
     let mut work = Nested::start("wait");
     work.origin.restart();

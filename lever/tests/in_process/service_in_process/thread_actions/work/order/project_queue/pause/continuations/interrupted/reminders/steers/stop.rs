@@ -31,6 +31,11 @@ fn steered_after_reassignment(suppressed: bool) -> (Plan, String) {
             .unwrap(),
         1
     );
+    if suppressed {
+        let row: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
+        assert!(!row.can_stop_group());
+        plan.told.clear();
+    }
     acknowledge_steer(&mut plan, steer);
     check_stopped_reminder(&plan, &child);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_wait:*'"), 1);
@@ -46,13 +51,61 @@ fn ownership_a_suppressed_group_can_stop_its_only_deferred_reminder() {
             .count("task_groups WHERE delivery='suppressed' AND report_only_stop AND NOT stopped"),
         1
     );
+    let before: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
+    assert!(before.can_stop_group());
+    plan.rest();
+    for index in 0..2 {
+        let row = plan.row(index);
+        assert_eq!(plan.told.iter().rfind(|t| t["id"] == row["id"]), Some(&row));
+    }
     change(&mut plan, "stop-group");
+    let after: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
+    assert!(!after.can_stop_group());
+    assert!(after.supersedes(&before));
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_wait:*'"), 0);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_steer:*'"), 1);
     plan.working.finishes(&child, 2);
     plan.rest();
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'personal_steer:*'"), 1);
     check_no_reminder_turn(waiting::again(plan), &child, 3);
+}
+
+#[test]
+fn ownership_group_stop_clears_when_stopping_the_newer_turn_revokes_an_earlier_reminder() {
+    enum Stop {
+        TurnEnds,
+        Child,
+        NewGroup,
+    }
+    use Stop::*;
+
+    for stop in [TurnEnds, Child, NewGroup] {
+        let (mut plan, child) = steered_after_reassignment(true);
+        plan.rest();
+        assert_eq!(plan.row(0)["group_work_pending"], true);
+        plan.told.clear();
+        match stop {
+            TurnEnds => {}
+            Child => stops::request_and_collect_rows(&mut plan, &json!({"op":"stop","thread":child,"turn":2})),
+            NewGroup => {
+                let group = plan.working.text(
+                    "SELECT group_id FROM tasks WHERE child_thread=?1 AND child_turn=2",
+                    &child,
+                );
+                let request = json!({"op":"stop-group","thread":plan.working.parent,"group":group});
+                stops::request_and_collect_rows(&mut plan, &request);
+            }
+        }
+        plan.working.pair.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: child.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Stopped,
+        });
+        plan.rest();
+        assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_wait:*'"), 0);
+        stops::assert_group_stop_cleared(&mut plan);
+    }
 }
 
 fn ignore_revocation(plan: &Plan, marker: &str) {

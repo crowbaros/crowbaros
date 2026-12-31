@@ -712,3 +712,52 @@ fn an_unreachable_deleted_destination_can_be_closed_without_guessing_what_happen
     }
     assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
 }
+
+#[test]
+fn a_suppressed_paired_group_refreshes_every_row_after_the_last_worker_becomes_independent() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_route, address) = owner.route(&pair);
+    let (group, tasks) = origin.start_group(
+        "both",
+        vec![member(&pair, &owner, "wait"), member(&pair, &owner, "part 1")],
+    );
+    let child = origin.status(&tasks[0], address, false).child.unwrap().thread;
+    assert_eq!(origin.status(&tasks[1], address, false).state, State::Working);
+    let thread = origin.thread.clone();
+    let control = |op: &str| json!({"op":op,"thread":thread,"group":group});
+    for op in ["pause-group", "resume-group"] {
+        assert_eq!(call(&mut origin.person, control(op))["reply"], "ok");
+    }
+    owner.release(1);
+    owner.wait_for("done", 1);
+    assert_eq!(origin.status(&tasks[1], address, false).state, State::Done);
+    let sent = call(
+        &mut origin.person,
+        json!({"op":"send","thread":origin.thread,"text":"wait"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let stop = json!({"op":"stop","thread":origin.thread,"turn":sent["turn"]});
+    assert_eq!(call(&mut origin.person, stop)["reply"], "ok");
+    let before = origin.tasks();
+    assert!(before.iter().all(|row| row["group_work_pending"] == true), "{before:?}");
+    let mut watcher = handshake(&origin.lever.person);
+    watcher.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    resume(&mut watcher, &origin.thread);
+    detach(&mut owner, &child);
+    let receipt = origin.status(&tasks[0], address, false);
+    assert!(receipt.independent);
+    assert_eq!(receipt.state, State::Working);
+    let after = origin.tasks();
+    assert_eq!(after.len(), tasks.len());
+    assert!(after.iter().all(|row| row["group_work_pending"] != true), "{after:?}");
+    let mut pending = after;
+    read_until(&mut watcher, |event| {
+        if event["event"] == "task" {
+            pending.retain(|row| row != &event["task"]);
+        }
+        pending.is_empty()
+    });
+    assert_eq!(call(&mut origin.person, control("stop-group"))["code"], "refused");
+}

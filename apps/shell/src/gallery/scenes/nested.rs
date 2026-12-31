@@ -80,6 +80,7 @@ impl Given {
             waiting: matches!(self.thread, "limits" | "disk"),
             delegates: self.delegates.clone(),
             group_stopped: false,
+            group_work_pending: false,
             stopping: false,
             pause: None,
             return_pending: false,

@@ -3278,15 +3278,20 @@ impl<'a> Recorder<'a> {
                 .map(|(project, thread)| super::wire::goals_changed(project, thread)),
         );
         for broadcast in broadcasts {
-            if let EventFrame::Event(event) = &broadcast.message
-                && let WireEvent::ShareRequest { thread, request, .. } = event.as_ref()
+            let EventFrame::Event(event) = &broadcast.message else {
+                continue;
+            };
+            if let WireEvent::Wait { wait, .. } = event.as_ref()
+                && self.turns.attached_task_parent(&wait.thread).is_some()
+            {
+                self.turns.check_input_rows(&wait.thread);
+            }
+            if let WireEvent::ShareRequest { thread, request, .. } = event.as_ref()
                 && request.state == ShareRequestState::Waiting
             {
                 self.save_text(thread, log);
             }
-            if let EventFrame::Event(event) = &broadcast.message
-                && let WireEvent::Task { thread, task } = event.as_ref()
-            {
+            if let WireEvent::Task { thread, task } = event.as_ref() {
                 self.turns.row_told(thread, task);
                 if (task.ended.is_some() || task.independent)
                     && matches!(
@@ -3829,9 +3834,9 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn stop_group(&mut self, stop: &GroupStop) -> Result<Vec<Broadcast>, String> {
         self.journal.forget_group_return(&stop.group);
-        Ok(self
-            .store
-            .stop_group(stop, unix_now())?
+        let tasks = self.store.stop_group(stop, unix_now())?;
+        self.turns.check_input_rows(&stop.parent);
+        Ok(tasks
             .into_iter()
             .map(|task| task_event(stop.parent.clone(), task))
             .collect())
@@ -4246,7 +4251,12 @@ impl<'a> Recorder<'a> {
         steer: crate::store::NewSteer<'_>,
         acceptance: crate::store::SteerAcceptance,
     ) -> Result<u64, String> {
-        self.store.accept_queued_steer(queued_id, steer, acceptance)
+        let thread = steer.thread_id;
+        let seq = self.store.accept_queued_steer(queued_id, steer, acceptance)?;
+        if acceptance == crate::store::SteerAcceptance::AfterTurn && self.turns.attached_task_parent(thread).is_some() {
+            self.turns.check_input_rows(thread);
+        }
+        Ok(seq)
     }
 
     /// Keeps a wait that outlasts its turn.
@@ -5126,7 +5136,7 @@ impl<'a> Recorder<'a> {
         } else {
             self.journal.clear_subagent_stop(subagent_id);
         }
-        self.check_paused_operation(thread_id, turn);
+        self.check_assignment_operation(thread_id, turn);
         broadcasts
     }
 
@@ -5318,7 +5328,7 @@ impl<'a> Recorder<'a> {
         } else {
             self.store.upsert_subagent(patch, now)?
         };
-        self.check_paused_operation(patch.thread_id, turn);
+        self.check_assignment_operation(patch.thread_id, turn);
         if let crate::store::SubagentOrigin::Pending(run) = patch.origin
             && !self.turns.is_working_subagent(&record.id)
         {
@@ -5407,7 +5417,7 @@ impl<'a> Recorder<'a> {
                 }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
                 if patch.state.is_some() {
-                    self.check_paused_operation(patch.thread_id, turn);
+                    self.check_assignment_operation(patch.thread_id, turn);
                 }
                 if check_changed {
                     self.turns.goal_work_changed(patch.thread_id, turn);
@@ -5425,8 +5435,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    fn check_paused_operation(&mut self, thread: &str, turn: u64) {
-        if self.turns.attached_task_parent(thread).is_some() && self.store.request_paused(thread, turn) == Ok(true) {
+    fn check_assignment_operation(&mut self, thread: &str, turn: u64) {
+        if self.turns.attached_task_parent(thread).is_some()
+            && self.store.operation_affects_rows(thread, turn) == Ok(true)
+        {
             self.turns.check_input_rows(thread);
         }
     }
@@ -5505,7 +5517,7 @@ impl<'a> Recorder<'a> {
         match self.store.upsert_subagent_act(&patch, unix_now()) {
             Ok(act) => {
                 if patch.state.is_some() {
-                    self.check_paused_operation(patch.thread_id, turn);
+                    self.check_assignment_operation(patch.thread_id, turn);
                 }
                 if act.state == ActState::Background {
                     self.turns.bind_command(
@@ -5933,7 +5945,7 @@ impl<'a> Recorder<'a> {
             };
             let saved = self.store.upsert_subagent_act(&patch, unix_now());
             let record = saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
-            self.check_paused_operation(thread_id, turn);
+            self.check_assignment_operation(thread_id, turn);
             let event = Broadcast {
                 thread_id: thread_id.to_string(),
                 message: subagent_act_event(thread_id, turn, sub_id, &record),
@@ -5954,7 +5966,7 @@ impl<'a> Recorder<'a> {
         let saved = self.store.record_act(&patch, unix_now());
         let (actual_turn, record, check_changed) =
             saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
-        self.check_paused_operation(thread_id, actual_turn);
+        self.check_assignment_operation(thread_id, actual_turn);
         if check_changed {
             self.turns.goal_work_changed(thread_id, actual_turn);
         }
