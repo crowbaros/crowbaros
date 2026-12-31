@@ -511,6 +511,44 @@ fn a_helper_waiting_for_its_launch_shows_no_controls_until_it_has_an_owner() {
     assert_eq!(saved["turns"][1]["subagents"][0]["controls"], resolved["controls"]);
 }
 
+fn stop_sender(dir: &TempDir, steps: &str, after: &str) -> (RunningLever, UnixStream, String, rusqlite::Connection) {
+    std::fs::write(dir.0.join("hold-interrupt"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "network: helper starts, helper ends, parent ends");
+    turn_events(&mut peer, &thread, turn);
+    let input = format!("network: sibling starts, helper continues, {steps}, parent says, sibling follows{after}");
+    send(&mut peer, Some(&thread), &input);
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Still here. ");
+    let mut other = handshake(&lever.surface);
+    let before = resume(&mut other, &thread);
+    let sender = &before["turns"][1]["subagents"][0];
+    assert_eq!(sender["title"], "Sibling", "{before}");
+    let stop =
+        json!({"op":"stop-subagent","thread":thread,"subagent":sender["subagent"],"run":sender["controls"]["run"]});
+    assert_eq!(call(&mut other, stop)["reply"], "ok");
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    (lever, peer, thread, db)
+}
+
+fn block_reader_stop(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON meta
+         WHEN NEW.key = (SELECT 'stopping_subagent:' || id FROM subagents WHERE title='Reader' AND state='working')
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+}
+
+fn name_sender(dir: &TempDir, peer: &mut UnixStream) {
+    std::fs::write(dir.0.join("name-sender"), "").unwrap();
+    let named = read_until(peer, |v| {
+        matches!(v["event"].as_str(), Some("done" | "failed" | "stopped" | "interrupted"))
+            || v["event"] == "text" && v["text"] == "Sender named."
+    });
+    assert_eq!(named["text"], "Sender named.", "{named}");
+}
+
 #[test]
 fn a_stopped_sender_stops_nested_helpers_when_their_launcher_is_identified() {
     for (steps, launcher_state, retry) in [
@@ -520,36 +558,12 @@ fn a_stopped_sender_stops_nested_helpers_when_their_launcher_is_identified() {
         ("nested named, helper ends", "done", false),
     ] {
         let dir = TempDir::new();
-        std::fs::write(dir.0.join("hold-interrupt"), "").unwrap();
-        let mut lever = start(&dir.0);
-        let mut peer = handshake(&lever.person);
-        let (thread, turn) = send(&mut peer, None, "network: helper starts, helper ends, parent ends");
-        turn_events(&mut peer, &thread, turn);
-        let input = format!("network: sibling starts, helper continues, {steps}, parent says, sibling follows");
-        send(&mut peer, Some(&thread), &input);
-        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Still here. ");
+        let (mut lever, mut peer, thread, db) = stop_sender(&dir, steps, "");
         let mut other = handshake(&lever.surface);
-        let before = resume(&mut other, &thread);
-        let sender = &before["turns"][1]["subagents"][0];
-        assert_eq!(sender["title"], "Sibling", "{before}");
-        let stop =
-            json!({"op":"stop-subagent","thread":thread,"subagent":sender["subagent"],"run":sender["controls"]["run"]});
-        assert_eq!(call(&mut other, stop)["reply"], "ok");
-        let db = rusqlite::Connection::open(lever.database()).unwrap();
         if retry {
-            db.execute_batch(
-                "CREATE TRIGGER full BEFORE INSERT ON meta
-                 WHEN NEW.key = (SELECT 'stopping_subagent:' || id FROM subagents WHERE title='Reader' AND state='working')
-                 BEGIN SELECT RAISE(ABORT,'full'); END;",
-            )
-            .unwrap();
+            block_reader_stop(&db);
         }
-        std::fs::write(dir.0.join("name-sender"), "").unwrap();
-        let named = read_until(&mut peer, |v| {
-            matches!(v["event"].as_str(), Some("done" | "failed" | "stopped" | "interrupted"))
-                || v["event"] == "text" && v["text"] == "Sender named."
-        });
-        assert_eq!(named["text"], "Sender named.", "{named}");
+        name_sender(&dir, &mut peer);
         if retry {
             let owners = || {
                 db.query_row(
@@ -576,4 +590,65 @@ fn a_stopped_sender_stops_nested_helpers_when_their_launcher_is_identified() {
         let states = [0, 1, 2].map(|n| rows[n]["state"].as_str().unwrap());
         assert_eq!(states, ["stopped", launcher_state, "stopped"], "{rows}");
     }
+}
+
+#[test]
+fn a_late_child_of_a_stopped_helper_inherits_the_stop_during_launch_retry() {
+    for (steps, retry) in [
+        ("nested named", false),
+        ("nested named, helper ends", false),
+        ("nested named", true),
+        ("nested named, helper ends", true),
+    ] {
+        let dir = TempDir::new();
+        let (mut lever, mut peer, thread, db) = stop_sender(&dir, steps, ", late joins");
+        if retry {
+            block_reader_stop(&db);
+        }
+        name_sender(&dir, &mut peer);
+        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Late joined.");
+        let (owner, stopping): (i64, bool) = db
+            .query_row(
+                "SELECT turn_number, EXISTS(SELECT 1 FROM meta WHERE key='stopping_subagent:' || s.id)
+                 FROM subagents s WHERE title='Late'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(owner, 2);
+        assert!(stopping, "the late child escaped Stop, {steps}, retry={retry}");
+        if retry {
+            db.execute_batch("DROP TRIGGER full").unwrap();
+        }
+        lever.kill_and_wait();
+        let restarted = start(&dir.0);
+        let saved = resume(&mut handshake(&restarted.surface), &thread);
+        let rows = saved["turns"][1]["subagents"].as_array().unwrap();
+        let late = rows.iter().find(|r| r["title"] == "Late").unwrap();
+        assert_eq!(late["state"], "stopped", "{saved}");
+    }
+}
+
+#[test]
+fn a_helper_that_ends_during_launch_retry_is_never_announced_as_working_again() {
+    let dir = TempDir::new();
+    let (lever, mut peer, thread, db) = stop_sender(&dir, "nested named", "");
+    block_reader_stop(&db);
+    db.execute_batch(
+        "CREATE TRIGGER busy BEFORE UPDATE OF state ON subagents
+         WHEN OLD.title='Reader' AND NEW.state!='working' BEGIN SELECT RAISE(ABORT,'busy'); END;",
+    )
+    .unwrap();
+    name_sender(&dir, &mut peer);
+    std::fs::remove_file(dir.0.join("hold-interrupt")).unwrap();
+    let ended = read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["title"] == "Reader" && v["state"] == "stopped"
+    });
+    db.execute_batch("DROP TRIGGER full; DROP TRIGGER busy").unwrap();
+    let retried = read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["subagent"] == ended["subagent"]
+    });
+    assert_eq!(retried["state"], "stopped", "{retried}");
+    let saved = resume(&mut handshake(&lever.surface), &thread);
+    assert_eq!(saved["turns"][1]["subagents"][2]["state"], "stopped", "{saved}");
 }

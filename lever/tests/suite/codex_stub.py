@@ -1335,6 +1335,10 @@ for line in sys.stdin:
                     emit("item/started", threadId="sibling", turnId="sibling-turn", item={**act, "status": "inProgress"})
                     emit("item/completed", threadId="sibling", turnId="sibling-turn", item={**act, "status": "completed"})
                     emit("item/agentMessage/delta", turnId=str(turn), itemId="named", delta="Sender named.")
+                elif step == "late joins":
+                    emit("thread/started", thread={"id": "late", "parentThreadId": "worker", "agentNickname": "Late"})
+                    emit("turn/started", threadId="late", turn={"id": "late-turn"})
+                    emit("item/agentMessage/delta", turnId=str(turn), itemId="late", delta="Late joined.")
                 elif step == "helper continues":
                     helper_turn = f"more-{turn}"
                     emit("turn/started", threadId="worker", turn={"id": helper_turn})
@@ -1480,8 +1484,8 @@ for line in sys.stdin:
             print({"worker": "helper", "nested": "nested"}.get(params["threadId"], "parent"), file=interrupts)
         while (home / "hold-interrupt").exists():
             time.sleep(.01)
-        if params["threadId"] == "nested":
-            emit("turn/completed", threadId="nested", turn={"id": params["turnId"], "status": "interrupted"})
+        if params["threadId"] in ("nested", "sibling", "late"):
+            emit("turn/completed", threadId=params["threadId"], turn={"id": params["turnId"], "status": "interrupted"})
         elif params["threadId"] == "worker":
             with (home / "interrupted-helpers").open("a") as ids:
                 print(params["turnId"], file=ids)

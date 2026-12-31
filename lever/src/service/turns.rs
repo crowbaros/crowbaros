@@ -5469,6 +5469,91 @@ mod tests {
     }
 
     #[test]
+    fn native_controls_a_turn_stop_reaches_a_helper_whose_launch_is_being_retried() {
+        for reject in [
+            None,
+            Some("INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'"),
+            Some("UPDATE OF owner_turn ON subagents"),
+        ] {
+            let retry = reject.is_some();
+            let dir = TempDir::new();
+            let (mut service, db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            service.stop_timeout = Duration::ZERO;
+            let prompt = WorkingTurn::harness(
+                2,
+                service.recorded().meta("thread").unwrap().unwrap(),
+                TurnDispatch::PromptInFlight {
+                    session_id: "root".into(),
+                },
+            );
+            service.turns.begin_working_turn("thread".into(), prompt);
+            let run = crate::harness::SubagentLaunch::next_id();
+            service.handle_subagent_updated(
+                "thread",
+                "reader",
+                crate::service::subagents::SubagentUpdate {
+                    title: Some("Reader"),
+                    state: Some(SubagentState::Working),
+                    error: None,
+                    launch: Some(crate::harness::SubagentLaunch {
+                        turn: Some(1),
+                        pending: Some(run),
+                        ..Default::default()
+                    }),
+                },
+                &mut log,
+            );
+            let id = service
+                .recorded()
+                .working_subagent_of_session("thread", "reader")
+                .unwrap()
+                .subagent_id
+                .clone();
+            service.turns.working_subagents.get_mut(&id).unwrap().controls =
+                Some(crowbar_protocol::lever::SubagentControls::stopping(7));
+            if let Some(reject) = reject {
+                db.execute_batch(&format!(
+                    "CREATE TRIGGER full BEFORE {reject} BEGIN SELECT RAISE(ABORT,'full'); END;"
+                ))
+                .unwrap();
+            }
+            service.identify_launch("thread", run, None, Some(2), &mut log);
+            assert_eq!(service.recorded().stop_pending(None), retry);
+            assert!(!service.recorded().work_stop_pending("thread"));
+            assert!(
+                service
+                    .recorded()
+                    .working_subagent(&id)
+                    .unwrap()
+                    .thread_stop()
+                    .is_none()
+            );
+            let reply = service.handle_stop("thread", Some(2), &mut log).reply.unwrap();
+            assert_eq!(
+                reply.refusal_code(),
+                retry.then_some(&ErrorCode::StorageError),
+                "{reject:?}"
+            );
+            let deadline = |s: &Service| s.recorded().working_subagent(&id).unwrap().thread_stop();
+            let asked = deadline(&service).unwrap();
+            if retry {
+                assert!(service.recorded().work_stop_pending("thread"));
+                service.retry_stops(&mut log);
+                assert_eq!(deadline(&service), Some(asked));
+                db.execute_batch("DROP TRIGGER full").unwrap();
+                service.retry_stops(&mut log);
+            }
+            assert!(!service.recorded().stop_pending(None));
+            assert!(!service.recorded().launch_pending("thread", &id));
+            assert_eq!(service.recorded().subagent_turn("thread", "reader").unwrap(), Some(2));
+            service.turns.take_working_turn("thread");
+            assert_eq!(deadline(&service), Some(asked));
+            assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
+        }
+    }
+
+    #[test]
     fn native_controls_a_late_helper_cannot_commit_a_stopped_owner_without_the_stop() {
         for pending in [true, false] {
             let dir = TempDir::new();
