@@ -120,7 +120,11 @@ impl Store {
                     turn: row.get::<_, i64>(1)? as u64,
                 })
             })?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for child in &turns {
+            self.mark_turn_stopping(&child.thread, child.turn)
+                .map_err(ProjectError::Storage)?;
+        }
         let groups = self
             .conn
             .prepare_cached(&format!("{WORK} SELECT parent_thread,id FROM groups"))?

@@ -737,12 +737,12 @@ impl Store {
 
     pub(crate) fn mark_turn_stopping(&self, thread: &str, turn: u64) -> Result<(), String> {
         self.conn
-            .execute(
+            .prepare_cached(
                 "INSERT OR IGNORE INTO meta(key,value)
                  SELECT 'stopping_turn:'||id,'1' FROM turns
                  WHERE thread_id=?1 AND turn_number=?2 AND state='working'",
-                params![thread, turn as i64],
             )
+            .and_then(|mut stmt| stmt.execute(params![thread, turn as i64]))
             .map(drop)
             .map_err(|e| format!("could not save the turn’s Stop: {e}"))
     }
