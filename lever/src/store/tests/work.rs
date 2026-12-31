@@ -446,7 +446,7 @@ fn what_the_parent_changes_after_the_results_is_its_own() {
     let mut ready = ended.ready.unwrap();
     ready.tasks.push(ended.assignment.1.id);
     family.compares("one", &["a.md", "b.md"]);
-    let turn = family.store.begin_result_turn(&ready, "Results", 14, &[]).unwrap();
+    let (turn, _) = family.store.begin_result_turn(&ready, "Results", 14, &[]).unwrap();
     family.edits("parent", turn, "a.md", 14);
     family
         .store

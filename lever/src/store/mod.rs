@@ -51,11 +51,11 @@ pub use records::*;
 pub use root_asks::RootAskRecord;
 pub use turns::ANSWER_BREAK;
 pub(crate) use turns::{
-    BeginTurnError, MAX_SHARED_PICTURES, NewQueuedTurn, NewSteer, PictureDigest, QueuedFolder, TurnAttachments,
-    full_path, meeting,
+    BeginTurnError, MAX_SHARED_PICTURES, NewQueuedTurn, NewSteer, PictureDigest, QueuedFolder, SteerAcceptance,
+    TurnAttachments, full_path, meeting,
 };
 pub use waits::WaitRecord;
-pub(crate) use waits::{GoalWake, ReportCheck, ReportFolder, WaitPlanCheck};
+pub(crate) use waits::{GoalWake, ReportCheck, ReportFolder, WaitLift, WaitPlanCheck};
 
 use crate::attachments::previews::{self, Kept};
 use crate::sys;

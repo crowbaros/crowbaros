@@ -1,0 +1,25 @@
+# Lever Settings, opened from the drawer, page by page. Play it before and after a change, then compare.
+up
+key super+l
+wait control list-settings
+press list-settings
+wait window com.crowbaros.LeverSettings
+shot harnesses
+click 843 210
+shot models
+click 1008 210
+shot environment
+click 219 131
+shot threads
+click 219 169
+shot projects
+click 219 207
+shot general
+click 219 245
+shot providers
+click 219 283
+shot capabilities
+theme nullkeel-light
+shot light
+text-size 20
+shot large

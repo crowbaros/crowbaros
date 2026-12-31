@@ -1207,8 +1207,12 @@ that takes no other program's word for who is asking.
   automatic removal wait while the action has a worker or Lever cannot
   inspect its group. If recovery is interrupted, the project, copy and
   thread or standalone run IDs keep the copy reserved until Lever confirms
-  that the action group is empty or gone. This reservation
-  gives Lever no permission to signal a process or apply a limit.
+  that the action group is empty or gone. To watch the action, the
+  manager verifies both the saved project and the owner directory
+  before opening the group. It follows the open handle across renames.
+  A replacement cannot release the original action’s copy.
+  This reservation gives Lever no permission to signal a process or
+  apply a limit.
   After a restart, a matching live thread group returns to Activity.
   Stop, archive and delete can still end its processes.
   When earlier workers remain, the next harness and its helpers start
@@ -1235,17 +1239,37 @@ that takes no other program's word for who is asking.
   its original `threads/<id>/project-action` path.
   Lever keeps the last verified placement for the life of the thread,
   even if the group empties or disappears. If recovery finds the group
-  missing or replaced, it retires the recorded identity. A group that
-  later appears at the same path cannot inherit the old placement,
-  even if its device and inode match. Before inspecting the groups,
-  recovery marks their records in the store. It clears those marks
-  when it commits the results. If it cannot mark the records, Lever stops before
-  accepting work. An interrupted recovery leaves marked placements
-  unusable. Once the kernel confirms the group is empty, new work can
+  missing or replaced, it retires the recorded identity. Neither an
+  empty replacement nor a missing leaf under a replacement project
+  establishes that earlier work ended. When an unresolved placement
+  becomes verifiably vacant, save that result before reporting the work
+  finished or releasing its copy. A failed write keeps the placement
+  unresolved until a later check can save it. Distinguish an empty
+  group from one that disappeared. If the same group fills again,
+  save that observation and show unresolved work in Activity until
+  the group is verifiably empty or gone. A failed save or unreadable
+  membership cannot erase this observation. The earlier placement
+  gives no authority to signal the new occupant. Once the group
+  disappears, a replacement cannot inherit its placement even if the
+  device and inode match.
+  Before inspecting the groups, recovery marks their records in the
+  store. Use the same record for startup and for each retry. A failed
+  write for one group must leave Lever free to save what it learned
+  about the others. Clear the marks when the results commit. If a nested
+  action ends while other work continues, retrying the release of its
+  copy can complete recovery for that thread only while its original
+  group and project are still verified. If Lever cannot mark the records,
+  it stops before accepting work. An interrupted recovery leaves marked
+  placements unusable. A mark on a previously empty group preserves
+  that evidence for the next check. Keep the group unresolved while
+  it cannot be inspected. A verified replacement retires the earlier
+  identity. Once the kernel confirms the group is empty, new work can
   claim it and record a fresh placement. If Lever can read the thread
   groups but cannot create a new one, it still recovers the earlier
-  workers. If the groups cannot be inspected, the threads with saved
-  placements must wait. Other threads can use process groups.
+  workers. If the groups cannot be inspected, new starts in threads
+  with saved placements must wait. A saved vacancy with no outstanding
+  action still lets the person finish the thread, archive the project
+  or review its copy for removal. Other threads can use process groups.
   [The manager](../lever/src/cgroup/budgets.rs) keeps these paths
   separate from permission checks and Stop.
 - **Token and cost reports follow the harness session.** The adapter
@@ -3606,7 +3630,16 @@ Apply these rules at each step of a
   signalling. A process or group number alone proves neither.
   If a leader exits, a group changes or the list is incomplete, keep
   unresolved work visible and its copy reserved. Show an unknown
-  count when it cannot be measured. Signal only verified members.
+  count when it cannot be measured. A verified, populated group can
+  have an unknown count. If even membership is uncertain, keep the work
+  in Activity and refuse a Stop preview for that thread. A direct Stop
+  can still end a separately verified current session. Leave the
+  uncertain earlier work alone. When a parent has independently
+  verified work, leave an attached thread with only
+  unverified work out of the Stop targets. Include its status when
+  checking that the preview still matches. Recheck the same evidence
+  on confirmation and at every restart.
+  Signal only verified members.
   Stop the whole group only when every member falls within the scope
   the person chose.
 - **Pause before the next start.** A running operation can finish.
@@ -3638,8 +3671,26 @@ Apply these rules at each step of a
   attempt. Use `task_arrivals` for a delegate’s result. It can return
   even when the parent has less access. For a queued message, a reply
   to a desktop request or a wait, check the original recipient, claim
-  and access at delivery. This includes reminders. Recover known unsent
-  work only while it is still authorized.
+  and access at delivery. Record the task that asked the question in
+  `queued_assignment:` when its reply is queued. Record the task that set
+  a reminder in `wait_source:` when the wait is created. A pause controls
+  delivery and never establishes ownership. The store resolves both links
+  through `assignment_messages` and `assignment_waits` for Pause, Stop,
+  startup and delivery. When the person stops a group, save each
+  selected message ID in `stopping_queued:` in the same transaction.
+  A marked message cannot start. At startup finish dropping those
+  messages before draining the queue in order. Check each entry
+  against its own source. Claim the input and bind its turn to the
+  same task in `task_input_turns` in one transaction.
+  Follow `task_groups.within_task` up to the first independent thread.
+  Delivering an inner report ends that report’s wait. It leaves the
+  chain of permissions in place. Before sending a reply, reminder or
+  report bound to an assignment, check each attached parent under
+  the access it was given. Wait for any parent session still opening.
+  Check the folders together, then read the chain again. Promotion
+  ends the former parent’s authority. Check the remaining assignments
+  afresh before sending an input that was waiting for the old check.
+  Recover known unsent work only while it is still authorized.
   Retire stale claims and leave an uncertain delivery for the person
   to decide. Repeating Stop or recovery must never send a second prompt
   or perform an act twice.
@@ -4273,9 +4324,37 @@ from what [Lever supports today](../lever/README.md#delegate).
   Use the assignment that owns each question, reply and reminder so a Stop
   on a reused child leaves the other groups' inputs alone. An Agent's
   cancellation withdraws that assignment's questions and keeps queued
-  answers. Record which assignment requested private input when the
-  request opens. Keep pending delivery in the scope of Stop and recheck
-  the assignment even after its turn ends. A person's own turn between
+  answers and future reminders. Hold a reminder already due when its
+  assignment or group is cancelled. Suppressing a report leaves the
+  group's remaining inputs open to Stop, including those of attached
+  groups. Use the same attached groups and inputs for Stop and for
+  `group_work_pending` on each task in the drawer. Only a person can
+  stop the pending release of a held reminder. Refresh all members
+  when the last attached turn or reminder ends or becomes independent.
+  Keep replies and reminders with a cancelled assignment until
+  it ends and the person has a message that survives Stop. Whichever
+  happens last saves the release in the same transaction. Look back
+  to the turn the assignment began on, even when a later report
+  continues it. Count a person's message if its turn failed or was
+  interrupted. Exclude a stopped turn. Record a personal message
+  accepted during an automatic turn in `personal_steer:` with that
+  turn’s ID. While a Stop is pending, mark the turn in `deferred_steer:`.
+  Record the holds and scheduled retry in effect when the harness
+  accepts that message. Use the turn ID and the wait’s sequence number
+  in `deferred_wait:`. A later Stop by the person supersedes the message
+  for the turns it covers. A new hold on a reminder supersedes the
+  earlier release for that reminder alone.
+  The saved ending determines whether the message counts. If it does,
+  keep the marker until the store ends the scheduled retry and releases
+  the eligible holds. Retry a failed release on the journal’s timer.
+  If a Stop for the owning group or parent turn is waiting to be
+  saved, settle it before recording an ending that would release a
+  queued reply or reminder. Keep held reminders with their owners
+  until the hold lifts. Apply the same Stop check before lifting it,
+  even after the task ends.
+  Record which assignment requested private input when the request opens.
+  Keep pending delivery in the scope of Stop and recheck the assignment
+  even after its turn ends. A person's own turn between
   reports keeps its questions and reminders separate from the assignment.
   Hold the task's reminders even if they fall due after it finishes.
   Check the task that set the reminder, even if a later assignment on
@@ -4315,9 +4394,15 @@ from what [Lever supports today](../lever/README.md#delegate).
   began while the assignment remained open. A parent's cancellation
   keeps the person's queued messages.
   A person's group Stop drops only messages already queued behind the
-  stopped assignments. The first group Stop sets that boundary even
-  across a retry or restart. A held report can still be stopped after
-  all assignments have ended.
+  stopped assignments. The first Stop sets that boundary. On a shared
+  queue, save the selected message IDs with the Stop so a retry or
+  restart drops only those messages. A held report can still be stopped
+  after all assignments have ended. Until the queue write succeeds,
+  report the pending Stop on each enclosing group and turn. Keep
+  the affected group IDs with the pending write even for a Stop on
+  a turn. Follow the attached assignments through delivered reports
+  and stopped groups. A continuation still belongs to that assignment
+  after it ends. A later personal turn has its own scope.
   Keep the receipt, completed outcomes and links to the assigned turns.
 - **Clients read the same record.** Parent events and history carry
   bounded task summaries keyed by task ID, including at most a single-line live

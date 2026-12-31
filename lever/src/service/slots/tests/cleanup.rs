@@ -9,6 +9,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+mod recovery;
+
 fn until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !condition() {
@@ -1374,7 +1376,7 @@ fn one_cleanup_pass_keeps_the_sender_when_a_held_command_changes_group() {
     let connected = peer(pid);
     finish(&mut service, &mut log);
     let after = service.classify_sender(connected);
-    let count = service.retirement("thread").and_then(|(_, count)| count);
+    let count = service.retirement("thread").confirmed().and_then(|(_, count)| count);
     let earlier = service.cgroups.earlier_members("thread", None, &[]).pids;
     let (row, reports) = thread_activity(&service, Some("trip"));
     let listed = service.threads_with_processes().any(|id| id == "thread");
@@ -1926,7 +1928,7 @@ fn one_cleanup_pass_keeps_a_survivor_when_the_harness_was_already_stopped() {
     let immediate = service.harnesses.held_kills.is_empty();
     assert!(sys::take_process_scans_for_test() <= 1);
     finish(&mut service, &mut log);
-    let count = service.retirement("thread").and_then(|(_, count)| count);
+    let count = service.retirement("thread").confirmed().and_then(|(_, count)| count);
     let workers = service.cgroups.earlier_members("thread", None, &[]).pids;
     let stoppable = service.stop_process_group("thread");
     let (row, _) = thread_activity(&service, None);

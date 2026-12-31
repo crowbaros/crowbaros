@@ -1,5 +1,5 @@
-use super::super::delegate_access::{Giver, UNCONFIRMED, Unreviewed};
-use super::super::instances::{DesktopAccess, FolderRules, ProjectResult};
+use super::super::delegate_access::{Giver, UNCONFIRMED, Unreviewed, give, same_harness};
+use super::super::instances::{AssignmentAccess, FolderRules, ProjectResult};
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{DelegateSession, Service, ThreadMeta, refused, storage};
@@ -28,8 +28,12 @@ impl Giving<'_> {
     }
 }
 
-fn storage_failure(outcome: &RequestOutcome) -> bool {
-    outcome.reply.as_ref().and_then(|reply| reply.refusal_code()) == Some(&super::ErrorCode::StorageError)
+fn assignment_access<T>(checked: Result<T, RequestOutcome>) -> Result<AssignmentAccess, String> {
+    match checked {
+        Ok(_) => Ok(AssignmentAccess::Current),
+        Err(outcome) if outcome.storage_failure() => Err("The assignment could not be read.".into()),
+        Err(_) => Ok(AssignmentAccess::Withdrawn),
+    }
 }
 
 impl Service {
@@ -89,7 +93,10 @@ impl Service {
     }
 
     pub(super) fn own_limit(&self, thread: &str, instance: &str) -> Result<Option<DelegateAccess>, RequestOutcome> {
-        let session = self.recorded().limited_session(thread, instance).map_err(storage)?;
+        let session = self
+            .recorded()
+            .limited_session(thread, instance)
+            .map_err(super::session_error)?;
         Ok(session.map(|session| session.access))
     }
 
@@ -127,43 +134,113 @@ impl Service {
         Ok(session.to_owned())
     }
 
-    pub(in crate::service) fn verify_desktop_assignment(
+    fn input_check_pending(
+        &self,
+        thread: &str,
+        parent: &ThreadMeta,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> bool {
+        !self.project_settings_current(folders.revision)
+            || result.assignment_folder_unavailable()
+            || parent.has_pending_move()
+            || self.giver_changes(thread)
+            || !thread_access::live_session(self, thread, parent)
+    }
+
+    pub(in crate::service) fn verify_assignment_parent(
         &self,
         assignment: &TaskChild,
         folders: &FolderRules,
         result: &ProjectResult,
-    ) -> Result<DesktopAccess, String> {
+    ) -> Result<AssignmentAccess, String> {
         let child = &assignment.thread;
         let record = self.recorded();
-        let Some(meta) = record.meta(child)? else {
-            return Ok(DesktopAccess::Withdrawn);
+        let Some((link, instance)) = record.read_only_thread(child)? else {
+            return self.verify_ordinary_assignment(assignment, folders, result);
         };
+        let Some(parent) = record.meta(&link.thread)? else {
+            return Ok(AssignmentAccess::Withdrawn);
+        };
+        let session = match record.limited_session(child, &instance) {
+            Ok(session) => session,
+            Err(super::ProjectError::Refused(_)) => return Ok(AssignmentAccess::Withdrawn),
+            Err(error) => return Err(error.message().to_owned()),
+        };
+        let (Some(meta), Some(session), Some(target), Some(folder)) = (
+            record.meta(child)?,
+            session,
+            self.instance_config(&instance),
+            result.folder(),
+        ) else {
+            return Ok(AssignmentAccess::Withdrawn);
+        };
+        if link.independent
+            || !link.can_delegate
+            || record.being_deleted(child)
+            || record.stop_pending(Some(child))
+            || record.archived(child)?
+            || meta.harness_instance != instance
+            || meta.mode != super::LIMITED_ACCESS.id()
+            || !target.enabled
+            || meta.cwd != session.cwd
+            || folder.cwd != session.cwd
+            || parent.cwd != session.cwd
+            || !record.task_folder_matches(child, folder, TaskEvidence::Assignment(assignment.turn))?
+        {
+            return Ok(AssignmentAccess::Withdrawn);
+        }
+        let check = || {
+            let giving = self.giving(&link.thread, &parent)?;
+            self.delegate_directory(Some(&link.thread), &session.cwd, result)?;
+            let limits = self.delegate_project_limits(&session.cwd, folders, result.matches())?;
+            self.delegate_permission(&instance, Some(&limits))
+                .map_err(|status| refused(status.label()))?;
+            give(
+                Some(&giving.giver()),
+                same_harness(giving.instance, target),
+                target.kind,
+                Some(session.access),
+                self.read_only_offer(target, &session.cwd),
+                &self.delegate_policy(&giving, target, &session.cwd),
+            )
+            .map_err(|why| refused(&why))
+        };
+        assignment_access(check())
+    }
+
+    pub(in crate::service) fn verify_input_assignment(
+        &self,
+        assignment: &TaskChild,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<AssignmentAccess, String> {
+        let child = &assignment.thread;
+        let record = self.recorded();
         let Some(link) = record.delegate_link(child)? else {
-            return Ok(DesktopAccess::Withdrawn);
+            return Ok(AssignmentAccess::Withdrawn);
         };
         let Some(parent) = record.meta(&link.parent)? else {
-            return Ok(DesktopAccess::Withdrawn);
+            return Ok(AssignmentAccess::Withdrawn);
         };
-        if !self.project_settings_current(folders.revision)
-            || result.matches().is_none()
-            || matches!(
-                &result.destination,
-                Some(Err(
-                    crate::project::ProjectError::Filesystem(_) | crate::project::ProjectError::MissingFolder(_)
-                ))
-            )
-            || parent.has_pending_move()
-            || self.giver_changes(&link.parent)
-            || !thread_access::live_session(self, &link.parent, &parent)
-        {
-            return Ok(DesktopAccess::Retry);
+        if self.input_check_pending(&link.parent, &parent, folders, result) {
+            return Ok(AssignmentAccess::Retry);
         }
+        self.verify_ordinary_assignment(assignment, folders, result)
+    }
+
+    fn verify_ordinary_assignment(
+        &self,
+        assignment: &TaskChild,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<AssignmentAccess, String> {
+        let child = &assignment.thread;
+        let Some(meta) = self.recorded().meta(child)? else {
+            return Ok(AssignmentAccess::Withdrawn);
+        };
         let active = DelegateSession::saved(&meta, assignment.turn, assignment.turn);
-        match self.verify_delegate_access(child, active, &meta.harness_instance, folders, result) {
-            Ok(_) => Ok(DesktopAccess::Current),
-            Err(outcome) if storage_failure(&outcome) => Err("The assignment could not be read.".into()),
-            Err(_) => Ok(DesktopAccess::Withdrawn),
-        }
+        assignment_access(self.verify_delegate_access(child, active, &meta.harness_instance, folders, result))
     }
 
     pub(super) fn verify_delegate_access(
@@ -211,7 +288,7 @@ impl Service {
         self.delegate_permission(&link.instance, Some(&limits))
             .map_err(|status| refused(status.label()))?;
         self.delegate_directory(Some(child), active.cwd, result)
-            .map_err(|outcome| if storage_failure(&outcome) { outcome } else { changed() })?;
+            .map_err(|outcome| if outcome.storage_failure() { outcome } else { changed() })?;
         let folder = result.folder().ok_or_else(changed)?;
         if folder.cwd != active.cwd
             || !record

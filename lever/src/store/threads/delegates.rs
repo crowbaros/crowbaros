@@ -299,14 +299,13 @@ impl Store {
             .conn
             .prepare(
                 "SELECT CASE WHEN t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread)
-                             THEN t.child_thread END,t.child_turn
+                         THEN t.child_thread END,t.child_turn
              FROM task_groups g JOIN threads p ON p.id=g.parent_thread
-             LEFT JOIN tasks t ON t.group_id=g.id AND NOT g.stopped
-               AND (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop))
-               AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+             LEFT JOIN assignments_to_stop t ON t.group_id=g.id AND NOT g.stopped
              WHERE g.parent_thread=?1 AND g.id=?2 AND g.delivery<>'delivered'
                AND (g.stopped OR g.delivery IN ('collecting','ready','held') OR t.id IS NOT NULL
-                    OR g.id IN (SELECT id FROM paused_groups))
+                    OR g.id IN (SELECT id FROM paused_groups)
+                    OR EXISTS (SELECT 1 FROM suppressed_groups_to_stop s WHERE s.id=g.id AND s.by_person=?3))
                AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
              ORDER BY t.position",
             )
@@ -393,9 +392,7 @@ impl Store {
                     stop_queue_through=CASE WHEN ?2 THEN (SELECT MAX(seq) FROM queued) ELSE stop_queue_through END,
                     state=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN 'stopped' ELSE state END,
                     ended_at=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN ?3 ELSE NULL END
-                 WHERE group_id=?1 AND ended_at IS NULL
-                   AND id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
-                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=tasks.child_thread)",
+                 WHERE id IN (SELECT id FROM assignments_to_stop WHERE group_id=?1 AND ended_at IS NULL)",
                 params![group, by_person, now],
             )
             .map_err(|e| format!("could not stop the group's assignments: {e}"))?;
@@ -412,7 +409,9 @@ impl Store {
         let scope = params![stop.parent, stop.group, threads];
         self.save_task_stop(roots, scope, stop.by_person, || {
             for (task, thread) in &stop.input_owners {
-                self.stage_group_inputs(task, thread, stop.whole_threads().any(|id| id == thread))?;
+                if stop.whole_threads().any(|id| id == thread) {
+                    self.stage_unassigned_messages(task, thread)?;
+                }
             }
             let giver: Option<Option<String>> = self
                 .conn
@@ -433,6 +432,12 @@ impl Store {
             self.stop_group_assignments(&stop.group, stop.by_person, now)?;
             self.stop_work_below(&self.attached_tasks(&stop.group)?, stop.by_person)?;
             if stop.by_person {
+                for thread in stop.whole_threads() {
+                    self.stop_deferred_steer(thread, None)?;
+                }
+                for input in &stop.input_turns {
+                    self.stop_deferred_steer(&input.thread, Some(input.turn))?;
+                }
                 self.stop_attached_work(&self.threads_working_on(&stop.group, &stop.children)?)?;
                 for (task, _) in &stop.input_owners {
                     self.finish_group_input_stop(task)?;
@@ -840,7 +845,8 @@ impl Store {
             if self.assignment_paused(thread)? {
                 return Err("This group is paused.".into());
             }
-            self.check_assignment_project(thread, turn)?;
+            self.check_assignment_project(thread, turn)
+                .map_err(|error| error.message().to_owned())?;
             self.save_delegate_source(thread, turn, source)?;
             self.bind_note_inputs(thread, turn, inputs.iter().copied())
         })
@@ -960,7 +966,7 @@ impl Store {
             .map_err(|e| format!("could not find the folder this work was given in: {e}"))
     }
 
-    pub(crate) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {
+    pub(crate) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, ProjectError> {
         self.conn
             .query_row(
                 &format!(
@@ -986,10 +992,10 @@ impl Store {
                 },
             )
             .optional()
-            .map_err(|e| format!("could not check the assignment: {e}"))?
+            .map_err(|e| ProjectError::Storage(format!("could not check the assignment: {e}")))?
             .map(|(id, session, access)| {
                 if id != instance || access != crate::harness::LIMITED_ACCESS.id() {
-                    return Err("The harness or access does not match the assignment.".into());
+                    return Err(ProjectError::Refused("The harness or access does not match the assignment."));
                 }
                 Ok(session)
             })
@@ -1794,7 +1800,7 @@ impl Store {
         message: &str,
         now: i64,
         inputs: &[NoteInput],
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<u64>), String> {
         self.all_or_none("return the results", || {
             self.check_goal_wake(&target.parent, crate::store::GoalWake::Report(&target.group))?;
             let turn = self.create_turn(&target.parent, message, Some(TurnOrigin::TaskResult), now)?;
@@ -1833,7 +1839,7 @@ impl Store {
             self.bind_note_inputs(&target.parent, turn, inputs.iter().copied())?;
             self.conn.execute("UPDATE goal_wakes SET failures=0,held=NULL WHERE group_id=?1", [&target.group])
                 .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
-            Ok(turn)
+            Ok((turn, self.input_assignment(&target.parent, turn)?))
         })
     }
 }

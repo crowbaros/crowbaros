@@ -2568,6 +2568,7 @@ mod tests {
             waiting: false,
             delegates: None,
             group_stopped: false,
+            group_work_pending: false,
             stopping: false,
             pause: None,
             return_pending: false,

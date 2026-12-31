@@ -96,13 +96,9 @@ impl Inspection {
                     child = parent;
                 }
             }
-            let background = if self.groups.retired(id) {
-                self.groups.background(id, owners.harness, &[])
-            } else {
-                Default::default()
-            };
+            let background = self.groups.retired_background(id, owners.harness, &[]);
             let survivors = &background.workers;
-            thread.retired = background.protects_copy();
+            thread.retired = background.may_remain();
             thread.working |= thread.retired && background.count().is_none();
             thread.session_processes = members.iter().any(|(&pid, sample)| {
                 !survivors.contains(&(pid, sample.started))
@@ -151,7 +147,7 @@ impl Inspection {
         }
         for (owner, project) in self.groups.fallback_projects() {
             if listed.contains(owner) {
-                projects.entry(project.to_string()).or_insert_with(|| report(&project));
+                projects.entry(project.to_string()).or_insert_with(|| report(project.as_ref()));
             }
         }
         let owners = ProcessOwners::default();

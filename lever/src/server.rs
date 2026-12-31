@@ -658,15 +658,17 @@ pub(crate) fn read_harness_output(
 fn recover_control_groups(store: &Store, root: PathBuf, log: &mut Log) -> Result<CgroupManager, String> {
     let mut cgroups = CgroupManager::init(root, log);
     let owners = store.project_action_owners()?;
-    let mut inspected = false;
+    let mut inspection = None;
     let recovery = store.recover_groups(|saved| {
-        inspected = true;
-        cgroups.recover_work(&owners, saved)
+        let updates = cgroups.recover_work(&owners, saved);
+        inspection = Some((saved.clone(), updates.clone()));
+        updates
     });
     if let Err(err) = recovery {
-        if !inspected {
+        let Some((before, updates)) = inspection else {
             return Err(format!("Could not begin control group recovery: {err}"));
-        }
+        };
+        cgroups.retry_unsaved_vacancies(&before, &store.saved_groups()?, updates);
         let _ = log.write(Event::Error, &format!("control groups left by an earlier Lever: {err}"));
     }
     Ok(cgroups)
@@ -1285,6 +1287,110 @@ mod tests {
     }
 
     #[test]
+    fn project_budgets_restart_retries_a_vacancy_that_failed_to_commit() {
+        for replaced in [false, true] {
+            let state = tempfile::tempdir().unwrap();
+            let mut log = Log::open(state.path().join("lever.log")).unwrap();
+            let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
+            let project = leaf.parent().unwrap();
+            std::fs::rename(&leaf, state.path().join("prior")).unwrap();
+            let db = rusqlite::Connection::open(database_in(state.path())).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER refuse_vacancy BEFORE INSERT ON meta
+                WHEN NEW.key='process_group:writer' BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+            let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();
+            assert!(groups.copy_in_use("writer", None, &[]));
+            db.execute_batch("DROP TRIGGER refuse_vacancy").unwrap();
+            groups.confirm_vacancies(|owner, group| store.save_vacant_group(owner, group));
+            assert!(!groups.copy_in_use("writer", None, &[]));
+            let restart = if replaced {
+                std::fs::rename(project, state.path().join("prior-project")).unwrap();
+                std::fs::create_dir(project).unwrap();
+                root
+            } else {
+                root.join("missing")
+            };
+            let groups = recover_control_groups(&store, restart, &mut log).unwrap();
+            assert!(!groups.copy_in_use("writer", None, &[]));
+        }
+    }
+
+    #[test]
+    fn recovery_commit_failure_keeps_a_standalone_copy_reserved_until_release() {
+        let state = tempfile::tempdir().unwrap();
+        let mut log = Log::open(state.path().join("lever.log")).unwrap();
+        let (store, root, _leaf) = saved_worker_after_move(state.path(), &mut log);
+        let mut before = CgroupManager::init(root.clone(), &mut log);
+        let action = before.action_dir("trip", None, "a-run", Some("draft"), None).unwrap();
+        store.save_group("a-run", before.saved_group("a-run").as_ref()).unwrap();
+        drop(action);
+        drop(before);
+        let db = rusqlite::Connection::open(database_in(state.path())).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_delete BEFORE DELETE ON meta
+            WHEN OLD.key='process_group:a-run' BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();
+        let immediate = groups.action_uses_copy("trip", "draft");
+        db.execute_batch("DROP TRIGGER refuse_delete").unwrap();
+        groups.confirm_vacancies(|owner, group| store.save_vacant_group(owner, group));
+        groups.release_drained_copies(|owner, copy, kind| store.release_group_copy(owner, copy, kind));
+        let still_in_db = store.saved_groups().unwrap().contains_key("a-run");
+        let after_restart_no_access = recover_control_groups(&store, root.join("missing"), &mut log)
+            .unwrap()
+            .action_uses_copy("trip", "draft");
+        assert!(immediate);
+        assert!(!still_in_db);
+        assert!(!after_restart_no_access);
+    }
+
+    #[test]
+    fn recovery_commit_failure_keeps_a_thread_copy_reserved_until_release() {
+        for (interrupted, sibling) in [(false, false), (false, true), (true, false), (true, true)] {
+            let state = tempfile::tempdir().unwrap();
+            let mut log = Log::open(state.path().join("lever.log")).unwrap();
+            let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
+            std::fs::remove_dir_all(leaf.join("project-action")).unwrap();
+            if !sibling {
+                std::fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+            }
+            let db = rusqlite::Connection::open(database_in(state.path())).unwrap();
+            if interrupted {
+                db.execute(
+                    "UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key='process_group:writer'",
+                    [],
+                )
+                .unwrap();
+            }
+            db.execute_batch(
+                "UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:writer';
+                 CREATE TRIGGER refuse_save BEFORE INSERT ON meta
+                 WHEN NEW.key='process_group:writer' BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+            let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();
+            let immediate = groups.action_uses_copy("book", "draft");
+            db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+            groups.confirm_vacancies(|owner, group| store.save_vacant_group(owner, group));
+            groups.release_drained_copies(|owner, copy, kind| store.release_group_copy(owner, copy, kind));
+            assert!(!groups.action_uses_copy("book", "draft"));
+            let saved_json = serde_json::to_value(&store.saved_groups().unwrap()["writer"]).unwrap();
+            let after_restart_no_access = recover_control_groups(&store, root.join("missing"), &mut log)
+                .unwrap()
+                .action_uses_copy("book", "draft");
+            assert!(immediate, "interrupted={interrupted}, sibling={sibling}");
+            assert!(saved_json["copy"].is_null(), "{saved_json}");
+            if sibling {
+                assert_eq!(saved_json["absent"], interrupted, "{saved_json}");
+            }
+            assert!(!after_restart_no_access);
+        }
+    }
+
+    #[test]
     fn project_budgets_a_failed_recovery_marker_cannot_move_a_populated_thread_to_a_new_group() {
         use std::fs;
 
@@ -1686,6 +1792,53 @@ mod tests {
         for avail in 2..=64 {
             let name = sized_unique_socket_name(123_456, "deadbeef", avail);
             assert!(name.len() <= avail, "avail={avail}, name={name}");
+        }
+    }
+
+    #[test]
+    fn recovered_sibling_keeps_its_verified_placement_after_copy_retry() {
+        for (copy, refusal) in [(true, false), (false, true), (true, true)] {
+            let state = tempfile::tempdir().unwrap();
+            let mut log = Log::open(state.path().join("lever.log")).unwrap();
+            let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
+            std::fs::write(leaf.join("project-action/cgroup.events"), "populated 0\n").unwrap();
+            let db = rusqlite::Connection::open(database_in(state.path())).unwrap();
+            db.execute("UPDATE threads SET project_id='book' WHERE id='writer'", [])
+                .unwrap();
+            if copy {
+                db.execute(
+                    "UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:writer'",
+                    [],
+                )
+                .unwrap();
+            }
+            if refusal {
+                db.execute_batch("CREATE TRIGGER refuse_save BEFORE INSERT ON meta WHEN NEW.key='process_group:writer' BEGIN SELECT RAISE(ABORT,'full'); END;").unwrap();
+            }
+            let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();
+            if refusal {
+                db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+            }
+            groups.confirm_vacancies(|owner, group| store.save_vacant_group(owner, group));
+            groups.release_drained_copies(|owner, copy, kind| store.release_group_copy(owner, copy, kind));
+            assert!(!groups.action_uses_copy("book", "draft"));
+            assert!(groups.retired("writer"));
+            assert!(groups.group_draining("writer"));
+            if copy {
+                let mut restarted = recover_control_groups(&store, root, &mut log).unwrap();
+                assert_eq!(restarted.thread_dir("writer").as_ref(), Some(&leaf));
+                assert_eq!(
+                    restarted.prepare_work("writer", Some("book"), None).unwrap().as_ref(),
+                    Some(&leaf)
+                );
+            }
+            let action = groups.project_action_running("writer");
+            let known = groups.thread_dir("writer").as_ref() == Some(&leaf);
+            let ready = groups.prepare_work("writer", Some("book"), None);
+            assert!(
+                !action && known && ready.is_ok(),
+                "copy={copy}, refusal={refusal}, action={action}, known={known}, ready={ready:?}"
+            );
         }
     }
 }

@@ -3,7 +3,7 @@ use crate::project::FolderFingerprint;
 use crate::service::SendClient;
 use crate::service::decode::SendRequest;
 use crate::service::instances::{DirectoryRequest, ProjectCheck};
-use crate::store::{ThreadMeta, TurnRecord};
+use crate::store::{ThreadMeta, TurnRecord, WaitLift};
 use crowbar_protocol::lever::{ErrorCode, FailureCause, SendRetry, Switches};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -179,13 +179,23 @@ impl Service {
     }
 
     pub(in crate::service) fn end_scheduled_retries(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
-        match self.store.scheduled_retry(thread) {
-            Ok(Some(wait)) => self.end_later_wait(wait, "superseded", log).unwrap_or_default(),
-            Ok(None) => Vec::new(),
-            Err(error) => {
-                store_failed(log, &error);
-                Vec::new()
-            }
+        self.end_selected_retries(thread, WaitLift::Message, log)
+            .unwrap_or_default()
+    }
+
+    pub(in crate::service) fn end_selected_retries(
+        &mut self,
+        thread: &str,
+        lift: WaitLift,
+        log: &mut Log,
+    ) -> Result<Vec<Broadcast>, String> {
+        match self
+            .store
+            .scheduled_retry(thread, lift)
+            .inspect_err(|error| store_failed(log, error))?
+        {
+            Some(wait) => self.end_later_wait(wait, "superseded", log),
+            None => Ok(Vec::new()),
         }
     }
 

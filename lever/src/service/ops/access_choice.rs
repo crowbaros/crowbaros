@@ -51,7 +51,7 @@ impl WorkingTurn {
             wait_spec: self.wait_spec.clone(),
             check_launch: self.launch.is_some(),
             first: self.launch.as_ref().is_some_and(|launch| launch.session.is_some()),
-            handoff: self.task_context == Some(TaskContext::Handoff),
+            handoff: self.is_handoff(),
             follow_up: self.is_follow_up(),
             parked_assignment: self.parked_assignment(),
             harness_command: Some(self.harness_command),
@@ -154,8 +154,10 @@ impl Service {
             active.desired_effort = held.effort;
             active.effort_required = held.effort_required.unwrap_or(active.desired_effort.is_some());
             active.desired_switches = held.switches;
+            let independent = (held.follow_up || held.parked_assignment.is_some())
+                && matches!(self.recorded().task_parent(&thread), Ok(Some(parent)) if parent.independent);
             if held.handoff {
-                active.task_context = Some(TaskContext::Handoff);
+                active.task_context = Some(TaskContext::Handoff(held.parked_assignment.filter(|_| !independent)));
                 active.handoff_pending = !active.harness_command;
             }
             if let Some(mut pending) = held.pending_move {
@@ -184,9 +186,7 @@ impl Service {
                     revision: self.project_revision(),
                 }));
             }
-            if held.follow_up
-                && !matches!(self.recorded().task_for_child(&thread), Ok(Some((_, task))) if task.independent)
-            {
+            if held.follow_up && !independent {
                 active.task_context = Some(TaskContext::FollowUp(held.parked_assignment));
             } else if self.recheck_after_pause(&thread) {
                 active.pause_prompt(false);

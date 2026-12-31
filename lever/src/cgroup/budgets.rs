@@ -19,7 +19,7 @@ pub(crate) use recovery::{CopyRelease, SavedGroup};
 pub(super) struct Groups {
     projects: HashMap<String, Project>,
     threads: HashMap<String, Leaf>,
-    unverified: HashSet<String>,
+    unverified: HashMap<String, SavedGroup>,
     reserved_copies: Vec<recovery::ReservedCopy>,
     assigned: HashMap<String, Placement>,
     pub(super) placements: PlacementWatch,
@@ -406,6 +406,8 @@ fn confirmed_empty(path: &Path) -> bool {
 
 #[derive(Clone)]
 struct Leaf {
+    prior: Option<Box<SavedGroup>>,
+    recovered: bool,
     project: Option<String>,
     dir: Directory,
     action_copy: Option<Arc<ActionCopy>>,
@@ -679,14 +681,11 @@ impl CgroupManager {
     }
 
     pub(super) fn expected_dir(&self, thread: &str) -> Option<Option<PathBuf>> {
-        if self.groups.unverified.contains(thread) {
+        if self.unverified_thread(thread) {
             return Some(None);
         }
         let leaf = self.groups.threads.get(thread)?;
-        Some(
-            (leaf.dir.current() || leaf.dir.path.try_exists().is_ok_and(|exists| !exists))
-                .then(|| leaf.dir.path.clone()),
-        )
+        Some(leaf.dir.current_or_missing().then(|| leaf.dir.path.clone()))
     }
 
     pub(super) fn verified_owner(&self, proc: &str, root: &str) -> io::Result<Option<String>> {
@@ -1178,7 +1177,12 @@ impl CgroupManager {
         enable_controllers(&base);
         let path = base.join(project);
         if !self.groups.projects.get(project).is_some_and(|p| p.dir.current()) {
-            if self.groups.projects.contains_key(project) && path.try_exists()? {
+            if self
+                .groups
+                .projects
+                .get(project)
+                .is_some_and(|group| !group.dir.current_or_missing())
+            {
                 return Err(io::Error::other("The project control group was replaced."));
             }
             let dir = Directory::claim(path.clone())?;
@@ -1215,10 +1219,11 @@ impl CgroupManager {
     pub(super) fn clear_empty_retirement(&mut self, thread: &str) {
         if self.retired_groups.contains_key(thread)
             && !self.has_fallback_work(thread)
-            && self.groups.threads.get(thread).is_none_or(|leaf| {
-                leaf.dir.path.try_exists().is_ok_and(|present| !present)
-                    || (leaf.dir.current() && confirmed_empty(&leaf.dir.path))
-            })
+            && self
+                .groups
+                .threads
+                .get(thread)
+                .is_none_or(|leaf| GroupState::verified(&leaf.dir).vacant())
         {
             self.clear_unreserved_retirement(thread);
         }
@@ -1232,7 +1237,7 @@ impl CgroupManager {
     ) -> io::Result<Option<PathBuf>> {
         valid(thread)?;
         self.clear_empty_retirement(thread);
-        if self.groups.unverified.contains(thread) {
+        if self.unverified_thread(thread) {
             return Err(io::Error::other(
                 "Could not verify the previous control group. Check it before starting work.",
             ));
@@ -1244,8 +1249,7 @@ impl CgroupManager {
             ));
         }
         if let Some(leaf) = self.groups.threads.get(thread)
-            && !leaf.dir.current()
-            && leaf.dir.path.try_exists()?
+            && !leaf.dir.current_or_missing()
         {
             return Err(io::Error::other("The thread control group was replaced."));
         }
@@ -1284,10 +1288,20 @@ impl CgroupManager {
                 .ok_or_else(|| io::Error::other("No thread control group."))?
         };
         let dir = Directory::claim(path.clone())?;
-        self.groups.assign(thread, Placement::new(project));
+        if let Some(prior) = self.vacated_leaf(thread)
+            && prior.path != path
+        {
+            super::remove_vacated_leaf(prior);
+        }
+        let prior = self.groups.unverified.remove(thread).map(Box::new);
+        if prior.is_none() {
+            self.groups.assign(thread, Placement::new(project));
+        }
         self.groups.threads.insert(
             thread.to_owned(),
             Leaf {
+                prior,
+                recovered: false,
                 project: project.map(str::to_owned),
                 dir,
                 action_copy: None,

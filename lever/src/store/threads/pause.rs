@@ -62,15 +62,24 @@ impl Store {
     }
 
     pub(crate) fn request_paused(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.assignment_controls_operation(thread, turn, false)
+    }
+
+    pub(crate) fn operation_affects_rows(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.assignment_controls_operation(thread, turn, true)
+    }
+
+    fn assignment_controls_operation(&self, thread: &str, turn: u64, include_suppressed: bool) -> Result<bool, String> {
         self.conn
             .prepare_cached(
                 "SELECT 1 FROM paused_assignments a WHERE a.child_thread=?1
                    AND (a.ended_at IS NULL OR EXISTS (SELECT 1 FROM meta WHERE key='pause_interruption:'||a.id))
                  UNION ALL
-                 SELECT 1 FROM assignment_inputs WHERE thread_id=?1 AND turn_number=?2
-                   AND group_id IN (SELECT id FROM paused_groups)",
+                 SELECT 1 FROM assignment_inputs i WHERE i.thread_id=?1 AND i.turn_number=?2
+                   AND (i.group_id IN (SELECT id FROM paused_groups)
+                     OR ?3 AND EXISTS (SELECT 1 FROM suppressed_groups_to_refresh WHERE id=i.group_id))",
             )
-            .and_then(|mut query| query.exists(rusqlite::params![thread, turn as i64]))
+            .and_then(|mut query| query.exists(rusqlite::params![thread, turn as i64, include_suppressed]))
             .map_err(failed)
     }
 
@@ -87,16 +96,17 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn queue_held_by_pause(&self, thread: &str) -> Result<bool, String> {
+    pub(crate) fn queue_needs_recovery(&self, thread: &str) -> Result<bool, String> {
         self.conn
             .prepare_cached(
-                "SELECT 1 FROM tasks t JOIN meta p ON p.key='pause_revision:'||t.group_id
+                "SELECT 1 FROM assignment_messages WHERE thread_id=?1
+                 UNION ALL
+                 SELECT 1 FROM tasks t JOIN meta p ON p.key='pause_revision:'||t.group_id
                  WHERE t.child_thread=?1 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)
                    AND (t.ended_at IS NULL OR EXISTS (
-                       SELECT 1 FROM assignment_messages m WHERE m.thread_id=?1 AND m.child_turn<=t.child_turn)
-                       OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=?1 AND q.state='queued'
-                                  AND (q.return_from<=t.child_turn
-                                       OR EXISTS (SELECT 1 FROM meta WHERE key='paused_reply:'||q.id AND value=t.id))))",
+                       SELECT 1 FROM queued q WHERE q.thread_id=?1 AND q.state='queued'
+                         AND (q.return_from<=t.child_turn
+                              OR EXISTS (SELECT 1 FROM meta WHERE key='paused_reply:'||q.id AND value=t.id))))",
             )
             .and_then(|mut query| query.exists([thread]))
             .map_err(failed)
@@ -107,16 +117,17 @@ impl Store {
             let mut stopped = StoppedGroupInputs::default();
             let mut query = self
                 .conn
-                .prepare_cached("DELETE FROM stopped_group_inputs RETURNING thread_id,turn_number,queued_id")
+                .prepare_cached(
+                    "DELETE FROM stopped_group_inputs RETURNING thread_id,turn_number,queued_id IS NOT NULL,group_id",
+                )
                 .map_err(failed)?;
             let mut rows = query.query([]).map_err(failed)?;
             while let Some(row) = rows.next().map_err(failed)? {
                 let thread: String = row.get(0).map_err(failed)?;
                 let turn: i64 = row.get(1).map_err(failed)?;
-                if let Some(id) = row.get::<_, Option<String>>(2).map_err(failed)? {
-                    let mut dropped = self.queued_in(&thread, true, turn, turn)?;
-                    dropped.retain(|(_, item)| item.id == id);
-                    stopped.queued.push((thread, dropped));
+                if row.get::<_, bool>(2).map_err(failed)? {
+                    let group = row.get(3).map_err(failed)?;
+                    stopped.queues.entry(thread).or_default().push(group);
                 } else {
                     stopped.asks.push(TaskChild {
                         thread,
@@ -138,25 +149,22 @@ impl Store {
         })
     }
 
-    pub(super) fn stage_group_inputs(&self, task: &str, thread: &str, whole_thread: bool) -> Result<(), String> {
-        if whole_thread {
-            self.conn
-                .execute(
-                    "INSERT INTO stopped_group_inputs
-                     SELECT thread_id,turn_number,id FROM queued q WHERE thread_id=?1 AND state='queued'
-                       AND return_from IS NULL AND NOT EXISTS (SELECT 1 FROM meta WHERE key='queued_assignment:'||q.id)
-                       AND NOT EXISTS (SELECT 1 FROM stopped_group_inputs WHERE queued_id=q.id)
-                       AND EXISTS (SELECT 1 FROM tasks WHERE id=?2 AND group_id IN (SELECT id FROM stopping_groups))",
-                    [thread, task],
-                )
-                .map_err(failed)?;
-        }
+    pub(in crate::store) fn release_stopped_inputs(&self, thread: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM releasable_inputs WHERE thread_id=?1", [thread])
+            .map(drop)
+            .map_err(|e| format!("could not release the stopped assignment’s inputs: {e}"))
+    }
+
+    pub(super) fn stage_unassigned_messages(&self, task: &str, thread: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT OR IGNORE INTO stopped_group_waits
-                 SELECT w.id FROM waits w JOIN meta m ON m.key='wait_source:'||w.id
-                 WHERE w.thread_id=?1 AND w.held IS NULL AND m.value=?2
-                   AND EXISTS (SELECT 1 FROM tasks WHERE id=?2 AND group_id IN (SELECT id FROM stopping_groups))",
+                "INSERT INTO stopped_group_inputs
+                 SELECT q.thread_id,q.turn_number,q.id,t.group_id FROM queued q JOIN tasks t ON t.id=?2
+                 WHERE q.thread_id=?1 AND q.state='queued'
+                   AND return_from IS NULL AND NOT EXISTS (SELECT 1 FROM meta WHERE key='queued_assignment:'||q.id)
+                   AND NOT EXISTS (SELECT 1 FROM stopped_group_inputs WHERE queued_id=q.id)
+                   AND t.group_id IN (SELECT id FROM stopping_groups)",
                 [thread, task],
             )
             .map(drop)
@@ -198,7 +206,7 @@ impl Store {
         self.assignment_owners(thread, turn, false)
     }
 
-    pub(crate) fn desktop_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
+    pub(crate) fn authority_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
         self.assignment_owners(thread, turn, true)
     }
 
@@ -220,10 +228,9 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)
                  )
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
-                        g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop
-                            OR o.stops_with_task AND t.stop_scope IS NOT NULL,
+                        EXISTS (SELECT 1 FROM stopped_assignments s WHERE s.id=t.id AND (o.stops_with_task OR s.by_group)),
                         t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held',o.stops_with_task,
-                        g.stops_with_parent_turn
+                        g.stops_with_parent_turn,t.id
                  FROM owners o JOIN tasks t ON t.id=o.id JOIN reports g ON g.id=t.group_id",
             )
             .and_then(|mut query| {
@@ -244,6 +251,7 @@ impl Store {
                             interrupted_on_hold: row.get(7)?,
                             stops_with_task: row.get(8)?,
                             stops_with_parent_turn: row.get(9)?,
+                            task: row.get(10)?,
                         })
                     })?
                     .collect()
@@ -275,12 +283,8 @@ impl Store {
     ) -> Result<Option<u64>, String> {
         self.conn
             .prepare_cached(
-                "SELECT t.child_turn FROM meta m JOIN tasks t ON t.id=m.value
-                 WHERE m.key IN ('queued_assignment:'||?2,'wait_assignment:'||?3) AND t.child_thread=?1
-                   AND (?3 IS NOT NULL OR EXISTS (
-                       SELECT 1 FROM tasks a JOIN meta p ON p.key='pause_revision:'||a.group_id
-                       WHERE a.child_thread=?1 AND a.child_turn>=t.child_turn))
-                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)",
+                "SELECT child_turn FROM assignment_messages WHERE thread_id=?1 AND id=?2
+                 UNION ALL SELECT child_turn FROM assignment_waits WHERE thread_id=?1 AND id=?3 AND due",
             )
             .and_then(|mut query| {
                 query
@@ -351,14 +355,6 @@ impl Store {
                     .execute(
                         "INSERT OR IGNORE INTO meta(key,value)
                          SELECT 'paused_reply:'||id,task FROM messages_held_by_pause WHERE group_id=?1",
-                        [&group],
-                    )
-                    .map_err(failed)?;
-                self.conn
-                    .execute(
-                        "INSERT OR REPLACE INTO meta(key,value)
-                         SELECT 'wait_assignment:'||w.id,a.task FROM paused_waits a JOIN waits w USING(id)
-                         WHERE a.group_id=?1 AND w.pending IS NOT NULL AND w.held IS NULL",
                         [&group],
                     )
                     .map_err(failed)?;

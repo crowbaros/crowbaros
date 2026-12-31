@@ -2,6 +2,7 @@ use super::*;
 use crate::common::fake_root_helper::{Answer, FakeRootHelper};
 
 mod ownership;
+mod recovery;
 
 fn unavailable() -> Answer {
     Answer::Fail {
@@ -901,6 +902,31 @@ fn recovery_withdraws_the_childs_desktop_question_when_the_group_reading_its_rep
 }
 
 #[test]
+fn recovery_withdraws_the_childs_desktop_question_when_an_unread_report_is_suppressed() {
+    for cancel in [false, true] {
+        let (mut plan, middle, child, _answer) = nested_desktop_question(false);
+        plan.working.finishes(&child, 1);
+        assert_eq!(plan.working.pair.count("task_groups WHERE delivery='ready'"), 1);
+        if cancel {
+            let parent = plan.working.parent.clone();
+            plan.working.cancels(&parent, &middle);
+        } else {
+            let stop = json!({"op":"stop","thread":middle,"turn":1});
+            assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        }
+        plan.working.stops(&middle, 1);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("task_groups WHERE delivery='suppressed'"), 1);
+        assert_eq!(plan.working.pair.count("root_asks"), 0, "cancel={cancel}");
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        retry_desktop_question(&mut plan, &helper, true);
+    }
+}
+
+#[test]
 fn recovery_checks_the_project_rule_for_the_middle_assignment() {
     for (delivered, revoke) in [(false, false), (false, true), (true, true), (true, false)] {
         let (mut plan, _, child, _answer) = nested_desktop_question(delivered);
@@ -1093,11 +1119,13 @@ fn group_pause_does_not_claim_a_later_persons_desktop_answer() {
 }
 
 fn desktop_before_pause(interrupted: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
-    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
-    let child = plan.child(0).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    plan.open(1);
-    let answer = park_desktop_ask(&mut plan, &child);
+    let (mut plan, child, answer) = outstanding_desktop_ask(interrupted);
+    change(&mut plan, "pause-group");
+    (plan, child, answer)
+}
+
+fn outstanding_desktop_ask(interrupted: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
+    let (mut plan, child, answer) = open_desktop_question();
     if interrupted {
         plan.working.breaks_off(&child, 1);
     } else {
@@ -1105,7 +1133,6 @@ fn desktop_before_pause(interrupted: bool) -> (Plan, String, std::sync::mpsc::Se
     }
     plan.rest();
     assert_eq!(plan.row(0)["state"], if interrupted { "interrupted" } else { "done" });
-    change(&mut plan, "pause-group");
     (plan, child, answer)
 }
 
@@ -1432,11 +1459,7 @@ fn group_pause_rechecks_the_request_on_a_desktop_reply() {
 }
 
 fn question_across_pauses() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
-    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
-    let child = plan.child(0).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    plan.open(1);
-    let answer = park_desktop_ask(&mut plan, &child);
+    let (mut plan, child, answer) = open_desktop_question();
     change(&mut plan, "pause-group");
     plan.working.pair.harness.mark_exited(&child);
     plan.until("the assignment was interrupted", |p| p.row(0)["state"] == "interrupted");
@@ -1507,14 +1530,7 @@ fn group_pause_recovers_an_earlier_answer_parked_by_a_later_group_at_restart() {
 }
 
 fn desktop_answer_in_later_group(remove: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
-    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
-    let child = plan.child(0).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    plan.open(1);
-    let answer = park_desktop_ask(&mut plan, &child);
-    plan.working.finishes(&child, 1);
-    plan.rest();
-    assert_eq!(plan.row(0)["state"], "done");
+    let (mut plan, child, answer) = outstanding_desktop_ask(false);
     plan.ids[0] = continue_in_new_group(&mut plan, &child, remove);
     assert!(plan.working.prompt_in(&child, 2).is_some());
     change(&mut plan, "pause-group");
@@ -1630,5 +1646,174 @@ fn ownership_a_saved_desktop_answer_goes_only_to_its_authorized_assignment_once(
             p.working.pair.count("queued WHERE state='queued'") == 1
         });
         saved_input_after_restart(plan, &child, "queued WHERE state='queued'", revoke);
+    }
+}
+
+#[test]
+fn ownership_without_pause_checks_the_assignment_after_the_desktop_question_outlives_the_turn() {
+    for revoke in [true, false] {
+        let (mut plan, child, answer) = outstanding_desktop_ask(false);
+        if revoke {
+            continuations::clear_project(&plan);
+        }
+        answer.send(Answer::No).unwrap();
+        assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
+        plan.rest();
+        assert_eq!(continuations::follow_up_prompts(&plan, &child), usize::from(!revoke));
+    }
+}
+
+#[test]
+fn ownership_without_pause_keeps_the_earlier_answer_when_a_later_group_stops() {
+    let (mut plan, child, answer) = outstanding_desktop_ask(false);
+    plan.ids[0] = continue_in_new_group(&mut plan, &child, false);
+    assert!(plan.working.prompt_in(&child, 2).is_some());
+    answer.send(Answer::No).unwrap();
+    plan.until("the earlier reply waits for the later assignment", |p| {
+        p.working.pair.count("queued WHERE state='queued'") == 1
+    });
+    change(&mut plan, "stop-group");
+    assert_eq!(
+        plan.working.pair.count("queued WHERE state='queued' AND return_from=1"),
+        1
+    );
+}
+
+#[test]
+fn ownership_group_stop_keeps_a_personal_desktop_reply_between_reports() {
+    for paused in [false, true] {
+        let (mut plan, middle, child) = direct_turn_between_reports();
+        let answer = park_desktop_ask(&mut plan, &middle);
+        carry_report(&mut plan, &middle, &child);
+        if paused {
+            change(&mut plan, "pause-group");
+        }
+        answer.send(Answer::No).unwrap();
+        let pending = "queued WHERE state='queued' AND return_from=2";
+        plan.until("the person's answer waits behind the report", |p| {
+            p.working.pair.count(pending) == 1
+        });
+        change(&mut plan, "stop-group");
+        assert_eq!(plan.working.pair.count(pending), 1);
+        let plan = waiting::again(plan);
+        assert_eq!(plan.working.pair.count(pending), 1);
+    }
+}
+
+fn open_desktop_question() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
+    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
+    let child = plan.child(0).unwrap();
+    plan.working.opens(&child, 1, MODEL);
+    plan.open(1);
+    let answer = park_desktop_ask(&mut plan, &child);
+    (plan, child, answer)
+}
+
+#[test]
+fn ownership_cancelling_one_assignment_withdraws_its_question_without_a_pause() {
+    let (mut plan, child, answer) = open_desktop_question();
+    let parent = plan.working.parent.clone();
+    plan.working.cancels(&parent, &child);
+    plan.working.stops(&child, 1);
+    plan.rest();
+    assert_eq!(plan.row(0)["state"], "stopped");
+    assert_eq!(plan.row(1)["state"], "working");
+    assert_eq!(plan.working.pair.count("root_asks"), 0);
+    let _ = answer.send(Answer::No);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("queued"), 0);
+    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+}
+
+#[test]
+fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
+    for (personal, revoke) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut plan, child, answer) = open_desktop_question();
+        if personal {
+            queue(&mut plan, &child, "Please continue.");
+        }
+        answer.send(Answer::No).unwrap();
+        plan.until("the answer waits for the assignment to finish", |p| {
+            p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+        });
+        let pair = &mut plan.working.pair;
+        pair.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: child.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        pair.service.on_harness_readable(&mut pair.log);
+        assert_eq!(plan.working.turn_state(&child, 1), "done");
+        let waiting = 1 + i64::from(personal);
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), waiting);
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+        if revoke {
+            continuations::clear_project(&plan);
+        }
+        let mut plan = waiting::again(plan);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 1);
+        open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        if personal {
+            assert!(plan.working.prompt_in(&child, 2).unwrap().contains("Please continue."));
+            assert_eq!(
+                plan.working
+                    .pair
+                    .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=2"),
+                0
+            );
+            plan.working.finishes(&child, 2);
+        }
+        let turn = if personal { 3 } else { 2 };
+        assert_eq!(plan.working.prompt_in(&child, turn).is_some(), !revoke);
+        assert_eq!(
+            plan.working.turn_state(&child, turn),
+            if revoke { "failed" } else { "working" }
+        );
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+        let mut plan = waiting::again(plan);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number>=2"), waiting);
+        let calls = plan.working.pair.harness.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child))
+        );
+    }
+}
+
+#[test]
+fn ownership_group_stop_keeps_a_personal_desktop_operation_between_reports() {
+    let (mut plan, middle, child) = direct_turn_between_reports();
+    let answer = park_desktop_ask(&mut plan, &middle);
+    carry_report(&mut plan, &middle, &child);
+    let (finish, active) = std::sync::mpsc::channel();
+    answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
+    plan.until("the simulated operation starts", |p| {
+        p.working.pair.count("root_asks") == 0
+    });
+    change(&mut plan, "stop-group");
+    finish.send(unavailable()).unwrap();
+    plan.until("the person's outcome waits behind the report", |p| {
+        p.working.pair.count("queued WHERE state='queued' AND return_from=2") == 1
+    });
+}
+
+#[test]
+fn ownership_a_past_pause_does_not_change_stop_for_an_assignment_without_other_inputs() {
+    for paused in [false, true] {
+        let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+        plan.open(0);
+        if paused {
+            change(&mut plan, "pause-group");
+            change(&mut plan, "resume-group");
+        }
+        change(&mut plan, "stop-group");
+        assert_eq!(
+            plan.working
+                .pair
+                .count("threads WHERE waits_stopped AND id IN (SELECT child_thread FROM tasks)"),
+            1
+        );
     }
 }

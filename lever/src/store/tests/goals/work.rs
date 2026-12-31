@@ -682,7 +682,7 @@ fn group_pause_goal_stop_announces_the_queued_answer_once_and_keeps_personal_mes
     assert_eq!(stopped.waits[0].id, reminder.id);
     assert!(tree.store.root_asks().unwrap().is_empty());
     let remaining = tree.store.take_stopped_group_inputs().unwrap();
-    assert!(remaining.queued.is_empty() && remaining.asks.is_empty() && remaining.waits.is_empty());
+    assert!(remaining.queues.is_empty() && remaining.asks.is_empty() && remaining.waits.is_empty());
     tree.close();
 }
 

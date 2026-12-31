@@ -39,7 +39,7 @@ impl Service {
         Ok(access)
     }
 
-    pub(super) fn copy_parent_starting(&self, parent: &str) -> bool {
+    pub(super) fn assignment_chain_starting(&self, parent: &str) -> bool {
         std::iter::once(parent)
             .chain(self.turns.parents_above(parent))
             .any(|giver| self.turn_starting(giver) || self.changing_model_or_mode(giver))
@@ -86,7 +86,7 @@ impl Service {
         if owner.cwd != session.cwd {
             return None;
         }
-        if paused_setup || self.copy_parent_starting(&parent) {
+        if paused_setup || self.assignment_chain_starting(&parent) {
             return (!record.stop_pending(Some(&parent))
                 && !record.being_deleted(&parent)
                 && !record.archived(&parent).ok()?

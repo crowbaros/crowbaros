@@ -56,11 +56,18 @@ pub(crate) struct GoalPageOptions<'pending, 'data, F> {
 #[derive(Default)]
 pub(crate) struct StoppedGroupInputs {
     pub asks: Vec<TaskChild>,
-    pub queued: Vec<(String, Vec<(u64, QueuedRecord)>)>,
+    pub queues: BTreeMap<String, Vec<String>>,
     pub waits: Vec<super::WaitRecord>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AssignedTurn {
+    pub task: String,
+    pub child: TaskChild,
+}
+
 pub(crate) struct InputOwner {
+    pub task: String,
     pub group: String,
     pub parent: TaskChild,
     pub child: TaskChild,

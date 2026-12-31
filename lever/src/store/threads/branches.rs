@@ -43,16 +43,35 @@ const WORK_BELOW: &str = "WITH RECURSIVE below(id,depth) AS (
      WHERE w.depth<?2 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=b.child_thread)
 )";
 
-fn attached_groups(roots: &str) -> String {
+pub(super) fn attached_groups(roots: &str) -> String {
+    group_tree(roots, false)
+}
+
+pub(super) fn group_tree(roots: &str, include_finished: bool) -> String {
     format!(
         "WITH RECURSIVE roots(id) AS ({roots}), attached(id,origin) AS (
              SELECT id,id FROM roots
              UNION
              SELECT g.id,a.origin FROM attached a CROSS JOIN tasks t ON t.group_id=a.id
                CROSS JOIN task_groups g ON g.within_task=t.id
-             WHERE NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed')
+             WHERE ({include_finished} OR NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed'))
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
          )"
+    )
+}
+
+pub(in crate::store) fn suppressed_groups_to_stop() -> String {
+    let groups = attached_groups("SELECT root.id");
+    format!(
+        "SELECT root.id,root.parent_thread,root.parent_turn,caller.by_person FROM task_groups root
+         CROSS JOIN (SELECT 1 AS by_person UNION ALL SELECT 0) caller
+         WHERE root.report_only_stop AND EXISTS (
+             {groups}
+             SELECT 1 FROM attached a CROSS JOIN task_groups g ON g.id=a.id
+             WHERE g.delivery IN ('collecting','ready','held') OR g.id IN (SELECT id FROM paused_groups)
+                OR EXISTS (SELECT 1 FROM assignments_to_stop t WHERE t.group_id=a.id)
+                OR EXISTS (SELECT 1 FROM group_inputs i WHERE i.group_id=a.id)
+                OR caller.by_person AND EXISTS (SELECT 1 FROM deferred_group_holds d WHERE d.group_id=a.id))"
     )
 }
 
@@ -298,15 +317,17 @@ impl Store {
         self.all_or_none("save the task Stop", || {
             let groups = attached_groups(&format!(
                 "SELECT id FROM task_groups WHERE NOT stopped AND delivery IN ('collecting','ready','held','suppressed')
-                 AND EXISTS (SELECT 1 FROM meta WHERE key GLOB 'pause_revision:*') AND id IN ({roots})"
+                 AND id IN ({roots})"
             ));
             self.conn
                 .execute(
                     &format!(
                         "{groups} INSERT INTO stopping_groups
-                         SELECT DISTINCT id,id IN (SELECT id FROM paused_groups),{by_person} FROM attached
+                         SELECT DISTINCT id,{by_person} FROM attached
                          WHERE EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||attached.id)
-                            OR {by_person} AND EXISTS (SELECT 1 FROM group_input_owners WHERE group_id=attached.id)"
+                            OR EXISTS (SELECT 1 FROM group_inputs WHERE group_id=attached.id)
+                            OR {by_person} AND (EXISTS (SELECT 1 FROM group_input_owners WHERE group_id=attached.id)
+                                OR EXISTS (SELECT 1 FROM deferred_group_holds WHERE group_id=attached.id))"
                     ),
                     scope,
                 )
@@ -386,6 +407,14 @@ impl Store {
                 })?
                 .collect()
             })
+            .map_err(failed)
+    }
+
+    pub(crate) fn group_stop_includes_group(&self, group: &str, pending: &str) -> Result<bool, String> {
+        let groups = group_tree("SELECT ?1", true);
+        self.conn
+            .prepare_cached(&format!("{groups} SELECT 1 FROM attached WHERE id=?2"))
+            .and_then(|mut query| query.exists([group, pending]))
             .map_err(failed)
     }
 
@@ -475,7 +504,7 @@ impl Store {
                 &format!(
                     "SELECT t.id,t.stop_scope IS NOT NULL OR g.stopped
                      FROM assignment_inputs i JOIN tasks t ON t.id=i.task JOIN task_groups g ON g.id=i.group_id
-                     WHERE i.thread_id=?1 AND i.turn_number=?2 AND g.delivery<>'delivered'
+                     WHERE i.thread_id=?1 AND i.turn_number=?2
                      UNION ALL
                      SELECT t.id,t.stop_scope IS NOT NULL FROM tasks t WHERE {OPEN_TASK} LIMIT 1"
                 ),
@@ -790,13 +819,13 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
+    fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
         self.conn
             .prepare_cached(
                 "SELECT t.child_turn FROM task_groups g JOIN assignment_inputs i
                    ON i.task=g.within_task AND i.thread_id=g.parent_thread AND i.turn_number=g.parent_turn
                  JOIN tasks t ON t.id=i.task JOIN task_groups owner ON owner.id=t.group_id
-                 WHERE g.id=?1 AND t.ended_at IS NOT NULL AND NOT owner.stopped AND owner.delivery<>'delivered'",
+                 WHERE g.id=?1 AND t.ended_at IS NOT NULL AND NOT owner.stopped",
             )
             .and_then(|mut query| {
                 query

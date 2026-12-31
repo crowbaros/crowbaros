@@ -70,6 +70,13 @@ impl Directory {
         self.check_identity().unwrap_or(false)
     }
 
+    pub(super) fn current_or_missing(&self) -> bool {
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) => self.matches(&meta),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
+    }
+
     pub(super) fn open_verified(&self) -> Option<OpenDirectory> {
         let dir = OpenOptions::new()
             .read(true)
@@ -259,8 +266,12 @@ impl Membership {
     }
 
     pub(super) fn earlier(dir: &Directory, session: Option<&Directory>, departing: bool) -> Self {
+        let displaced = || session.is_some_and(|live| !live.current_or_missing());
+        if displaced() {
+            return Self::unverified();
+        }
         let action = dir.path.join("project-action");
-        Self::read(
+        let found = Self::read(
             dir,
             || {
                 departing
@@ -268,7 +279,8 @@ impl Membership {
                     || !GroupState::read(&action).vacant()
             },
             |child| child == action || session.is_some_and(|live| child == live.path),
-        )
+        );
+        if displaced() { Self::unverified() } else { found }
     }
 
     pub(super) fn session_unresolved(dir: &Directory) -> bool {
@@ -365,7 +377,7 @@ impl Background {
         !self.workers.is_empty() || self.enumeration == Enumeration::Uncounted
     }
 
-    pub(super) fn protects_copy(&self) -> bool {
+    pub(super) fn may_remain(&self) -> bool {
         !self.workers.is_empty() || self.enumeration != Enumeration::Complete
     }
 

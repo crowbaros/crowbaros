@@ -16,11 +16,31 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
+const RECOVERING: &str = r#"{"recovering":1}"#;
+const INTERRUPTED_VACANCY: &str = r#"{"recovering":2}"#;
+const UNVERIFIED_GROUP: &str = r#"{"recovering":1,"absent":true,"vacant":false}"#;
+const MARK_GROUPS: &str = "UPDATE meta SET value=json_insert(value,'$.recovering',1)
+    WHERE key GLOB 'process_group:*'";
+const REPLACE_GROUP_MARKS: &str = "INSERT OR REPLACE INTO meta(key,value)
+    SELECT key,json_insert(value,'$.recovering',1) FROM meta WHERE key GLOB 'process_group:*'";
+const MARK_GROUP: &str = "UPDATE meta SET value=json_patch(value,?2) WHERE key=?1";
+const REPLACE_GROUP_MARK: &str = "INSERT OR REPLACE INTO meta(key,value)
+    SELECT key,json_patch(value,?2) FROM meta WHERE key=?1";
 const USES_COPY: &str = "copy_id=?1 OR cwd=?2 OR (cwd>=?2||'/' AND cwd<?2||'0')
     OR id IN (SELECT w.thread FROM shared_copy_folders w JOIN threads t ON t.id=w.thread AND t.cwd=w.cwd
               WHERE w.copy_id=?1)";
 const COPY_IN_USE: &str = "Another thread already uses this copy. Choose a different copy.";
 pub(super) const COPY_FOR_TASK: &str = "This copy is being prepared for a delegate. Choose a different copy.";
+
+fn recovery_mark(group: &SavedGroup) -> Option<&'static str> {
+    if group.vacancy_observed() {
+        Some(INTERRUPTED_VACANCY)
+    } else if group.unverified() {
+        Some(UNVERIFIED_GROUP)
+    } else {
+        None
+    }
+}
 
 fn invalid(message: &str) -> ProjectError {
     ProjectError::Invalid(message.into())
@@ -83,19 +103,26 @@ impl Store {
         &self,
         inspect: impl FnOnce(&HashMap<String, SavedGroup>) -> Vec<(String, Option<SavedGroup>)>,
     ) -> Result<(), String> {
-        let (saved, status) = match self
-            .mark_groups("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key GLOB 'process_group:*'")
-        {
+        let (saved, status) = match self.mark_groups(MARK_GROUPS) {
             Ok(groups) => (groups, Ok(())),
             Err(error) => {
-                let groups = self.mark_groups(
-                    "INSERT OR REPLACE INTO meta(key,value)
-                     SELECT key,json_set(value,'$.recovering',1) FROM meta WHERE key GLOB 'process_group:*'",
-                )?;
+                let groups = self.mark_groups(REPLACE_GROUP_MARKS)?;
                 (groups, Err(error))
             }
         };
         let updates = inspect(&saved).into_iter().collect::<HashMap<_, _>>();
+        for (owner, update) in &updates {
+            let Some(mark) = update.as_ref().and_then(recovery_mark) else {
+                continue;
+            };
+            if !saved
+                .get(owner)
+                .is_some_and(|prior| prior.previously_drained() && !prior.vacancy_observed())
+            {
+                continue;
+            }
+            let _ = self.mark_group(&format!("process_group:{owner}"), mark);
+        }
         let failed = |e| format!("could not finish control group recovery: {e}");
         let finish = self.conn.unchecked_transaction().map_err(failed)?;
         for (owner, group) in &saved {
@@ -103,6 +130,32 @@ impl Store {
         }
         finish.commit().map_err(failed)?;
         status
+    }
+
+    fn group_updated_or_absent(&self, key: &str, written: rusqlite::Result<usize>) -> bool {
+        match written {
+            Ok(1) => true,
+            Ok(0) => self
+                .conn
+                .query_row("SELECT NOT EXISTS(SELECT 1 FROM meta WHERE key=?1)", [key], |row| {
+                    row.get(0)
+                })
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    fn mark_group(&self, key: &str, mark: &str) -> bool {
+        if self.group_updated_or_absent(key, self.conn.execute(MARK_GROUP, [key, mark])) {
+            return true;
+        }
+        let _ = self.conn.execute(REPLACE_GROUP_MARK, [key, mark]);
+        false
+    }
+
+    pub(crate) fn save_vacant_group(&self, owner: &str, group: &SavedGroup) -> bool {
+        let mark = recovery_mark(group).unwrap_or(RECOVERING);
+        self.mark_group(&format!("process_group:{owner}"), mark) && self.save_group(owner, Some(group)).is_ok()
     }
 
     pub(crate) fn save_group(&self, owner: &str, group: Option<&SavedGroup>) -> Result<(), String> {
@@ -132,14 +185,17 @@ impl Store {
                 "UPDATE meta SET value=json_remove(value,'$.copy')
                  WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND NOT json_extract(value,'$.standalone')"
             }
+            CopyRelease::RecoveredThread => {
+                "UPDATE meta SET value=json_remove(value,'$.copy','$.recovering')
+                 WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND NOT json_extract(value,'$.standalone')"
+            }
             CopyRelease::AbsentThread => {
                 "UPDATE meta SET value=json_set(json_remove(value,'$.copy'),'$.absent',json('true'))
                  WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND NOT json_extract(value,'$.standalone')"
             }
         };
-        self.conn
-            .execute(sql, params![format!("process_group:{owner}"), copy])
-            .is_ok_and(|written| written == 1)
+        let key = format!("process_group:{owner}");
+        self.group_updated_or_absent(&key, self.conn.execute(sql, params![key, copy]))
     }
 
     pub(crate) fn saved_groups(&self) -> Result<HashMap<String, SavedGroup>, String> {
@@ -147,9 +203,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT substr(key,length('process_group:')+1),
-                        CASE WHEN json_extract(value,'$.recovering')
-                             THEN json_set(value,'$.absent',json('true')) ELSE value END
+                "SELECT substr(key,length('process_group:')+1),value
                  FROM meta WHERE key GLOB 'process_group:*'",
             )
             .map_err(failed)?;

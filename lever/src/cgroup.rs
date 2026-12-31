@@ -100,6 +100,22 @@ pub struct CgroupManager {
     groups: budgets::Groups,
 }
 
+pub(crate) enum EarlierWork<'a> {
+    Empty,
+    Unverified,
+    Present(&'a str, Option<usize>),
+}
+
+#[cfg(test)]
+impl<'a> EarlierWork<'a> {
+    pub(crate) fn confirmed(self) -> Option<(&'a str, Option<usize>)> {
+        match self {
+            Self::Present(id, count) => Some((id, count)),
+            Self::Empty | Self::Unverified => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Retirement {
     id: String,
@@ -195,10 +211,14 @@ impl CgroupManager {
     }
 
     pub(crate) fn project_action_running(&self, owner: &str) -> bool {
-        (self.root_dir.is_some() || self.expected_dir(owner).is_some())
-            && self
-                .thread_dir(owner)
-                .is_none_or(|group| !self.action_group_stopped(&group))
+        if let Some(running) = self.saved_action_may_remain(owner) {
+            return running;
+        }
+        if self.root_dir.is_none() {
+            return false;
+        }
+        self.thread_dir(owner)
+            .is_none_or(|group| !self.action_group_stopped(&group))
     }
 
     fn end_legacy_project_action(&self, id: &str) {
@@ -357,7 +377,7 @@ impl CgroupManager {
     }
 
     pub(crate) fn copy_in_use(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> bool {
-        self.background(thread, active, keep).protects_copy()
+        self.background(thread, active, keep).may_remain()
             || self
                 .retired_groups
                 .get(thread)
@@ -365,15 +385,25 @@ impl CgroupManager {
                 .is_some_and(Membership::session_unresolved)
     }
 
-    pub(crate) fn retirement(
-        &self,
-        thread: &str,
-        active: Option<(u32, u64)>,
-        keep: &[u32],
-    ) -> Option<(&str, Option<usize>)> {
-        let group = self.retired_groups.get(thread)?;
-        let work = self.background(thread, active, keep);
-        work.present().then_some((&group.id, work.count()))
+    fn retired_background(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Background {
+        if self.retired(thread) || self.expected_dir(thread) == Some(None) {
+            self.background(thread, active, keep)
+        } else {
+            Background::default()
+        }
+    }
+
+    pub(crate) fn retirement(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> EarlierWork<'_> {
+        let work = self.retired_background(thread, active, keep);
+        if work.present()
+            && let Some(group) = self.retired_groups.get(thread)
+        {
+            EarlierWork::Present(&group.id, work.count())
+        } else if work.may_remain() {
+            EarlierWork::Unverified
+        } else {
+            EarlierWork::Empty
+        }
     }
 
     pub(crate) fn earlier_members(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Membership {
@@ -442,6 +472,8 @@ impl CgroupManager {
         if let Some(dir) = self.leaf_dir(thread_id) {
             remove_empty_sessions(&dir);
             let _ = fs::remove_dir(dir);
+        } else if let Some(leaf) = self.vacated_leaf(thread_id) {
+            remove_vacated_leaf(leaf);
         }
     }
 
@@ -486,10 +518,21 @@ impl CgroupManager {
         }
     }
 
-    pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
-        let commands = self.moved_commands(thread_id);
-        let pass = self.has_move_history(thread_id).then(sys::cleanup_pass);
-        let mut pending = self.retry_children(keep_pids, RetryScope::Thread(thread_id));
+    fn kill_control_group(&mut self, thread_id: &str, keep_pids: &[u32]) {
+        if matches!(self.retirement(thread_id, None, keep_pids), EarlierWork::Unverified) {
+            if self.thread_leaf(thread_id).is_some_and(Directory::current)
+                && let Some(group) = self.retired_groups.get_mut(thread_id)
+                && let Some(session) = group.session.take_if(|dir| dir.current_or_missing())
+            {
+                session.with_verified_dir(|dir| {
+                    kill_cgroup_dir(dir, keep_pids);
+                    if cgroup_is_empty(dir) {
+                        remove_cgroup_dir(&session);
+                    }
+                });
+            }
+            return;
+        }
         self.retired_groups.remove(thread_id);
         if let Some(leaf) = self.thread_leaf(thread_id) {
             leaf.with_verified_dir(|dir| {
@@ -500,6 +543,13 @@ impl CgroupManager {
                 }
             });
         }
+    }
+
+    pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
+        let commands = self.moved_commands(thread_id);
+        let pass = self.has_move_history(thread_id).then(sys::cleanup_pass);
+        let mut pending = self.retry_children(keep_pids, RetryScope::Thread(thread_id));
+        self.kill_control_group(thread_id, keep_pids);
         if let Some(groups) = self.fallback_groups.remove(thread_id) {
             self.groups.placements.invalidate();
             for (pgid, started) in groups {
@@ -1026,7 +1076,7 @@ impl CgroupManager {
                         .and_then(|group| group.departing)
                         .is_some_and(|(pid, started)| !sys::identity_ended(pid, started));
                     found = Membership::earlier(dir, session, departing);
-                } else if self.expected_dir(thread_id) == Some(None) {
+                } else if self.unverified_work(thread_id) {
                     found = Membership::unverified();
                 }
             }
@@ -1412,6 +1462,13 @@ fn kill_cgroup_procs_fallback(dir: &Path, keep_pids: &[u32]) {
 
 fn cgroup_is_empty(dir: &Path) -> bool {
     GroupState::read(dir).vacant()
+}
+
+fn remove_vacated_leaf(leaf: Directory) {
+    leaf.with_verified_dir(remove_empty_sessions);
+    if leaf.current() {
+        let _ = fs::remove_dir(leaf.path);
+    }
 }
 
 fn remove_empty_sessions(dir: &Path) {
