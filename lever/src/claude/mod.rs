@@ -349,10 +349,16 @@ struct PendingSteer {
     hurried: bool,
 }
 
+enum SteerStream {
+    Main,
+    JoinedCallback,
+    AwaitingInit(String),
+}
+
 struct LateSteers {
     prior: TurnOutcome,
     commands: HashSet<String>,
-    joined_callback: bool,
+    stream: SteerStream,
 }
 
 #[derive(Default)]

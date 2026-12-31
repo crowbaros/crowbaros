@@ -693,7 +693,7 @@ fn cleared(mut event: Value) -> Value {
     event
 }
 
-fn after_clear() -> (ClaudeHarness, String, String) {
+fn prompt_after_clear() -> (ClaudeHarness, String) {
     let mut h = idle_claude();
     h.session_initialized = true;
     h.send_prompt("t", 6, "s", None, Default::default(), "/clear");
@@ -705,6 +705,11 @@ fn after_clear() -> (ClaudeHarness, String, String) {
     heard(&mut h, cleared(finish(&clear, json!([]))[1].clone()));
     let command = send(&mut h, 7);
     heard(&mut h, cleared(lifecycle(&command, "started")));
+    (h, command)
+}
+
+fn after_clear() -> (ClaudeHarness, String, String) {
+    let (mut h, command) = prompt_after_clear();
     let uuid = queue_steer(&mut h);
     (h, command, uuid)
 }
@@ -984,15 +989,83 @@ fn another_message_can_join_a_late_steers_result() {
     }
 }
 
-fn late_clear() -> (ClaudeHarness, String, String, Value) {
-    let (mut h, command) = person();
+fn queue_clear(h: &mut ClaudeHarness) -> (String, Value) {
     h.session_to_thread.insert("s".into(), "t".into());
     h.steer("t", 1, "s", None, Default::default(), "/clear");
     let uuid = h.pending_steers[0].uuid.clone();
-    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
     let reset = json!({"type":"conversation_reset", "session_id":"s", "user_message_uuid":uuid,
-        "new_conversation_id":"after-clear"});
+        "new_conversation_id":"reset-marker", "uuid":"reset-marker"});
+    (uuid, reset)
+}
+
+fn late_clear() -> (ClaudeHarness, String, String, Value) {
+    let (mut h, command) = person();
+    let (uuid, reset) = queue_clear(&mut h);
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
     (h, command, uuid, reset)
+}
+
+#[test]
+fn a_second_late_clear_cannot_return_to_the_original_session() {
+    let (mut h, command) = prompt_after_clear();
+    let (uuid, reset) = queue_clear(&mut h);
+    assert!(heard(&mut h, cleared(finish(&command, json!([]))[1].clone())).is_empty());
+    accept_steer(&mut h, cleared(lifecycle(&uuid, "started")));
+    assert!(heard(&mut h, cleared(reset)).is_empty());
+    let mut begin = init();
+    begin["user_message_uuids"] = json!([uuid]);
+    let mut result = finish(&uuid, json!([]))[1].clone();
+    result["user_message_uuids"] = json!([uuid]);
+    for session in ["after-clear", "s"] {
+        begin["session_id"] = json!(session);
+        result["session_id"] = json!(session);
+        assert!(heard(&mut h, begin.clone()).is_empty());
+        let events = heard(&mut h, result.clone());
+        assert!(events.is_empty(), "{session}: {events:?}");
+    }
+    begin["session_id"] = json!("after-second-clear");
+    result["session_id"] = json!("after-second-clear");
+    assert!(heard(&mut h, begin).is_empty());
+    end_steer(&mut h, result, TurnOutcome::Done);
+}
+
+#[test]
+fn a_reset_keeps_a_refusal_of_another_queued_message() {
+    for state in ["cancelled", "discarded", "refused"] {
+        let (mut h, command, other) = steering();
+        h.steer("t", 2, "s", None, Default::default(), "/clear");
+        let clear = h.pending_steers[1].uuid.clone();
+        assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+        let reset = json!({"type":"conversation_reset", "session_id":"s", "user_message_uuid":clear,
+            "new_conversation_id":"reset-marker"});
+        let events = heard(&mut h, reset);
+        assert!(matches!(
+            events.as_slice(),
+            [HarnessEvent::SteerAnswered {
+                steer: 2,
+                taken: Ok(())
+            }]
+        ));
+        let mut rejected = lifecycle(&other, state);
+        rejected.as_object_mut().unwrap().remove("session_id");
+        let events = heard(&mut h, rejected);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [HarnessEvent::SteerAnswered {
+                    steer: 1,
+                    taken: Err(_)
+                }]
+            ),
+            "{events:?}"
+        );
+        assert!(cancel_steer_reply(&mut h, &other, "success", false).is_empty());
+        let mut begin = cleared(init());
+        begin["user_message_uuids"] = json!([clear]);
+        assert!(heard(&mut h, begin).is_empty());
+        end_steer(&mut h, cleared(finish(&clear, json!([]))[1].clone()), TurnOutcome::Done);
+        next_prompt(&mut h);
+    }
 }
 
 #[test]
@@ -1210,7 +1283,7 @@ fn a_combined_init_can_acknowledge_only_messages_queued_for_this_turn() {
 }
 
 #[test]
-fn only_the_reported_session_can_finish_a_late_clear_even_after_an_intervening_init() {
+fn only_the_session_initialized_for_a_late_clear_can_finish_it() {
     for started in [false, true] {
         for stop in [false, true] {
             let (mut h, command, uuid, reset) = late_clear();
@@ -1240,16 +1313,37 @@ fn only_the_reported_session_can_finish_a_late_clear_even_after_an_intervening_i
             assert_eq!(h.stop_requested, stop);
             assert!(cancel_steer_reply(&mut h, &uuid, "success", false).is_empty());
             assert!(heard(&mut h, init()).is_empty());
-            let mut begin = init();
+            let mut begin = cleared(init());
             begin["user_message_uuids"] = json!([uuid]);
             let mut result = finish(&uuid, json!([]))[1].clone();
-            for session in ["other", "s"] {
+            result["user_message_uuids"] = json!([uuid]);
+            assert!(heard(&mut h, cleared(init())).is_empty());
+            assert!(heard(&mut h, cleared(result.clone())).is_empty());
+            for (key, value) in [
+                ("session_id", json!("s")),
+                ("session_id", json!(" ")),
+                ("user_message_uuids", json!([command])),
+                ("user_message_uuids", json!([uuid, command])),
+                ("parent_tool_use_id", json!("child")),
+                ("isReplay", json!(true)),
+                ("origin", json!({"kind":"task-notification"})),
+            ] {
+                let mut unrelated = begin.clone();
+                unrelated[key] = value;
+                assert!(heard(&mut h, unrelated).is_empty());
+                assert!(heard(&mut h, cleared(result.clone())).is_empty());
+            }
+            for session in ["other", "s", "reset-marker"] {
+                result["session_id"] = json!(session);
+                assert!(heard(&mut h, result.clone()).is_empty());
+            }
+            assert!(heard(&mut h, begin.clone()).is_empty());
+            for session in ["other", "s", "reset-marker"] {
                 begin["session_id"] = json!(session);
                 result["session_id"] = json!(session);
                 assert!(heard(&mut h, begin.clone()).is_empty());
                 assert!(heard(&mut h, result.clone()).is_empty());
             }
-            assert!(heard(&mut h, cleared(begin)).is_empty());
             assert!(heard(&mut h, cleared(lifecycle(&uuid, "started"))).is_empty());
             let expected = if stop { TurnOutcome::Stopped } else { TurnOutcome::Done };
             end_steer(&mut h, cleared(result), expected);
