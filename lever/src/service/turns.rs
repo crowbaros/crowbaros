@@ -5012,7 +5012,7 @@ impl Service {
             .map(str::to_string);
         let settled = !self.turns.deleting(thread_id) && !self.recorded().turn_end_unsaved(thread_id);
         // Kill the harness under a held Stop when an unsaved ending prevents opening a turn to stop it with.
-        if opens && self.turns.stop_held(thread_id) && self.recorded().turn_end_unsaved(thread_id) {
+        if opens && self.turns.harness_stop_time(thread_id).is_some() && self.recorded().turn_end_unsaved(thread_id) {
             self.request_kill_for_thread(
                 thread_id,
                 "it went on under a Stop while Lever could not record a turn for it",
@@ -5033,7 +5033,7 @@ impl Service {
             Ok(None) => return None,
             Err(err) => {
                 store_failed(log, &err);
-                if separate_prompt || self.turns.stop_held(thread_id) {
+                if separate_prompt || self.turns.harness_stop_time(thread_id).is_some() {
                     self.request_kill_for_thread(thread_id, "could not read the thread for a new harness turn");
                     return None;
                 }
@@ -5056,8 +5056,9 @@ impl Service {
             }
             OwnTurnSource::Callback | OwnTurnSource::Report { .. } => (self.turns.session_turn(thread_id), None),
         };
-        let thread_stopped = self.turns.stop_held(thread_id);
-        let held = thread_stopped || origin.is_some_and(|turn| self.recorded().harness_source_stopped(thread_id, turn));
+        let whole_thread = self.turns.harness_stop_time(thread_id).is_some();
+        let held = self.turns.stop_held(thread_id)
+            || origin.is_some_and(|turn| self.recorded().harness_source_stopped(thread_id, turn));
         let report_mode = if self.choosing_access(thread_id) {
             self.thread_harness(thread_id)
                 .and_then(|harness| harness.session_current_mode(&session_id))
@@ -5094,7 +5095,7 @@ impl Service {
         }
         if held {
             self.turns.session_ran(thread_id, turn);
-            self.cancel_parent(thread_id, &session_id, thread_stopped, None);
+            self.cancel_parent(thread_id, &session_id, whole_thread, None);
         }
         let report_from = if let Some((source, reference)) = report
             && source < turn
@@ -5147,7 +5148,7 @@ impl Service {
         let mut active = WorkingTurn::harness(turn, meta, dispatch);
         if held {
             let now = Instant::now();
-            active.request_stop(thread_stopped, now);
+            active.request_stop(whole_thread, now);
             self.turns.session_launches(thread_id).stop_held_report(turn, now);
         } else {
             self.begin_process_tracking(thread_id, turn);

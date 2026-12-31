@@ -1456,8 +1456,10 @@ impl<'a> Recorded<'a> {
             return Some(inherited(HelperStop::individual()));
         }
         if let Some(original) = original {
-            return (self.stop_caught(thread_id, original) || self.turn_stopped(thread_id, original))
-                .then(|| HelperStop::Thread(self.helper_stop_time(thread_id, original)));
+            return (self.held_launch_stop(thread_id, original).is_some()
+                || self.turn_stopping(thread_id, original)
+                || self.turn_stopped(thread_id, original))
+            .then(|| HelperStop::Thread(self.helper_stop_time(thread_id, original)));
         }
         self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread)
     }

@@ -247,18 +247,20 @@ fn a_stop_of_one_turn_leaves_a_command_of_another_running() {
     assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
 }
 
-fn held_after_stop(timeout: Duration, background: bool) -> Rig {
-    let mut rig = Rig::new(timeout);
-    let thread = rig.thread.clone();
-    let reader = |state: &str| HarnessEvent::SubagentUpdated {
-        thread_id: thread.clone(),
-        harness_subagent_id: "reader".into(),
+fn reader(thread: &str, session: &str, state: &str) -> HarnessEvent {
+    HarnessEvent::SubagentUpdated {
+        thread_id: thread.into(),
+        harness_subagent_id: session.into(),
         title: Some("Reader".into()),
         state: Some(state.into()),
         error: None,
         launch: None,
-    };
-    rig.harness.push_event(reader("working"));
+    }
+}
+
+fn held_after_stop_in(mut rig: Rig, timeout: Duration, background: bool) -> Rig {
+    let thread = rig.thread.clone();
+    rig.harness.push_event(reader(&thread, "reader", "working"));
     rig.heard();
     if background {
         rig.act("working");
@@ -266,7 +268,7 @@ fn held_after_stop(timeout: Duration, background: bool) -> Rig {
     }
     assert_eq!(rig.ask(&json!({"op":"stop","thread":thread}))["reply"], "ok");
     rig.harness.push_events([
-        reader("cancelled"),
+        reader(&thread, "reader", "cancelled"),
         HarnessEvent::PromptFinished {
             thread_id: thread.clone(),
             turn: 1,
@@ -278,6 +280,18 @@ fn held_after_stop(timeout: Duration, background: bool) -> Rig {
     rig.harness.take_calls();
     std::thread::sleep(timeout);
     rig
+}
+
+fn held_after_stop(timeout: Duration, background: bool) -> Rig {
+    held_after_stop_in(Rig::new(timeout), timeout, background)
+}
+
+fn held_after_stop_with_own_turns(timeout: Duration, background: bool) -> Rig {
+    let mut rig = Rig::open(HarnessKind::Acp, DEFAULT_IDLE_TIMEOUT, timeout);
+    rig.harness.report_own_turns();
+    rig.send();
+    rig.start();
+    held_after_stop_in(rig, timeout, background)
 }
 
 #[test]
@@ -294,9 +308,7 @@ fn output_under_a_held_stop_cannot_buy_a_background_command_more_time() {
     assert!(!rig.works());
 }
 
-#[test]
-fn a_new_message_from_another_thread_gets_time_to_stop_after_a_held_stop_expires() {
-    let mut rig = held_after_stop(Duration::from_secs(1), false);
+fn independent_message_with_helper_from(mut rig: Rig) -> Rig {
     let thread = rig.thread.clone();
     let send = json!({"op":"send","thread":thread,"text":"From a thread."});
     let sent = rig
@@ -306,14 +318,19 @@ fn a_new_message_from_another_thread_gets_time_to_stop_after_a_held_stop_expires
         .unwrap();
     assert_eq!(sent["reply"], "sent", "{sent}");
     rig.harness.take_calls();
-    rig.harness.push_event(HarnessEvent::SubagentUpdated {
-        thread_id: thread.clone(),
-        harness_subagent_id: "fresh".into(),
-        title: Some("Reader".into()),
-        state: Some("working".into()),
-        error: None,
-        launch: None,
-    });
+    rig.harness.push_event(reader(&thread, "fresh", "working"));
+    rig.heard();
+    rig
+}
+
+fn independent_message_with_helper(timeout: Duration) -> Rig {
+    independent_message_with_helper_from(held_after_stop(timeout, false))
+}
+
+#[test]
+fn a_new_message_from_another_thread_gets_time_to_stop_after_a_held_stop_expires() {
+    let mut rig = independent_message_with_helper(Duration::from_secs(1));
+    let thread = rig.thread.clone();
     rig.act("working");
     rig.act("background");
     rig.svc.on_wake(&mut rig.log);
@@ -326,6 +343,89 @@ fn a_new_message_from_another_thread_gets_time_to_stop_after_a_held_stop_expires
     assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
     assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
     assert_eq!(rig.record()["turns"][1]["state"], "working");
+}
+
+#[test]
+fn a_held_report_spares_an_independent_messages_helper_until_it_finishes() {
+    for (chunks, reports_own_turns) in [
+        (&["The ", "report."][..], false),
+        (&["Report."][..], false),
+        (&["Report."][..], true),
+    ] {
+        let quiet = chunks.len() == 1 && !reports_own_turns;
+        let base = if reports_own_turns {
+            held_after_stop_with_own_turns(Duration::ZERO, false)
+        } else {
+            held_after_stop(Duration::ZERO, false)
+        };
+        let mut rig = independent_message_with_helper_from(base);
+        let thread = rig.thread.clone();
+        finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
+        assert_eq!(rig.record()["turns"][1]["state"], "done");
+        assert!(task_cancellations(&rig.harness).is_empty());
+        for &text in chunks {
+            rig.harness.push_event(HarnessEvent::TextChunk {
+                thread_id: thread.clone(),
+                text: text.into(),
+            });
+            rig.heard();
+        }
+        rig.svc.on_wake(&mut rig.log);
+        let record = rig.record();
+        assert_eq!(record["turns"][1]["subagents"][0]["state"], "working", "{record}");
+        assert_eq!(rig.harness.take_cancelled_prompts(), [("s-1".into(), None)]);
+        assert_eq!(record["turns"][2]["state"], if quiet { "stopped" } else { "working" });
+        rig.harness.push_event(reader(&thread, "fresh", "done"));
+        rig.heard();
+        rig.svc.on_wake(&mut rig.log);
+        let record = rig.record();
+        assert_eq!(record["turns"][1]["subagents"][0]["state"], "done", "{record}");
+        assert_eq!(record["turns"][2]["state"], "stopped", "{record}");
+        assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], quiet);
+    }
+}
+
+fn reader_with_turn(thread: &str, session: &str, state: &str, turn: Option<u64>) -> HarnessEvent {
+    HarnessEvent::SubagentUpdated {
+        thread_id: thread.into(),
+        harness_subagent_id: session.into(),
+        title: Some("Reader".into()),
+        state: Some(state.into()),
+        error: None,
+        launch: turn.map(|turn| crowbar_lever::harness::SubagentLaunch {
+            turn: Some(turn),
+            ..Default::default()
+        }),
+    }
+}
+
+#[test]
+fn a_finished_helper_does_not_stop_a_nested_helper_in_a_new_message() {
+    for turn in [None, Some(2)] {
+        let mut rig = held_after_stop(Duration::from_millis(300), false);
+        let thread = rig.thread.clone();
+        let send = json!({"op":"send","thread":thread,"text":"From a thread."});
+        assert_eq!(
+            rig.svc
+                .handle_thread_request(2, true, &thread, &send, &mut rig.log)
+                .reply
+                .unwrap()["reply"],
+            "sent"
+        );
+        rig.harness.take_calls();
+        rig.harness.register_subagent("nested", Some("parent"));
+        rig.harness
+            .push_event(reader_with_turn(&thread, "parent", "completed", turn));
+        rig.heard();
+        rig.harness
+            .push_event(reader_with_turn(&thread, "nested", "working", turn));
+        rig.heard();
+        assert!(
+            task_cancellations(&rig.harness).is_empty(),
+            "nested helper was cancelled for {turn:?}"
+        );
+        assert_eq!(rig.record()["turns"][1]["state"], "working");
+    }
 }
 
 #[test]

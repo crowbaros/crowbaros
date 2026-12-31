@@ -3589,7 +3589,10 @@ Apply these rules at each step of a
   first Stop deadline. Its helpers and commands share that deadline.
   They cannot extend the deadline of work already asked to stop.
   A new message from another thread can start its own work while
-  the hold still applies to earlier work and automatic reports.
+  the hold still applies to earlier work and automatic reports. Its
+  main-session permission requests are declined until the person sends
+  an accepted message. Helpers and commands inherit the new turn's narrowed
+  scope.
   Retry a failed write without cancelling the same work twice. A Stop
   for the whole session can follow one for a prompt, helper or command
   without extending an existing deadline. Before ending a harness,
