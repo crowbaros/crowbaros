@@ -1236,6 +1236,37 @@ fn stop_in_side_withdraws_every_message_it_still_has_queued() {
 }
 
 #[test]
+fn a_side_stop_waits_for_the_withdrawn_parent_turn_to_be_saved() {
+    for running in [false, true] {
+        let mut beside = Beside::new("full-access");
+        let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+        beside.record_unprompted_parent_turn(running);
+        beside.pair.db.execute_batch(
+            "CREATE TRIGGER refuse_end BEFORE UPDATE OF state ON turns WHEN NEW.state='stopped' AND NEW.turn_number=3
+             BEGIN SELECT RAISE(ABORT,'full'); END;
+             CREATE TRIGGER refuse_stop BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+             AND NEW.key='stopping_turn:'||(SELECT id FROM turns WHERE turn_number=3)
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        ).unwrap();
+        let stop = json!({"op":"stop","thread":side});
+        for _ in 0..2 {
+            let refused = beside.person(stop.clone());
+            assert_eq!(refused["code"], "storage-error", "{refused}");
+            beside.wake();
+        }
+        beside.pair.db.execute_batch("DROP TRIGGER refuse_stop").unwrap();
+        beside.wake();
+        let saved = beside.person(stop);
+        assert_eq!(saved["reply"], "ok", "{saved}");
+        beside.pair.db.execute_batch("DROP TRIGGER refuse_end").unwrap();
+        let path = std::path::Path::new(beside.pair.db.path().unwrap());
+        let reopened = Store::open(path, unix_now()).unwrap();
+        assert_eq!(reopened.turn_state(&parent, 3).unwrap(), Some(TurnState::Stopped));
+        reopened.close().unwrap();
+    }
+}
+
+#[test]
 fn stop_in_side_withdraws_a_message_whose_parent_turn_has_not_been_prompted() {
     for running in [false, true] {
         for write_again in [false, true] {

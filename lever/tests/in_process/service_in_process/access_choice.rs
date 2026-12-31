@@ -442,6 +442,47 @@ pub(super) fn refuse_start(
 }
 
 #[test]
+fn a_saved_stop_takes_precedence_over_a_held_access_choice() {
+    for (share, shutdown) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = TempDir::new();
+        let fulcrum = FakeShareFulcrum::start(&dir.0);
+        let (mut svc, handle, mut log, path) =
+            build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+        let mut send = json!({"op":"send","text":"Read the draft","mode":"auto"});
+        if share {
+            let text = "A short draft";
+            fulcrum.set_clipboard(json!({"reply":"clipboard","empty":false,"mime":"text/plain","text":text,"bytes":text.len(),"truncated":false}));
+            fulcrum.grant("pending:abc123", "once");
+            send["shares"] = json!([{"kind":"clipboard","scope":"once","share_thread":"pending:abc123"}]);
+        }
+        let (thread, _) = wait_for_access(&mut svc, &handle, &mut log, send);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(db.execute(
+            "INSERT INTO meta(key,value) SELECT 'stopping_turn:'||id,'1' FROM turns WHERE thread_id=?1 AND turn_number=1",
+            [&thread],
+        ).unwrap(), 1);
+        if shutdown {
+            svc.shutdown(&mut log).unwrap();
+        } else {
+            drop(svc);
+        }
+        let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+        let resumed = request(&mut svc, &mut log, json!({"op":"resume","thread":thread}));
+        assert_eq!(resumed["turns"][0]["state"], "stopped", "{resumed}");
+        assert_eq!(resumed["turns"][0]["requests"][0]["state"], "withdrawn", "{resumed}");
+        let marks: i64 = db
+            .query_row(
+                "SELECT count(*) FROM meta WHERE key GLOB 'held_access:*' OR key GLOB 'stopping_turn:*'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marks, 0);
+        assert!(handle.calls().is_empty());
+    }
+}
+
+#[test]
 fn stop_withdraws_the_choice_and_restart_never_sends_the_message() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);

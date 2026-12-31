@@ -2227,8 +2227,7 @@ fn a_turn_stop_before_confirmation_survives_shutdown_with_the_right_scope() {
     }
 }
 
-#[test]
-fn a_turn_stop_that_could_not_be_saved_is_retried_before_lever_acknowledges_it() {
+fn refused_turn_stop() -> (Pair, Value) {
     let mut pair = Pair::new("full-access");
     pair.db
         .execute_batch(
@@ -2250,10 +2249,48 @@ fn a_turn_stop_that_could_not_be_saved_is_retried_before_lever_acknowledges_it()
             .any(|call| matches!(call,RecordedCall::CancelSession {session_id} if session_id=="chapter"))
     );
     pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    (pair, stop)
+}
+
+#[test]
+fn a_turn_stop_that_could_not_be_saved_is_retried_before_lever_acknowledges_it() {
+    let (mut pair, _) = refused_turn_stop();
     pair.service.on_wake(&mut pair.log);
     let reopened = Store::open(std::path::Path::new(pair.db.path().unwrap()), unix_now()).unwrap();
     assert_eq!(reopened.turn_state(&pair.target, 1).unwrap(), Some(TurnState::Stopped));
     reopened.close().unwrap();
+}
+
+#[test]
+fn a_repeated_stop_can_succeed_as_soon_as_storage_recovers() {
+    let (mut pair, stop) = refused_turn_stop();
+    let reply = pair
+        .service
+        .handle_request(5, true, false, &stop, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let reopened = Store::open(std::path::Path::new(pair.db.path().unwrap()), unix_now()).unwrap();
+    assert_eq!(reopened.turn_state(&pair.target, 1).unwrap(), Some(TurnState::Stopped));
+    reopened.close().unwrap();
+}
+
+#[test]
+fn a_confirmed_end_releases_the_thread_before_the_next_stop_retry() {
+    let (mut pair, _) = refused_turn_stop();
+    pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: pair.target.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Stopped,
+    });
+    pair.service.on_harness_readable(&mut pair.log);
+    let send = json!({"op":"send","thread":pair.target,"text":"Next"});
+    let reply = pair
+        .service
+        .handle_request(5, true, false, &send, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "sent", "{reply}");
 }
 
 #[test]
