@@ -3131,3 +3131,81 @@ os.waitpid(worker, 0)
     assert_eq!(visible[0].project.as_deref(), Some("book"));
     assert!(!groups.copy_in_use("review", None, &[]));
 }
+
+#[test]
+fn one_cleanup_pass_direct_stop_keeps_a_moved_commands_exits_and_rechecks_its_forks() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut groups, mut harness, mut read_pid) = moved_worker(
+        r#"import os, signal, subprocess
+r, w = os.pipe()
+if os.fork() == 0:
+    signal.alarm(30)
+    os.setpgid(0, 0)
+    print(os.getpid(), flush=True)
+    input()
+    os.close(w)
+    input()
+    short = os.fork()
+    if short == 0:
+        os._exit(17)
+    print(short, flush=True)
+    input()
+    late = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    print(late.pid, flush=True)
+    input()
+    os._exit(0)
+os.close(w)
+os.read(r, 1)
+"#,
+    );
+    let worker = read_pid();
+    let member = sys::LiveProcess::read(worker).unwrap().member();
+    let mut input = harness.stdin.take().unwrap();
+    assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+    groups.retire("review", Some(harness.id()));
+    writeln!(input).unwrap();
+    assert!(harness.wait().unwrap().success());
+    groups.prune_fallback_groups("review", &[]);
+    writeln!(input).unwrap();
+    let short = read_pid();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while sys::process_state(short) != Some('Z') && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(sys::process_state(short), Some('Z'));
+    assert!(!groups.pid_belongs_to_thread("other", short, None, &[]));
+    let belongs = groups.pid_belongs_to_thread("review", short, None, &[]);
+    assert!(!groups.thread_child_pids("review", None, &[]).contains(&short));
+    sys::REFUSE_SIGNALS_TO.set(Some(worker));
+    assert!(groups.kill_thread_group("review", &[]).is_empty());
+    let marked = groups.ending_member("review", member);
+    let scheduled = groups.next_fallback_check().is_some();
+    writeln!(input, "fork").unwrap();
+    let late = read_pid();
+    let late_fd = sys::PidFd::open(late).unwrap();
+    let fork = sys::LiveProcess::read(late).unwrap().member();
+    sys::REFUSE_SIGNALS_TO.set(Some(late));
+    assert!(groups.kill_thread_group("review", &[]).is_empty());
+    sys::REFUSE_SIGNALS_TO.set(None);
+    reap_workers(&[worker, short], &[late]);
+    groups.forget_reaped_groups();
+    let retried = groups.ending_member("review", fork);
+    if let Some(next) = groups.next_fallback_check() {
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !late_fd.has_exited() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stopped = late_fd.has_exited();
+    let _ = late_fd.terminate(true);
+    reap_workers(&[late], &[]);
+    groups.forget_reaped_groups();
+    assert!(belongs);
+    assert!(marked && scheduled);
+    assert!(retried && stopped);
+    assert!(groups.next_fallback_check().is_none());
+}

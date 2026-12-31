@@ -482,6 +482,8 @@ impl CgroupManager {
     }
 
     pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
+        let commands = self.moved_commands(thread_id);
+        let pass = (!commands.is_empty()).then(sys::cleanup_pass);
         let mut pending = self.retry_children(keep_pids, |child| child.belongs_to(thread_id));
         self.retired_groups.remove(thread_id);
         if let Some(leaf) = self.thread_leaf(thread_id) {
@@ -499,13 +501,15 @@ impl CgroupManager {
                 pending.extend(self.end_fallback_group(thread_id, pgid, started, keep_pids));
             }
         }
-        for root in self.moved_commands(thread_id) {
+        for root in commands {
             if !self.ending_children.contains_key(&root)
                 && let Some(tree) = self.hold_command(thread_id, root, keep_pids)
             {
                 pending.extend(self.kill_fallback_tree(tree, keep_pids));
             }
         }
+        drop(pass);
+        let pending = self.finish_standalone(pending, |_| keep_pids.to_vec());
         self.retire_remaining_work(thread_id);
         pending
     }
@@ -515,12 +519,9 @@ impl CgroupManager {
             return None;
         }
         sys::LiveProcess::read(root.0)?;
-        let claim = |pid| self.command_member(thread, root, pid).unwrap_or(false);
-        let tree = sys::HeldTree::command(root.0, root.1, keep, claim);
-        if tree.is_none() {
-            sys::kill_command(root.0, root.1, keep, claim, |pid| self.fallback_target(pid));
-        }
-        tree
+        sys::HeldTree::command(root.0, root.1, keep, |pid| {
+            self.command_member(thread, root, pid).unwrap_or(false)
+        })
     }
 
     fn end_fallback_group(&mut self, thread: &str, pgid: u32, started: u64, keep: &[u32]) -> Option<sys::HeldTree> {
@@ -799,7 +800,6 @@ impl CgroupManager {
 
     pub(crate) fn retry_fallback_kills(&mut self, keep_for: impl Fn(u32) -> Vec<u32>) -> Vec<sys::HeldTree> {
         let mut pending = Vec::new();
-        let deferred = sys::cleanup_started().is_some();
         let pass = sys::cleanup_pass();
         let now = pass.began;
         self.retry_interrupted_actions(now);
@@ -825,7 +825,15 @@ impl CgroupManager {
         self.stopping = stopping;
         self.forget_reaped_groups();
         drop(pass);
-        if !deferred {
+        self.finish_standalone(pending, keep_for)
+    }
+
+    fn finish_standalone(
+        &mut self,
+        mut pending: Vec<sys::HeldTree>,
+        keep_for: impl Fn(u32) -> Vec<u32>,
+    ) -> Vec<sys::HeldTree> {
+        if sys::cleanup_started().is_none() {
             while let Some(tree) = pending.pop() {
                 std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
                 let _pass = sys::cleanup_pass();
@@ -1139,10 +1147,21 @@ impl CgroupManager {
         {
             return self.fallback_target(pid);
         }
-        if let Some(started) = sys::start_time(pid)
-            && self.command_owner((pid, started)) == Some(thread_id)
+        if self.has_move_history(thread_id)
+            && let Some(process) = sys::LiveProcess::including_zombie(pid)
         {
-            return self.command_member(thread_id, (pid, started), pid).unwrap_or(false);
+            let id = (pid, process.started);
+            if self.command_owner(id) == Some(thread_id) {
+                return self.command_member(thread_id, id, pid).unwrap_or(false);
+            }
+            if !keep_harnesses.contains(&process.parent)
+                && sys::LiveProcess::verified_parent_of_exit(pid).is_some()
+                && self
+                    .command_ancestor(process)
+                    .is_ok_and(|owner| owner.as_deref() == Some(thread_id))
+            {
+                return true;
+            }
         }
         // Also match un-reaped zombies in fallback PGIDs so wait(process_exited) can open a pidfd without racing.
         if let Some(groups) = self.fallback_groups.get(thread_id) {

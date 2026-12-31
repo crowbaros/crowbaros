@@ -1296,13 +1296,17 @@ impl LiveProcess {
             self.verified_session_leader()
                 .filter(|leader| recorded((leader.pid, leader.started)))
         } else {
-            self.verified_parent()
+            self.parent_of_current(Self::including_zombie)
         }
     }
 
     pub(crate) fn verified_parent(self) -> Option<Self> {
+        self.parent_of_current(Self::read)
+    }
+
+    fn parent_of_current(self, read_child: impl FnOnce(u32) -> Option<Self>) -> Option<Self> {
         let parent = Self::read(self.parent)?;
-        (parent.started <= self.started && Self::read(self.pid) == Some(self)).then_some(parent)
+        (parent.started <= self.started && read_child(self.pid) == Some(self)).then_some(parent)
     }
 }
 
@@ -1721,16 +1725,6 @@ pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
         },
         |_| true,
     );
-}
-
-pub(crate) fn kill_command(
-    root: u32,
-    started: u64,
-    keep: &[u32],
-    claim: impl Fn(u32) -> bool,
-    eligible: impl Fn(u32) -> bool,
-) {
-    hold_and_kill(|| live_of_harness(root, started, keep), claim, eligible);
 }
 
 pub(crate) fn kill_fallback_group(

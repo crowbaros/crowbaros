@@ -39,9 +39,9 @@ use process::{
 pub(crate) use process::{
     CleanupPass, GroupMember, HeldTree, LiveProcess, boot_ticks, cleanup_pass, cleanup_started, command_arguments,
     group_gone, group_needs_recheck, identity_ended, is_harness_helper, is_mcp_bridge_process, kill_captured_harness,
-    kill_command, kill_fallback_group, limit_allocator_arenas, live_session, note_unreadable_process,
-    original_group_remains, parent_group_session, pid_is_dead, process_resources, reap_with_snapshot, retired_worker,
-    retry_process_group, working_folders_except,
+    kill_fallback_group, limit_allocator_arenas, live_session, note_unreadable_process, original_group_remains,
+    parent_group_session, pid_is_dead, process_resources, reap_with_snapshot, retired_worker, retry_process_group,
+    working_folders_except,
 };
 pub use process::{
     GroupHandle, PidFd, ProcEvent, ProcEventBatch, ProcEvents, ProcessExitStatus, ReapedOrphan, become_subreaper,
