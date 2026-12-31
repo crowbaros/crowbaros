@@ -4546,7 +4546,7 @@ fn the_terminal_lists_the_same_recovery_point_for_a_launch_and_a_delegate() {
 
 #[test]
 fn selective_undo_in_the_terminal_previews_conflicts_rechecks_and_takes_back_an_undo() {
-    let gives = GivesCopies::new();
+    let mut gives = GivesCopies::new();
     let text = gives.book.join("text");
     fs::write(&text, "one\ntwo\nthree\n").unwrap();
     let mut writing = Running::start(gives.agent(&["--resume", &gives.thread, "Revise the outline"]));
@@ -4554,6 +4554,10 @@ fn selective_undo_in_the_terminal_previews_conflicts_rechecks_and_takes_back_an_
     fs::write(&text, "revised\ntwo\nthree\n").unwrap();
     fs::write(gives.lab.directory.join("go"), "").unwrap();
     assert_eq!(writing.ended(), 0);
+    wait_for("the revision’s file comparison", || {
+        let record = gives.ask(json!({"op":"resume","thread":gives.thread}));
+        record["turns"][1]["changes"].is_object()
+    });
     let choice = ["files-before", &gives.thread, "--all-turns"];
     let review = gives.run(&choice);
     assert_eq!(review.status, 0, "{review:?}");
