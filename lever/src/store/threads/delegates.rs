@@ -91,6 +91,16 @@ fn chosen_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
         .get::<_, Option<String>>("choice")?
         .map(|value| from_json(row, "choice", &value))
         .transpose()?;
+    if let Some(choice) = &target.saved
+        && !matches!(choice.members.as_slice(), [member]
+            if member.target.matches(&target.instance, &target.model, &target.effort))
+    {
+        return Err(rusqlite::Error::FromSqlConversionFailure(
+            row.as_ref().column_index("choice")?,
+            rusqlite::types::Type::Text,
+            "The saved member does not match this assignment.".into(),
+        ));
+    }
     Ok(target)
 }
 

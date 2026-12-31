@@ -3627,6 +3627,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   can require capabilities the child already has. Check all members
   before accepting a team. Keep the person's exact choices, including
   access and any return, through the queue and confirmation.
+- **Keep a choice separate from its retry.** For a message, use the
+  turn and member position in `message_member:`. For a task, use its
+  saved ID, role and definition revision, target, access and placement.
+  Two members can have the same role and target. A system copy and
+  an ordinary assignment have separate retries. Record the prior and
+  new task IDs in `task_retry:` when starting a retry. Consuming it
+  cannot remove a refused teammate’s limit. Keep that limit with the
+  member even when another task takes its place. Build the proposal,
+  including any alternative placement, from one reading of these choices.
+  Refuse the request if they cannot be read. Check them again at admission
+  and ask before granting wider access.
 - **Return by thread identity.** A saved name carries no history. Keep
   the role and sources on the task. Only the same parent in the same
   project can explicitly continue an idle member with the same role,

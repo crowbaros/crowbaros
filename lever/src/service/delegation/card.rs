@@ -17,7 +17,7 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) allowed: bool,
     pub(in crate::service) unreviewed: bool,
     freely: bool,
-    selection: Result<Selection, String>,
+    selection: Selection,
 }
 
 impl Proposal {
@@ -93,15 +93,7 @@ impl Service {
         request: DelegateGroup,
         shown: Option<&[Proposed]>,
     ) -> Result<Proposal, super::RequestOutcome> {
-        let record = self.recorded();
-        let selection = record
-            .turn_delegate(&request.thread, request.turn)
-            .and_then(|current| match current {
-                Some((turn, target)) => Ok(Selection::Current(turn, Box::new(target))),
-                None => record
-                    .standing_choices(&request.thread, request.turn)
-                    .map(Selection::Earlier),
-            });
+        let selection = self.assignment_selection(&request)?;
         if let Some(FleetGroup::Handoff { assignment, .. }) = &request.fleet {
             self.check_handoff(&request)?;
             self.check_paired_parent(&parent, &request.thread, request.turn, assignment.work.access)?;
@@ -116,7 +108,13 @@ impl Service {
                 allowed: false,
             });
         }
-        let members = self.propose(&self.agent_of(&request.thread), &parent, &request, shown)?;
+        let members = self.propose_with_targets(
+            &self.agent_of(&request.thread),
+            &parent,
+            &request,
+            shown,
+            selection.targets(),
+        )?;
         let unreviewed = self.needs_unreviewed_consent(&request.thread, &parent, &members)?;
         let mut work = self.describe_work(&parent, &request, &members);
         if unreviewed {
@@ -132,9 +130,7 @@ impl Service {
             request,
             members,
         };
-        if let Ok(selection) = &proposal.selection {
-            selection.apply(&mut proposal.request, &proposal.members);
-        }
+        proposal.selection.apply(&mut proposal.request, &proposal.members);
         Ok(proposal)
     }
 
@@ -270,10 +266,7 @@ impl Service {
             .members
             .iter()
             .any(|member| member.needs_the_person(proposal.freely));
-        let unread = replaced.is_err();
-        let replaced = replaced.unwrap_or_default();
-        if !(request.is_outgoing() || asks_first || unread || proposal.unreviewed || access_asks || replaced.is_some())
-        {
+        if !(request.is_outgoing() || asks_first || proposal.unreviewed || access_asks || replaced.is_some()) {
             return None;
         }
         let starting = proposal
@@ -319,7 +312,12 @@ impl Service {
                 detail.push_str(" Lever makes a waiting task’s copy when it starts.");
             }
         }
-        let system_copy = self.system_copy_instead(&proposal.parent, request, &proposal.members);
+        let system_copy = self.system_copy_instead(
+            &proposal.parent,
+            request,
+            &proposal.members,
+            proposal.selection.targets(),
+        );
         if system_copy.is_some() {
             detail.push_str("\n\n");
             detail.push_str(crowbar_protocol::lever::TaskSystemCopy::PLACEMENT);
@@ -333,7 +331,7 @@ impl Service {
         })
     }
 
-    fn replaced_choice(&self, proposal: &Proposal) -> Result<Option<Replaced>, String> {
+    fn replaced_choice(&self, proposal: &Proposal) -> Option<Replaced> {
         let request = &proposal.request;
         let (thread, turn) = (request.thread.as_str(), request.turn);
         let other_group = || {
@@ -342,28 +340,28 @@ impl Service {
                 .unwrap_or(true)
                 || self.has_pending_assign(thread, turn, &request.key)
         };
-        let chosen = match proposal.selection.as_ref().map_err(Clone::clone)? {
-            Selection::Earlier(chosen) => chosen,
+        let chosen = match &proposal.selection {
+            Selection::Earlier { standing, .. } => standing,
             Selection::Current(_, requested) => {
                 let exact = !request.is_outgoing() && matches_choice(request, &proposal.members, requested);
                 let already_assigned = other_group();
                 if exact && !already_assigned {
-                    return Ok(None);
+                    return None;
                 }
                 let mut proposed = target_names(&request.assignments);
                 if already_assigned && request.assignments.len() == 1 {
                     proposed.insert_str(0, "additional assignment: ");
                 }
-                return Ok(Some(Replaced {
+                return Some(Replaced {
                     requested: requested_label(requested),
                     proposed,
                     tasks: Vec::new(),
-                }));
+                });
             }
         };
         let retry = !request.is_outgoing() && !request.retries.is_empty() && !self.has_pending_retry(request);
         if chosen.is_empty() || retry {
-            return Ok(None);
+            return None;
         }
         let mut requested = Vec::new();
         let mut tasks = Vec::new();
@@ -383,10 +381,10 @@ impl Service {
             }
             tasks.push(choice.task.clone());
         }
-        Ok(Some(Replaced {
+        Some(Replaced {
             requested: requested.join(", "),
             proposed: target_names(&request.assignments),
             tasks,
-        }))
+        })
     }
 }

@@ -136,6 +136,25 @@ impl Service {
         request: &DelegateGroup,
         shown: Option<&[Proposed]>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
+        let selection = match requester {
+            DelegateRequester::Person => None,
+            DelegateRequester::Agent { .. } => Some(self.assignment_selection(request)?),
+        };
+        let targets = selection
+            .as_ref()
+            .map(|selection| selection.targets())
+            .unwrap_or_default();
+        self.propose_with_targets(requester, parent, request, shown, targets)
+    }
+
+    pub(super) fn propose_with_targets(
+        &self,
+        requester: &DelegateRequester,
+        parent: &ThreadMeta,
+        request: &DelegateGroup,
+        shown: Option<&[Proposed]>,
+        mut chosen: ChosenTargets<'_>,
+    ) -> Result<Vec<Proposed>, RequestOutcome> {
         if request.team.is_some() && request.team_offer.is_none() {
             return Err(refused("Check the team before giving it work."));
         }
@@ -156,14 +175,11 @@ impl Service {
             )));
         }
         let giving = self.giving(&request.thread, parent)?;
-        let mut chosen = match requester {
-            DelegateRequester::Person => ChosenTargets::default(),
-            DelegateRequester::Agent { .. } => self.chosen_targets(request)?,
-        };
         let mut proposed = Vec::with_capacity(needed);
         for (index, choice) in request.assignments.iter().enumerate() {
-            let place = shown.and_then(|shown| shown.get(index)?.place());
-            let chosen = chosen.take_access(request, index, place);
+            let shown = shown.and_then(|shown| shown.get(index));
+            let place = shown.and_then(Proposed::place);
+            let chosen = chosen.take_access(request, index, shown);
             let mut member = match self.propose_one(&giving, parent, request, (index, place), chosen) {
                 Ok(Proposed::Start {
                     given: Given::Limited(access, Some(why)),

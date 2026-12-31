@@ -10,34 +10,48 @@ pub(super) fn in_system_copy(choice: &Assignment, shown: Option<&Place>) -> bool
 
 pub(super) enum Selection {
     Current(u64, Box<TurnDelegate>),
-    Earlier(Vec<StandingChoice>),
+    Earlier {
+        standing: Vec<StandingChoice>,
+        limits: Vec<TurnDelegate>,
+    },
 }
 
 #[derive(Default)]
-pub(super) struct ChosenTargets {
-    limits: Vec<TurnDelegate>,
-    standing: Vec<StandingChoice>,
+pub(super) struct ChosenTargets<'a> {
+    limits: &'a [TurnDelegate],
+    standing: &'a [StandingChoice],
+    available: Vec<&'a StandingChoice>,
 }
 
-impl ChosenTargets {
+impl Selection {
+    pub(super) fn targets(&self) -> ChosenTargets<'_> {
+        match self {
+            Self::Current(_, target) => ChosenTargets {
+                limits: std::slice::from_ref(target.as_ref()),
+                ..ChosenTargets::default()
+            },
+            Self::Earlier { standing, limits } => ChosenTargets {
+                limits,
+                standing,
+                available: standing
+                    .iter()
+                    .filter(|item| item.remote.is_none() && item.system_copy)
+                    .collect(),
+            },
+        }
+    }
+}
+
+impl ChosenTargets<'_> {
     pub(super) fn take_access(
         &mut self,
         request: &DelegateGroup,
         index: usize,
-        place: Option<&Place>,
+        shown: Option<&Proposed>,
     ) -> Option<DelegateAccess> {
         let choice = &request.assignments[index];
-        let retry = if in_system_copy(choice, place)
-            && let Some(item) = self
-                .standing
-                .iter_mut()
-                .find(|item| item.system_copy && !item.retried && matches_retry(request, &item.target, index, None))
-        {
-            item.retried = true;
-            true
-        } else {
-            false
-        };
+        let retry = in_system_copy(choice, shown.and_then(Proposed::place))
+            && take_retry(&mut self.available, request, index, shown).is_some();
         let same_role = |target: &TurnDelegate| {
             target.saved.as_ref().is_some_and(|saved| {
                 saved.members.iter().any(|member| {
@@ -46,7 +60,10 @@ impl ChosenTargets {
                 })
             })
         };
-        let standing = self.standing.iter().filter(|item| !retry || item.system_copy);
+        let standing = self
+            .standing
+            .iter()
+            .filter(|item| item.remote.is_none() && (!retry || item.system_copy));
         let targets = self.limits.iter().chain(
             standing
                 .clone()
@@ -68,20 +85,16 @@ impl ChosenTargets {
 }
 
 impl Service {
-    pub(super) fn chosen_targets(&self, request: &DelegateGroup) -> Result<ChosenTargets, RequestOutcome> {
+    pub(super) fn assignment_selection(&self, request: &DelegateGroup) -> Result<Selection, RequestOutcome> {
         let record = self.recorded();
-        if let Some((_, target)) = record.turn_delegate(&request.thread, request.turn).map_err(storage)? {
-            return Ok(ChosenTargets {
-                limits: vec![target],
-                standing: Vec::new(),
-            });
+        if let Some((turn, target)) = record.turn_delegate(&request.thread, request.turn).map_err(storage)? {
+            return Ok(Selection::Current(turn, Box::new(target)));
         }
-        let limits = record.report_limits(&request.thread, request.turn).map_err(storage)?;
-        let mut standing = record
+        let standing = record
             .standing_choices(&request.thread, request.turn)
-            .unwrap_or_default();
-        standing.retain(|item| item.remote.is_none());
-        Ok(ChosenTargets { limits, standing })
+            .map_err(storage)?;
+        let limits = record.report_limits(&request.thread, request.turn).map_err(storage)?;
+        Ok(Selection::Earlier { standing, limits })
     }
 }
 
@@ -132,11 +145,11 @@ fn take_retry<'a>(
     remaining: &mut Vec<&'a StandingChoice>,
     request: &DelegateGroup,
     index: usize,
-    member: &Proposed,
+    member: Option<&Proposed>,
 ) -> Option<&'a StandingChoice> {
-    let system_copy = in_system_copy(&request.assignments[index], member.place());
+    let system_copy = in_system_copy(&request.assignments[index], member.and_then(Proposed::place));
     let matched = remaining.iter().position(|item| {
-        !item.retried && item.system_copy == system_copy && matches_retry(request, &item.target, index, Some(member))
+        !item.retried && item.system_copy == system_copy && matches_retry(request, &item.target, index, member)
     })?;
     Some(remaining.swap_remove(matched))
 }
@@ -161,7 +174,7 @@ fn keep_refused(
         let mut claimed = Vec::new();
         let mut changed = Vec::new();
         for &index in indices {
-            if let Some(item) = take_retry(&mut remaining, request, index, &members[index]) {
+            if let Some(item) = take_retry(&mut remaining, request, index, Some(&members[index])) {
                 claimed.push((index, item));
             } else {
                 changed.push(index);
@@ -218,7 +231,7 @@ fn keep_refused(
 
 impl Selection {
     pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed]) {
-        if let Self::Earlier(chosen) = self
+        if let Self::Earlier { standing: chosen, .. } = self
             && request.replaces.is_empty()
         {
             if chosen.iter().all(|item| item.remote.is_none()) {
@@ -227,7 +240,7 @@ impl Selection {
                     .iter()
                     .enumerate()
                     .map(|(index, member)| {
-                        take_retry(&mut remaining, request, index, member).map(|item| item.task.clone())
+                        take_retry(&mut remaining, request, index, Some(member)).map(|item| item.task.clone())
                     })
                     .collect::<Option<Vec<_>>>()
                     .unwrap_or_default();
@@ -239,8 +252,10 @@ impl Selection {
         request.unapproved = refused.iter().map(|&index| (index, None)).collect();
         match self {
             Self::Current(turn, target) => request.message_choice = Some((*turn, target.clone())),
-            Self::Earlier(chosen) if !refused.is_empty() => keep_refused(request, members, chosen, &starts, &refused),
-            Self::Earlier(_) => {}
+            Self::Earlier { standing: chosen, .. } if !refused.is_empty() => {
+                keep_refused(request, members, chosen, &starts, &refused)
+            }
+            Self::Earlier { .. } => {}
         }
     }
 }
