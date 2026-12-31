@@ -2201,6 +2201,7 @@ impl ClaudeHarness {
                         steer: steer.steer_id,
                         taken: Ok(()),
                     });
+                    self.continue_after_steer(value, steer.uuid);
                     self.flush_deferred_turn_finish(events);
                 }
             }
@@ -2226,6 +2227,40 @@ impl ClaudeHarness {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn stop_deferred_prompt(&mut self, session: &str, turn: Option<u64>) {
+        if let Some((id, thread, outcome)) = &mut self.deferred_turn_finish
+            && turn.is_none_or(|turn| turn == *id)
+            && self.session_to_thread.get(session) == Some(thread)
+            && matches!(outcome, TurnOutcome::Done)
+        {
+            *outcome = TurnOutcome::Stopped;
+        }
+    }
+
+    fn continue_after_steer(&mut self, value: &Value, uuid: String) {
+        if self.active_turn.is_some()
+            || self.own_turn != OwnTurn::None
+            || !self.prompt_taken
+            || !caller::main_event(value)
+        {
+            return;
+        }
+        let Some(session) = value["session_id"].as_str() else {
+            return;
+        };
+        if let Some((turn, thread, outcome)) = self.deferred_turn_finish.take_if(|(_, thread, outcome)| {
+            matches!(outcome, TurnOutcome::Done | TurnOutcome::Stopped)
+                && self.session_to_thread.get(session) == Some(thread)
+        }) {
+            self.active_turn = Some((turn, thread));
+            self.prompt_uuid = Some(uuid);
+            self.suggestion_source = None;
+            if outcome == TurnOutcome::Stopped {
+                self.stop_main_run(false);
+            }
         }
     }
 

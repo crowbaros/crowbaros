@@ -1290,8 +1290,9 @@ impl Harness for ClaudeHarness {
         self.send_json(&line);
     }
 
-    fn cancel_prompt(&mut self, _session_id: &str, turn: Option<u64>) {
+    fn cancel_prompt(&mut self, session_id: &str, turn: Option<u64>) {
         if let Some(turn) = turn {
+            self.stop_deferred_prompt(session_id, Some(turn));
             let pending = self
                 .pending_prompt
                 .behind_report
@@ -1377,6 +1378,7 @@ impl Harness for ClaudeHarness {
 
     fn cancel_session(&mut self, session_id: &str) {
         let Some(owner) = self.task_to_thread.get_mut(session_id) else {
+            self.stop_deferred_prompt(session_id, None);
             self.revoke_background_request(None);
             self.stop_main_run(true);
             self.stop_moved_tasks(None);

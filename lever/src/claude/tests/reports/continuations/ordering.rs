@@ -223,3 +223,123 @@ fn goal_ordering_a_new_session_or_retired_call_cannot_match_an_earlier_launch() 
         assert!(h.reporting_request().is_none());
     }
 }
+
+fn steering() -> (ClaudeHarness, String, String) {
+    let (mut h, command) = person();
+    h.session_to_thread.insert("s".into(), "t".into());
+    h.steer("t", 1, "s", None, Default::default(), "An assignment finished.");
+    let uuid = h.pending_steers[0].uuid.clone();
+    (h, command, uuid)
+}
+
+fn start_steer(h: &mut ClaudeHarness, uuid: &str) {
+    let events = heard(h, lifecycle(uuid, "started"));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [HarnessEvent::SteerAnswered {
+                steer: 1,
+                taken: Ok(())
+            }]
+        ),
+        "{events:?}"
+    );
+}
+
+fn steering_result(h: &mut ClaudeHarness, uuid: &str, expected: TurnOutcome) {
+    let events = heard(h, finish(uuid, json!([]))[1].clone());
+    let [HarnessEvent::PromptFinished { turn: 7, outcome, .. }] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(*outcome, expected);
+}
+
+#[test]
+fn a_steer_started_after_the_result_keeps_its_reply_with_the_same_turn() {
+    let (mut h, command, uuid) = steering();
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+    start_steer(&mut h, &uuid);
+    heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "late"));
+    let mut start = init();
+    start["user_message_uuids"] = json!([uuid]);
+    assert!(heard(&mut h, start).is_empty());
+    let text = heard(&mut h, crate::claude::tests::spoken());
+    assert!(matches!(text.as_slice(), [HarnessEvent::TextChunk { .. }]), "{text:?}");
+    for event in calling("late-call", "late") {
+        heard(&mut h, event);
+    }
+    assert!(!claim(&mut h, "late-call"));
+    steering_result(&mut h, &uuid, TurnOutcome::Done);
+    let command = send(&mut h, 8);
+    let next = heard(&mut h, lifecycle(&command, "started"));
+    assert!(matches!(
+        next.as_slice(),
+        [HarnessEvent::PromptAccepted { turn: 8, .. }]
+    ));
+}
+
+#[test]
+fn a_steer_cannot_keep_a_failed_turn_open() {
+    let (mut h, command, uuid) = steering();
+    let mut result = finish(&command, json!([]))[1].clone();
+    result["is_error"] = json!(true);
+    assert!(heard(&mut h, result).is_empty());
+    let events = heard(&mut h, lifecycle(&uuid, "started"));
+    let [
+        HarnessEvent::SteerAnswered { .. },
+        HarnessEvent::PromptFinished { turn: 7, outcome, .. },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert!(matches!(outcome, TurnOutcome::Failed(_)));
+}
+
+#[test]
+fn a_steer_taken_during_the_turn_needs_only_one_result() {
+    let (mut h, command, uuid) = steering();
+    start_steer(&mut h, &uuid);
+    steering_result(&mut h, &command, TurnOutcome::Done);
+}
+
+#[test]
+fn a_stop_while_the_result_waits_for_a_steer_applies_only_to_that_turn() {
+    for (when, stops) in [("prompt", true), ("session", true), ("before", true), ("other", false)] {
+        let (mut h, command, uuid) = steering();
+        if when == "before" {
+            h.cancel_prompt("s", Some(7));
+        }
+        assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+        match when {
+            "prompt" => h.cancel_prompt("s", Some(7)),
+            "session" => h.cancel_session("s"),
+            "other" => h.cancel_prompt("s", Some(6)),
+            _ => {}
+        }
+        start_steer(&mut h, &uuid);
+        assert_eq!(h.stop_requested, stops, "{when}");
+        steering_result(
+            &mut h,
+            &uuid,
+            if stops { TurnOutcome::Stopped } else { TurnOutcome::Done },
+        );
+        assert!(!h.stop_requested);
+    }
+}
+
+#[test]
+fn a_cancelled_steer_releases_the_stopped_turn_without_another_result() {
+    let (mut h, command, uuid) = steering();
+    assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+    h.cancel_prompt("s", Some(7));
+    let events = heard(&mut h, lifecycle(&uuid, "cancelled"));
+    let [
+        HarnessEvent::SteerAnswered { taken: Err(_), .. },
+        HarnessEvent::PromptFinished { turn: 7, outcome, .. },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(*outcome, TurnOutcome::Stopped);
+    assert!(!h.stop_requested);
+}
