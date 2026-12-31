@@ -629,8 +629,9 @@ class Session:
         self.input.move(self.input.size[0] - 20, BAR)
         time.sleep(0.1)
         for control in view['controls'][:1]:
-            self.do_hover(control['id'])
-            time.sleep(0.1)
+            with suppress(LookupError):
+                self.do_hover(control['id'])
+                time.sleep(0.1)
         self.input.move(*back)
         if view['state'].get('mark') == 'working':
             time.sleep(TICK)
@@ -887,11 +888,18 @@ def connect(folder):
     return link
 
 
+def ask(link, limit, step):
+    """Sends a step. A session that has gone is an error here, not a signal that ends this program unheard."""
+    link.sendall(json.dumps([limit, step]).encode() + b'\n', socket.MSG_NOSIGNAL)
+
+
 def drive(folder, step, limit):
-    with connect(folder) as link, link.makefile('rw') as lines:
-        lines.write(json.dumps([limit, step]) + '\n')
-        lines.flush()
-        answer = lines.readline()
+    with connect(folder) as link, link.makefile('r') as lines:
+        try:
+            ask(link, limit, step)
+            answer = lines.readline()
+        except OSError:
+            answer = ''
     if not answer:
         raise SystemExit(f'The session ended during this step. See {folder}/session.log')
     answer = json.loads(answer)
@@ -1154,7 +1162,7 @@ def up(folder, options):
 
 def down(folder):
     with suppress(OSError), connect(folder) as link:
-        link.sendall(json.dumps([STEP_LIMIT, ['down']]).encode() + b'\n')
+        ask(link, STEP_LIMIT, ['down'])
     until = time.monotonic() + STEP_LIMIT
     while time.monotonic() < until:
         with suppress(live_accounts.NotSignedIn):
@@ -1208,7 +1216,7 @@ def compare(before, after):
             raise SystemExit(f'No session named {folder.name} has run')
     lines = live_compare.compare(before, after, unused(after / f'against-{before.name}'))
     show(lines)
-    if len(lines) > 1:
+    if len(lines) != 1 or lines[0].startswith('0 '):
         raise SystemExit(1)
 
 
@@ -1292,7 +1300,8 @@ def step_words(options):
     values = [getattr(options, word.lstrip('?*+')) for word in names.split()]
     words = [options.step, *(word for value in values if value is not None
                              for word in (value if isinstance(value, list) else [value]))]
-    return [word.replace('\\n', '\n') for word in words] if options.step in ('type', 'send') else words
+    typed = words[2:] if options.step == 'motion' else words
+    return [word.replace('\\n', '\n') for word in words] if typed[:1] in (['type'], ['send']) else words
 
 
 def session_folder(name):

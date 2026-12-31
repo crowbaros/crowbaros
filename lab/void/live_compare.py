@@ -52,10 +52,13 @@ def side_by_side(before, after):
 
 
 def pictures(folder):
-    """The pictures of a session by the name each was given, or by its number if it has none or shares it."""
-    paths = sorted(folder.glob('[0-9]*.png'))
+    """The pictures of a session by the name each was given, or by its number if it has none or shares it.
+
+    A sheet of `motion` is left out: when each frame was taken differs every time.
+    """
+    paths = [path for path in sorted(folder.glob('[0-9]*.png')) if not path.stem.endswith('-motion')]
     given = Counter(path.stem.partition('-')[2] for path in paths)
-    return {name if name and given[name] == 1 else path.stem: path
+    return {name if given[name] == 1 and not name.isdecimal() and name else path.stem: path
             for path in paths for name in [path.stem.partition('-')[2]]}
 
 
@@ -82,4 +85,6 @@ def compare(before, after, into):
     lines += [f"  {where}: {' '.join(found)}" for where, found in places.items()]
     for folder, mine, others in ((before, *names), (after, *reversed(names))):
         lines += [f'{name} is only in {folder}' for name in sorted(mine - others)]
+    if not any(names):
+        return ['0 pictures to compare']
     return [f'{same} of {len(names[0] | names[1])} pictures are the same', *lines]

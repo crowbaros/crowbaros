@@ -527,6 +527,21 @@ class Steps(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, 'ended during this step'):
             live_session.drive(Path('folder'), ['look'], 5)
 
+    def test_a_session_that_has_gone_is_said_though_a_pipe_ends_the_program(self):
+        script = ('import signal, socket, sys; sys.path.insert(0, sys.argv[1]); import live_session as s\n'
+                  'signal.signal(signal.SIGPIPE, signal.SIG_DFL); a, b = socket.socketpair(); b.close()\n'
+                  's.connect = lambda _: a; s.drive("folder", ["look"], 5)')
+        ended = subprocess.run([sys.executable, '-c', script, str(live_session.SCRIPT.parent)], capture_output=True, text=True)
+        self.assertEqual((ended.returncode, 'ended during this step' in ended.stderr), (1, True))
+
+    def test_the_clock_has_moved_though_the_drawers_place_cannot_be_told(self):
+        session = live_session.Session.__new__(live_session.Session)
+        session.input, session.settled = Mock(at=(1, 2), size=live_session.SIZE), Mock()
+        session.view = lambda: drawer(controls=['close'])
+        session.do_hover = Mock(side_effect=LookupError)
+        session.redraw()
+        session.input.move.assert_called_with(1, 2)
+
     def test_a_session_is_reached_through_a_path_longer_than_a_socket_allows(self):
         with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as server:
             folder = Path(root) / ('long' * 40)
@@ -930,11 +945,13 @@ class Comparing(unittest.TestCase):
     def test_pictures_pair_by_name_though_one_session_took_more(self):
         for number, name in enumerate(('first', '', 'twice', 'twice', 'last'), 1):
             self.save('before', f"{number:03}{name and '-'}{name}.png", [bytes([number]) * 30] * 9)
+        self.save('before', '006-1.png', [bytes(30)] * 9)
+        self.save('before', '007-motion.png', [bytes(30)] * 9)
         for number, was, name in ((1, 1, 'first'), (2, 9, 'added'), (3, 5, 'last')):
             self.save('after', f'{number:03}-{name}.png', [bytes([was]) * 30] * 9)
         self.assertEqual(sorted(live_compare.pictures(self.root / 'before')),
-                         ['002', '003-twice', '004-twice', 'first', 'last'])
-        self.assertEqual(self.compare()[0], '2 of 6 pictures are the same')
+                         ['002', '003-twice', '004-twice', '006-1', 'first', 'last'])
+        self.assertEqual(self.compare()[0], '2 of 7 pictures are the same')
 
     def test_pictures_of_another_size_are_said_not_compared(self):
         self.save('before', '001.png', [bytes(300)] * 60)
@@ -993,8 +1010,9 @@ class Playing(unittest.TestCase):
                 call.assert_not_called()
 
     def test_a_line_break_is_written_only_where_text_is_typed(self):
-        steps = [step for step, _ in live_session.read_steps(['type "a\\nb"', "run 'printf \"a\\nb\"'"])]
-        self.assertEqual(steps, [['type', 'a\nb'], ['run', 'printf "a\\nb"']])
+        steps = [step for step, _ in live_session.read_steps(
+            ['type "a\\nb"', 'motion 1 send "a\\nb"', "run 'printf \"a\\nb\"'"])]
+        self.assertEqual(steps, [['type', 'a\nb'], ['motion', '1', 'send', 'a\nb'], ['run', 'printf "a\\nb"']])
 
     def test_down_waits_for_a_session_that_no_longer_answers(self):
         with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()) as said:
@@ -1004,7 +1022,8 @@ class Playing(unittest.TestCase):
         self.assertIn('Stopped', said.getvalue())
 
     def test_compare_exits_as_diff_does(self):
-        for lines, expected in ((['2 of 2 pictures are the same'], None), (['1 of 2 pictures are the same', 'x'], 1)):
+        for lines, expected in ((['2 of 2 pictures are the same'], None), (['1 of 2 pictures are the same', 'x'], 1),
+                                (['0 pictures to compare'], 1)):
             with tempfile.TemporaryDirectory() as root, patch.object(live_session, 'SESSIONS', Path(root)), \
                     patch.object(live_compare, 'compare', return_value=lines), contextlib.redirect_stdout(io.StringIO()):
                 for name in ('one', 'two'):
