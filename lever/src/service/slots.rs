@@ -3,7 +3,7 @@
 mod limits;
 mod processes;
 
-use super::command_process::{ProcessId, ReportedProcess};
+use super::command_process::{ProcessId, ReportOpening, ReportedProcess};
 
 use super::compaction::{Candidate, LiveContext, shows_usage};
 use super::instance_resolve::LaunchSecrets;
@@ -1907,10 +1907,8 @@ impl Service {
         }
     }
 
-    pub(super) fn await_report_processes(&mut self, thread: &str) {
-        if let Some(processes) = self.thread_processes(thread) {
-            processes.await_report();
-        }
+    pub(super) fn await_report_processes(&mut self, thread: &str) -> Option<ReportOpening> {
+        self.thread_processes(thread).map(processes::Processes::await_report)
     }
 
     pub(super) fn forget_report_processes(&mut self, thread: &str) {
@@ -1978,9 +1976,9 @@ impl Service {
         }
     }
 
-    pub(super) fn note_deferred_process(&mut self, thread: &str, id: ProcessId, held: bool) {
+    pub(super) fn note_deferred_process(&mut self, thread: &str, id: ProcessId, opening: Option<ReportOpening>) {
         if let Some(processes) = self.thread_processes(thread) {
-            processes.note_report(id, held);
+            processes.note_report(id, opening);
         }
     }
 
@@ -4335,11 +4333,39 @@ mod tests {
 
     #[test]
     fn a_held_reports_late_opening_event_keeps_the_process_that_started_during_the_report() {
-        check_held_report_process(ProcessArrival::LateOpening, Some(libc::SIGTERM));
+        check_held_report_process(ProcessArrival::LateOpening(Recovery::AfterProcess), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn a_late_opening_keeps_its_process_when_the_report_recovers_before_the_command_moves() {
+        check_held_report_process(
+            ProcessArrival::LateOpening(Recovery::BeforeBackground),
+            Some(libc::SIGTERM),
+        );
+    }
+
+    #[test]
+    fn a_late_opening_keeps_its_process_when_the_report_recovers_before_the_process_is_reported() {
+        check_held_report_process(
+            ProcessArrival::LateOpening(Recovery::BeforeProcess),
+            Some(libc::SIGTERM),
+        );
+    }
+
+    #[test]
+    fn a_reused_call_does_not_inherit_a_finished_commands_late_opening() {
+        check_held_report_process(ProcessArrival::LateOpening(Recovery::BeforeReuse), None);
+    }
+
+    enum Recovery {
+        BeforeBackground,
+        BeforeProcess,
+        BeforeReuse,
+        AfterProcess,
     }
 
     enum ProcessArrival {
-        LateOpening,
+        LateOpening(Recovery),
         Deferred,
         Recovered,
         Overdue,
@@ -4411,7 +4437,7 @@ mod tests {
             state: Some(state.into()),
             detail: None,
         };
-        let late_opening = matches!(arrival, ProcessArrival::LateOpening);
+        let late_opening = matches!(arrival, ProcessArrival::LateOpening(_));
         if late_opening || matches!(arrival, ProcessArrival::AfterHelper(_) | ProcessArrival::UpdateOnly) {
             assert_eq!(
                 service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
@@ -4425,9 +4451,9 @@ mod tests {
         let group = pid.try_into().unwrap();
         let earlier = late_opening.then(|| cat(group));
         let opens = match arrival {
-            ProcessArrival::LateOpening => {
+            ProcessArrival::LateOpening(_) => {
                 let started = crate::sys::start_time(earlier.as_ref().unwrap().id()).unwrap();
-                service.apply_harness_event(&key, shell("working", true), &mut log);
+                service.apply_harness_event(&key, shell("pending", true), &mut log);
                 service
                     .thread_processes(thread)
                     .unwrap()
@@ -4446,8 +4472,24 @@ mod tests {
             }
             _ => true,
         };
+        let recover = |service: &mut Service, log: &mut Log| {
+            assert!(service.turns.has_unrecorded_report(thread));
+            db.execute_batch("DROP TRIGGER fail_insert;").unwrap();
+            service.apply_harness_event(
+                &key,
+                HarnessEvent::TextChunk {
+                    thread_id: thread.into(),
+                    text: "Result.".into(),
+                },
+                log,
+            );
+            assert_eq!(service.turns.working_turn_number(thread), Some(2));
+        };
+        let before_background = matches!(arrival, ProcessArrival::LateOpening(Recovery::BeforeBackground));
+        if before_background {
+            recover(&mut service, &mut log);
+        }
         service.apply_harness_event(&key, shell("background", opens), &mut log);
-        assert!(service.turns.has_unrecorded_report(thread));
         let mut child = earlier.unwrap_or_else(|| cat(group));
         let event = HarnessEvent::CommandProcess {
             thread_id: thread.into(),
@@ -4455,7 +4497,14 @@ mod tests {
             harness_call_id: "check".into(),
             pid: child.id(),
         };
-        let deferred = !matches!(arrival, ProcessArrival::Recovered | ProcessArrival::Overdue);
+        let deferred = !matches!(
+            arrival,
+            ProcessArrival::Recovered
+                | ProcessArrival::Overdue
+                | ProcessArrival::LateOpening(
+                    Recovery::BeforeBackground | Recovery::BeforeProcess | Recovery::BeforeReuse
+                )
+        );
         if deferred {
             service.apply_harness_event(&key, event.clone(), &mut log);
         }
@@ -4473,11 +4522,16 @@ mod tests {
                 }
             }
         }
-        db.execute_batch("DROP TRIGGER fail_insert;").unwrap();
-        assert_eq!(
-            service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
-            Some(2)
-        );
+        if !before_background {
+            recover(&mut service, &mut log);
+        }
+        if matches!(arrival, ProcessArrival::LateOpening(Recovery::BeforeReuse)) {
+            service.apply_harness_event(&key, shell("done", false), &mut log);
+            assert!(service.turns.command_owner(thread, "check").is_none());
+            service.apply_harness_event(&key, shell("working", true), &mut log);
+            service.apply_harness_event(&key, shell("background", false), &mut log);
+            assert_eq!(service.turns.command_owner(thread, "check"), Some((2, None)));
+        }
         if matches!(arrival, ProcessArrival::Overdue) {
             assert_eq!(
                 service.turns.overdue_commands(Duration::ZERO),

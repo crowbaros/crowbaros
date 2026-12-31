@@ -10,6 +10,7 @@ mod rows;
 mod search;
 mod system_copy;
 
+use super::command_process::{ReportOpening, ReportedProcess};
 use super::compaction::{COMPACT, Candidate};
 use super::journal::HelperStop;
 use super::notices::{Notices, PendingNotice};
@@ -649,6 +650,7 @@ struct MovedCommand {
     turn: u64,
     subagent: Option<String>,
     act: Option<String>,
+    opening: Option<ReportOpening>,
     stop_asked: Option<CommandStop>,
 }
 
@@ -1420,6 +1422,7 @@ impl TurnTracker {
                     turn,
                     subagent: subagent.map(str::to_owned),
                     act: None,
+                    opening: None,
                     stop_asked: stop_asked.map(CommandStop::Thread),
                 });
                 return true;
@@ -3660,12 +3663,12 @@ impl Service {
     ) {
         if !matches!(state, Some(ActState::Done | ActState::Stopped | ActState::Failed))
             && self.turns.unrecorded_report(thread) == Some(source)
-            && self
-                .turns
-                .session_launches(thread)
-                .open_report_command(helper, call, source)
+            && self.turns.report_command(thread, helper, call).is_none()
         {
-            self.await_report_processes(thread);
+            let opening = self.await_report_processes(thread);
+            self.turns
+                .session_launches(thread)
+                .open_report_command(helper, call, source, opening);
         }
         self.hold_report_command(thread, helper, call, state, source);
     }
@@ -3747,15 +3750,19 @@ impl Service {
         };
         let stopped = owner_stop.is_some() || helper.is_none() && self.recorded().turn_stopped(thread, turn);
         let launch_stop = owner_stop.or_else(|| self.turns.inherited_stop(thread, turn));
-        if (stopped
+        let stopping = stopped
             || self.recorded().turn_stopping(thread, turn)
-                && !helper.is_some_and(|id| self.turns.launch_pending(thread, id)))
-            && let Some(command) = self
-                .turns
-                .moved_commands
-                .get_mut(thread)
-                .and_then(|commands| commands.get_mut(call))
-        {
+                && !helper.is_some_and(|id| self.turns.launch_pending(thread, id));
+        let Some(command) = self
+            .turns
+            .moved_commands
+            .get_mut(thread)
+            .and_then(|commands| commands.get_mut(call))
+        else {
+            return changed;
+        };
+        command.opening = recovered.opening;
+        if stopping {
             let asked = launch_stop
                 .or_else(|| command.stop_asked.and_then(CommandStop::asked))
                 .unwrap_or_else(Instant::now);
@@ -3774,14 +3781,15 @@ impl Service {
     }
 
     pub(super) fn on_command_process(&mut self, thread: &str, helper: Option<&str>, call: &str, pid: u32) {
-        if let Some((report, opened)) = self
+        if let Some(report) = self
             .turns
             .launches
             .get_mut(thread)
             .and_then(|session| session.defer_process(helper, call, pid))
         {
+            let opening = report.opening;
             if let Some(id) = report.id() {
-                self.note_deferred_process(thread, id, opened);
+                self.note_deferred_process(thread, id, opening);
             }
             return;
         }
@@ -3789,7 +3797,8 @@ impl Service {
             return;
         };
         let stop = command.stop_asked;
-        self.watch_command(thread, call.into(), pid);
+        let report = ReportedProcess::new(pid, command.opening);
+        self.watch_command(thread, call.into(), report);
         match stop {
             Some(CommandStop::Scoped(_) | CommandStop::Thread(_)) => {
                 self.stop_process(thread, call, CommandScope::Related);

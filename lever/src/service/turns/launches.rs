@@ -1,6 +1,6 @@
 use super::ReportHelper;
 use crate::harness::{LaunchEvent, LaunchSender, OwnTurnSource};
-use crate::service::command_process::ReportedProcess;
+use crate::service::command_process::{ReportOpening, ReportedProcess};
 use crowbar_protocol::lever::{ActState, SubagentState};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -23,6 +23,7 @@ pub(super) struct SessionLaunches {
 #[derive(Default)]
 pub(super) struct RecoveredCommand {
     pub(super) cancelled: bool,
+    pub(super) opening: Option<ReportOpening>,
     pub(super) process: Option<ReportedProcess>,
 }
 
@@ -30,7 +31,7 @@ pub(super) struct RecoveredCommand {
 struct ReportCommand {
     source: Source,
     state: ReportCommandState,
-    opened: bool,
+    opening: Option<ReportOpening>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -194,17 +195,20 @@ impl SessionLaunches {
             .collect()
     }
 
-    pub(super) fn open_report_command(&mut self, helper: Option<&str>, call: &str, source: Source) -> bool {
-        let std::collections::hash_map::Entry::Vacant(entry) = self.commands.entry(ReportCall::new(helper, call))
-        else {
-            return false;
-        };
-        entry.insert(ReportCommand {
-            source,
-            state: ReportCommandState::Foreground,
-            opened: true,
-        });
-        true
+    pub(super) fn open_report_command(
+        &mut self,
+        helper: Option<&str>,
+        call: &str,
+        source: Source,
+        opening: Option<ReportOpening>,
+    ) {
+        self.commands
+            .entry(ReportCall::new(helper, call))
+            .or_insert(ReportCommand {
+                source,
+                state: ReportCommandState::Foreground,
+                opening,
+            });
     }
 
     pub(super) fn stop_report_command(
@@ -224,7 +228,7 @@ impl SessionLaunches {
         let command = self.commands.entry(key).or_insert(ReportCommand {
             source,
             state: ReportCommandState::Foreground,
-            opened: false,
+            opening: None,
         });
         if state != Some(&ActState::Background) || command.state == ReportCommandState::Stopping {
             return false;
@@ -237,21 +241,22 @@ impl SessionLaunches {
         can_stop
     }
 
-    pub(super) fn defer_process(
-        &mut self,
-        helper: Option<&str>,
-        call: &str,
-        pid: u32,
-    ) -> Option<(&ReportedProcess, bool)> {
+    pub(super) fn defer_process(&mut self, helper: Option<&str>, call: &str, pid: u32) -> Option<&ReportedProcess> {
         let key = ReportCall::new(helper, call);
         let command = self.commands.get(&key);
         if command.is_none() && (helper.is_some() || !self.unresolved.contains_key(call)) {
             return None;
         }
-        let opened = command
-            .is_some_and(|command| command.opened && Some(command.source) == self.unrecorded().map(Source::Unrecorded));
-        let process = self.deferred_processes.entry(key).or_insert_with(|| pid.into());
-        Some((process, opened))
+        let opening = command
+            .filter(|command| {
+                command.source.turn().is_some() || Some(command.source) == self.unrecorded().map(Source::Unrecorded)
+            })
+            .and_then(|command| command.opening);
+        Some(
+            self.deferred_processes
+                .entry(key)
+                .or_insert_with(|| ReportedProcess::new(pid, opening)),
+        )
     }
 
     pub(super) fn clear_deferred_background(&mut self, call: &str) {
@@ -288,6 +293,7 @@ impl SessionLaunches {
         self.commands.remove(&key);
         RecoveredCommand {
             cancelled: previous.is_some_and(|command| command.state == ReportCommandState::Stopping),
+            opening: previous.and_then(|command| command.opening),
             process: self.deferred_processes.remove(&key),
         }
     }

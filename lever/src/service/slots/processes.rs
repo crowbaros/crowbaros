@@ -10,7 +10,7 @@ mod connection;
 mod route;
 mod scan;
 mod terminals;
-use crate::service::command_process::{Process, ProcessId, ReportedProcess};
+use crate::service::command_process::{Process, ProcessId, ReportOpening, ReportedProcess};
 use connection::Connections;
 use scan::{Child, Families, Listener};
 
@@ -171,18 +171,21 @@ impl Processes {
         self.track_report(turn, false);
     }
 
-    pub(super) fn await_report(&mut self) {
-        if self.prompts.last().is_some_and(|prompt| prompt.owner.is_none()) {
-            return;
-        }
-        self.unrecorded_report.get_or_insert_with(|| PendingReport {
+    pub(super) fn await_report(&mut self) -> ReportOpening {
+        let report = self.unrecorded_report.get_or_insert_with(|| PendingReport {
             start: self.prompts.len(),
             members: HashSet::new(),
         });
-        self.prompts.push(Prompt {
-            owner: None,
-            began: sys::boot_ticks(),
-        });
+        if self.prompts.last().is_none_or(|prompt| prompt.owner.is_some()) {
+            self.prompts.push(Prompt {
+                owner: None,
+                began: sys::boot_ticks(),
+            });
+        }
+        ReportOpening {
+            report: report.start,
+            command: self.prompts.len() - 1,
+        }
     }
 
     pub(super) fn forget_report(&mut self) {
@@ -268,12 +271,18 @@ impl Processes {
         }
     }
 
-    pub(super) fn note_report(&mut self, id: ProcessId, held: bool) {
-        let limit = self
-            .unrecorded_report
-            .as_ref()
-            .filter(|report| held && self.prompts[report.start].began <= id.started)
-            .map_or(self.prompts.len(), |report| report.start + 1);
+    pub(super) fn note_report(&mut self, id: ProcessId, opening: Option<ReportOpening>) {
+        let limit = opening
+            .filter(|opening| {
+                self.prompts
+                    .get(opening.report)
+                    .is_some_and(|report| report.began <= id.started)
+                    && self
+                        .prompts
+                        .get(opening.command)
+                        .is_some_and(|command| id.started < command.began)
+            })
+            .map_or(self.prompts.len(), |opening| opening.report + 1);
         self.prompts_at_report.entry(id).or_insert(limit);
     }
 
@@ -281,9 +290,9 @@ impl Processes {
         if self.running.contains_key(&call) {
             return;
         }
-        let ReportedProcess(process) = report.into();
+        let ReportedProcess { process, opening } = report.into();
         if let Some(process) = &process {
-            self.note_report(process.id, false);
+            self.note_report(process.id, opening);
         }
         let job = if let Some(id) = process.as_ref().map(|p| p.id)
             && self
@@ -1803,6 +1812,36 @@ else:
         assert!(!before.contains_key(&(other, other_started)));
         assert_eq!(after.get(&(pid, started)), Some(&helper));
         assert_eq!(after.get(&(other, other_started)), Some(&(2, None)));
+    }
+
+    #[test]
+    fn a_recovered_opening_cannot_take_a_process_started_after_a_later_independent_command() {
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        processes.await_report();
+        processes.command(1, Some("independent"));
+        let opening = processes.await_report();
+        processes.track_report(2, true);
+        processes.command(1, Some("independent"));
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = child.id();
+        let started = sys::start_time(pid).unwrap();
+        for (index, prompt) in processes.prompts.iter_mut().rev().enumerate() {
+            prompt.began = started - index as u64;
+        }
+        let report = ReportedProcess::new(pid, Some(opening));
+        processes.reported("check".into(), report, Owner { turn: 2, helper: None });
+        assert!(processes.stop("check"));
+        checked(&mut processes, children(vec![pid], &[]));
+        let changes = processes.changes();
+        assert!(child.wait().unwrap().success());
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.call == "check" && change.state == ActState::Failed)
+        );
     }
 
     #[test]

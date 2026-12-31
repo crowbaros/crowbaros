@@ -1,5 +1,11 @@
 use crate::sys::{self, PidFd};
 
+#[derive(Clone, Copy)]
+pub(super) struct ReportOpening {
+    pub(super) report: usize,
+    pub(super) command: usize,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(super) struct ProcessId {
     pub(super) started: u64,
@@ -22,16 +28,26 @@ impl Process {
     }
 }
 
-pub(super) struct ReportedProcess(pub(super) Option<Process>);
+pub(super) struct ReportedProcess {
+    pub(super) process: Option<Process>,
+    pub(super) opening: Option<ReportOpening>,
+}
 
 impl ReportedProcess {
+    pub(super) fn new(pid: u32, opening: Option<ReportOpening>) -> Self {
+        Self {
+            process: Process::open(pid),
+            opening,
+        }
+    }
+
     pub(super) fn id(&self) -> Option<ProcessId> {
-        self.0.as_ref().map(|process| process.id)
+        self.process.as_ref().map(|process| process.id)
     }
 }
 
 impl From<u32> for ReportedProcess {
     fn from(pid: u32) -> Self {
-        Self(Process::open(pid))
+        Self::new(pid, None)
     }
 }
