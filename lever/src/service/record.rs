@@ -2290,7 +2290,7 @@ impl<'a> Recorded<'a> {
         self.store.exchanges_messages(group)
     }
 
-    pub(super) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {
+    pub(super) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, ProjectError> {
         self.store.limited_session(thread, instance)
     }
 

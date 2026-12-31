@@ -2474,7 +2474,8 @@ impl Service {
         let limited = key
             .thread_id()
             .map(|tid| self.recorded().limited_session(tid, instance_id))
-            .transpose()?
+            .transpose()
+            .map_err(|error| error.message().to_owned())?
             .flatten();
         let thread_id = key.thread_id().map(str::to_string);
         let session_continuation_key = thread_id

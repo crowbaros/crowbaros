@@ -4096,15 +4096,7 @@ impl Service {
     }
 
     pub(super) fn begin_goal_prompt(&mut self, thread_id: &str, turn: u64, continuation: bool) -> Result<(), String> {
-        let valid = self.turns.working_turn(thread_id).is_some_and(|active| {
-            active
-                .wait_spec
-                .as_deref()
-                .is_none_or(|spec| self.matches_wait_target(thread_id, spec, active.folder))
-        });
-        if !valid {
-            Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-folder"))
-        } else if continuation && !self.can_continue_turn(thread_id) {
+        if continuation && !self.can_continue_turn(thread_id) {
             Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-access"))
         } else {
             self.record().begin_goal_dispatch(thread_id, turn)
@@ -4112,11 +4104,16 @@ impl Service {
     }
 
     pub(super) fn check_goal_inputs(&mut self, thread: &str, turn: u64) -> Result<(), String> {
-        if matches!(self.recorded().goal_inputs_visible(thread, turn), Ok(true)) {
-            Ok(())
-        } else {
-            Err(self.record().hold_goal_dispatch(thread, turn, "goal-note"))
+        if !matches!(self.recorded().goal_inputs_visible(thread, turn), Ok(true)) {
+            return Err(self.record().hold_goal_dispatch(thread, turn, "goal-note"));
         }
+        if let Some(active) = self.turns.working_prompt(thread, turn)
+            && let Some(spec) = active.wait_spec.as_deref()
+            && !self.matches_wait_target(thread, spec, active.folder)
+        {
+            return Err(self.record().hold_goal_dispatch(thread, turn, "goal-folder"));
+        }
+        Ok(())
     }
 
     pub(super) fn send_ready_prompt(

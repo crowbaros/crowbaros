@@ -654,7 +654,12 @@ fn claimed_reader() -> (Working, String, String) {
 
 #[test]
 fn a_claimed_read_only_report_distinguishes_an_unreadable_assignment_from_a_changed_one() {
-    for unreadable in [false, true] {
+    for (change, unreadable) in [
+        ("effort='other'", false),
+        ("effort=CAST(effort AS BLOB)", true),
+        ("access=CAST(access AS BLOB)", true),
+        ("access='full-access'", false),
+    ] {
         let (mut work, _, reader) = claimed_reader();
         open_on(&mut work, &reader, &reader, "read-only+never", "gpt");
         let pair = &mut work.pair;
@@ -663,9 +668,8 @@ fn a_claimed_read_only_report_distinguishes_an_unreadable_assignment_from_a_chan
             .service
             .hold_prompt_folder_for_test(&reader)
             .expect("an assignment folder check");
-        let change = "UPDATE tasks SET effort=CASE WHEN ?2 THEN CAST(effort AS BLOB) ELSE 'other' END
-                      WHERE child_thread=?1 AND child_turn=2";
-        assert_eq!(pair.db.execute(change, (&reader, unreadable)).unwrap(), 1);
+        let update = format!("UPDATE tasks SET {change} WHERE child_thread=?1 AND child_turn=2");
+        assert_eq!(pair.db.execute(&update, [&reader]).unwrap(), 1);
         release(&mut pair.service);
         assert!(work.prompt_in(&reader, 2).is_none());
         assert_eq!(work.turn_state(&reader, 2), "failed");
@@ -679,7 +683,7 @@ fn a_claimed_read_only_report_distinguishes_an_unreadable_assignment_from_a_chan
                              AND wake_hold IS NULL"
             ),
             i64::from(unreadable),
-            "{error}"
+            "{change} {error}"
         );
         assert_eq!(
             work.pair.count(
@@ -687,7 +691,7 @@ fn a_claimed_read_only_report_distinguishes_an_unreadable_assignment_from_a_chan
                              AND wake_hold='goal-access'"
             ),
             i64::from(!unreadable),
-            "{error}"
+            "{change} {error}"
         );
     }
 }

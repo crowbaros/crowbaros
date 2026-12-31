@@ -674,7 +674,8 @@ impl Service {
         Ok(mode == LIMITED_ACCESS.id()
             && self
                 .recorded()
-                .limited_session(thread, instance)?
+                .limited_session(thread, instance)
+                .map_err(|error| error.message().to_owned())?
                 .is_some_and(|review| review.cwd == cwd))
     }
 

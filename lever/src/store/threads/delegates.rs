@@ -980,7 +980,7 @@ impl Store {
             .map_err(|e| format!("could not find the folder this work was given in: {e}"))
     }
 
-    pub(crate) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {
+    pub(crate) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, ProjectError> {
         self.conn
             .query_row(
                 &format!(
@@ -1006,10 +1006,10 @@ impl Store {
                 },
             )
             .optional()
-            .map_err(|e| format!("could not check the assignment: {e}"))?
+            .map_err(|e| ProjectError::Storage(format!("could not check the assignment: {e}")))?
             .map(|(id, session, access)| {
                 if id != instance || access != crate::harness::LIMITED_ACCESS.id() {
-                    return Err("The harness or access does not match the assignment.".into());
+                    return Err(ProjectError::Refused("The harness or access does not match the assignment."));
                 }
                 Ok(session)
             })

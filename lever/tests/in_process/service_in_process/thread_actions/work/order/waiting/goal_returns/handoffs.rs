@@ -1,6 +1,6 @@
 use super::*;
 
-fn reminder_handoff(goal: bool) -> (Working, String, String) {
+fn reminder_handoff(goal: bool, file: bool) -> (Working, String, String) {
     let work = parent_on(HarnessKind::ClaudeCode, FULL);
     let (mut work, parent) = if goal {
         start_linked(work, "fake")
@@ -18,7 +18,16 @@ fn reminder_handoff(goal: bool) -> (Working, String, String) {
     wake_nested_reminder(&work, &middle);
     assert!(work.prompt_in(&middle, 2).is_some());
     work.child_of(&middle, "check", &assign("fake"));
-    wait(&mut work, "Check the second chapter.");
+    if file {
+        let reply = work.calls_tool(
+            &middle,
+            "set_wait",
+            json!({"on":"file_changed","path":"proof.txt","note":"Check the second chapter."}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+    } else {
+        wait(&mut work, "Check the second chapter.");
+    }
     retire_for_handoff(&mut work, &middle);
     (work, parent, middle)
 }
@@ -58,10 +67,14 @@ fn delete_former_parent(work: &mut Working, parent: &str, middle: &str, turn: u6
 }
 
 #[test]
-fn a_promoted_goal_reminder_rechecks_the_folder_before_sending_its_handoff() {
-    for replaced in [false, true] {
-        let (mut work, _, middle) = reminder_handoff(true);
-        wake_nested_reminder(&work, &middle);
+fn a_promoted_goal_reminder_rechecks_the_folder_and_file_before_sending_its_handoff() {
+    for (file, replaced) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut work, _, middle) = reminder_handoff(true, file);
+        if file {
+            std::fs::write(work.pair.project.join("proof.txt"), "Ready.").unwrap();
+        } else {
+            wake_nested_reminder(&work, &middle);
+        }
         work.rows_until(|w| w.pair.count("turns WHERE turn_number=3") == 1);
         assert_eq!(
             work.pair
@@ -74,13 +87,14 @@ fn a_promoted_goal_reminder_rechecks_the_folder_before_sending_its_handoff() {
                 .count("goal_turns WHERE turn=3 AND assignment IS NOT NULL AND wake_wait IS NOT NULL"),
             0
         );
-        if replaced {
+        let _outside = (file && replaced).then(|| replace_proof(&work));
+        if !file && replaced {
             replace_project(&work);
         }
         open_on(&mut work, &middle, "fresh", FULL, MODEL);
         let prompt = work.prompt_in(&middle, 3);
         if replaced {
-            assert!(prompt.is_none());
+            assert!(prompt.is_none(), "file={file} replaced={replaced}");
             assert_eq!(work.turn_state(&middle, 3), "failed");
         } else {
             let prompt = prompt.unwrap_or_else(|| {
@@ -123,7 +137,7 @@ fn check_access_choice(goal: bool) {
         (true, true, Parent::Revoked),
         (true, true, Parent::Deleted),
     ] {
-        let (mut work, parent, middle) = reminder_handoff(goal);
+        let (mut work, parent, middle) = reminder_handoff(goal, false);
         work.pair
             .db
             .execute("UPDATE threads SET mode='auto' WHERE id=?1", [&middle])

@@ -93,7 +93,10 @@ impl Service {
     }
 
     pub(super) fn own_limit(&self, thread: &str, instance: &str) -> Result<Option<DelegateAccess>, RequestOutcome> {
-        let session = self.recorded().limited_session(thread, instance).map_err(storage)?;
+        let session = self
+            .recorded()
+            .limited_session(thread, instance)
+            .map_err(super::session_error)?;
         Ok(session.map(|session| session.access))
     }
 
@@ -159,9 +162,14 @@ impl Service {
         let Some(parent) = record.meta(&link.thread)? else {
             return Ok(AssignmentAccess::Withdrawn);
         };
+        let session = match record.limited_session(child, &instance) {
+            Ok(session) => session,
+            Err(super::ProjectError::Refused(_)) => return Ok(AssignmentAccess::Withdrawn),
+            Err(error) => return Err(error.message().to_owned()),
+        };
         let (Some(meta), Some(session), Some(target), Some(folder)) = (
             record.meta(child)?,
-            record.limited_session(child, &instance)?,
+            session,
             self.instance_config(&instance),
             result.folder(),
         ) else {

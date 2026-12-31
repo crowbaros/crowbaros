@@ -278,6 +278,10 @@ fn storage(err: String) -> RequestOutcome {
     error_outcome(ErrorCode::StorageError, &err)
 }
 
+fn session_error(error: ProjectError) -> RequestOutcome {
+    error_outcome(error.code(), error.message())
+}
+
 fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
 }
@@ -425,7 +429,7 @@ impl Service {
             };
             let saved = match record.limited_session(child, id) {
                 Ok(saved) => saved,
-                Err(err) => return storage(err),
+                Err(err) => return session_error(err),
             };
             if id != instance
                 || saved.as_ref() != Some(session)
@@ -973,7 +977,7 @@ impl Service {
             || record.being_deleted(child)
             || record.archived(child).map_err(storage)?
             || assigned_instance != instance
-            || record.limited_session(child, instance).map_err(storage)?.as_ref() != Some(session)
+            || record.limited_session(child, instance).map_err(session_error)?.as_ref() != Some(session)
         {
             return Err(refused(
                 "The thread or its harness changed before the message was sent.",
