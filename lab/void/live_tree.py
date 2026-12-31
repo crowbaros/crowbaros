@@ -48,7 +48,13 @@ class Window:
     title: str = ''
     current: dict = field(default_factory=dict)
     pending: dict = field(default_factory=dict)
-    focus: int = 0
+
+    def commit(self):
+        """Makes the pending tree current. What the root no longer reaches is dropped, as Fulcrum drops it."""
+        if self.pending != self.current:
+            self.current = self.pending
+            self.current = {control.number: control for control in self.controls()}
+            self.pending = dict(self.current)
 
     def controls(self):
         """The controls from the root down, each parent's in their order, which is the order they are drawn in."""
@@ -104,7 +110,7 @@ class Reader:
 
     def wl_surface_6(self, surface, _):
         if window := self.windows.get(surface):
-            window.current = dict(window.pending)
+            window.commit()
 
     def xdg_wm_base_2(self, _, given):
         role = given.number()

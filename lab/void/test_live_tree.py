@@ -95,6 +95,15 @@ class Reading(unittest.TestCase):
         reader.feed(message(20, 0))
         self.assertEqual(reader.windows, {})
 
+    def test_what_a_removed_control_held_goes_with_it_unless_it_moved(self):
+        reader = self.read(opened() + node(20, 1, 0, 0, 'window', 'root') + node(20, 2, 1, 0, 'group', 'old')
+                           + node(20, 3, 2, 0, 'group', 'inner') + node(20, 4, 3, 0, 'button', 'stale')
+                           + node(20, 5, 2, 1, 'button', 'moved') + COMMIT)
+        reader.feed(message(9, 1, 20, 2) + node(20, 5, 1, 1, 'button', 'moved') + COMMIT)
+        self.assertEqual(self.names(reader), ['root', 'moved'])
+        reader.feed(node(20, 2, 1, 0, 'group', 'new') + COMMIT + node(20, 3, 2, 0, 'group', 'inner') + COMMIT)
+        self.assertEqual(self.names(reader), ['root', 'new', 'inner', 'moved'])
+
     def test_what_is_not_about_windows_is_passed_over(self):
         reader = self.read(opened() + message(77, 3, 1, 2, 3) + message(4, 1, 30) + message(5, 0) + COMMIT)
         self.assertEqual(list(reader.windows), [20])
