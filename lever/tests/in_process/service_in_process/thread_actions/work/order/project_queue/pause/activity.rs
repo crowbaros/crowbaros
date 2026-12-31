@@ -1109,27 +1109,24 @@ fn ownership_without_pause_keeps_the_earlier_answer_when_a_later_group_stops() {
 #[test]
 fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
     for revoke in [false, true] {
-        let (plan, child, _answer) = outstanding_desktop_ask(false);
-        let mut plan = continuations::without_harness(plan);
-        let pair = &mut plan.working.pair;
-        let (answer, hold) = std::sync::mpsc::channel();
-        let mut replies = Some(hold);
-        let root = FakeRootHelper::spawn(&pair._dir.0.join("other.sock"), move |_| {
-            Answer::Hold(replies.take().unwrap())
-        });
-        pair.service.set_root_helper_socket(root.path.clone());
-        plan.wake();
-        root.wait_for_requests(1);
-        assert_eq!(plan.working.pair.count("root_asks"), 1);
+        let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
+        let child = plan.child(0).unwrap();
+        plan.working.opens(&child, 1, MODEL);
+        plan.open(1);
+        let answer = park_desktop_ask(&mut plan, &child);
         answer.send(Answer::No).unwrap();
-        plan.until("the desktop returns its answer", |p| {
-            p.working.pair.count("root_asks") == 0
+        plan.until("the answer waits for the assignment to finish", |p| {
+            p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
         });
-        plan.rest();
-        assert_eq!(
-            plan.working.pair.count("queued WHERE state='queued' AND return_from=1"),
-            1
-        );
+        let pair = &mut plan.working.pair;
+        pair.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: child.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        pair.service.on_harness_readable(&mut pair.log);
+        assert_eq!(plan.working.turn_state(&child, 1), "done");
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
         assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
         if revoke {
             continuations::clear_project(&plan);
