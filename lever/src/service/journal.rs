@@ -53,6 +53,12 @@ pub(super) enum PendingStop {
         thread: Option<String>,
         id: String,
     },
+    SubagentLaunch {
+        thread: String,
+        pending: u64,
+        owner: Option<u64>,
+        helpers: BTreeSet<String>,
+    },
     FindDesktopAsks(Option<String>),
     DesktopAsks {
         thread: String,
@@ -85,6 +91,7 @@ impl PendingStop {
             Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
             Self::Subagent { thread, .. } => thread.as_deref() == Some(id),
+            Self::SubagentLaunch { .. } => false,
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
@@ -324,10 +331,12 @@ impl WriteBehindJournal {
 
     pub(super) fn standing_choices_wait_for_writes(&self) -> bool {
         !self.unsaved_endings.is_empty()
-            || self
-                .stops
-                .iter()
-                .any(|stop| !matches!(stop, PendingStop::Subagent { thread: None, .. }))
+            || self.stops.iter().any(|stop| {
+                !matches!(
+                    stop,
+                    PendingStop::Subagent { thread: None, .. } | PendingStop::SubagentLaunch { .. }
+                )
+            })
     }
 
     pub(super) fn turn_ending(&self, thread_id: &str, turn: u64) -> Option<&TurnState> {

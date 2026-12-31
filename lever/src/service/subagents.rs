@@ -1,16 +1,17 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
+use super::journal::PendingStop;
 use super::turns::{HelperStop, WorkingSubagent};
 use super::wire::{
     Broadcast, Effects, RequestOutcome, STOP_UNSAVED, UNFOLLOWED_MESSAGE, error_outcome, error_reply, ok_reply,
-    subagent_event, unix_now,
+    store_failed, subagent_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::SubagentLaunch;
 use crate::log::Log;
 use crate::store::{SubagentOrigin, SubagentPatch, SubagentRecord};
 use crowbar_protocol::lever::{ErrorCode, SubagentControls, SubagentState};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
 
 pub(super) struct SubagentUpdate<'a> {
@@ -357,25 +358,86 @@ impl Service {
         owner: Option<u64>,
         log: &mut Log,
     ) -> Effects {
-        let mut effects = Effects::default();
         let stops = if parent.is_none() {
             self.stops_for_launch(thread, pending, owner)
         } else {
             HashMap::new()
         };
-        let records = match self
+        let broadcasts = match self
             .record()
             .identify_launch(thread, pending, parent, owner, |id| stops.contains_key(id))
         {
-            Ok(records) => records,
+            Ok(records) => self.publish_launch(thread, records, |id| stops.get(id).copied(), log),
+            Err(error) if !stops.is_empty() && stops.values().all(|stop| matches!(stop, HelperStop::Individual)) => {
+                store_failed(log, &error);
+                let mut updates = Vec::new();
+                for id in stops.keys() {
+                    self.stop_helper_commands(thread, id, Instant::now());
+                    if let Some(sub) = self.recorded().working_subagent(id)
+                        && sub.stop_asked.is_none()
+                    {
+                        let session = sub.harness_session_id.clone();
+                        let mut live = sub.live_record();
+                        self.track_working_subagent(
+                            thread,
+                            sub.turn,
+                            &session,
+                            &mut live,
+                            Some(HelperStop::Individual),
+                            None,
+                        );
+                        updates.extend(self.cancel_inherited_helper(thread, id, &session, log));
+                    }
+                }
+                self.record().retry_stop(PendingStop::SubagentLaunch {
+                    thread: thread.into(),
+                    pending,
+                    owner,
+                    helpers: stops.into_keys().collect(),
+                });
+                updates
+            }
             Err(error) => {
                 self.record().could_not_save(thread, &error, log);
                 self.request_kill_for_thread(thread, "Lever could not record which turn launched a subagent");
-                return effects;
+                Vec::new()
             }
         };
+        Effects {
+            broadcasts,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn retry_stopped_launch(
+        &mut self,
+        thread: &str,
+        pending: u64,
+        owner: Option<u64>,
+        helpers: &BTreeSet<String>,
+        log: &mut Log,
+    ) -> Result<Vec<Broadcast>, String> {
+        let records = self
+            .record()
+            .identify_launch(thread, pending, None, owner, |id| helpers.contains(id))?;
+        Ok(self.publish_launch(
+            thread,
+            records,
+            |id| helpers.contains(id).then_some(HelperStop::Individual),
+            log,
+        ))
+    }
+
+    fn publish_launch(
+        &mut self,
+        thread: &str,
+        records: Vec<(String, u64, SubagentRecord)>,
+        stop_for: impl Fn(&str) -> Option<HelperStop>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
         for (session, turn, mut record) in records {
-            let stop = stops.get(&record.id).copied();
+            let stop = stop_for(&record.id);
             if let Some(scope) = stop {
                 self.stop_helper_commands(thread, &record.id, scope.command_stop_time());
             }
@@ -383,23 +445,28 @@ impl Service {
                 && let Some(sub) = self.recorded().working_subagent(&record.id)
             {
                 let prior = sub.stop_asked;
-                self.track_working_subagent(thread, turn, &session, &mut record, stop.or(prior), None);
+                self.track_working_subagent(thread, turn, &session, &mut record, prior.or(stop), None);
                 self.record().save_subagent_stop(&record.id, log);
                 if stop.is_some() && prior.is_none() {
-                    self.cancel_late_subagent(thread, &record.id, &session);
-                    effects.broadcasts.extend(self.withdraw_requests(
-                        |w| w.thread_id == thread && w.record.subagent.as_deref() == Some(&record.id),
-                        log,
-                    ));
-                    effects.broadcasts.extend(self.stop_subagent_images(thread, &record.id));
+                    broadcasts.extend(self.cancel_inherited_helper(thread, &record.id, &session, log));
                 }
             }
-            effects.broadcasts.push(Broadcast {
+            broadcasts.push(Broadcast {
                 thread_id: thread.into(),
                 message: subagent_event(thread, turn, &record),
             });
         }
-        effects
+        broadcasts
+    }
+
+    fn cancel_inherited_helper(&mut self, thread: &str, id: &str, session: &str, log: &mut Log) -> Vec<Broadcast> {
+        self.cancel_late_subagent(thread, id, session);
+        let mut broadcasts = self.withdraw_requests(
+            |w| w.thread_id == thread && w.record.subagent.as_deref() == Some(id),
+            log,
+        );
+        broadcasts.extend(self.stop_subagent_images(thread, id));
+        broadcasts
     }
 
     pub(super) fn handle_subagent_updated(
