@@ -2817,7 +2817,7 @@ fn machine_activity_only_a_foreign_unverified_group_blocks_a_moved_command() {
         let visible = inspect_workers(&groups, "trip");
         let belongs = groups.pid_belongs_to_thread("review", pid, None, &[]);
         let member = sys::LiveProcess::read(pid).unwrap().member();
-        let exit = groups.owner_at_exit(pid, Some(member), None);
+        let exit = groups.owner_at_exit(pid, Some(member), None, &[]);
         let pending = {
             let _pass = sys::cleanup_pass();
             groups.kill_thread_group("review", &[])

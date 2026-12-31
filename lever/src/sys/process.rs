@@ -450,7 +450,7 @@ fn no_exit_pending(which: WaitId<'_>) -> bool {
 /// Lever's group is one Lever started, and is left for the code that started
 /// it to wait for, as are the harnesses in `keep` and the worker children.
 pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
-    reap_with_snapshot(keep, |_, _, _| ())
+    reap_with_snapshot(keep, |_, _, _, _| ())
         .into_iter()
         .map(|(orphan, ())| orphan)
         .collect()
@@ -458,19 +458,20 @@ pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
 
 pub(crate) fn reap_with_snapshot<T>(
     keep: &[u32],
-    snapshot: impl Fn(u32, Option<GroupMember>, Option<&str>) -> T,
+    snapshot: impl Fn(u32, Option<GroupMember>, Option<&str>, &[u32]) -> T,
 ) -> Vec<(ReapedOrphan, T)> {
     if no_exit_pending(WaitId::All) {
         return Vec::new();
     }
     // Hold WORKER_CHILDREN lock across reaping so newly spawned worker children are not misclassified.
     let workers = worker_children();
+    let protected = [keep, workers.as_slice()].concat();
     let own_group = process_group(std::process::id());
     let mut reaped = Vec::new();
     let me = std::process::id();
     let candidates = task_children(me).unwrap_or_else(|| descendants(me));
     for pid in candidates {
-        if keep.contains(&pid) || workers.contains(&pid) {
+        if protected.contains(&pid) {
             continue;
         }
         if let Some(child) = single_process(pid).and_then(Pid::from_raw)
@@ -493,7 +494,7 @@ pub(crate) fn reap_with_snapshot<T>(
         let proc_cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
         let session = fields.as_ref().and_then(|f| f.get(3)?.parse().ok());
         let member = GroupMember::from_parts(pid, pgrp, session, started);
-        let captured = snapshot(pid, member, proc_cgroup.as_deref());
+        let captured = snapshot(pid, member, proc_cgroup.as_deref(), &protected);
 
         let mut status = 0;
         // SAFETY: waiting, without blocking, for a child of Lever's.
@@ -1185,15 +1186,19 @@ impl GroupMember {
             .then_some(exited)
     }
 
-    pub(crate) fn survivors_before_reap(self) -> Option<(Vec<LiveProcess>, bool)> {
+    pub(crate) fn survivors_before_reap(self, protected: &[u32]) -> Option<(Vec<LiveProcess>, bool)> {
         self.exited()?;
         let pass = cleanup_pass();
         let mut tree = ProcessTree::for_group(self.group, self.session, &[], &[]);
-        if !pass.process_scan_complete()
+        let me = std::process::id();
+        let children = if !pass.process_scan_complete()
             && ProcessTree::current(|snapshot| snapshot.incomplete.get() || !snapshot.exited_without_survivors(self))
         {
             tree = ProcessTree::read();
-        }
+            tree.cached_children(me)
+        } else {
+            own_children()
+        };
         let mut incomplete = tree.incomplete.get();
         let mut found = Vec::new();
         for &(pid, birth) in tree.groups.values().flatten() {
@@ -1205,6 +1210,19 @@ impl GroupMember {
                 continue;
             };
             if live && process.started == birth && process.session == self.session {
+                found.push(process);
+            }
+        }
+        let own_group = process_group(me);
+        for pid in children {
+            if !protected.contains(&pid)
+                && let Some(process) = LiveProcess::read(pid)
+                && process.parent == me
+                && process.started >= self.started
+                && process.session != self.session
+                && Some(process.group) != own_group
+                && process.verified_session_leader().is_none()
+            {
                 found.push(process);
             }
         }

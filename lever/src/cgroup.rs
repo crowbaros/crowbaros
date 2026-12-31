@@ -865,7 +865,7 @@ impl CgroupManager {
     }
 
     pub(crate) fn orphan_owner(&self, orphan: &sys::ReapedOrphan) -> Option<(String, Option<sys::GroupMember>)> {
-        self.owner_at_exit(orphan.pid, orphan.member(), orphan.proc_cgroup.as_deref())
+        self.owner_at_exit(orphan.pid, orphan.member(), orphan.proc_cgroup.as_deref(), &[])
     }
 
     pub(crate) fn owner_at_exit(
@@ -873,6 +873,7 @@ impl CgroupManager {
         pid: u32,
         member: Option<sys::GroupMember>,
         cgroup: Option<&str>,
+        protected: &[u32],
     ) -> Option<(String, Option<sys::GroupMember>)> {
         if member.is_some_and(|process| self.ending_harnesses.contains(&(pid, process.started))) {
             return None;
@@ -888,7 +889,7 @@ impl CgroupManager {
             return None;
         }
         let owner = self.fallback_owner(member, || member.exited()).ok()?;
-        self.observe_exiting_command(owner.as_deref(), member);
+        self.observe_exiting_command(owner.as_deref(), member, protected);
         Some((owner?, Some(member)))
     }
 

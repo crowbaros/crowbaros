@@ -2428,6 +2428,15 @@ fn one_cleanup_pass_keeps_a_late_fork_in_another_group_after_its_wrappers_exit()
     }
 }
 
+#[test]
+fn one_cleanup_pass_a_late_fork_can_start_its_own_session_before_the_exit_is_observed() {
+    if sys::in_reaper_test() {
+        for mode in ["new-session", "group-new-session", "cached-new-session"] {
+            unseen_fork(mode, ReplacementTiming::None);
+        }
+    }
+}
+
 fn unseen_fork(mode: &str, timing: ReplacementTiming) {
     let (mut service, dir) = test_service("unseen-fork");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
@@ -2440,7 +2449,7 @@ peer_fork, request = os.pipe()
 worker = os.fork()
 if worker == 0:
     signal.alarm(30)
-    if mode in ("group", "child-group", "split-group", "wrapped-group"):
+    if mode in ("group", "child-group", "split-group", "wrapped-group", "group-new-session"):
         os.setpgid(0, 0)
     elif mode not in ("original-stay", "original-split"):
         os.setsid()
@@ -2480,7 +2489,9 @@ if worker == 0:
     if child == 0:
         if adopt and os.fork():
             os._exit(0)
-        if mode not in ("original-stay", "group", "child-group", "child-session", "cached-middle"):
+        if mode.endswith("new-session"):
+            os.setsid()
+        elif mode not in ("original-stay", "group", "child-group", "child-session", "cached-middle"):
             os.setpgid(0, 0)
         signal.alarm(30)
         print(os.getpid(), flush=True)
@@ -2530,13 +2541,18 @@ os.read(r, 1)
         idle_replacement(service)
     };
     let mut replacement = matches!(timing, ReplacementTiming::BeforeExit).then(|| replace(&mut service));
+    let mut other = mode.ends_with("new-session").then(|| {
+        let mut command = std::process::Command::new("cat");
+        command.stdin(std::process::Stdio::piped());
+        sys::WorkerChild::spawn(command).unwrap()
+    });
     let intermediary = (mode == "cached-middle").then(|| {
         std::io::Write::write_all(&mut input, b"\n").unwrap();
         let middle = read_pid();
         until(|| sys::process_state(worker) == Some('Z'));
         middle
     });
-    let stale = matches!(mode, "cached" | "cached-middle").then(|| {
+    let stale = matches!(mode, "cached" | "cached-middle" | "cached-new-session").then(|| {
         sys::disable_child_lists_for_test();
         let pass = sys::cleanup_pass();
         sys::descendants(std::process::id());
@@ -2658,7 +2674,7 @@ os.read(r, 1)
     });
     let expected = match mode {
         "group" | "child-group" | "child-session" | "original-split" | "split-group" | "split-session"
-        | "wrapped-group" | "wrapped-session" => None,
+        | "wrapped-group" | "wrapped-session" | "new-session" | "group-new-session" | "cached-new-session" => None,
         "foreign" => Some("trip"),
         _ => Some("thread"),
     };
@@ -2689,6 +2705,9 @@ os.read(r, 1)
         .count();
     assert_eq!(listed, usize::from(proven), "{mode}");
     assert_eq!(stopped, proven, "{mode}");
+    if let Some(worker) = other.as_mut() {
+        assert!(worker.child().try_wait().unwrap().is_none());
+    }
     assert!(!service.processes_using_copy("thread"), "{mode}");
     assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
     for peer in peer.into_iter().chain(peer_child) {

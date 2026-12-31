@@ -891,7 +891,7 @@ impl CgroupManager {
         }
     }
 
-    pub(super) fn observe_exiting_command(&self, owner: Option<&str>, member: sys::GroupMember) {
+    pub(super) fn observe_exiting_command(&self, owner: Option<&str>, member: sys::GroupMember, protected: &[u32]) {
         let root = (member.pid, member.started);
         let recorded = self.command_owner(root);
         for (thread, placement) in &self.groups.assigned {
@@ -911,7 +911,7 @@ impl CgroupManager {
                 continue;
             }
             let private = source.filter(|_| member.session == member.pid);
-            self.observe_survivors(thread, history, member, private, &sources);
+            self.observe_survivors(thread, history, member, private, &sources, protected);
         }
     }
 
@@ -922,8 +922,9 @@ impl CgroupManager {
         member: sys::GroupMember,
         private: Option<Identity>,
         sources: &[Identity],
+        protected: &[u32],
     ) {
-        let Some((survivors, incomplete)) = member.survivors_before_reap() else {
+        let Some((survivors, incomplete)) = member.survivors_before_reap(protected) else {
             return;
         };
         let mut unresolved = HashMap::new();
@@ -941,7 +942,7 @@ impl CgroupManager {
             {
                 continue;
             }
-            if let Some(source) = private {
+            if let Some(source) = private.filter(|_| process.session == member.session) {
                 history.commands().entry(id).or_insert(source);
             } else if !self
                 .record_command_branch(thread, history, process, None)

@@ -645,8 +645,8 @@ impl Service {
         let keep = self.active_harness_pids(None);
         let _cleanup = sys::cleanup_pass();
         let mut exited = HashSet::new();
-        let reaped = sys::reap_with_snapshot(&keep, |pid, member, cgroup| {
-            let (tid, fallback) = self.cgroups.owner_at_exit(pid, member, cgroup)?;
+        let reaped = sys::reap_with_snapshot(&keep, |pid, member, cgroup, protected| {
+            let (tid, fallback) = self.cgroups.owner_at_exit(pid, member, cgroup, protected)?;
             let pid_only = fallback.is_some_and(|member| self.stopping_member(&tid, member));
             Some((tid, fallback.is_some(), pid_only))
         });
