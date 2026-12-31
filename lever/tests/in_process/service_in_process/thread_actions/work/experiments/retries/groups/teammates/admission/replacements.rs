@@ -581,9 +581,12 @@ fn a_wider_grant_for_a_displaced_reader_ends_with_the_assignment() {
 }
 
 fn kept_reader(has_role: bool) -> Working {
+    kept_beside(has_role, experiment())
+}
+
+fn kept_beside(has_role: bool, second: Value) -> Working {
     let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
-    let copy = as_reviewer(experiment(), has_role);
-    let mut work = failed_group(&[reader, copy]);
+    let mut work = failed_group(&[reader, as_reviewer(second, has_role)]);
     let other = named(asking::asks("opencode", "files-only"), "researcher");
     let missing = as_reviewer(
         with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}})),
@@ -595,29 +598,80 @@ fn kept_reader(has_role: bool) -> Working {
     work
 }
 
-#[test]
-fn replacing_a_kept_reader_clears_its_limit_even_after_a_teammate_took_its_copy() {
-    for has_role in [true, false] {
-        let mut work = kept_reader(has_role);
-        let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
-        let mut choices = vec![writer.clone()];
-        if !has_role {
-            choices.push(asking::assign("fake"));
-        }
-        approve_choices(&mut work, "replace", &choices, None);
-        finish_report(&mut work, 3);
-        assert_eq!(standing_limits(&work), 0);
-        assert_eq!(
-            work.pair.count(
-                "tasks held JOIN meta m ON m.key='message_member:'||held.id
+fn check_reader_replaced(work: &mut Working, writer: Value) {
+    finish_report(work, 3);
+    assert_eq!(standing_limits(work), 0);
+    assert_eq!(
+        work.pair.count(
+            "tasks held JOIN meta m ON m.key='message_member:'||held.id
              JOIN tasks original ON original.id=m.value->>'$.kept'
              WHERE held.replaced_turn=3 AND original.replaced_turn=3"
-            ),
-            1
-        );
-        let reply = asking::reply(&mut work.pair, asking::request("after-approval", &[writer]));
-        assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], "parent", "{reply}");
+        ),
+        1
+    );
+    let reply = asking::reply(&mut work.pair, asking::request("after-approval", &[writer]));
+    assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], "parent", "{reply}");
+}
+
+#[test]
+fn replacing_a_kept_reader_clears_its_limit_when_a_teammate_took_the_other_choice() {
+    for has_role in [true, false] {
+        for other in [experiment(), asking::asks("opencode", "files-only")] {
+            let mut work = kept_beside(has_role, other);
+            let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+            let mut choices = vec![writer.clone()];
+            if !has_role {
+                choices.push(asking::assign("fake"));
+            }
+            approve_choices(&mut work, "replace", &choices, None);
+            check_reader_replaced(&mut work, writer);
+        }
     }
+}
+
+#[test]
+fn replacing_a_kept_reader_and_approving_a_teammate_can_overlap_in_either_order() {
+    for reader_first in [true, false] {
+        let mut work = kept_reader(false);
+        let before = asking::tasks(&work.pair);
+        let writers = [asking::asks("opencode", "parent"), asking::assign("fake")];
+        let card = group_card(&mut work, "write", &writers);
+        let pair = &mut work.pair;
+        let peer = if reader_first {
+            assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+            begin_other(pair, asking::assign("fake"))
+        } else {
+            let peer = begin_other(pair, asking::assign("fake"));
+            assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+            peer
+        };
+        let replies = catalog::project_replies(&mut pair.service, &mut pair.log, 2);
+        assert_eq!((replies[0].peer_id, replies[1].peer_id), (TOOL, peer));
+        assert_eq!(asking::receipt(&replies[0].message)["tasks"][0]["access"], "parent");
+        asking::receipt(&replies[1].message);
+        assert_eq!(asking::tasks(pair), before + 3);
+    }
+}
+
+#[test]
+fn replacing_a_kept_reader_after_a_teammate_starts_still_clears_the_limit() {
+    let mut work = kept_reader(false);
+    let writer = asking::asks("opencode", "parent");
+    let writers = [writer.clone(), asking::assign("fake")];
+    let card = group_card(&mut work, "write", &writers);
+    let pair = &mut work.pair;
+    let peer = begin_other(pair, asking::assign("fake"));
+    let other = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, peer));
+    let child = other["tasks"][0]["child"].as_str().unwrap();
+    work.opens(child, 1, MODEL);
+    work.finishes(child, 1);
+    let given = allow_group(&mut work, &card);
+    for (task, choice) in given["tasks"].as_array().unwrap().iter().zip(writers) {
+        let child = task["child"].as_str().unwrap();
+        work.opens(child, 1, choice["model"].as_str().unwrap());
+        work.finishes(child, 1);
+    }
+    check_reader_replaced(&mut work, writer);
 }
 
 #[test]
