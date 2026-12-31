@@ -268,8 +268,13 @@ impl Processes {
         }
     }
 
-    pub(super) fn note_report(&mut self, id: ProcessId) {
-        self.prompts_at_report.entry(id).or_insert(self.prompts.len());
+    pub(super) fn note_report(&mut self, id: ProcessId, held: bool) {
+        let limit = self
+            .unrecorded_report
+            .as_ref()
+            .filter(|report| held && self.prompts[report.start].began <= id.started)
+            .map_or(self.prompts.len(), |report| report.start + 1);
+        self.prompts_at_report.entry(id).or_insert(limit);
     }
 
     pub(super) fn reported(&mut self, call: String, report: impl Into<ReportedProcess>, owner: Owner) {
@@ -278,7 +283,7 @@ impl Processes {
         }
         let ReportedProcess(process) = report.into();
         if let Some(process) = &process {
-            self.note_report(process.id);
+            self.note_report(process.id, false);
         }
         let job = if let Some(id) = process.as_ref().map(|p| p.id)
             && self
@@ -579,6 +584,10 @@ impl Processes {
                 owners.insert(id, owner.clone());
             }
             by_pid.insert(id.pid, id);
+        }
+        if let Some(held) = &mut self.unrecorded_report {
+            held.members
+                .retain(|id| by_pid.get(&id.pid) == Some(id) && !owners.contains_key(id));
         }
         self.prompts_at_report
             .retain(|id, _| !owners.contains_key(id) && sys::start_time(id.pid) == Some(id.started));

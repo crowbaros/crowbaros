@@ -3767,7 +3767,11 @@ impl Service {
             .and_then(|session| session.defer_process(helper, call, pid))
         {
             if let Some(id) = report.id() {
-                self.note_deferred_process(thread, id);
+                let held = self
+                    .turns
+                    .unrecorded_report(thread)
+                    .is_some_and(|source| self.turns.report_command(thread, helper, call) == Some(source));
+                self.note_deferred_process(thread, id, held);
             }
             return;
         }

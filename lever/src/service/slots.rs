@@ -1978,9 +1978,9 @@ impl Service {
         }
     }
 
-    pub(super) fn note_deferred_process(&mut self, thread: &str, id: ProcessId) {
+    pub(super) fn note_deferred_process(&mut self, thread: &str, id: ProcessId, held: bool) {
         if let Some(processes) = self.thread_processes(thread) {
-            processes.note_report(id);
+            processes.note_report(id, held);
         }
     }
 
