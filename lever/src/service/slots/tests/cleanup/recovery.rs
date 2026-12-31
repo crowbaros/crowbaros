@@ -985,7 +985,7 @@ fn fail_recovery(service: &mut Service, dir: &Path, log: &mut Log) {
         })
         .unwrap_err();
     let (before, updates) = updates.unwrap();
-    groups.retry_unsaved_vacancies(&before, updates);
+    groups.retry_unsaved_vacancies(&before, &service.store.saved_groups().unwrap(), updates);
     service.set_cgroups(groups);
 }
 

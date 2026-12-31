@@ -24,6 +24,8 @@ pub(crate) struct SavedGroup {
     pending_observation: bool,
     #[serde(skip)]
     repopulated: bool,
+    #[serde(skip)]
+    interrupted_vacancy: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +34,7 @@ enum SavedIdentity {
     Recorded,
     Unverified,
     InterruptedDrain,
+    InterruptedVacancy,
     Drained,
     Vacant,
 }
@@ -42,14 +45,19 @@ impl SavedIdentity {
     }
 
     fn previously_drained(self) -> bool {
-        matches!(self, Self::Drained | Self::InterruptedDrain)
+        matches!(self, Self::Drained | Self::InterruptedDrain | Self::InterruptedVacancy)
     }
 
     fn after(self, observation: Unresolved) -> Self {
         match observation {
             Unresolved::Drained => Self::Drained,
             Unresolved::Vacant => Self::Vacant,
-            Unresolved::Displaced if self.vacant() || self == Self::InterruptedDrain => Self::Vacant,
+            Unresolved::Displaced
+                if self.vacant() || matches!(self, Self::InterruptedDrain | Self::InterruptedVacancy) =>
+            {
+                Self::Vacant
+            }
+            Unresolved::Repopulated if self == Self::Vacant || self == Self::InterruptedVacancy => Self::Vacant,
             Unresolved::Repopulated | Unresolved::Displaced => Self::Unverified,
             Unresolved::Unreadable => self,
         }
@@ -72,6 +80,7 @@ impl From<IdentityFlags> for SavedIdentity {
             (None | Some(false), false, None) => Self::Recorded,
             (Some(true), true, _) => Self::Vacant,
             (Some(false), true, None) => Self::Drained,
+            (Some(false), true, Some(2)) => Self::InterruptedVacancy,
             (Some(false), true, Some(_)) => Self::InterruptedDrain,
             _ => Self::Unverified,
         }
@@ -82,8 +91,16 @@ impl From<SavedIdentity> for IdentityFlags {
     fn from(identity: SavedIdentity) -> Self {
         Self {
             absent: Some(matches!(identity, SavedIdentity::Unverified | SavedIdentity::Vacant)),
-            vacant: identity.vacant() || identity == SavedIdentity::InterruptedDrain,
-            recovering: (identity == SavedIdentity::InterruptedDrain).then_some(1),
+            vacant: identity.vacant()
+                || matches!(
+                    identity,
+                    SavedIdentity::InterruptedDrain | SavedIdentity::InterruptedVacancy
+                ),
+            recovering: match identity {
+                SavedIdentity::InterruptedDrain => Some(1),
+                SavedIdentity::InterruptedVacancy => Some(2),
+                _ => None,
+            },
         }
     }
 }
@@ -243,12 +260,19 @@ impl SavedGroup {
         self.repopulated
     }
 
+    pub(crate) fn interrupted_vacancy(&self) -> bool {
+        self.interrupted_vacancy
+    }
+
     pub(crate) fn repopulated_from(&self, next: &Self) -> bool {
         self.identity.previously_drained() && next.identity == SavedIdentity::Unverified
     }
 
     fn interrupted_drain(&self) -> bool {
-        self.identity == SavedIdentity::InterruptedDrain && self.copy.is_none()
+        matches!(
+            self.identity,
+            SavedIdentity::InterruptedDrain | SavedIdentity::InterruptedVacancy
+        ) && self.copy.is_none()
     }
 
     fn reservation(&self, owner: &str) -> Option<ReservedCopy> {
@@ -410,6 +434,7 @@ impl CgroupManager {
             identity: SavedIdentity::Recorded,
             pending_observation: false,
             repopulated: false,
+            interrupted_vacancy: false,
         })
     }
 
@@ -524,6 +549,7 @@ impl CgroupManager {
                 identity: SavedIdentity::Unverified,
                 pending_observation: false,
                 repopulated: false,
+                interrupted_vacancy: false,
             };
             self.remember_unverified_group(&id, &group);
             self.clear_empty_retirement(&id);
@@ -539,6 +565,16 @@ impl CgroupManager {
         self.retire_drained_leaves();
         for (id, group) in &mut self.groups.unverified {
             let observation = group.observation(&threads, id);
+            if group.interrupted_drain()
+                && group.pending_observation
+                && observation == Unresolved::Repopulated
+                && !group.repopulated
+            {
+                group.identity = SavedIdentity::Vacant;
+                group.pending_observation = false;
+                self.groups.placements.invalidate();
+                continue;
+            }
             let identity = if group.identity == SavedIdentity::Vacant {
                 SavedIdentity::Vacant
             } else {
@@ -551,11 +587,19 @@ impl CgroupManager {
                 continue;
             }
             if !identity.vacant() || group.identity.vacant() || group.interrupted_drain() {
-                let interrupted = group.interrupted_drain();
+                let prior = group.identity;
+                let interrupted = group.interrupted_drain() && identity.vacant();
+                group.interrupted_vacancy = interrupted;
                 group.identity = identity;
                 group.pending_observation = !save(id, group);
-                if group.pending_observation && interrupted && identity.vacant() {
-                    group.identity = SavedIdentity::InterruptedDrain;
+                if group.pending_observation && interrupted {
+                    group.identity = if prior == SavedIdentity::InterruptedVacancy {
+                        SavedIdentity::InterruptedVacancy
+                    } else {
+                        SavedIdentity::InterruptedDrain
+                    };
+                } else {
+                    group.interrupted_vacancy = false;
                 }
                 self.groups.placements.invalidate();
                 continue;
@@ -571,6 +615,7 @@ impl CgroupManager {
                 identity,
                 pending_observation: false,
                 repopulated: false,
+                interrupted_vacancy: false,
                 copy: None,
                 ..group.clone()
             };
@@ -587,8 +632,16 @@ impl CgroupManager {
     pub(crate) fn retry_unsaved_vacancies(
         &mut self,
         before: &HashMap<String, SavedGroup>,
+        saved: &HashMap<String, SavedGroup>,
         updates: Vec<(String, Option<SavedGroup>)>,
     ) {
+        for (id, observed) in &mut self.groups.unverified {
+            if saved.get(id).is_some_and(SavedGroup::interrupted_drain)
+                && observed.identity != SavedIdentity::InterruptedDrain
+            {
+                observed.pending_observation = true;
+            }
+        }
         for (id, update) in updates {
             let Some(prior) = before.get(&id) else { continue };
             let vacancy_cleared = update
@@ -598,10 +651,12 @@ impl CgroupManager {
                 self.remember_unverified_group(&id, prior);
                 continue;
             }
-            let Some(observed) = self.groups.unverified.get(&id) else {
-                continue;
-            };
-            if observed.pending_observation {
+            if self
+                .groups
+                .unverified
+                .get(&id)
+                .is_some_and(|group| group.pending_observation)
+            {
                 continue;
             }
             let copy_cleared = update
@@ -633,8 +688,19 @@ impl CgroupManager {
         (group.matches(project.as_ref(), &dir) && parent.current() && threads.current()).then_some(dir)
     }
 
+    fn old_reappeared(&self, id: &str, group: &SavedGroup) -> bool {
+        matches!(group.identity, SavedIdentity::InterruptedVacancy)
+            && !group.repopulated
+            && self
+                .threads_dir()
+                .is_some_and(|threads| group.observation(&threads, id) == Unresolved::Repopulated)
+    }
+
     pub(in crate::cgroup) fn saved_action_may_remain(&self, id: &str) -> Option<bool> {
         let group = self.groups.unverified.get(id)?;
+        if self.old_reappeared(id, group) {
+            return Some(false);
+        }
         if !group.identity.vacant() || group.copy.is_some() {
             return Some(true);
         }
@@ -653,13 +719,14 @@ impl CgroupManager {
 
     pub(super) fn unverified_thread(&self, id: &str) -> bool {
         self.groups.unverified.get(id).is_some_and(|group| {
-            !group.identity.vacant()
-                || self.threads_dir().is_none_or(|threads| {
-                    !matches!(
-                        group.observation(&threads, id),
-                        Unresolved::Drained | Unresolved::Vacant
-                    )
-                })
+            !self.old_reappeared(id, group)
+                && (!group.identity.vacant()
+                    || self.threads_dir().is_none_or(|threads| {
+                        !matches!(
+                            group.observation(&threads, id),
+                            Unresolved::Drained | Unresolved::Vacant
+                        )
+                    }))
         })
     }
 
@@ -667,7 +734,7 @@ impl CgroupManager {
         self.groups
             .unverified
             .get(id)
-            .is_some_and(|group| !group.identity.vacant())
+            .is_some_and(|group| !self.old_reappeared(id, group) && !group.identity.vacant())
             || self
                 .vacated_leaf(id)
                 .is_some_and(|dir| GroupState::verified(&dir) == GroupState::Populated)

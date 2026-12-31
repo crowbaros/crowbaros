@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
 const RECOVERING: &str = r#"{"recovering":1}"#;
+const INTERRUPTED_VACANCY: &str = r#"{"recovering":2}"#;
 const REPOPULATED: &str = r#"{"recovering":1,"absent":true,"vacant":false}"#;
 const MARK_GROUPS: &str = "UPDATE meta SET value=json_patch(value,?2)
     WHERE key GLOB 'process_group:*' AND (?1 IS NULL OR key=?1)";
@@ -139,7 +140,13 @@ impl Store {
     }
 
     pub(crate) fn save_vacant_group(&self, owner: &str, group: &SavedGroup) -> bool {
-        let mark = if group.repopulated() { REPOPULATED } else { RECOVERING };
+        let mark = if group.interrupted_vacancy() {
+            INTERRUPTED_VACANCY
+        } else if group.repopulated() {
+            REPOPULATED
+        } else {
+            RECOVERING
+        };
         self.mark_group(&format!("process_group:{owner}"), mark) && self.save_group(owner, Some(group)).is_ok()
     }
 
