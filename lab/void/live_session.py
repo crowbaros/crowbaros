@@ -85,6 +85,8 @@ START_LIMIT = 60
 APPEAR_LIMIT = 3
 STILL = 0.25
 HOLD_OTHERS = 'filter', 'share-target:'
+SCROLL = 'Scroll to it, or start with a larger --size'
+UNCOVER = 'Close what is over it first, as with: key escape'
 BAR = 12
 TICK = 1.1
 DRAFT_LIMIT = 3
@@ -516,11 +518,23 @@ class Session:
         raise LookupError('The room the bar and the dock keep is not what Fulcrum leaves out. '
                           'Use click with a point from a shot')
 
-    def unseen(self, x, y, frame=None):
-        """Why a press at this point would miss a control, of the app with this frame or of the drawer, or None."""
-        if not (0 <= x < self.input.size[0] and 0 <= y < self.input.size[1]):
-            return 'past the edge of the display'
-        return 'level with the bar or the dock' if frame and not frame.top <= y < frame.bottom else None
+    def off_display(self, x, y):
+        inside = 0 <= x < self.input.size[0] and 0 <= y < self.input.size[1]
+        return None if inside else ('past the edge of the display', SCROLL)
+
+    def app_missed(self, app, control, frame, view):
+        """Why a press on this control of the app in front would miss it, and what to do about that, or None."""
+        left, top = frame.inside(app[0])
+        x, y = left + control.middle[0], top + control.middle[1]
+        if missed := self.off_display(x, y):
+            return missed
+        if not frame.top <= y < frame.bottom:
+            return 'level with the bar or the dock', SCROLL
+        if cover := live_tree.over(app, control):
+            return f'under {cover!r}', UNCOVER
+        if view['drawer_up'] and not view.get('popped_out') and x >= self.drawer_edge(view):
+            return 'under the drawer', 'Close it first, with: press close'
+        return None
 
     def spot(self, name):
         """The middle of a control: of the app in front by its name, or of the drawer by its ID. None if out of view."""
@@ -549,17 +563,15 @@ class Session:
         else:
             raise LookupError(f"No control {name!r} in view. In view: {' '.join(map(repr, self.controls()))}"
                               + (f'. {self.unread}' if self.unread else ''))
-        app = self.in_front()
-        control = live_tree.named(app).get(name)
-        if why := self.unseen(*spot, self.frame() if control else None):
-            raise LookupError(f'{name!r} is {why}. Scroll to it, or start with a larger --size')
-        view = self.view()
-        entry = next((entry for entry in view['controls'] if entry['id'] == name), None)
-        cover = live_tree.over(app, control) if control else covering(view['controls'], entry) if entry else None
-        if cover:
-            raise LookupError(f'{name!r} is under {cover!r}. Close what is over it first, as with: key escape')
-        if control and view['drawer_up'] and not view.get('popped_out') and spot[0] >= self.drawer_edge(view):
-            raise LookupError(f'{name!r} is under the drawer. Close it first, with: press close')
+        app, view = self.in_front(), self.view()
+        if control := live_tree.named(app).get(name):
+            missed = self.app_missed(app, control, self.frame(), view)
+        else:
+            entry = next((entry for entry in view['controls'] if entry['id'] == name), None)
+            cover = entry and covering(view['controls'], entry)
+            missed = (f'under {cover!r}', UNCOVER) if cover else self.off_display(*spot)
+        if missed:
+            raise LookupError('{!r} is {}. {}'.format(name, *missed))
         return spot
 
     def disabled(self, name):
@@ -601,13 +613,14 @@ class Session:
     def shown(self, frame=None):
         """What is in front, in lines: an app with its controls, or the drawer. Controls it said last time are not repeated."""
         view, app = self.view(), self.in_front()
-        controls = [control['id'] for control in view['controls']]
         if app:
-            left, top = frame.inside(app[0]) if frame else (0, 0)
             controls = []
             for name, control in live_tree.named(app).items():
-                why = frame and self.unseen(left + control.middle[0], top + control.middle[1], frame)
-                controls.append(live_tree.described(name, control) + (f', {why}' if why else ''))
+                missed = frame and self.app_missed(app, control, frame, view)
+                controls.append(live_tree.described(name, control) + (f', {missed[0]}' if missed else ''))
+        else:
+            covers = {control['id']: covering(view['controls'], control) for control in view['controls']}
+            controls = [name + (f' (under {cover})' if cover else '') for name, cover in covers.items()]
         before, self.listed = self.listed, controls
         if app:
             return [f'{app[0].name} is in front, a window', *(['controls as before'] if controls == before else controls)]

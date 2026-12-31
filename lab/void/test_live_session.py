@@ -1077,6 +1077,13 @@ class Driving(unittest.TestCase):
         session = self.app('Open', 'Save')
         session.listed, place = None, live_tree.Place(50, 30, 402, 332, top=20, bottom=160)
         self.assertEqual(session.shown(place)[1:], ["button 'Open'", "button 'Save', level with the bar or the dock"])
+        with patch.object(session, 'drawer_edge', return_value=60):
+            self.assertEqual(session.shown(session.frame())[1:], ["button 'Open', under the drawer", "button 'Save', under the drawer"])
+        with patch.object(live_tree, 'over', side_effect=[None, 'Copy']):
+            self.assertEqual(session.shown(session.frame())[1:], ["button 'Open'", "button 'Save', under 'Copy'"])
+        with patch.object(session, 'windows', return_value=('', [])), \
+                patch.object(live_session, 'covering', side_effect=[None, 'thread-menu:copy']):
+            self.assertIn('controls: threads close (under thread-menu:copy)', session.shown())
         session.listed, session.input.size = None, (1280, 150)
         self.assertEqual(session.shown(session.frame())[1:], ["button 'Open'", "button 'Save', past the edge of the display"])
 

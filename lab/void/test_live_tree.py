@@ -42,7 +42,7 @@ def opened(surface=20, app='org.example.App', title='One'):
         message(1, 1, 2), message(2, 0, 1, text('wl_compositor'), 6, 4), message(2, 0, 2, text('xdg_wm_base'), 6, 5),
         message(2, 0, 3, text('crowbar_app_tree_v1'), 2, 9), message(4, 0, surface), message(5, 2, surface + 1, surface),
         message(surface + 1, 1, surface + 2), message(surface + 2, 3, text(app)),
-        message(surface + 2, 2, text(title))))
+        message(surface + 2, 2, text(title)), message(surface, 1, 99, 0, 0)))
 
 
 COMMIT = message(20, 6)
@@ -277,6 +277,16 @@ class Carrying(unittest.TestCase):
                 self.assertEqual(there.recv(100), data)
         self.assertIn('only carried', said.getvalue())
         self.assertEqual(self.relay.readers, [])
+
+    def test_a_window_that_is_hidden_is_not_open_until_it_shows_again(self):
+        app, _ = self.app()
+        app.sendall(opened() + node(20, 1, 0, 0, 'window', 'root'))
+        for said, count in ((COMMIT, 1), (message(20, 1, 0, 0, 0), 1), (COMMIT, 0), (COMMIT, 0),
+                            (message(20, 1, 99, 0, 0) + COMMIT, 1), (message(20, 0), 0)):
+            app.sendall(said + message(1, 0, 40))
+            self.until(lambda count=count: len(self.relay.open_windows()) == count)
+            time.sleep(0.02)
+            self.assertEqual(len(self.relay.open_windows()), count)
 
     def test_a_window_is_read_by_its_title_and_not_guessed_at(self):
         for count, title in enumerate(('One', 'Two', 'Two'), 1):

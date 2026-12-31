@@ -101,6 +101,8 @@ class Reader:
         self.toplevels = {}
         self.windows = {}
         self.layers = {}
+        self.attached = {}
+        self.mapped = set()
 
     def feed(self, data):
         self.data += data
@@ -130,8 +132,15 @@ class Reader:
     def wl_surface_0(self, surface, _):
         self.windows.pop(surface, None)
         self.kinds.pop(surface, None)
+        self.attached.pop(surface, None)
+        self.mapped.discard(surface)
+
+    def wl_surface_1(self, surface, given):
+        self.attached[surface] = given.number()
 
     def wl_surface_6(self, surface, _):
+        if surface in self.attached:
+            (self.mapped.add if self.attached.pop(surface) else self.mapped.discard)(surface)
         if window := self.windows.get(surface):
             window.commit()
 
@@ -284,10 +293,10 @@ class Relay:
         fulcrum.close()
 
     def open_windows(self):
-        """Each window that has given controls: its app, its title and its controls from the root down."""
+        """Each window on the display that has given controls: its app, its title and its controls from the root down."""
         with self.lock:
             return [(window.app, window.title, window.controls()) for reader in self.readers
-                    for window in reader.windows.values() if window.current]
+                    for surface, window in reader.windows.items() if window.current and surface in reader.mapped]
 
     def room(self):
         """How much of the display the shell's layers keep from windows: at the top, bottom, left and right."""
@@ -326,8 +335,9 @@ def over(controls, target):
     x, y = target.middle
     later = controls[controls.index(target) + 1:]
     return next((control.name or control.role for control in later
-                 if not below(controls, control, target) and (control.clicks or control.role in CHOICES)
-                 and control.holds(x, y, MENU_EDGE if control.role in CHOICES else 0)), None)
+                 if (control.clicks or control.role in CHOICES)
+                 and control.holds(x, y, MENU_EDGE if control.role in CHOICES else 0)
+                 and not below(controls, control, target)), None)
 
 
 def below(controls, control, target):
