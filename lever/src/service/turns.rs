@@ -5528,7 +5528,7 @@ mod tests {
             .retry_stop(crate::service::journal::PendingStop::Queue("other".into()));
         let stopped = service.recorded().assignment_choices("thread", 2).unwrap();
         assert!(!stopped.pending.is_empty());
-        assert!(!stopped.matches_review(&choices.review()));
+        assert!(!stopped.matches_review(&choices.review(), &[]));
     }
 
     #[test]

@@ -31,7 +31,7 @@ impl Proposal {
         approved: Option<(OfferedPlacement, Box<ReviewedChoices>)>,
     ) -> bool {
         let retries = if let Some((placement, review)) = approved {
-            if !self.selection.matches_review(&review) {
+            if !self.selection.matches_review(&review, &placement.replaces) {
                 return false;
             }
             self.reviewed = Some(review);

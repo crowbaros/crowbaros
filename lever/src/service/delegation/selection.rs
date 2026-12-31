@@ -93,7 +93,7 @@ impl Service {
             return false;
         }
         if let Some(review) = reviewed {
-            if !choices.matches_review(review) {
+            if !choices.matches_review(review, &request.replaces) {
                 return false;
             }
         } else if !choices.pending.is_empty() {
@@ -103,10 +103,13 @@ impl Service {
             return reviewed.is_some() || !request.is_outgoing() && matches_choice(request, proposed, requested);
         }
         let retries = choices.retries(request, proposed);
-        if self.can_retry(request, &retries) {
-            return request.retries == retries;
+        if !request.retries.is_empty() {
+            return request.retries == retries && self.can_retry(request, &retries);
         }
-        request.retries.is_empty() && (reviewed.is_some() || choices.saved.is_empty())
+        if reviewed.is_none() {
+            return choices.saved.is_empty();
+        }
+        retries.is_empty() || !request.replaces.is_empty() && self.has_pending_retry(request, &retries)
     }
 
     pub(super) fn assignment_selection(&self, request: &DelegateGroup) -> Result<AssignmentChoices, RequestOutcome> {

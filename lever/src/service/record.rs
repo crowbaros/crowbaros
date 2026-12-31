@@ -67,7 +67,6 @@ pub(super) struct AssignmentChoices {
 
 pub(super) struct ReviewedChoices {
     current: Option<(u64, Box<TurnDelegate>)>,
-    tasks: BTreeSet<String>,
     pending: PendingChoices,
 }
 
@@ -75,16 +74,16 @@ impl AssignmentChoices {
     pub(super) fn review(&self) -> Box<ReviewedChoices> {
         Box::new(ReviewedChoices {
             current: self.current.clone(),
-            tasks: self.saved.iter().map(|item| item.task.clone()).collect(),
             pending: self.pending.clone(),
         })
     }
 
-    pub(super) fn matches_review(&self, review: &ReviewedChoices) -> bool {
+    pub(super) fn matches_review(&self, review: &ReviewedChoices, replaces: &[String]) -> bool {
         self.current == review.current
-            && self.saved.len() == review.tasks.len()
-            && self.saved.iter().all(|item| review.tasks.contains(&item.task))
             && review.pending.covers(&self.pending)
+            && replaces
+                .iter()
+                .all(|id| self.saved.iter().any(|choice| &choice.task == id))
     }
 }
 
