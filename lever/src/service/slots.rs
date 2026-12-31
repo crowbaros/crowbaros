@@ -4325,6 +4325,18 @@ mod tests {
     }
 
     #[test]
+    fn an_update_cannot_take_the_helpers_process_through_another_commands_opening() {
+        for timing in [Recovery::AfterProcess, Recovery::AfterScan] {
+            check_held_report_process(ProcessArrival::AnotherOpening(timing), None);
+        }
+    }
+
+    #[test]
+    fn an_update_cannot_use_another_commands_opening_when_the_process_arrives_after_recovery() {
+        check_held_report_process(ProcessArrival::AnotherOpening(Recovery::BeforeProcess), None);
+    }
+
+    #[test]
     fn a_held_reports_process_precedes_a_helper_starting_in_the_same_tick() {
         for scanned in [false, true] {
             check_held_report_process(ProcessArrival::BeforeHelper { scanned }, Some(libc::SIGTERM));
@@ -4361,6 +4373,7 @@ mod tests {
         BeforeBackground,
         BeforeProcess,
         BeforeReuse,
+        AfterScan,
         AfterProcess,
     }
 
@@ -4371,6 +4384,7 @@ mod tests {
         Overdue,
         AfterHelper(&'static [&'static str]),
         UpdateOnly,
+        AnotherOpening(Recovery),
         BeforeHelper { scanned: bool },
     }
 
@@ -4428,17 +4442,21 @@ mod tests {
             "CREATE TRIGGER fail_insert BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
         )
         .unwrap();
-        let shell = |state: &str, is_new| HarnessEvent::Act {
+        let command = |call: &str, state: &str, is_new| HarnessEvent::Act {
             thread_id: thread.into(),
-            harness_call_id: "check".into(),
+            harness_call_id: call.into(),
             is_new,
             kind: Some("command".into()),
             title: None,
             state: Some(state.into()),
             detail: None,
         };
-        let late_opening = matches!(arrival, ProcessArrival::LateOpening(_));
-        if late_opening || matches!(arrival, ProcessArrival::AfterHelper(_) | ProcessArrival::UpdateOnly) {
+        let shell = |state, is_new| command("check", state, is_new);
+        let starts_earlier = matches!(
+            arrival,
+            ProcessArrival::LateOpening(_) | ProcessArrival::AnotherOpening(_)
+        );
+        if starts_earlier || matches!(arrival, ProcessArrival::AfterHelper(_) | ProcessArrival::UpdateOnly) {
             assert_eq!(
                 service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
                 None
@@ -4449,11 +4467,16 @@ mod tests {
                 .command(1, Some("independent"));
         }
         let group = pid.try_into().unwrap();
-        let earlier = late_opening.then(|| cat(group));
+        let earlier = starts_earlier.then(|| cat(group));
         let opens = match arrival {
-            ProcessArrival::LateOpening(_) => {
+            ProcessArrival::LateOpening(ref recovery) => {
                 let started = crate::sys::start_time(earlier.as_ref().unwrap().id()).unwrap();
-                service.apply_harness_event(&key, shell("pending", true), &mut log);
+                let state = if matches!(recovery, Recovery::AfterProcess) {
+                    "working"
+                } else {
+                    "pending"
+                };
+                service.apply_harness_event(&key, shell(state, true), &mut log);
                 service
                     .thread_processes(thread)
                     .unwrap()
@@ -4466,7 +4489,15 @@ mod tests {
                 }
                 opening.is_empty()
             }
-            ProcessArrival::UpdateOnly => {
+            ProcessArrival::UpdateOnly | ProcessArrival::AnotherOpening(_) => {
+                if let Some(child) = &earlier {
+                    let started = crate::sys::start_time(child.id()).unwrap();
+                    service.apply_harness_event(&key, command("other", "pending", true), &mut log);
+                    service
+                        .thread_processes(thread)
+                        .unwrap()
+                        .start_last_prompt_at_for_test(started);
+                }
                 service.apply_harness_event(&key, shell("working", false), &mut log);
                 false
             }
@@ -4500,6 +4531,7 @@ mod tests {
         let deferred = !matches!(
             arrival,
             ProcessArrival::Recovered
+                | ProcessArrival::AnotherOpening(Recovery::BeforeProcess)
                 | ProcessArrival::Overdue
                 | ProcessArrival::LateOpening(
                     Recovery::BeforeBackground | Recovery::BeforeProcess | Recovery::BeforeReuse
@@ -4508,18 +4540,21 @@ mod tests {
         if deferred {
             service.apply_harness_event(&key, event.clone(), &mut log);
         }
-        if let ProcessArrival::BeforeHelper { scanned } = arrival {
+        if let ProcessArrival::BeforeHelper { .. } = arrival {
             let processes = service.thread_processes(thread).unwrap();
             processes.command(1, Some("independent"));
             processes.start_last_prompt_at_for_test(crate::sys::start_time(child.id()).unwrap());
-            if scanned {
-                processes.check();
-                let deadline = Instant::now() + Duration::from_secs(3);
-                while service.thread_processes(thread).unwrap().checking() {
-                    assert!(Instant::now() < deadline);
-                    service.process_changes();
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+        }
+        if matches!(
+            arrival,
+            ProcessArrival::BeforeHelper { scanned: true } | ProcessArrival::AnotherOpening(Recovery::AfterScan)
+        ) {
+            service.thread_processes(thread).unwrap().check();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while service.thread_processes(thread).unwrap().checking() {
+                assert!(Instant::now() < deadline);
+                service.process_changes();
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
         if !before_background {

@@ -3787,7 +3787,7 @@ impl Service {
             .get_mut(thread)
             .and_then(|session| session.defer_process(helper, call, pid))
         {
-            let opening = report.opening;
+            let opening = report.opening.take();
             if let Some(id) = report.id() {
                 self.note_deferred_process(thread, id, opening);
             }

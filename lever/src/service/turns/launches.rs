@@ -241,7 +241,7 @@ impl SessionLaunches {
         can_stop
     }
 
-    pub(super) fn defer_process(&mut self, helper: Option<&str>, call: &str, pid: u32) -> Option<&ReportedProcess> {
+    pub(super) fn defer_process(&mut self, helper: Option<&str>, call: &str, pid: u32) -> Option<&mut ReportedProcess> {
         let key = ReportCall::new(helper, call);
         let command = self.commands.get(&key);
         if command.is_none() && (helper.is_some() || !self.unresolved.contains_key(call)) {

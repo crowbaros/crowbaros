@@ -32,6 +32,7 @@ pub(in crate::service) struct Owner {
 struct Prompt {
     owner: Option<Owner>,
     began: u64,
+    held: bool,
 }
 
 struct PendingReport {
@@ -180,6 +181,7 @@ impl Processes {
             self.prompts.push(Prompt {
                 owner: None,
                 began: sys::boot_ticks(),
+                held: true,
             });
         }
         ReportOpening {
@@ -212,6 +214,7 @@ impl Processes {
         self.prompts.push(Prompt {
             owner: Some(owner),
             began: sys::boot_ticks(),
+            held: false,
         });
     }
 
@@ -227,7 +230,12 @@ impl Processes {
         {
             return;
         }
-        match self.prompts.last_mut().and_then(|prompt| prompt.owner.as_mut()) {
+        match self
+            .prompts
+            .last_mut()
+            .filter(|prompt| !prompt.held)
+            .and_then(|prompt| prompt.owner.as_mut())
+        {
             Some(previous) if *previous == owner => {}
             Some(previous) if previous.turn == turn && !self.commands.contains(previous) => {
                 for candidate in self.candidates.values_mut() {
@@ -240,6 +248,7 @@ impl Processes {
             _ => self.prompts.push(Prompt {
                 owner: Some(owner.clone()),
                 began: sys::boot_ticks(),
+                held: false,
             }),
         }
         self.commands.insert(owner);
@@ -272,18 +281,28 @@ impl Processes {
     }
 
     pub(super) fn note_report(&mut self, id: ProcessId, opening: Option<ReportOpening>) {
-        let limit = opening
-            .filter(|opening| {
-                self.prompts
+        self.prompts_at_report.entry(id).or_insert_with(|| {
+            if let Some(opening) = opening
+                && self
+                    .prompts
                     .get(opening.report)
                     .is_some_and(|report| report.began <= id.started)
-                    && self
-                        .prompts
-                        .get(opening.command)
-                        .is_some_and(|command| id.started < command.began)
-            })
-            .map_or(self.prompts.len(), |opening| opening.report + 1);
-        self.prompts_at_report.entry(id).or_insert(limit);
+                && self
+                    .prompts
+                    .get(opening.command)
+                    .is_some_and(|command| id.started < command.began)
+            {
+                return opening.report + 1;
+            }
+            self.prompts
+                .iter()
+                .enumerate()
+                .rposition(|(index, prompt)| {
+                    prompt.began <= id.started
+                        && (!prompt.held || opening.is_some_and(|opening| opening.command == index))
+                })
+                .map_or(0, |index| index + 1)
+        });
     }
 
     pub(super) fn reported(&mut self, call: String, report: impl Into<ReportedProcess>, owner: Owner) {
@@ -1573,15 +1592,46 @@ else:
 
     #[test]
     fn a_helpers_process_scanned_before_report_recovery_keeps_its_owner() {
-        independent_command_during_report(true);
+        independent_command_during_report(PidArrival::BeforeScan, OtherWork::None);
     }
 
     #[test]
     fn a_helpers_process_first_scanned_after_report_recovery_keeps_its_owner() {
-        independent_command_during_report(false);
+        independent_command_during_report(PidArrival::BeforeRecovery, OtherWork::None);
     }
 
-    fn independent_command_during_report(scan_first: bool) {
+    #[test]
+    fn a_helpers_process_reported_after_a_report_command_opens_keeps_its_owner() {
+        for timing in [PidArrival::BeforeScan, PidArrival::BeforeRecovery] {
+            independent_command_during_report(timing, OtherWork::Opening);
+        }
+    }
+
+    #[test]
+    fn a_helpers_process_reported_after_an_ineligible_later_prompt_keeps_its_owner() {
+        for timing in [PidArrival::BeforeScan, PidArrival::BeforeRecovery] {
+            independent_command_during_report(timing, OtherWork::OpeningAndLaterPrompt);
+        }
+    }
+
+    #[test]
+    fn a_helpers_process_first_reported_after_recovery_keeps_its_owner() {
+        independent_command_during_report(PidArrival::AfterRecovery, OtherWork::Opening);
+    }
+
+    enum PidArrival {
+        BeforeScan,
+        BeforeRecovery,
+        AfterRecovery,
+    }
+
+    enum OtherWork {
+        None,
+        Opening,
+        OpeningAndLaterPrompt,
+    }
+
+    fn independent_command_during_report(timing: PidArrival, other: OtherWork) {
         use std::process::{Command, Stdio};
 
         for (already_running, same_tick) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -1598,16 +1648,29 @@ else:
             processes.prompts.first_mut().unwrap().began = started - 2;
             processes.prompts[1].began = started - u64::from(!same_tick);
             processes.prompts.last_mut().unwrap().began = started;
+            if !matches!(other, OtherWork::None) {
+                processes.await_report();
+                processes.start_last_prompt_at_for_test(started);
+                if matches!(other, OtherWork::OpeningAndLaterPrompt) {
+                    processes.command(1, Some("later"));
+                    processes.start_last_prompt_at_for_test(started + 1);
+                }
+            }
             let owner = Owner {
                 turn: 1,
                 helper: Some("independent".into()),
             };
+            if matches!(timing, PidArrival::AfterRecovery) {
+                processes.track_report(2, true);
+            }
             processes.reported("independent".into(), pid, owner.clone());
-            if scan_first {
+            if matches!(timing, PidArrival::BeforeScan) {
                 checked(&mut processes, children(vec![pid], &[]));
                 assert!(processes.changes().is_empty());
             }
-            processes.track_report(2, true);
+            if !matches!(timing, PidArrival::AfterRecovery) {
+                processes.track_report(2, true);
+            }
             checked(&mut processes, children(vec![pid], &[]));
             let changes = processes.changes();
             let alive = child.try_wait().unwrap().is_none();
