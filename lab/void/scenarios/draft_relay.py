@@ -38,6 +38,11 @@ def forward(root, drawer, lever):
         for source in select.select([drawer, lever], [], [])[0]:
             packet, data = frame(source)
             if source is drawer:
+                if (data.get('op') == 'inspect-activity' and data['query']['action'] == 'preview'
+                        and (root / 'cut').exists() and (root / 'cut').read_text().strip() == 'activity'):
+                    (root / 'cut').unlink()
+                    interrupt(root, 'activity', None, data['query']['thread'])
+                    return
                 if data.get('op') == 'resolve-draft':
                     record(root, {'op': 'resolve-draft', 'key': data['key']})
                 if data.get('op') == 'move-to-project':

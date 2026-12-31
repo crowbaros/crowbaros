@@ -10,7 +10,7 @@ Lever listens on its surface and person sockets, verifies peer identity with
 harness's standard input and output using its own JSON-RPC 2.0 loop and the
 pinned `agent-client-protocol-schema` crate (`=1.22.0`), keeps every thread in
 its private SQLite database, and runs each active thread on a harness process
-and Linux control group (`threads/<thread_id>`) of its own.
+and [Linux control group](#thread-control-group-contract) of its own.
 Lever starts a thread's harness on demand when that thread needs it and stops it
 after 2 idle minutes, or 8 while the drawer shows that thread. The clock
 starts once the thread's commands, listening servers and pending Claude Code
@@ -187,7 +187,9 @@ On Base:
 - `--person-socket` is `/run/user/1003/crowbar-lever/person`, for the person's UID
 - `--settings` defaults to `$HOME/.config/crowbaros/lever.json` (mode `0600`)
 - `--fulcrum-wayland-socket` is `/run/crowbar-trusted/agent/wayland`, Fulcrum's Wayland manager socket (`crowbar_agent_manager_v1` and `crowbar_agent_context_v1`) where Lever receives live desktop context, creates one dedicated Wayland socket per active thread, sets `WAYLAND_DISPLAY` on that thread's harness process, sends per-thread input ops and descriptor-streamed clipboard/selection reads (`crowbar_agent_ops_v1`) and captures (`ext_image_copy_capture_manager_v1`), and cleans up thread sockets and Shares on turn end, archive, delete, or exit
-- `--cgroup-dir` is `/sys/fs/cgroup/crowbar-lever`, delegated to the person by `base/desktop/lever-run` (with Lever itself placed in `/sys/fs/cgroup/crowbar-lever/lever` and each thread's harness spawned in `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`)
+- `--cgroup-dir` is `/sys/fs/cgroup/crowbar-lever`, delegated to the person by
+  `base/desktop/lever-run`. Lever runs under `lever` and puts harnesses in
+  [thread groups](#thread-control-group-contract) under `threads`.
 - `--services-report` is `/run/crowbar-monitor/services`, Base's service
   report, which `crowbar-monitor-status` writes from `sv status` every five
   seconds and the person may read. Lever reads it for a thread's wait on a
@@ -729,6 +731,10 @@ Harness instances are never passed on Lever's command line.
   missing and keeps the last good settings. Settings edits and reports that
   need the original folder’s harness limits wait for a valid file. Restore the
   file to keep your choices or restart Lever without it to use the defaults.
+  New work uses the last valid CPU and memory limits. A corrected file
+  reapplies them to running projects even when the values are unchanged.
+  When Lever starts with an unreadable file and has no valid settings,
+  Activity reports the limits as unknown.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`. When Lever has no local sign-in for Codex
   or Claude Code, `status` and updates to subscribers say
@@ -839,6 +845,16 @@ Harness instances are never passed on Lever's command line.
   for one project. Reset it there with **Use Lever Settings**. Lever omits
   defaults and the empty map. It refuses values outside these ranges.
   The [list of targets](#delegate-targets) shows these choices. It starts no work.
+- **Resource limits per project.** The CPU and memory choices under
+  **Threads** are defaults. **Projects** offers separate overrides and
+  **Use Lever Settings** for each one. The initial choices are unlimited.
+  In `delegation.resources`, `cpu_percent` and `memory_mib` each have a
+  `default` and a `projects` map keyed by project ID. A choice is
+  `"unlimited"` or `{"maximum":100}`. CPU uses a percentage of one core
+  from 1 to 100000. Memory uses MiB from 64 to 4194304. A project override
+  can remove a limit while leaving the other resource and other projects
+  alone. Use [Activity](#inspect-activity) to check ownership, enforcement
+  and usage.
 - **Project limits.** A folder and its subfolders can be limited to named
   harness instances. Every matching limit applies, including a folder entered
   through one symbolic link and left through another. An empty `allowed`
@@ -945,12 +961,17 @@ python3 lever/suite.py --ignored --test-threads=1 command_without_a_socket
 A command can also leave a server behind. A worker checks the thread's
 control group, or its recorded process group and descendants on the
 fallback. It matches listening TCP and Unix sockets to the processes
-that own them. Workers sharing a socket appear as one server. A listener
+that own them. Workers sharing a socket appear as one server unless
+Lever has verified that they belong to separate commands. A listener
 found before OpenCode reports its shell joins that command once Lever
 verifies the shell and its children. It keeps any Stop already in progress.
-When a command leads its own process group, Lever checks for workers
-left in that group at shutdown. It checks the session and the leader’s
-start time and leaves other jobs alone.
+If the shell exits while Lever checks the processes, the listener
+keeps the helper that started it. Stop can follow the checked chain
+to a worker even if its parent has already exited. When a command leads
+its own process group, Lever checks for workers left in that group at
+shutdown. It checks the session and the leader’s start time. A worker
+already traced to a different command stays with that command, even
+when the two share a process group and the worker’s parent exits.
 Lever shows a TCP port or says the server uses a local socket, keeping the
 socket path private. It follows the server as workers and sockets change.
 A worker inherits its parent's turn. A process first seen after another
@@ -1036,9 +1057,8 @@ The [cleanup measurements](../docs/development/lever-harness-cleanup-2026-12-30.
 and [checks of Stop and Stop All](../docs/development/lever-cleanup-stopped-groups-2026-12-30.md)
 cover control groups and the process-group fallback.
 
-Each thread's harness is spawned into its own Linux v2 control group
-`<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
-`/sys/fs/cgroup/crowbar-lever`), as the leader of its own session and POSIX
+Each thread's harness starts in its own Linux v2 control group, under its
+project when it has one. It leads its own session and POSIX
 process group (`setsid`), with `CROWBAR_THREAD_ID=<thread_id>` in its
 environment (removed on thread-less probe harnesses), so
 every process that harness starts — and every process those start — stays in
@@ -1048,15 +1068,21 @@ control groups here are accounting and lifecycle,
 not a boundary against the person's own account). A program that a harness has
 the person's session bus start is no child of the harness. It runs in the
 buses' control group, `/crowbar-bus`, with no thread's name, and Lever does not
-end it with the thread. Where the control group
-cannot be prepared or entered, Lever logs why and still runs each thread on a
-harness process with a session and POSIX process group of its own. Archiving a thread,
-deleting a thread, forcing a Stop that the harness ignores, or an unexpected
-harness exit ends every process in that thread's control group (via
-`cgroup.kill`, with a `cgroup.freeze` / `cgroup.procs` and POSIX process-group
-fallback) without affecting any other thread. A session the person started by
-hand in a terminal still appears as a thread through discovery, and Lever does
-not move or end its processes.
+end it with the thread.
+
+If control groups are unavailable, Lever logs why. Threads without a saved
+placement can still run. Each harness has its own session and POSIX process
+group. If Lever cannot check a thread's saved placement at startup, that
+thread waits until Lever can inspect the group on a later restart.
+
+Archiving or deleting a thread, forcing a Stop that the harness ignores,
+or an unexpected harness exit ends the thread's control group with
+`cgroup.kill`. If that file is unavailable, Lever tries to freeze the
+group, opens process handles and rechecks membership across its subgroups
+before signalling those handles. For a harness launched without a control
+group, Lever uses the recorded POSIX process group. A session the person
+started by hand in a terminal still appears as a thread through discovery,
+and Lever does not move or end its processes.
 
 ### Thread control group contract
 
@@ -1071,10 +1097,23 @@ share one pinned control group layout in [`libs/crowbar-ipc`](../libs/crowbar-ip
 - **Lever's own leaf**: `/sys/fs/cgroup/crowbar-lever/lever`
   (`0::/crowbar-lever/lever`). Lever runs here; processes in this leaf are not
   attributed to any thread.
-- **Thread directories**: `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`
-  (`0::/crowbar-lever/threads/<thread_id>`). Every process spawned by that
-  thread's harness — including children, detached grandchildren, and any nested
-  subgroup `<thread_id>/<subgroup...>` — maps back to `<thread_id>`.
+- **Thread directories** use `threads/<thread_id>` for an ungrouped thread
+  and `threads/.projects/<project_id>/<thread_id>` for a project thread.
+  Both are relative to the delegated root. Children, detached
+  grandchildren and nested subgroups map back to the same thread.
+  A project action without a thread gets a separate `a-` run ID in the
+  project. The project directory alone gives a caller no thread ID.
+- **Restart** checks the saved device and inode of the thread or action
+  directory and its project directory. A verified surviving process
+  appears in [Activity](#inspect-activity) and can still be stopped with
+  its thread. A sibling can start under the same project limits. If
+  earlier work remains in the same thread, the next harness and its
+  helpers start in a fresh `session-<id>` subgroup. Earlier workers
+  and their replacements stay outside that subgroup. Stop covers
+  both. End wait checks that the earlier work has finished. Lever
+  ends interrupted project actions without replaying them. If it cannot
+  identify all live groups under a project, it leaves the shared limits
+  alone and refuses to place new work there.
 - **Directory naming and round-trip**: every thread ID Lever creates has the
   form `t-<12 lowercase hex digits>` (6 random bytes), which satisfies the
   shared directory-name grammar of 1 to 255 bytes of ASCII `[A-Za-z0-9_-]`
@@ -1089,7 +1128,7 @@ share one pinned control group layout in [`libs/crowbar-ipc`](../libs/crowbar-ip
   `crowbar_ipc::cgroup::thread_id_for_pid_under`, each given the cgroup
   subtree to look under (Lever's own, or a test's delegated one). The parser reads only the
   unified cgroup v2 (`0::`) line, returns `Some(thread_id)` for a process in
-  `/crowbar-lever/threads/<thread_id>` or any safe nested subgroup under it, and
+  either thread directory or any safe subgroup under it, and
   returns `None` for `/crowbar-lever/lever`, any process outside Lever's
   subtree, dead (` (deleted)`) cgroups, non-UTF-8 v2 paths, cgroup v1 lines,
   and malformed or spoofed paths. `/proc/<pid>/cgroup` is reported relative to
@@ -2359,7 +2398,7 @@ ACP today:
   always attributes the act to that thread (and never mistakes it for the
   person's own program): Lever sets `CROWBAR_THREAD_ID=<thread_id>` in the
   child's environment (for subagent calls, the owning thread's ID) and places
-  the `crowbar` child into `<cgroup-dir>/threads/<thread_id>` before `exec`
+  the `crowbar` child into the calling thread's group before `exec`
   when thread control groups are active (logging and falling back to
   `CROWBAR_THREAD_ID` alone if control-group placement fails). Lever strips
   `CROWBAR_THREAD_ID` when running `crowbar describe`, thread-less probe
@@ -2373,10 +2412,10 @@ ACP today:
   own `WAYLAND_DISPLAY` from `crowbar describe` and from a call for which no
   socket could be made; `crowbar` then reports such an action `unavailable`
   rather than reaching the person's door. A thread's
-  harness process also runs in `<cgroup-dir>/threads/<thread_id>` with
+  harness process also runs in the thread's control group with
   `CROWBAR_THREAD_ID=<thread_id>` set, so `crowbar` run from a harness shell
-  carries the same identity; the root helper takes the `threads/<thread_id>`
-  control group as authoritative whenever present and honors a non-empty
+  carries the same identity. The root helper takes either thread group
+  layout as authoritative whenever present and honors a non-empty
   `CROWBAR_THREAD_ID` tag only from `<cgroup-dir>/lever` or when
   `<cgroup-dir>/threads` is absent (see
   [`libs/crowbar-actions/README.md`](../libs/crowbar-actions/README.md)). Read-only actions (`mutates: false`) and
@@ -4039,13 +4078,14 @@ Then select it for image generation.
 
 Lever writes the first applicable version of `lever.json` in this list.
 
-1. Use version 7 with a finite [`copy_retention`](#copy-storage-set-copy-retention) period.
-2. Use version 6 with one or more shared `mcp_servers` entries.
-3. Use version 5 with a changed limit on delegates.
-4. Use version 4 with one or more `project_capabilities` entries.
-5. Use version 3 with Providers or a non-default global Capability choice.
-6. Use version 2 with project delegation limits.
-7. Use version 1 otherwise.
+1. Use version 8 with project CPU or memory limits or overrides.
+2. Use version 7 with a finite [`copy_retention`](#copy-storage-set-copy-retention) period.
+3. Use version 6 with one or more shared `mcp_servers` entries.
+4. Use version 5 with a changed limit on delegates.
+5. Use version 4 with one or more `project_capabilities` entries.
+6. Use version 3 with Providers or a non-default global Capability choice.
+7. Use version 2 with project delegation limits.
+8. Use version 1 otherwise.
 
 Lever rejects a version mismatch and keeps the last good settings. Removing
 the last entry for a version restores the version for the remaining settings.
@@ -4898,6 +4938,7 @@ belongs to one assignment:
 | `workspace` | `root` for the parent's folder or `copy` for [a copy of its own](#where-a-delegate-works) | The parent's folder, unless Lever chooses a copy |
 | `files` | Up to 32 files or folders the child is expected to change, relative to the parent's folder, also when it gets a copy | None named |
 | `done_when`, `stop_when` | [Conditions](#assignment-conditions) | None |
+| `deadline` | Agreed delivery time in UTC, such as `2030-06-01T18:00:00Z` | No deadline |
 | `after` | [To start after others](#starting-after-other-tasks) of this request, by their positions | It needs no other result to start |
 | `purpose` | A label for the task in both clients | The task's ID |
 
@@ -5991,6 +6032,31 @@ details meant only for the child in the brief or selected text. A task
 marked `done` means its child turn finished. The parent checks the result
 against the person’s request and any later corrections.
 
+#### Time and limits
+
+For a local assignment, give `deadline` only for an agreed due time.
+Use UTC to the second, including the final `Z`. The deadline stays with
+the assignment while it waits for a project place and when it is retried.
+Activity marks a late task overdue. Passing the deadline leaves work
+running. It grants no access, triggers no retry and does not press Stop.
+
+The child gets the elapsed time and any shared project limits with the
+assignment. A turn with a configured project limit gets the limit when
+Lever sends its prompt. The read-only `work_limits` tool takes no arguments
+and checks the caller's own turn again. It reports elapsed seconds, how
+to continue after Stop, the shared budget and whether each limit is
+applied. Remaining memory is the difference between the project maximum
+and current use when both are known. It can change as other threads run.
+A missing reading is unknown. For a task with a deadline,
+`deadline.seconds_until_due` becomes negative when overdue. Without a
+deadline the field and its countdown are absent. Elapsed time starts at
+the turn, after any queue wait, and ends with it. Idle timers and context
+compaction have no bearing on either time.
+
+Stop ends a turn. Check the saved work before sending a new message or
+assignment. The [recovery choices](#recover-tasks) distinguish an unsent
+prompt from one that might have taken effect.
+
 #### What a report holds
 
 Once the outcome is saved, Lever [tells the parent](#when-results-return).
@@ -6592,8 +6658,9 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    For a handoff, give the exact offer in `paired` and one read-only
    assignment. Copy the instance, Model, effort and access from the same
    target. The brief may include a purpose, `done_when` and `stop_when`.
-   Leave out messages, context, files, workspaces, continuations and
-   dependencies. Group purpose and any project goal stay local.
+   Leave out messages, context, files, workspaces, continuations,
+   deadlines and dependencies. Group purpose and any project goal stay
+   local.
 
    ```json
    {"key":"citations","paired":"offer-from-delegate-targets","assignments":[
@@ -10567,6 +10634,123 @@ A `queued` event with `"state":"removed"` follows. Errors: `no-thread`,
 `no-queued` (no such message, or it no longer waits), `invalid-request`,
 `storage-error`.
 
+#### `inspect-activity`
+
+`crowbar-agent activity` shows the person's work on this machine. The
+drawer and terminal can request a fresh snapshot without opening a thread
+or starting a Model.
+
+```json
+{"op":"inspect-activity","request":1,"query":{"action":"read"}}
+```
+
+```json
+{"reply":"activity-report","request":1,"report":{"view":"machine","threads":[]}}
+```
+
+Each unarchived thread has one row. It names the project, attached parent,
+live subagents and pending decisions. An assignment waiting to start
+shows its agreed deadline under its parent, including how overdue it is.
+Elapsed turn time starts only when the assignment starts. Processes
+appear under their owning thread, including the harness and its MCP
+servers. CPU time is cumulative for the life of that process. Resident
+memory includes shared pages. Neither the process list nor any argument
+to a command grants control over a PID.
+
+A thread’s `usage` holds the last report from its current harness session.
+Codex gives the session token total. ACP can supply a cumulative session
+cost with its currency or credits and a token count with a prompt result.
+Claude Code’s result includes input, output and cache tokens and can give
+a model-based estimate of the total cost in USD. Activity shows the latest
+`total_cost_usd` from that harness as an estimated total. It can cover more
+than one turn. A missing price stays unknown. A
+reported zero stays zero. Context occupancy and compaction thresholds
+say nothing about cost. The latest report replaces the previous one.
+Starting another turn clears the previous result’s tokens and estimate.
+Session totals can span projects. Lever never adds them to a project’s
+bill or treats an estimate as a charge.
+
+The `projects` list reports CPU time for the life of each project control
+group and its current memory use. The CPU quota is shared across all
+threads in the project. At 150%, together they may use one and a half
+cores. The memory maximum is shared too. At that limit the kernel can
+reclaim memory or end processes in the project. Saving limits affects
+running work. Activity reports whether the kernel applied each limit
+and whether the project has hit it since Lever confirmed that limit.
+For memory, only events at the project’s own limit count. A missing
+controller, unavailable reading or unconfirmed placement
+can leave usage or enforcement unknown. Per-process memory figures can
+overlap. Lever uses the kernel's project totals.
+
+A running process stays with its original project when the thread moves
+or leaves the project. Activity names that project beside the process.
+Helpers for the running turn stay in that group. When Lever stops the
+old harness to change projects, it gives the remaining processes up to
+one second to exit. If the group still has work, the new turn fails.
+Activity keeps the earlier work available for Stop. Wait for it to
+finish or stop it before trying again. Without control groups,
+Lever can keep the harness. Processes still running at the move retain
+their earlier project. A command can keep starting work in that project
+while the harness or its terminal helper starts commands in the new one.
+If a parent exits before Lever can establish which project started a
+process, Activity shows “Project unknown”. The process has
+`project_unknown: true` and no project ID. A process known to have
+started outside a project shows “No project”. Both projects show
+unknown enforcement while they share the session. If the project changes
+during a turn, a project action needs the next turn in the new group.
+A project action started outside any thread appears with the project.
+Copy setup lists the reserved thread, the caller when there is one, and
+the processes in that group before the new thread receives a message.
+Stopping the caller cancels setup and keeps the copy. Threads without
+a project keep their own processes and have no project allowance.
+
+Use `crowbar-agent activity --stop THREAD` to review the thread and the
+attached work Stop will reach. It lists the affected turns, subagents,
+requests, queued messages, assignments and waits. While Lever checks
+folders, a pending message, Side request, assignment or recovery
+appears with its thread. A replacement request needs a fresh review.
+The preview also names any background compaction due after a turn.
+Stop prevents late usage reports from starting a new compaction in
+the attached work.
+
+The preview names the project actions that Stop will cancel, including
+checks linked to a goal in the thread. While Lever checks the folders
+or waits for approval, each pending action has its own ID. A running
+script shows its run ID. When an action starts or restarts, review
+Stop again.
+
+Stop counts surviving background processes separately from commands
+started by the current turn. If the kernel confirms that a recovered
+group has work but Lever cannot read all its members, the preview
+shows the count as unknown. The preview covers the surviving group
+even as its workers come and go. A finished thread can still have a
+process in its session, even before that process opens a socket.
+Stop lists the thread and ends those processes. A new process in an
+idle attached thread calls for a new review. If the harness exits
+first, Stop still reaches its surviving process group. Lever keeps
+the group available for another attempt when it cannot finish
+checking the processes.
+
+If Stop withdraws a message sent to another thread, the preview
+identifies the queued message or the receiving turn it will stop before
+the prompt goes out. An inactive archived child stays out of the list.
+Run the printed command with `--confirm PREVIEW` to stop that work.
+Lever checks the scope again and refuses an outdated preview. A
+promoted thread stays independent.
+
+An attached [paired assignment](fleet-tasks.md) appears under the local
+parent, with its task ID, destination name and public machine ID.
+The destination owns the child and its processes. Stop cancels an
+unsent assignment here. After contact it requests Stop on the other
+machine. Sending an assignment after the preview requires a new review.
+An open handoff carries the request automatically. Otherwise use
+`fleet sync` for the task. Activity shows a pending Stop until the
+destination confirms or the person closes the local wait. Closing that
+wait leaves the outcome unknown.
+
+A new message can start work again. It cannot recover dropped messages
+or undo actions already taken.
+
 #### `decisions`
 
 Run `crowbar-agent decisions` or send this request on the person or
@@ -12227,6 +12411,12 @@ schema's text, as in `lever-v1-0a1b2c3d.sqlite`. Lever opens the one with its
 own version and fingerprint. It makes that one when it is missing or empty. If
 SQLite cannot read it, Lever does not start and leaves the file's contents as
 they are.
+
+Version 79 saves an optional UTC deadline with a waiting assignment.
+Version 78 cannot read a waiting assignment with a deadline.
+On the first start with version 79, earlier threads, projects and
+waiting work stay in their original database. Lever does not migrate
+them or run them in the new database.
 
 Lever never looks for a database with another name. One with another version or
 fingerprint, and a `lever.sqlite`, stay as they are, and the Lever that made one

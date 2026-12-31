@@ -140,6 +140,26 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn waiting_assignments(&self, now: i64) -> Result<Vec<crate::store::WaitingAssignment>, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT g.parent_thread,t.id,m.value FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             LEFT JOIN meta m ON m.key='task_deadline:'||t.id WHERE {WAITING} AND t.child_thread IS NULL ORDER BY t.id"
+            ))
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| {
+                        Ok(crate::store::WaitingAssignment {
+                            parent: row.get(0)?,
+                            task: row.get(1)?,
+                            deadline: super::timing::deadline(row.get(2)?, now),
+                        })
+                    })?
+                    .collect()
+            })
+            .map_err(|error| format!("could not read waiting assignments: {error}"))
+    }
+
     pub(crate) fn any_waiting(&self) -> Result<bool, String> {
         self.conn
             .prepare_cached(ANY_WAITING)

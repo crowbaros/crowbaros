@@ -308,3 +308,122 @@ fn a_restored_folder_allows_recovery_before_the_next_scan() {
     working.opens(&reader, 2, FREE);
     assert_eq!(capacity(&mut working, &top)["project"]["active"], 1);
 }
+
+#[test]
+fn machine_activity_keeps_an_overdue_assignment_on_hold_until_the_person_sends_it_again() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    settings(&mut working, json!({"per_project":1}));
+    let parent = working.parent.clone();
+    let due = "2001-06-01T18:00:00Z";
+    let mut assignment = asks("opencode", "files-only");
+    assignment["deadline"] = json!(due);
+    let (reader, prompt) = working.child_of(&parent, "read", &assignment);
+    assert!(prompt.contains(due) && prompt.contains("overdue"), "{prompt}");
+    working.breaks_off(&reader, 1);
+    working.rows_until(|_| true);
+    let row = working.row_of(&parent, &reader);
+    assert_eq!(row["state"], "interrupted", "{row}");
+    assert_eq!(row["recovery"]["state"], "uncertain", "{row}");
+    assert_eq!(row["prompt_may_have_been_sent"], true, "{row}");
+    assert_eq!(row["child"]["turn"], 1, "{row}");
+    assert_eq!(
+        working.text("SELECT count(*)||'' FROM turns WHERE thread_id=?1", &reader),
+        "1"
+    );
+    working.sends_again(&parent, &reader);
+    let prompt = working.opens(&reader, 2, FREE);
+    assert!(prompt.contains(due) && prompt.contains("overdue"), "{prompt}");
+    assert!(prompt.contains("leaves work running"), "{prompt}");
+    assert_eq!(working.pair.count("tasks"), 1);
+    assert_eq!(
+        working.text("SELECT count(*)||'' FROM turns WHERE thread_id=?1", &reader),
+        "2"
+    );
+}
+
+#[test]
+fn machine_activity_keeps_a_queued_deadline_on_restart_without_shortening_an_earlier_turn() {
+    let mut queued = assign("fake");
+    let due = "2001-06-01T18:00:00Z";
+    queued["deadline"] = json!(due);
+    let mut plan = limited(&[assign("fake"), queued]);
+    assert!(plan.open(0).contains("No deadline"));
+    plan.waits(1);
+    let query = json!({"op":"inspect-activity","request":88,"query":{"action":"read"}});
+    let report = by_person(&mut plan.working.pair, &query);
+    let parent = report["report"]["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["thread"] == plan.working.parent)
+        .unwrap();
+    let waiting = &parent["waiting_deadlines"][0];
+    assert_eq!(waiting["task"], plan.ids[1], "{parent}");
+    assert_eq!(waiting["due_utc"], due);
+    assert!(waiting["seconds_until_due"].as_i64().unwrap() < 0);
+    assert!(waiting.get("elapsed_seconds").is_none());
+    assert!(parent["timing"].get("deadline").is_none());
+    let mut plan = waiting::again(plan);
+    let child = plan.started(1);
+    let prompt = plan.open(1);
+    assert!(prompt.contains(due) && prompt.contains("overdue"), "{prompt}");
+    plan.rest();
+    assert_eq!(plan.working.pair.count("tasks"), 2);
+    assert_eq!(
+        plan.working
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn project_budgets_cover_a_read_only_reviewer_from_its_first_prompt() {
+    use std::fs;
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let parent = working.parent.clone();
+    let project = working.text("SELECT project_id FROM threads WHERE id=?1", &parent);
+    settings(
+        &mut working,
+        json!({"resources":{"cpu_percent":{"projects":{(project.clone()):{"maximum":25}}},"memory_mib":{"default":{"maximum":512}}}}),
+    );
+    let root = working.pair._dir.0.join("groups");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    working
+        .pair
+        .service
+        .set_cgroup_root_for_test(root.clone(), &mut working.pair.log);
+    let group = root.join("threads/.projects").join(&project);
+    fs::create_dir_all(&group).unwrap();
+    fs::write(group.join("cpu.max"), "max 100000").unwrap();
+    fs::write(group.join("memory.max"), "max").unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0").unwrap();
+    let assigned = by_person(
+        &mut working.pair,
+        &json!({"op":"delegate","thread":parent,"turn":1,"key":"read","assignments":[asks("opencode","files-only")]}),
+    );
+    let reader = assigned["tasks"][0]["child"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{assigned}"));
+    let prompt = working.opens(reader, 1, FREE);
+    let options = working.pair.harness.launch_options();
+    let (_, launch) = options
+        .iter()
+        .find(|(_, launch)| launch.thread_id.as_deref() == Some(reader))
+        .unwrap();
+    assert_eq!(launch.cgroup_dir, Some(group.join(reader)), "{prompt}");
+    assert!(group.join(reader).is_dir(), "{prompt}");
+    assert!(!root.join("threads").join(reader).exists());
+    assert_eq!(fs::read_to_string(group.join("cpu.max")).unwrap(), "25000 100000\n");
+    assert_eq!(fs::read_to_string(group.join("memory.max")).unwrap(), "536870912\n");
+    assert!(
+        prompt.contains("CPU 25% (applied") && prompt.contains("512 MiB (applied"),
+        "{prompt}"
+    );
+}

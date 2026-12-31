@@ -895,6 +895,8 @@ pub struct DelegationSettings {
     /// Choices for individual projects, keyed by Lever project ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub project_limits: BTreeMap<String, u8>,
+    #[serde(skip_serializing_if = "super::ProjectBudgets::is_default")]
+    pub resources: super::ProjectBudgets,
 }
 
 impl Default for DelegationSettings {
@@ -906,6 +908,7 @@ impl Default for DelegationSettings {
             active: Self::DEFAULT_ACTIVE,
             per_project: Self::DEFAULT_PER_PROJECT,
             project_limits: BTreeMap::new(),
+            resources: Default::default(),
         }
     }
 }
@@ -933,6 +936,7 @@ impl<'de> Deserialize<'de> for DelegationSettings {
             active: u8,
             per_project: u8,
             project_limits: BTreeMap<String, u8>,
+            resources: super::ProjectBudgets,
         }
 
         struct Object;
@@ -975,6 +979,7 @@ impl DelegationSettings {
             && default_active(&self.active)
             && default_project_limit(&self.per_project)
             && self.project_limits.is_empty()
+            && self.resources.is_default()
     }
 }
 

@@ -2105,6 +2105,50 @@ fn every_limit_on_delegates_lever_takes_is_a_choice_or_shows_as_the_current_one(
 }
 
 #[test]
+fn project_budgets_change_one_limit_at_a_time_and_preserve_concurrent_choices() {
+    use crowbar_protocol::lever::ResourceLimit::{Maximum, Unlimited};
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    assert!(state.set_resource_limit(None, Resource::Cpu, Some(Maximum(100)), &backend));
+    assert!(state.set_resource_limit(None, Resource::Memory, Some(Maximum(1024)), &backend));
+    assert!(state.set_resource_limit(Some("p-book"), Resource::Cpu, Some(Unlimited), &backend));
+    assert!(state.set_resource_limit(Some("p-trip"), Resource::Memory, Some(Maximum(512)), &backend));
+    let saved = backend.instances().unwrap().delegation.resources;
+    assert_eq!(saved.for_project("p-book").cpu_percent, Unlimited);
+    assert_eq!(saved.for_project("p-book").memory_mib, Maximum(1024));
+    assert_eq!(saved.for_project("p-trip").cpu_percent, Maximum(100));
+    assert_eq!(saved.for_project("p-trip").memory_mib, Maximum(512));
+    backend
+        .inner
+        .lock()
+        .unwrap()
+        .snapshot
+        .delegation
+        .resources
+        .cpu_percent
+        .default = Maximum(75);
+    assert!(!state.set_resource_limit(Some("p-book"), Resource::Cpu, None, &backend));
+    assert_eq!(state.snapshot().delegation.resources, saved);
+    state.apply_snapshot(backend.instances().unwrap());
+    assert!(state.set_resource_limit(Some("p-book"), Resource::Cpu, None, &backend));
+    assert_eq!(
+        backend
+            .instances()
+            .unwrap()
+            .delegation
+            .resources
+            .for_project("p-book")
+            .cpu_percent,
+        Maximum(75)
+    );
+    assert!(Resource::Cpu.offer(Maximum(75)).contains(&Maximum(75)));
+    assert!(Resource::Memory.offer(Maximum(1536)).contains(&Maximum(1536)));
+    state.apply_disconnected("Offline".into());
+    assert!(!state.set_resource_limit(None, Resource::Memory, Some(Unlimited), &backend));
+}
+
+#[test]
 fn project_places_follow_the_default_unless_set_and_keep_a_concurrent_edit() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Threads);

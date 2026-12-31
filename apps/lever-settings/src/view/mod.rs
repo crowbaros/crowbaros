@@ -15,6 +15,7 @@ mod project_actions;
 mod project_images;
 mod projects;
 pub(crate) mod providers;
+mod resources;
 mod tasks;
 pub(crate) mod threads;
 pub(crate) mod widgets;
@@ -22,7 +23,7 @@ pub(crate) mod widgets;
 use crate::backend::{BackendError, LeverBackend, LiveEvent};
 use crate::state::instructions::joined;
 use crate::state::projects::{Field, Projects};
-use crate::state::{AddStep, DelegateLimit, LeverSettingsState, PageId, PendingConfirm, ProviderDestination};
+use crate::state::{AddStep, DelegateLimit, LeverSettingsState, PageId, PendingConfirm, ProviderDestination, Resource};
 use crowbar_protocol::lever::{
     CapabilityStatus, DefinitionKind, MAX_BASE_URL_BYTES, MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS,
     MAX_PROVIDER_SECRET_BYTES,
@@ -49,6 +50,7 @@ pub(crate) enum Dropdown {
     Project,
     ProjectStart(Field),
     ProjectLimit,
+    Budget { resource: Resource, project: bool },
     ActionFolder,
     ProjectSwitch(usize),
     ImageFolder,
@@ -91,6 +93,22 @@ impl Dropdown {
             Self::DelegateLimit(DelegateLimit::AtOnce) => "threads-delegates-at-once",
             Self::DelegateLimit(DelegateLimit::PerProject) => "threads-delegates-per-project",
             Self::ProjectLimit => "project-delegates-at-once",
+            Self::Budget {
+                resource: Resource::Cpu,
+                project: false,
+            } => "threads-cpu",
+            Self::Budget {
+                resource: Resource::Memory,
+                project: false,
+            } => "threads-memory",
+            Self::Budget {
+                resource: Resource::Cpu,
+                project: true,
+            } => "project-cpu",
+            Self::Budget {
+                resource: Resource::Memory,
+                project: true,
+            } => "project-memory",
             Self::TitlesHarness => "titles-harness-select",
             Self::TitlesModel => "titles-model-select",
             Self::GeneralSurface => "general-surface-select",

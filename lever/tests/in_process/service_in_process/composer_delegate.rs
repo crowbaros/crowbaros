@@ -1483,7 +1483,7 @@ impl Parent {
         finish_turn(&mut self.svc, &self.handle, &mut self.log, &thread, turn);
     }
 
-    fn child_works(&mut self, receipt: &Value) {
+    fn child_works(&mut self, receipt: &Value) -> Option<String> {
         let child = receipt["tasks"][0]["child"].as_str().unwrap();
         let effort = EffortSelector {
             current: "high".into(),
@@ -1506,7 +1506,7 @@ impl Parent {
                 current_model: Some("gpt-5.4".into()),
             },
         ]);
-        drive_turn_prompt(&mut self.svc, &self.handle, &mut self.log, child, 1);
+        drive_turn_prompt(&mut self.svc, &self.handle, &mut self.log, child, 1)
     }
 
     fn child_exits(&mut self, receipt: &Value) {
@@ -1656,7 +1656,7 @@ fn an_approval_replaces_a_chosen_target_only_if_its_card_said_so_and_its_work_wa
         let mut parent = Parent::new(&dir);
         parent.begins(2, Some("gpt-5.4"));
         let first = parent.gives("first", target("gpt-5.4"));
-        parent.child_works(&first);
+        let _ = parent.child_works(&first);
         parent.ends(2);
         parent.begins(3, None);
         let unrelated = what == "a card about something else";
@@ -1983,4 +1983,105 @@ fn private_attachment_cannot_be_given_to_a_limited_delegate() {
     assert_eq!(answer["code"], "refused");
     assert!(answer["message"].as_str().unwrap().contains("secret"));
     assert_eq!(std::fs::read_dir(&runtime.0).unwrap().count(), 0);
+}
+
+#[test]
+fn machine_activity_shows_a_real_assignment_deadline_or_none_and_never_stops_or_replays_at_the_due_time() {
+    use crowbar_protocol::lever::ActivityReport;
+    for given in [None, Some("2001-06-01T18:00:00Z"), Some("9998-12-31T23:59:59Z")] {
+        let dir = TempDir::new();
+        let mut parent = Parent::new(&dir);
+        parent.begins(2, Some("gpt-5.4"));
+        let mut assignments = target("gpt-5.4");
+        if let Some(due) = given {
+            assignments[0]["deadline"] = json!(due);
+        }
+        let first = parent.gives("deadline", assignments.clone());
+        let child = first["tasks"][0]["child"].as_str().unwrap();
+        let context = parent.child_works(&first).expect("assignment timing");
+        assert!(context.contains("elapsed"), "{context}");
+        assert!(context.contains("Stop ends the turn"), "{context}");
+        assert!(!context.contains("idle timeout"));
+        assert!(!context.contains("compact"));
+        let retry = parent.gives("deadline", assignments.clone());
+        assert_eq!(retry["tasks"][0]["task"], first["tasks"][0]["task"]);
+        assignments[0]["deadline"] = json!("2030-01-01T00:00:00Z");
+        let changed = delegate_call(&parent.auth, "deadline", assignments);
+        let refused = parent
+            .svc
+            .handle_request(2, false, true, &changed, &mut parent.log)
+            .reply
+            .unwrap();
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert!(
+            refused["text"].as_str().unwrap().contains("different task"),
+            "{refused}"
+        );
+        assert_eq!(task_count(&parent.db), 1);
+        let ActivityReport::Machine { threads, .. } =
+            super::activity::read(&mut parent.svc, &mut parent.log, 13, json!({"action":"read"}))
+        else {
+            panic!()
+        };
+        let row = threads.iter().find(|t| t.thread == child).unwrap();
+        assert!(row.working);
+        let timing = row.timing.as_ref().unwrap();
+        assert!(!timing.ended);
+        assert!(timing.elapsed_seconds.is_some());
+        assert_eq!(timing.deadline.as_ref().map(|d| d.due_utc.as_str()), given);
+        if let Some(due) = given {
+            assert!(context.contains(due), "{context}");
+            assert!(context.contains("leaves work running"), "{context}");
+            assert_eq!(context.contains("overdue"), due.starts_with("2001"), "{context}");
+            assert_eq!(
+                timing.deadline.as_ref().unwrap().seconds_until_due < 0,
+                due.starts_with("2001")
+            );
+        } else {
+            assert!(context.contains("No deadline"), "{context}");
+            assert!(serde_json::to_value(timing).unwrap().get("deadline").is_none());
+        }
+        assert_eq!(turn_count(&parent.db, child), 1);
+        assert!(task_cancellations(&parent.handle).is_empty());
+        parent.svc.shutdown(&mut parent.log).unwrap();
+    }
+}
+
+#[test]
+fn machine_activity_rejects_ambiguous_or_impossible_due_times_before_assigning_work() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    parent.begins(2, Some("gpt-5.4"));
+    for deadline in [
+        json!(null),
+        json!(0),
+        json!(""),
+        json!("tomorrow"),
+        json!("2028-02-30T12:00:00Z"),
+        json!("2028-02-29T12:00:00"),
+        json!("2028-01-02T12:00:00Z\n"),
+    ] {
+        let mut assignments = target("gpt-5.4");
+        assignments[0]["deadline"] = deadline.clone();
+        let request = json!({"op":"delegate","thread":parent.thread,"turn":2,"key":"check","assignments":assignments});
+        let response = parent.ask(&request);
+        assert_eq!(response["code"], "invalid-request", "{deadline} {response}");
+        assert_eq!(task_count(&parent.db), 0);
+    }
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn machine_activity_shows_a_deadline_on_the_approval_before_the_brief_can_leave() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    parent.begins(2, Some("gpt-5.4"));
+    let mut choices = target("gpt-5.4-mini");
+    choices[0]["deadline"] = json!("2030-06-01T18:00:00Z");
+    let call = delegate_call(&parent.auth, "proposal", choices);
+    let (detail, _) = parent.asks_for("proposal", &call, "no");
+    assert!(detail.contains("Due in UTC (work can continue afterward)"), "{detail}");
+    assert!(detail.contains("2030-06-01T18:00:00Z"), "{detail}");
+    assert_eq!(task_count(&parent.db), 0);
+    parent.svc.shutdown(&mut parent.log).unwrap();
 }

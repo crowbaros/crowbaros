@@ -621,6 +621,7 @@ impl Service {
         if let Err(err) = settings.save(next) {
             return error_outcome(ErrorCode::StorageError, &err);
         }
+        self.apply_project_budgets();
         let _ = log.write(Event::Harness, "updated delegation settings");
         RequestOutcome {
             reply: Some(ok_reply()),

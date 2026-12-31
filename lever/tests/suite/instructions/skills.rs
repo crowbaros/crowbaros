@@ -93,6 +93,35 @@ fn one_name_can_identify_a_skill_a_role_and_a_team_without_combining_their_instr
 }
 
 #[test]
+fn machine_activity_keeps_personal_skill_text_out_of_limits_and_the_project_report() {
+    let mut lab = Lab::new();
+    lab.start();
+    let (project, folder) = lab.project("book");
+    let passage = "Check all the chapter headings.";
+    lab.save(SKILL, None, &check(passage));
+    let calls = [
+        json!({"name":READ,"arguments":{"name":NAME}}),
+        json!({"name":"work_limits","arguments":{}}),
+    ];
+    let (thread, replies) = lab.call_skills(None, &folder, &calls);
+    assert_eq!(replies[0], json!({"path":SKILL,"text":check(passage)}));
+    let limits = &replies[1];
+    assert_eq!(limits["turn"], 1, "{limits}");
+    assert!(limits["elapsed_seconds"].is_u64());
+    assert_eq!(limits["ended"], false);
+    assert!(limits.get("deadline").is_none());
+    assert!(limits["shared_project"].is_object());
+    let report = lab.ask(json!({"op":"inspect-activity","request":1,"query":{"action":"read"}}));
+    let row = &report["report"]["threads"][0];
+    assert_eq!(row["thread"], thread, "{report}");
+    assert_eq!(row["project"], project);
+    for response in [limits, &report] {
+        let text = response.to_string();
+        assert!(!text.contains(passage) && !text.contains(SKILL));
+    }
+}
+
+#[test]
 fn each_harness_gets_only_the_personal_skills_for_its_scope_and_project() {
     let mut lab = Lab::new();
     lab.start();

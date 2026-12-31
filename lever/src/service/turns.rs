@@ -507,6 +507,11 @@ struct MovedCommand {
     stop_asked: Option<CommandStop>,
 }
 
+pub(super) enum CommandScope {
+    Selected,
+    Related,
+}
+
 #[derive(Clone, Copy)]
 enum CommandStop {
     Scoped(Instant),
@@ -1585,6 +1590,49 @@ impl TurnTracker {
             .values()
             .find(|delivery| delivery.permit.target == thread && delivery.check.started())
             .map(Box::as_ref)
+    }
+
+    fn pending_parent_turns(&self) -> impl Iterator<Item = (&str, u64, &str, u64)> {
+        self.working_turns().filter_map(|(parent, active)| {
+            let active = active.waiting_prompt().unwrap_or(active);
+            let permit = &active.delivery.as_ref()?.permit;
+            permit.waits_for_parent().then_some((
+                permit.owner.as_str(),
+                permit.caller.turn,
+                parent.as_str(),
+                active.turn,
+            ))
+        })
+    }
+
+    pub(super) fn outgoing_deliveries(&self) -> HashMap<String, Vec<crowbar_protocol::lever::OutgoingDelivery>> {
+        use crowbar_protocol::lever::OutgoingDelivery;
+        let mut deliveries = HashMap::<String, Vec<OutgoingDelivery>>::new();
+        for (message, delivery) in &self.queued_deliveries {
+            let permit = &delivery.permit;
+            if permit.caller.queued() {
+                deliveries
+                    .entry(permit.owner.clone())
+                    .or_default()
+                    .push(OutgoingDelivery::Queued {
+                        thread: permit.target.clone(),
+                        message: message.clone(),
+                    });
+            }
+        }
+        for (owner, _, parent, turn) in self.pending_parent_turns() {
+            deliveries
+                .entry(owner.into())
+                .or_default()
+                .push(OutgoingDelivery::Starting {
+                    thread: parent.into(),
+                    turn,
+                });
+        }
+        for pending in deliveries.values_mut() {
+            pending.sort();
+        }
+        deliveries
     }
 
     pub(super) fn release_caller_queue(
@@ -2729,6 +2777,7 @@ impl Service {
     /// Every thread a Stop of all of them stops: each with something that
     /// works, waits, or is on its way.
     pub(super) fn threads_to_stop(&mut self, queued: Vec<String>, log: &mut Log) -> Vec<String> {
+        self.check_idle_groups();
         let desktop = self.root_ask_thread_ids(log);
         let mut threads: Vec<String> = self
             .turns
@@ -2865,15 +2914,9 @@ impl Service {
     pub(super) fn stop_unprompted(&mut self, sender: &str, sent_in: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         let unprompted: Vec<_> = self
             .turns
-            .working_turns()
-            .filter_map(|(parent, active)| {
-                let active = active.waiting_prompt().unwrap_or(active);
-                let permit = &active.delivery.as_ref()?.permit;
-                (permit.owner == sender
-                    && permit.waits_for_parent()
-                    && sent_in.is_none_or(|turn| permit.caller.turn == turn))
-                .then(|| (parent.clone(), active.turn))
-            })
+            .pending_parent_turns()
+            .filter(|(owner, sent, _, _)| *owner == sender && sent_in.is_none_or(|turn| *sent == turn))
+            .map(|(_, _, parent, turn)| (parent.to_owned(), turn))
             .collect();
         let mut broadcasts = Vec::new();
         for (parent, turn) in unprompted {
@@ -2977,7 +3020,7 @@ impl Service {
         self.abandon_run_behind_message(thread_id, requested_turn);
         broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, current, log));
         for call_id in commands_to_stop {
-            self.stop_command(thread_id, &call_id);
+            self.stop_command(thread_id, &call_id, CommandScope::Related);
         }
         broadcasts
     }
@@ -3017,7 +3060,7 @@ impl Service {
             } else {
                 CommandStop::Scoped(now)
             });
-            self.stop_command(thread, call);
+            self.stop_command(thread, call, CommandScope::Related);
         }
         changed
     }
@@ -3036,7 +3079,7 @@ impl Service {
             }
         }
         for call in calls {
-            self.stop_command(thread, &call);
+            self.stop_command(thread, &call, CommandScope::Related);
         }
     }
 
@@ -3044,12 +3087,12 @@ impl Service {
         let Some(call) = self.turns.ask_command_to_stop(thread, act) else {
             return false;
         };
-        self.stop_command(thread, &call);
+        self.stop_command(thread, &call, CommandScope::Selected);
         true
     }
 
-    fn stop_command(&mut self, thread: &str, call: &str) {
-        if !self.stop_process(thread, call)
+    fn stop_command(&mut self, thread: &str, call: &str, scope: CommandScope) {
+        if !self.stop_process(thread, call, scope)
             && let Some(harness) = self.thread_harness_mut(thread)
         {
             harness.stop_moved_command(call);
@@ -4172,7 +4215,23 @@ impl Service {
                 None
             })
         };
-        let standalone = private_context.is_none()
+        let assigned = self
+            .turns
+            .working_turn(thread_id)
+            .is_some_and(|active| active.task_context == Some(TaskContext::Delegate));
+        let limits = if harness_command || assigned {
+            None
+        } else {
+            match self.work_limits(thread_id, turn) {
+                Ok(limits) => limits.prompt(false),
+                Err(error) => {
+                    store_failed(log, &error);
+                    None
+                }
+            }
+        };
+        let standalone = limits.is_none()
+            && private_context.is_none()
             && private_outcomes.is_none()
             && handoff_prompt.is_none()
             && tasks.is_none()
@@ -4185,6 +4244,7 @@ impl Service {
             && resolved_documents.is_empty();
         let compacting = self.context_prompt(thread_id, &session_id, turn, &message, standalone);
         let mut context_parts = Vec::new();
+        context_parts.extend(limits.as_deref());
         if let Some(handoff) = &handoff_prompt {
             context_parts.push(handoff.as_str());
         }

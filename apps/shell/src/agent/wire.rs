@@ -232,6 +232,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ModeSet { thread, mode } => Some(AgentEvent::ModeSet { thread, mode }),
         WireReply::DefaultMode { mode } => Some(AgentEvent::DefaultMode(mode)),
         WireReply::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
+        WireReply::ActivityReport { request, report } => Some(AgentEvent::ActivityReport { request, report }),
         WireReply::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
         WireReply::List { threads } => Some(AgentEvent::Threads {
             threads,

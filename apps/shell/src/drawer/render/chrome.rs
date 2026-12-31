@@ -1836,6 +1836,31 @@ impl AgentSurface {
                     .child(tracked(&self.frame, id.to_string(), false))
                     .map(|button| activate_button(button, open, cx)),
             )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("show-activity")
+                    .role(Role::Button)
+                    .aria_label("Activity")
+                    .tab_index(0)
+                    .relative()
+                    .h(p.grow(30.))
+                    .px(px(7.))
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(style::button_focus(p))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(p.interface.px(style::UI))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.muted))
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+                    .child("Activity")
+                    .child(tracked(&self.frame, "show-activity".into(), false))
+                    .map(|button| activate_button(button, Self::show_machine_activity, cx)),
+            )
     }
 
     fn waiting_stop_button(&self, spec: WaitStopSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {

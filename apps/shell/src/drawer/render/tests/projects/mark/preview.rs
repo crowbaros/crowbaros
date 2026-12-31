@@ -54,6 +54,49 @@ fn assert_draft_parked(model: &Entity<Model>, cx: &TestAppContext) {
 }
 
 #[gpui::test]
+fn machine_activity_from_the_mark_leaves_requests_and_the_open_draft_alone(cx: &mut TestAppContext) {
+    for overlay in [true, false] {
+        let (model, mut bar) = desktop(cx, overlay, 1);
+        let (tx, commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| m.agent_tx = Some(tx));
+        let point = hover(&mut bar, true);
+        assert_eq!(hint(&mut bar), "Shift-click for Activity");
+        assert!(commands.try_iter().next().is_none());
+        bar.simulate_click(
+            point,
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        bar.run_until_parked();
+        let handle = model.read_with(cx, |m, _| m.agent_window.unwrap());
+        let mut drawer = VisualTestContext::from_window(handle, cx);
+        drawer.simulate_resize(size(px(428.), px(740.)));
+        drawer.run_until_parked();
+        assert!(has(&mut drawer, Role::Dialog, "Activity"));
+        let read = commands
+            .try_iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    AgentCommand::InspectActivity {
+                        query: crowbar_protocol::lever::ActivityAction::Read,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(read, 1);
+        model.read_with(cx, |m, _| {
+            assert!(!m.agent.opening_request());
+            assert!(!m.agent.state().hands_stopped());
+            assert_eq!(m.agent.current_draft(), "Keep my notes");
+        });
+    }
+}
+
+#[gpui::test]
 fn hovering_shows_only_counts_below_the_strip_without_moving_stop_or_opening_the_drawer(cx: &mut TestAppContext) {
     for overlay in [false, true] {
         for (count, label) in [
@@ -195,7 +238,7 @@ fn a_withdrawal_while_previewing_cannot_redirect_a_choice_to_the_other_project(c
             bar.simulate_click(point, Default::default());
             bar.run_until_parked();
             assert_draft_parked(&model, cx);
-            assert_eq!(hint(&mut bar), "Super+Space · Agent Activity");
+            assert_eq!(hint(&mut bar), "Shift-click for Activity");
             bar.simulate_click(point, Default::default());
             bar.run_until_parked();
             assert!(model.read_with(cx, |m, _| m.agent_window.is_some()));
@@ -253,7 +296,7 @@ fn work_that_changes_during_a_press_refreshes_the_summary_and_the_next_click_ope
     bar.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
     bar.run_until_parked();
     assert_draft_parked(&model, cx);
-    assert_eq!(hint(&mut bar), "Super+Space · Agent Activity");
+    assert_eq!(hint(&mut bar), "Shift-click for Activity");
     bar.simulate_click(point, Default::default());
     bar.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.agent_window.is_some()));

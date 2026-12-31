@@ -43,7 +43,8 @@ pub use crowbar_protocol::lever::{
     TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REMOVE_TASK_COPIES, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD,
     TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT,
     TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD, TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES,
-    TOOL_TASK_RESULT, TOOL_TASK_WORKSPACE, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_TASK_RESULT, TOOL_TASK_WORKSPACE, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD,
+    TOOL_WORK_LIMITS, TOOL_ZOOM,
 };
 use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 
@@ -52,6 +53,7 @@ use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 /// overridden by the person's own rules.
 pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_DESKTOP_CONTEXT,
+    TOOL_WORK_LIMITS,
     TOOL_REQUEST_SECRET,
     TOOL_READ_CLIPBOARD,
     TOOL_READ_SELECTION,
@@ -460,7 +462,7 @@ fn delegate_workspace_schema() -> Value {
     );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"root shares this folder. It is the default unless the project prefers copies or edits may overlap. \
+        "description":"root shares this folder by default unless the project prefers copies or edits may overlap. \
                        Only writers can isolate builds or edits with copy. First builds may be slower. \
                        A change and its check normally share root. Copying just the check leaves the change here. \
                        With after, copies of current work include root edits at task start and exclude edits in other copies. \
@@ -834,33 +836,34 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":format!("Assign work to one to three threads here or in copies. {TASK_TURNS} For local assignments Auto carries across harnesses. Without Auto, Full access needs the person’s permission here. Otherwise Lever matches your access or falls back to read-only. Omit access to respect the person’s limit.{handoff} Use native helpers where suitable. If later steps need these tools, use a Lever delegate or keep native work in this turn. When Lever returns results you can start another group without a new message. The person may need to approve and can change the workspace. The receipt lists access and copy or refusal for each task in order. Keep task IDs to cancel. The call waits for immediate copies. Lever makes queued copies and rechecks access when tasks start automatically after dependencies or project_limit waits. Retry with the same key only for identical work this turn. Keep working or end your turn. Lever returns unread results as tasks finish. Never poll. Delegates may delegate within Lever Settings limits. Check their changes yourself."),
+            "description":format!("Assign work to one to three threads here or in copies. {TASK_TURNS} For local tasks, Auto spans harnesses. Without Auto, Full access needs the person’s permission here. Otherwise Lever matches your access or falls back to read-only. Omit access for the person’s limit.{handoff} Use native helpers where suitable. For later tool use, delegate through Lever or keep native work in this turn. After results you can start another group without a new message. The person may need to approve and can change the workspace. The receipt lists access and copy or refusal in task order. Keep task IDs to cancel. The call waits for immediate copies. After dependencies or project_limit waits, Lever makes queued copies and rechecks access at automatic start. Reuse a key only for identical work this turn. Continue or end your turn. Lever returns unread results as tasks finish. Never poll. Delegates can delegate within Lever Settings limits. Check their changes yourself."),
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "team":{"type":"string","minLength":1,"maxLength":64,"description":"Team name from delegate_targets. Assign each role once in order. Match pinned targets. Teams carry no access or history."},
                 "purpose":purpose,
-                "messages":{"type":"boolean","description":"Let delegates and parent exchange messages visible to the person. Omit for independent answers. Receive questions with task_messages and wait_ms this turn."},
+                "messages":{"type":"boolean","description":"Exchange messages with delegates. The person sees them. Omit for independent answers. Get questions via task_messages and wait_ms this turn."},
                 "earlier_turns":{"type":"boolean","description":"With messages only. Share recent turns as text, excluding shares, permissions, tool records and reasoning."},
-                "alternatives":{"type":"boolean","description":"Compare two or three writable copies of the same files. Give each a purpose and fresh assignment without after or continue_child. Omit workspace for current files. The person chooses a preference in Project copies. Keep all copies and the original until asked."},
+                "alternatives":{"type":"boolean","description":"Compare 2 or 3 writable copies of the same files. Give each a purpose and fresh task without after or continue_child. Omit workspace for current files. The person chooses in Project copies. Keep copies and original until asked."},
                 "report":{"type":"string","enum":crowbar_protocol::lever::TaskReport::KNOWN,
-                    "description":"After your turn, get each result as it arrives (default) or one group report when all finish."},
+                    "description":"After your turn, get each result on arrival (default) or one final group report."},
                 "assignments":{
                     "type":"array","minItems":1,"maxItems":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES,
                     "items":{
                         "type":"object","properties":{
                             "instance":name,"model":name,"effort":name,"purpose":purpose,
-                            "role":{"type":"string","minLength":1,"maxLength":64,"description":"Role name from delegate_targets. Adds instructions to this brief and grants no access."},
-                            "brief":{"type":"string","minLength":1,"description":"Give the task and revision. Say if read-only or which shared files may change. Limit the whole message including context and conditions to 64 KiB."},
+                            "role":{"type":"string","minLength":1,"maxLength":64,"description":"Role from delegate_targets. Adds instructions, grants no access."},
+                            "brief":{"type":"string","minLength":1,"description":"State task and revision. Say if read-only or which shared files may change. 64 KiB total including context and conditions."},
                             "access":{"type":"string","enum":["parent","files-only","commands","commands-with-scratch"],
                                 "description":"Omit for your access within the person’s limit. Use read_only.access for files only, offline read-only commands or those commands with private scratch space. Pass parent to refuse any downgrade."},
                             "after":{"type":"array","maxItems":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES - 1,"items":{"type":"integer","minimum":1,"maximum":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES},
                                 "description":"Earlier positions (from 1) that must succeed first. A new thread gets the access specified here and up to 16 KiB of each answer."},
                             "continue_child":{"type":"string","minLength":1,"maxLength":128,"description":"Idle child thread ID. Match instance, Model and effort to retain history and access. Omit workspace or update its clean Git copy with type copy and only start.revision (full commit ID), keeping ignored output and comparison base. Start fresh for independent work."},
                             "workspace":delegate_workspace_schema(),
-                            "context":{"type":"string","minLength":1,"description":"Extra text for the brief. Other thread history stays private by default."},
+                            "context":{"type":"string","minLength":1,"description":"Extra brief text. Other threads’ history stays private by default."},
                             "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Relative paths of planned edits. Lever warns on overlap and limits automatic integration to these paths. Access stays unchanged."},
                             "done_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
                                 "description":"Observable result, up to 4096 UTF-8 bytes. The parent request may stay open."},
+                            "deadline":{"type":"string","format":"date-time","description":"Agreed UTC time like 2030-06-01T18:00:00Z. It grants no access and never stops work."},
                             "stop_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
                                 "description":"Stop condition, up to 4096 UTF-8 bytes. Conditions grant no access or approvals."}
                         },
@@ -1820,6 +1823,12 @@ pub fn tool_definitions() -> Value {
         secret::definition()
     ]);
     if let Some(tools) = tools.as_array_mut() {
+        tools.push(json!({
+            "name": TOOL_WORK_LIMITS,
+            "description": "Check this turn’s elapsed seconds, assigned deadline if any, resumption and shared CPU and memory limits. A negative seconds_until_due means overdue. Passing the time leaves work running. Missing readings are unknown.",
+            "inputSchema": {"type":"object","properties":{},"additionalProperties":false},
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+        }));
         tools.push(tree_action_definition());
         tools.extend(notes::definitions());
     }
@@ -3043,6 +3052,7 @@ mod tests {
             TOOL_REQUEST_THREAD,
             TOOL_FIND_NOTES,
             TOOL_WAIT_THREAD,
+            TOOL_WORK_LIMITS,
             TOOL_LIST_HARNESSES,
             TOOL_LIST_PROJECTS,
         ] {

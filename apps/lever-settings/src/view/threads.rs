@@ -1247,6 +1247,7 @@ pub(crate) fn render_threads(
         )
         .child(delegation_group(view, state, palette, window, cx))
         .child(view.saved_delegates.clone())
+        .child(super::resources::limits(view, None, window, cx))
 }
 
 #[cfg(all(test, feature = "gallery"))]

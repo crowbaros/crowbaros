@@ -65,7 +65,7 @@ pub(super) fn listed(
     }
     let mut sessions = HashMap::new();
     for job in commands.values() {
-        let mut matches = families.live.values().filter_map(|child| {
+        let mut matches = families.by_pid.values().filter_map(|child| {
             let session = child.session?;
             if owners[&child.process.id].turn != job.turn
                 || !child.arguments.iter().any(|args| job.arguments.contains(args))
@@ -73,7 +73,7 @@ pub(super) fn listed(
                 return None;
             }
             families
-                .live
+                .by_pid
                 .get(&session)
                 .is_some_and(|leader| {
                     leader.session == Some(session)
@@ -93,7 +93,7 @@ pub(super) fn listed(
         }
     }
     families
-        .live
+        .by_pid
         .values()
         .filter_map(|child| {
             let job = sessions.get(&child.session?)?;

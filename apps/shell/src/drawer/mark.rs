@@ -97,7 +97,7 @@ pub(crate) fn activity_mark<V: 'static>(
             let hint = if changed {
                 "Click to refresh"
             } else {
-                "Super+Space · Agent Activity"
+                "Shift-click for Activity"
             };
             Some((shown.x, label, hint))
         });
@@ -274,6 +274,7 @@ fn activity_pill(
     Some(
         pill.role(Role::Button)
             .aria_label(label)
+            .aria_description("Shift-click for Activity, or press Ctrl+Shift+A in the drawer.")
             .cursor_pointer()
             .hover(move |s| {
                 if highlighted {
@@ -298,9 +299,10 @@ fn activity_pill(
                     let model = model.clone();
                     let output = output.clone();
                     let display = window.display(cx).map(|d| d.id());
+                    let inspect = event.modifiers().shift;
                     cx.defer(move |cx| {
                         if model.read(cx).agent.mark_revision() == revision {
-                            super::open_from_mark(&model, mark, output, width, display, cx);
+                            super::open_from_mark(&model, mark, output, width, display, inspect, cx);
                         }
                     });
                 }

@@ -251,6 +251,10 @@ pub enum ClientRequest {
         request: u64,
         link: HistoryLink,
     },
+    InspectActivity {
+        request: u64,
+        query: super::ActivityAction,
+    },
     Decisions {
         version: u8,
     },
@@ -877,6 +881,10 @@ pub enum Reply {
         source: Option<Box<ResumedWire>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         passage: Option<HistoryPassage>,
+    },
+    ActivityReport {
+        request: u64,
+        report: super::ActivityReport,
     },
     Decisions {
         version: u8,

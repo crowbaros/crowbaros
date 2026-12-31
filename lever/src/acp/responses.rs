@@ -178,10 +178,11 @@ impl AcpHarness {
             }
             PendingRpc::Prompt {
                 thread_id,
+                session_id,
                 turn,
                 prompt_calls,
                 ..
-            } => self.on_prompt_result(thread_id, turn, result, prompt_calls, events),
+            } => self.on_prompt_result(thread_id, session_id, turn, result, prompt_calls, events),
         }
     }
 
@@ -952,6 +953,7 @@ impl AcpHarness {
     fn on_prompt_result(
         &mut self,
         thread_id: String,
+        session_id: String,
         turn: u64,
         result: Value,
         calls: super::PromptCalls,
@@ -959,6 +961,15 @@ impl AcpHarness {
     ) {
         match serde_json::from_value::<PromptResponse>(result) {
             Ok(resp) => {
+                if let Some(usage) = resp.usage {
+                    events.push(HarnessEvent::Usage {
+                        session_id,
+                        usage: crowbar_protocol::lever::ActivityUsage {
+                            tokens: Some(crowbar_protocol::lever::ReportedTokens::Result(usage.total_tokens)),
+                            ..Default::default()
+                        },
+                    });
+                }
                 let outcome = match resp.stop_reason {
                     StopReason::EndTurn => calls
                         .notice

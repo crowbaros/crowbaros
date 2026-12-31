@@ -1,5 +1,8 @@
 {
   "thread.cgroup": "t-0123456789ab",
+  "project-thread.cgroup": "t-0123456789ab",
+  "project-subgroup.cgroup": "t-0123456789ab",
+  "project-only.cgroup": null,
   "thread-subgroup.cgroup": "t-0123456789ab",
   "hybrid.cgroup": "t-0123456789ab",
   "lever.cgroup": null,

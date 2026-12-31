@@ -83,10 +83,9 @@ fn a_verified_giver_can_preview_and_apply_its_reported_edit_and_cannot_replay_th
     assert_eq!(fs::read(path.join("elsewhere")).unwrap(), b"private alternative");
     assert_eq!(integrate(pair, apply)["ok"], false);
     let group = pair
-        ._dir
-        .0
-        .join("simulated-groups/threads")
-        .join(&parent)
+        .service
+        .place_thread_for_test(&parent)
+        .unwrap()
         .join("project-action");
     fs::create_dir_all(&group).unwrap();
     fs::write(group.join("cgroup.procs"), "").unwrap();
@@ -219,10 +218,9 @@ fn check_stop(early: bool) {
         json!({"task":task,"selected":selected,"preview":preview["digest"]}),
     );
     let group = pair
-        ._dir
-        .0
-        .join("simulated-groups/threads")
-        .join(&parent)
+        .service
+        .place_thread_for_test(&parent)
+        .unwrap()
         .join("project-action");
     fs::create_dir_all(&group).unwrap();
     fs::write(group.join("cgroup.procs"), "").unwrap();

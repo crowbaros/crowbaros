@@ -181,6 +181,10 @@ impl Service {
         &self.instances.settings().project_delegation
     }
 
+    pub(super) fn project_budgets(&self) -> Option<&crowbar_protocol::lever::ProjectBudgets> {
+        self.instances.project_budgets()
+    }
+
     pub(super) fn copy_retention(&self) -> crowbar_protocol::lever::CopyRetention {
         if self.instances.settings_error().is_some() {
             return crowbar_protocol::lever::CopyRetention::Forever;

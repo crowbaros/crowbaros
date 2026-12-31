@@ -891,30 +891,466 @@ fn copy_review_waits_for_a_departing_harness() {
     check_review_while_busy(desk, |desk| desk.service.kill_departures_of(&key, &mut desk.log));
 }
 
+fn recovered_command(mut desk: Desk, running_at_restart: bool) -> (Desk, PathBuf, std::process::Child) {
+    let root = desk.dir.join("groups");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    desk.service.set_cgroup_root_for_test(root.clone(), &mut desk.log);
+    let group = desk.service.place_thread_for_test(PARENT).unwrap();
+    let job = group.join("job");
+    fs::create_dir(&job).unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    let mut child = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    let place = || {
+        fs::write(job.join("cgroup.procs"), child.id().to_string()).unwrap();
+        fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    };
+    if running_at_restart {
+        place();
+    }
+    desk.restart();
+    let mut recovered = crate::cgroup::CgroupManager::init(root, &mut desk.log);
+    let owners = desk.service.store.project_action_owners().unwrap();
+    desk.service
+        .store
+        .recover_groups(|saved| recovered.recover_work(&owners, saved))
+        .unwrap();
+    desk.service.set_cgroups(recovered);
+    assert_eq!(desk.service.cgroups.retired(PARENT), running_at_restart);
+    if !running_at_restart {
+        place();
+    }
+    assert!(child.try_wait().unwrap().is_none());
+    (desk, group, child)
+}
+
+fn finish_command(group: &Path, mut child: std::process::Child) {
+    child.wait().unwrap();
+    fs::write(group.join("job/cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+}
+
 #[test]
 fn copy_review_waits_for_a_command_in_a_thread_group_after_restart() {
     if !crate::sys::in_reaper_test() {
         return;
     }
-    let mut desk = desk_in_copy();
-    let mut child = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    for running_at_restart in [false, true] {
+        let (desk, group, child) = recovered_command(desk_in_copy(), running_at_restart);
+        check_review_while_busy(desk, |_| finish_command(&group, child));
+    }
+}
+
+#[test]
+fn copy_review_waits_for_a_command_when_nested_membership_is_unreadable() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (desk, group, child) = recovered_command(desk_in_copy(), true);
+    fs::remove_file(group.join("job/cgroup.procs")).unwrap();
+    check_review_while_busy(desk, |_| finish_command(&group, child));
+}
+
+fn draining_action(desk: Desk, restart: bool) -> (Desk, PathBuf, std::process::Child) {
+    draining_copy_action(desk, restart, None)
+}
+
+fn original_folder_thread(desk: &Desk, thread: &str) {
+    let db = rusqlite::Connection::open(desk.dir.join("state/lever.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,project_id,project_state,created_at,updated_at)
+         SELECT ?1,harness_instance,harness_name,mode,'Original',?2,project_id,project_state,2,2 FROM threads WHERE id=?3",
+        rusqlite::params![thread, desk.source.to_str().unwrap(), PARENT],
+    )
+    .unwrap();
+    assert!(desk.service.recorded().copy_for_thread(thread).unwrap().is_none());
+}
+
+fn draining_copy_action(mut desk: Desk, restart: bool, thread: Option<&str>) -> (Desk, PathBuf, std::process::Child) {
+    if let Some(thread) = thread {
+        original_folder_thread(&desk, thread);
+    }
+    let id = desk.rows().into_keys().next().unwrap();
+    let copy = desk.service.recorded().managed_copy(&desk.project, &id).unwrap();
     let root = desk.dir.join("groups");
-    let group = root.join("threads").join(PARENT);
-    let job = group.join("job");
-    fs::create_dir_all(&job).unwrap();
+    fs::create_dir(&root).unwrap();
     fs::write(root.join("cgroup.procs"), "").unwrap();
-    fs::write(group.join("cgroup.procs"), "").unwrap();
+    desk.service.set_cgroup_root_for_test(root.clone(), &mut desk.log);
+    let action = serde_json::from_value(json!({"id":"check","name":"Check","command":"cat"})).unwrap();
+    let script = desk
+        .service
+        .project_command(
+            desk.project.clone(),
+            action,
+            copy.source.clone(),
+            Some(copy),
+            thread.map(str::to_owned),
+            false,
+        )
+        .ok()
+        .unwrap();
+    let project = root.join("threads/.projects").join(&desk.project);
+    let group = if let Some(thread) = thread {
+        let parent = project.join(thread);
+        fs::write(parent.join("cgroup.procs"), "").unwrap();
+        fs::write(parent.join("cgroup.events"), "populated 1\n").unwrap();
+        let action = parent.join("project-action");
+        fs::create_dir_all(&action).unwrap();
+        action
+    } else {
+        project.join(&script.run.run_id)
+    };
+    let child = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    fs::write(group.join("cgroup.procs"), child.id().to_string()).unwrap();
+    fs::write(group.join("cgroup.kill"), "").unwrap();
     fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
-    fs::write(job.join("cgroup.procs"), child.id().to_string()).unwrap();
+    drop(script);
+    if restart {
+        recover_actions(&mut desk, Some(root));
+        assert_eq!(fs::read_to_string(group.join("cgroup.kill")).unwrap(), "1\n");
+    }
+    (desk, group, child)
+}
+
+fn recover_actions(desk: &mut Desk, root: Option<PathBuf>) {
     desk.restart();
-    desk.service.set_cgroup_root_for_test(root, &mut desk.log);
-    assert!(!desk.service.cgroups.retired(PARENT));
-    assert!(child.try_wait().unwrap().is_none());
-    check_review_while_busy(desk, |_| {
-        child.wait().unwrap();
-        fs::write(job.join("cgroup.procs"), "").unwrap();
-        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    let mut recovered = match root {
+        Some(path) => crate::cgroup::CgroupManager::init(path, &mut desk.log),
+        None => crate::cgroup::CgroupManager::disabled(),
+    };
+    let owners = desk.service.store.project_action_owners().unwrap();
+    desk.service
+        .store
+        .recover_groups(|saved| recovered.recover_work(&owners, saved))
+        .unwrap();
+    desk.service.set_cgroups(recovered);
+}
+
+fn finish_action(group: &Path, mut child: std::process::Child) {
+    child.wait().unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+}
+
+#[test]
+fn copy_review_waits_for_a_draining_standalone_action() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (desk, group, child) = draining_action(desk_in_copy(), false);
+    check_review_while_busy(desk, |_| finish_action(&group, child));
+}
+
+#[test]
+fn copy_review_waits_for_a_draining_standalone_action_after_restart() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (desk, group, child) = draining_action(desk_in_copy(), true);
+    check_review_while_busy(desk, |_| finish_action(&group, child));
+}
+
+#[test]
+fn copy_review_waits_for_a_draining_standalone_action_when_the_group_root_is_unavailable() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = draining_action(desk_in_copy(), false);
+    recover_actions(&mut desk, None);
+    check_review_while_busy(desk, |desk| {
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+        finish_action(&group, child);
+        let root = desk.dir.join("groups");
+        recover_actions(desk, Some(root));
     });
+}
+
+#[test]
+fn copy_review_can_still_inspect_a_sibling_while_an_action_drains() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = draining_action(desk_in_copy(), true);
+    let other = desk.create("other");
+    let id = other["copy"]["id"].as_str().unwrap();
+    let review = desk.ask(&json!({"op":"review-copies","type":"copy","project":desk.project,"id":id}));
+    finish_action(&group, child);
+    assert_eq!(review["reply"], "copy-review", "{review}");
+}
+
+fn expired_copy() -> Desk {
+    let mut desk = desk_in_copy();
+    let id = desk.rows().into_keys().next().unwrap();
+    let path = desk.copies().join(&id);
+    fs::write(path.join("note"), "saved").unwrap();
+    let mut integrate = |action| desk.ask(&json!({"op":"integrate-copies","project":desk.project,"action":action}));
+    let compared = integrate(json!({"type":"compare","copies":[id]}));
+    let selected = json!([compared["changes"][0]["id"]]);
+    let preview = integrate(json!({"type":"preview","copies":[id],"selected":selected}));
+    let receipt = integrate(json!({"type":"apply","copies":[id],"selected":selected,"preview":preview["digest"]}));
+    assert_eq!(receipt["state"], "applied", "{compared} {preview} {receipt}");
+    let db = rusqlite::Connection::open(desk.dir.join("state/recovery.db")).unwrap();
+    db.execute_batch(
+        "UPDATE integrations SET receipt=json_set(receipt,'$.at',unixepoch()-8*86400);
+        UPDATE points SET at=(SELECT receipt->>'$.at' FROM integrations) WHERE id IN (SELECT point FROM integrations)
+        OR parent IN (SELECT point FROM integrations);",
+    )
+    .unwrap();
+    drop(db);
+    desk
+}
+
+fn check_retention_while_busy(
+    mut desk: Desk,
+    mut child: std::process::Child,
+    finish: impl FnOnce(std::process::Child),
+) {
+    let path = desk.copies().join(desk.rows().into_keys().next().unwrap());
+    let mut retain = |expected, retention| {
+        let result = desk.ask(&json!({"op":"set-copy-retention","expected":expected,"retention":retention}));
+        assert_eq!(result["reply"], "ok", "{result}");
+        until("the retention check", || {
+            desk.service.on_wake(&mut desk.log);
+            desk.service.next_copy_retention().is_some_and(|wait| !wait.is_zero())
+        });
+    };
+    retain("forever", "one-day");
+    assert!(child.try_wait().unwrap().is_none());
+    assert!(path.is_dir(), "removed a copy while its command was running");
+    finish(child);
+    retain("one-day", "seven-days");
+    assert!(!path.exists(), "the finished command still kept its copy");
+}
+
+#[test]
+fn copy_retention_waits_for_a_command_when_nested_membership_is_unreadable() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (desk, group, child) = recovered_command(expired_copy(), true);
+    fs::remove_file(group.join("job/cgroup.procs")).unwrap();
+    check_retention_while_busy(desk, child, |child| finish_command(&group, child));
+}
+
+#[test]
+fn copy_retention_waits_for_a_draining_standalone_action() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (desk, group, child) = draining_action(expired_copy(), false);
+    check_retention_while_busy(desk, child, |child| finish_action(&group, child));
+}
+
+#[test]
+fn copy_retention_waits_for_a_draining_standalone_action_after_restart() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (desk, group, child) = draining_action(expired_copy(), true);
+    check_retention_while_busy(desk, child, |child| finish_action(&group, child));
+}
+
+#[test]
+fn machine_activity_stops_a_worker_first_seen_after_empty_group_recovery() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = recovered_command(desk_in_copy(), false);
+    let kill = group.join("cgroup.kill");
+    fs::write(&kill, "").unwrap();
+    let mut inspect = |query| desk.ask(&json!({"op":"inspect-activity","request":1,"query":query}))["report"].clone();
+    let machine = inspect(json!({"action":"read"}));
+    let row: crowbar_protocol::lever::ActivityThread = serde_json::from_value(machine["threads"][0].clone()).unwrap();
+    assert_eq!(row.thread, PARENT);
+    assert_eq!(row.processes.iter().map(|p| p.pid).collect::<Vec<_>>(), [child.id()]);
+    let preview = inspect(json!({"action":"preview","thread":PARENT}));
+    assert_eq!(preview["view"], "preview", "{preview} {row:?}");
+    assert_eq!(row.state(), crowbar_protocol::lever::ActivityState::Finished, "{row:?}");
+    assert!(row.retired && row.can_stop());
+    assert_eq!(preview["targets"][0]["background_processes"], 1);
+    assert!(fs::read(&kill).unwrap().is_empty());
+    let stop = inspect(json!({"action":"stop","thread":PARENT,"preview":preview["preview"]}));
+    assert_eq!(stop["view"], "stopped", "{stop}");
+    assert_eq!(fs::read_to_string(kill).unwrap(), "1\n");
+    finish_command(&group, child);
+    assert_eq!(desk.service.place_thread_for_test(PARENT).unwrap(), group);
+}
+
+#[test]
+fn machine_activity_stop_finds_a_late_worker_before_any_inspection() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = recovered_command(desk_in_copy(), false);
+    let kill = group.join("cgroup.kill");
+    fs::write(&kill, "").unwrap();
+    let reply = desk.ask(&json!({"op":"stop","thread":PARENT}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert_eq!(fs::read_to_string(kill).unwrap(), "1\n");
+    finish_command(&group, child);
+}
+
+#[test]
+fn machine_activity_stop_all_finds_a_late_worker_before_any_inspection() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = recovered_command(desk_in_copy(), false);
+    let kill = group.join("cgroup.kill");
+    fs::write(&kill, "").unwrap();
+    let reply = desk.ask(&json!({"op":"stop-all"}));
+    let sent = fs::read_to_string(&kill).unwrap();
+    finish_command(&group, child);
+    assert_eq!(reply["stopped"], json!([PARENT]), "{reply} {sent:?}");
+    assert_eq!(sent, "1\n");
+}
+
+#[test]
+fn machine_activity_previews_an_unknown_count_only_for_a_verified_populated_group() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = recovered_command(desk_in_copy(), true);
+    fs::remove_file(group.join("job/cgroup.procs")).unwrap();
+    let kill = group.join("cgroup.kill");
+    fs::write(&kill, "").unwrap();
+    let mut inspect = |query| desk.ask(&json!({"op":"inspect-activity","request":1,"query":query}))["report"].clone();
+    let before = inspect(json!({"action":"read"}));
+    let preview = inspect(json!({"action":"preview","thread":PARENT}));
+    let row: crowbar_protocol::lever::ActivityThread = serde_json::from_value(before["threads"][0].clone()).unwrap();
+    assert!(row.retired && row.can_stop() && row.working, "{row:?} {preview}");
+    assert!(row.processes.is_empty());
+    assert_eq!(preview["view"], "preview", "{preview}");
+    let target: crowbar_protocol::lever::StopTarget = serde_json::from_value(preview["targets"][0].clone()).unwrap();
+    assert!(target.effects().contains("count unknown"), "{target:?}");
+    assert!(fs::read(&kill).unwrap().is_empty());
+    let stop = inspect(json!({"action":"stop","thread":PARENT,"preview":preview["preview"]}));
+    let sent = fs::read_to_string(&kill).unwrap();
+    finish_command(&group, child);
+    assert_eq!(stop["view"], "stopped", "{stop}");
+    assert_eq!(sent, "1\n");
+    fs::remove_file(group.join("job/cgroup.procs")).unwrap();
+    let after = inspect(json!({"action":"read"}));
+    let row: crowbar_protocol::lever::ActivityThread = serde_json::from_value(after["threads"][0].clone()).unwrap();
+    assert!(!row.can_stop() && !row.working, "{row:?}");
+}
+
+#[test]
+fn machine_activity_direct_stop_of_unreadable_work_in_a_verified_group() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = recovered_command(desk_in_copy(), true);
+    fs::remove_file(group.join("job/cgroup.procs")).unwrap();
+    let kill = group.join("cgroup.kill");
+    fs::write(&kill, "").unwrap();
+    let reply = desk.ask(&json!({"op":"stop","thread":PARENT}));
+    let sent = fs::read_to_string(&kill).unwrap();
+    finish_command(&group, child);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert_eq!(sent, "1\n", "{reply}");
+}
+
+#[test]
+fn machine_activity_does_not_stop_a_replacement_when_the_process_count_is_unknown() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = recovered_command(desk_in_copy(), true);
+    fs::remove_file(group.join("job/cgroup.procs")).unwrap();
+    let mut inspect = |query| desk.ask(&json!({"op":"inspect-activity","request":1,"query":query}))["report"].clone();
+    let preview = inspect(json!({"action":"preview","thread":PARENT}));
+    assert_eq!(preview["view"], "preview", "{preview}");
+    let moved = group.with_file_name("older");
+    fs::rename(&group, &moved).unwrap();
+    fs::create_dir(&group).unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    let kill = group.join("cgroup.kill");
+    fs::write(&kill, "").unwrap();
+    let stopped = inspect(json!({"action":"stop","thread":PARENT,"preview":preview["preview"]}));
+    finish_command(&moved, child);
+    assert_eq!(stopped["view"], "unavailable", "{stopped}");
+    assert!(fs::read(&kill).unwrap().is_empty());
+}
+
+#[test]
+fn machine_activity_keeps_a_late_worker_separate_when_a_new_session_starts_first() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = recovered_command(desk_in_copy(), false);
+    let next = desk.service.place_thread_for_test(PARENT).unwrap();
+    assert_eq!(next.parent(), Some(group.as_path()));
+    assert_eq!(desk.service.retirement(PARENT).unwrap().1, Some(1));
+    finish_command(&group, child);
+}
+
+#[test]
+fn project_budgets_retry_a_limit_change_after_membership_recovers_without_a_new_start() {
+    deferred_limits(false);
+}
+
+#[test]
+fn project_budgets_drop_a_deferred_limit_if_the_project_directory_was_replaced() {
+    deferred_limits(true);
+}
+
+fn deferred_limits(replaced: bool) {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, mut child) = recovered_command(desk_in_copy(), true);
+    let project = group.parent().unwrap();
+    let cpu = project.join("cpu.max");
+    let memory = project.join("memory.max");
+    let procs = project.join("cgroup.procs");
+    fs::write(&cpu, "max 100000\n").unwrap();
+    fs::write(&memory, "max\n").unwrap();
+    fs::remove_file(&procs).unwrap();
+    let set = json!({"op":"set-delegation","expected":{},"delegation":{"resources":{
+        "cpu_percent":{"default":{"maximum":75}},
+        "memory_mib":{"projects":{(desk.project.clone()):{"maximum":128}}}
+    }}});
+    let saved = desk.ask(&set);
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    desk.service.on_wake(&mut desk.log);
+    assert_eq!(fs::read_to_string(&cpu).unwrap(), "max 100000\n");
+    assert_eq!(fs::read_to_string(&memory).unwrap(), "max\n");
+    let mut newer = set.clone();
+    newer["expected"] = set["delegation"].clone();
+    newer["delegation"]["resources"]["cpu_percent"]["default"]["maximum"] = json!(60);
+    let saved = desk.ask(&newer);
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    let wait = desk.service.next_process_check().expect("retry the limit change");
+    assert!(wait <= Duration::from_secs(1));
+    assert!((0..=1000).contains(&desk.service.poll_timeout_ms()));
+    std::thread::sleep(wait);
+    desk.service.on_wake(&mut desk.log);
+    assert_eq!(fs::read_to_string(&cpu).unwrap(), "max 100000\n");
+    assert_eq!(fs::read_to_string(&memory).unwrap(), "max\n");
+    let earlier = desk.dir.join("earlier");
+    if replaced {
+        fs::rename(project, &earlier).unwrap();
+        fs::create_dir(project).unwrap();
+        fs::write(&cpu, "80000 100000\n").unwrap();
+        fs::write(&memory, "max\n").unwrap();
+    }
+    fs::write(procs, "").unwrap();
+    std::thread::sleep(desk.service.next_process_check().unwrap());
+    desk.service.on_wake(&mut desk.log);
+    assert!(desk.service.next_process_check().is_none());
+    assert!(child.try_wait().unwrap().is_none());
+    if replaced {
+        assert_eq!(fs::read_to_string(cpu).unwrap(), "80000 100000\n");
+        assert_eq!(fs::read_to_string(memory).unwrap(), "max\n");
+        assert_eq!(fs::read_to_string(earlier.join("cpu.max")).unwrap(), "max 100000\n");
+        finish_command(&earlier.join(PARENT), child);
+    } else {
+        assert_eq!(fs::read_to_string(cpu).unwrap(), "60000 100000\n");
+        assert_eq!(fs::read_to_string(memory).unwrap(), "134217728\n");
+        finish_command(&group, child);
+    }
 }
 
 fn command_in_copy(desk: &mut Desk) -> std::process::Child {
@@ -2590,6 +3026,7 @@ fn retention_waits_for_the_returning_teammate_through_each_assignment_check() {
         );
     };
     let checking_project = |peer, check| PendingProject {
+        activity_id: Default::default(),
         publication: None,
         moving: None,
         evidence: false,
@@ -2785,6 +3222,7 @@ fn a_settled_request_waits_for_a_free_folder_check_without_waiting_for_an_event(
         let (tx, result) = mpsc::channel::<ProjectResult>();
         results.push(tx);
         desk.service.instances.projects.push(PendingProject {
+            activity_id: Default::default(),
             publication: None,
             moving: None,
             evidence: false,
@@ -2883,4 +3321,456 @@ fn an_agents_copies_leave_time_for_the_check_after_them_and_each_account_it_veri
             Some(arrived + Duration::from_secs(seconds))
         );
     }
+}
+
+fn interrupt_action_recovery(desk: &Desk) {
+    desk.sql("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key GLOB 'process_group:a-*'");
+}
+
+#[test]
+fn copy_review_keeps_the_copy_of_an_interrupted_action_without_signal_authority() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = draining_action(desk_in_copy(), false);
+    let root = desk.dir.join("groups");
+    interrupt_action_recovery(&desk);
+    recover_actions(&mut desk, None);
+    let id = desk.rows().into_keys().next().unwrap();
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let first = desk.ask(&request);
+    recover_actions(&mut desk, Some(root.clone()));
+    let second = desk.ask(&request);
+    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    finish_action(&group, child);
+    let third = desk.ask(&request);
+    recover_actions(&mut desk, Some(root));
+    assert!(
+        desk.service
+            .store
+            .saved_groups()
+            .unwrap()
+            .keys()
+            .all(|id| !id.starts_with("a-"))
+    );
+    for review in [&first, &second] {
+        assert_eq!(review["code"], "refused", "{first} {second}");
+        assert!(review["message"].as_str().unwrap().contains("command"));
+    }
+    assert_eq!(third["reply"], "copy-review", "{third}");
+}
+
+#[test]
+fn copy_retention_keeps_the_copy_after_interrupted_recovery_without_signalling_a_replacement() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = draining_action(expired_copy(), false);
+    let root = desk.dir.join("groups");
+    interrupt_action_recovery(&desk);
+    fs::rename(&group, group.with_file_name("old")).unwrap();
+    fs::create_dir(&group).unwrap();
+    fs::write(group.join("cgroup.kill"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    recover_actions(&mut desk, Some(root));
+    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    check_retention_while_busy(desk, child, |child| finish_action(&group, child));
+}
+
+#[test]
+fn machine_activity_preview_agrees_with_stop_when_a_known_worker_cannot_be_sampled() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+    use std::os::fd::AsRawFd;
+
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = recovered_command(desk_in_copy(), true);
+    let request = json!({"op":"inspect-activity","request":1,"query":{"action":"preview","thread":PARENT}});
+    let before = desk.ask(&request);
+    let saved = getrlimit(Resource::Nofile);
+    let mut limited = saved;
+    let spare = fs::File::open(&group).unwrap();
+    limited.current = Some(u64::try_from(spare.as_raw_fd()).unwrap() + 1);
+    setrlimit(Resource::Nofile, limited).unwrap();
+    drop(spare);
+    let preview = desk.ask(&request);
+    let direct = desk.service.stop_process_group(PARENT);
+    let protects_copy = desk.service.processes_using_copy(PARENT);
+    setrlimit(Resource::Nofile, saved).unwrap();
+    let after = desk.ask(&request);
+    finish_command(&group, child);
+    assert_eq!(before["report"]["targets"][0]["background_processes"], 1, "{before}");
+    assert_eq!(after["report"]["targets"][0]["background_processes"], 1, "{after}");
+    assert!(direct && protects_copy, "{direct} {protects_copy} {preview}");
+    assert_eq!(
+        preview["report"]["view"], "preview",
+        "direct={direct} copy={protects_copy} {preview}"
+    );
+    assert!(
+        preview["report"]["targets"][0]["background_processes"].is_null(),
+        "{preview}"
+    );
+}
+
+#[test]
+fn machine_activity_distinguishes_earlier_jobs_from_a_draining_project_action() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, mut child) = recovered_command(desk_in_copy(), true);
+    let action = group.join("project-action");
+    let job = group.join("job");
+    fs::create_dir(&action).unwrap();
+    let mut sibling = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    fs::write(action.join("cgroup.procs"), sibling.id().to_string()).unwrap();
+    fs::write(action.join("cgroup.events"), "populated 1\n").unwrap();
+    let request = json!({"op":"inspect-activity","request":1,"query":{"action":"preview","thread":PARENT}});
+    let before = desk.ask(&request);
+    fs::write(job.join("cgroup.events"), "populated 1\n").unwrap();
+    fs::remove_file(job.join("cgroup.procs")).unwrap();
+    let beside = desk.ask(&request);
+    let selected = desk.service.stop_process_group(PARENT);
+    let protects_copy = desk.service.processes_using_copy(PARENT);
+    let kill = group.join("cgroup.kill");
+    fs::write(&kill, "").unwrap();
+    let all = desk.ask(&json!({"op":"stop-all"}));
+    let delivered = fs::read_to_string(&kill).unwrap();
+    child.wait().unwrap();
+    fs::write(job.join("cgroup.events"), "populated 0\n").unwrap();
+    let alone = desk.ask(&request);
+    let action_only = desk.service.stop_process_group(PARENT);
+    sibling.wait().unwrap();
+    assert_eq!(before["report"]["targets"][0]["background_processes"], 1, "{before}");
+    assert_eq!(all["stopped"], json!([PARENT]), "{all}");
+    assert_eq!(delivered, "1\n");
+    assert!(!action_only, "{alone}");
+    assert!(protects_copy);
+    assert_eq!(
+        beside["report"]["view"], "preview",
+        "direct={selected} copy={protects_copy} {beside} {alone}"
+    );
+    assert!(selected);
+    assert!(
+        beside["report"]["targets"][0]["background_processes"].is_null(),
+        "{beside}"
+    );
+}
+
+#[test]
+fn machine_activity_reports_an_unknown_count_when_only_some_earlier_workers_are_visible() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = recovered_command(desk_in_copy(), true);
+    let job = group.join("other");
+    fs::create_dir(&job).unwrap();
+    fs::write(job.join("cgroup.events"), "populated 1\n").unwrap();
+    fs::write(job.join("cgroup.procs"), "").unwrap();
+    let request = json!({"op":"inspect-activity","request":1,"query":{"action":"preview","thread":PARENT}});
+    let partial = desk.ask(&request);
+    fs::write(job.join("cgroup.events"), "populated 0\n").unwrap();
+    let complete = desk.ask(&request);
+    finish_command(&group, child);
+    assert_eq!(partial["report"]["view"], "preview", "{partial}");
+    assert!(
+        partial["report"]["targets"][0]["background_processes"].is_null(),
+        "{partial}"
+    );
+    assert_eq!(
+        complete["report"]["targets"][0]["background_processes"], 1,
+        "{complete}"
+    );
+}
+
+#[test]
+fn copy_review_waits_for_an_action_that_selected_another_folder() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    for restart in [false, true] {
+        let (desk, group, child) = draining_copy_action(desk_in_copy(), restart, Some("t-original"));
+        check_review_while_busy(desk, |_| finish_action(&group, child));
+    }
+}
+
+#[test]
+fn copy_retention_waits_for_an_action_that_selected_another_folder() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    for restart in [true, false] {
+        let (desk, group, child) = draining_copy_action(expired_copy(), restart, Some("t-original"));
+        check_retention_while_busy(desk, child, |child| finish_action(&group, child));
+    }
+}
+
+#[test]
+fn copy_review_retains_a_nested_destination_if_recovery_was_interrupted() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = draining_copy_action(desk_in_copy(), false, Some("t-original"));
+    let root = desk.dir.join("groups");
+    desk.sql("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key='process_group:t-original'");
+    recover_actions(&mut desk, None);
+    let id = desk.rows().into_keys().next().unwrap();
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let first = desk.ask(&request);
+    recover_actions(&mut desk, Some(root));
+    let second = desk.ask(&request);
+    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    finish_action(&group, child);
+    let third = desk.ask(&request);
+    for review in [&first, &second] {
+        assert_eq!(review["code"], "refused", "{first} {second}");
+        assert!(review["message"].as_str().unwrap().contains("command"));
+    }
+    assert_eq!(third["reply"], "copy-review", "{third}");
+}
+
+#[test]
+fn copy_review_does_not_revive_a_nested_reservation_after_confirming_vacancy() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    for interrupted in [false, true] {
+        let (mut desk, group, child) = draining_copy_action(desk_in_copy(), false, Some("t-original"));
+        let root = desk.dir.join("groups");
+        if interrupted {
+            desk.sql("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key='process_group:t-original'");
+        }
+        finish_action(&group, child);
+        let id = desk.rows().into_keys().next().unwrap();
+        let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+        recover_actions(&mut desk, Some(root));
+        let verified = desk.ask(&request);
+        assert_eq!(verified["reply"], "copy-review", "{verified}");
+        recover_actions(&mut desk, None);
+        let later = desk.ask(&request);
+        assert_eq!(later["reply"], "copy-review", "{interrupted} {later}");
+    }
+}
+
+#[test]
+fn copy_review_comparing_first_releases_a_drained_copy_across_restart() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    for owner in [None, Some("t-original")] {
+        let (mut desk, group, child) = draining_copy_action(desk_in_copy(), true, owner);
+        let id = desk.rows().into_keys().next().unwrap();
+        let compare = json!({"op":"integrate-copies","project":desk.project,"action":{"type":"compare","copies":[id]}});
+        let busy = desk.ask(&compare);
+        finish_action(&group, child);
+        assert_eq!(busy["code"], "refused", "{busy}");
+        let first = desk.ask(&compare);
+        assert!(first["changes"].is_array(), "{first}");
+        recover_actions(&mut desk, None);
+        let again = desk.ask(&compare);
+        assert_eq!(again["changes"], first["changes"], "{owner:?} {again}");
+    }
+}
+
+#[test]
+fn copy_review_remembers_vacancy_when_the_action_drains_after_recovery() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let mut revived = Vec::new();
+    for (thread, interrupted) in [
+        (Some("t-original"), false),
+        (Some("t-original"), true),
+        (None, false),
+        (None, true),
+    ] {
+        let (mut desk, group, child) = draining_copy_action(desk_in_copy(), false, thread);
+        let root = desk.dir.join("groups");
+        if interrupted {
+            desk.sql("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key GLOB 'process_group:*'");
+        }
+        recover_actions(&mut desk, Some(root));
+        let id = desk.rows().into_keys().next().unwrap();
+        let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+        let busy = desk.ask(&request);
+        finish_action(&group, child);
+        assert_eq!(busy["code"], "refused", "{busy}");
+        assert!(busy["message"].as_str().unwrap().contains("command"), "{busy}");
+        let verified = desk.ask(&request);
+        assert_eq!(verified["reply"], "copy-review", "{verified}");
+        recover_actions(&mut desk, None);
+        let later = desk.ask(&request);
+        if later["reply"] != "copy-review" {
+            revived.push((thread, interrupted, later));
+        }
+    }
+    assert!(revived.is_empty(), "revived saved reservations: {revived:?}");
+}
+
+#[test]
+fn copy_review_follows_the_action_that_was_still_running_at_recovery() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    for interrupted in [false, true] {
+        let (mut desk, group, child) = draining_copy_action(desk_in_copy(), false, Some("t-original"));
+        if interrupted {
+            desk.sql("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key='process_group:t-original'");
+        }
+        let root = desk.dir.join("groups");
+        recover_actions(&mut desk, Some(root));
+        let original = group.with_file_name("draining");
+        fs::rename(&group, &original).unwrap();
+        fs::create_dir(&group).unwrap();
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        fs::write(group.join("cgroup.procs"), "").unwrap();
+        fs::write(group.join("cgroup.kill"), "").unwrap();
+        check_review_while_busy(desk, |_| {
+            assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+            finish_action(&original, child);
+        });
+    }
+}
+
+#[test]
+fn copy_review_follows_a_standalone_action_after_its_recovered_group_moves() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (desk, group, child) = draining_action(desk_in_copy(), true);
+    let original = group.with_file_name("draining");
+    fs::rename(&group, &original).unwrap();
+    check_review_while_busy(desk, |_| finish_action(&original, child));
+}
+
+#[test]
+fn copy_review_does_not_revive_a_standalone_reservation_after_a_later_action() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = draining_action(desk_in_copy(), false);
+    let id = desk.rows().into_keys().next().unwrap();
+    finish_action(&group, child);
+    let source = desk
+        .service
+        .recorded()
+        .managed_copy(&desk.project, &id)
+        .unwrap()
+        .source
+        .clone();
+    let command = serde_json::from_value(json!({"id":"later","name":"Later","command":"true"})).unwrap();
+    let script = desk
+        .service
+        .project_command(desk.project.clone(), command, source, None, None, false)
+        .ok()
+        .unwrap();
+    drop(script);
+    desk.service.release_drained_copies();
+    recover_actions(&mut desk, None);
+    let review = desk.ask(&json!({"op":"review-copies","type":"copy","project":desk.project,"id":id}));
+    assert_eq!(review["reply"], "copy-review", "{review}");
+}
+
+const ORIGINAL: &str = "t-original";
+
+fn action_in_managed_copy() -> (Desk, Box<ProjectCopy>, PathBuf) {
+    let mut desk = desk_in_copy();
+    original_folder_thread(&desk, ORIGINAL);
+    let id = desk.rows().into_keys().next().unwrap();
+    let copy = desk.service.recorded().managed_copy(&desk.project, &id).unwrap();
+    let root = desk.dir.join("groups");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    desk.service.set_cgroup_root_for_test(root, &mut desk.log);
+    let parent = desk.service.place_thread_for_test(ORIGINAL).unwrap();
+    let action = parent.join("project-action");
+    fs::create_dir(&action).unwrap();
+    for dir in [&action, &parent] {
+        fs::write(dir.join("cgroup.procs"), "").unwrap();
+        fs::write(dir.join("cgroup.events"), "populated 0\n").unwrap();
+        fs::write(dir.join("cgroup.kill"), "").unwrap();
+    }
+    (desk, copy, parent)
+}
+
+fn placement_copy(desk: &Desk) -> Value {
+    let saved = desk.service.store.saved_groups().unwrap();
+    let owner = serde_json::to_value(&saved[ORIGINAL]).unwrap();
+    assert_eq!(owner["project"], desk.project);
+    owner["copy"].clone()
+}
+
+fn prepare_copy_command(
+    desk: &mut Desk,
+    copy: Box<ProjectCopy>,
+) -> Result<crate::actions::project::Script, wire::RequestOutcome> {
+    let command = serde_json::from_value(json!({"id":"check","name":"Check","command":"true"})).unwrap();
+    desk.service.project_command(
+        desk.project.clone(),
+        command,
+        copy.source.clone(),
+        Some(copy),
+        Some(ORIGINAL.into()),
+        false,
+    )
+}
+
+#[test]
+fn copy_review_never_records_the_destination_of_an_aborted_placement() {
+    let (mut desk, copy, _) = action_in_managed_copy();
+    desk.sql("CREATE TRIGGER skip_placement BEFORE INSERT ON meta WHEN NEW.key='process_group:t-original' BEGIN SELECT RAISE(IGNORE); END");
+    let Err(outcome) = prepare_copy_command(&mut desk, copy) else {
+        panic!("placement was not refused")
+    };
+    let message = serde_json::to_value(outcome.reply.unwrap()).unwrap();
+    assert!(
+        message["message"].as_str().unwrap().contains("Could not save"),
+        "{message}"
+    );
+    desk.sql("DROP TRIGGER skip_placement");
+    desk.service.prepare_work_group(ORIGINAL).unwrap();
+    assert_eq!(
+        placement_copy(&desk),
+        Value::Null,
+        "a later turn saved a command that never started"
+    );
+}
+
+#[test]
+fn copy_review_releases_the_destination_when_the_owner_exits_before_delivery() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, copy, parent) = action_in_managed_copy();
+    let id = copy.id.clone();
+    let script = prepare_copy_command(&mut desk, copy).ok().unwrap();
+    assert_eq!(placement_copy(&desk), id);
+    desk.service.pending_actions.start_script(91, script, None).unwrap();
+    until("the action group to finish", || {
+        !desk.service.cgroups.action_uses_copy(&desk.project, &id)
+    });
+    let action = parent.join("project-action");
+    assert_eq!(fs::read_to_string(action.join("cgroup.kill")).unwrap(), "1\n");
+    for group in [&action, &parent] {
+        for file in ["cgroup.procs", "cgroup.events", "cgroup.kill"] {
+            fs::remove_file(group.join(file)).unwrap();
+        }
+    }
+    fs::remove_dir(action).unwrap();
+    desk.service.cgroups.remove_if_empty(ORIGINAL);
+    assert!(!parent.exists());
+    until("the completed action to reach the service", || {
+        desk.service.advance_project_scripts(&mut Default::default());
+        !desk.service.pending_actions.running_script(ORIGINAL)
+    });
+    assert_eq!(
+        placement_copy(&desk),
+        Value::Null,
+        "the deleted owner kept its copy reserved"
+    );
+    let owner = serde_json::to_value(&desk.service.store.saved_groups().unwrap()[ORIGINAL]).unwrap();
+    assert_eq!(owner["absent"], true, "a removed placement must not be reused");
+    recover_actions(&mut desk, None);
+    let review = desk.ask(&json!({"op":"review-copies","type":"copy","project":desk.project,"id":id}));
+    assert_eq!(review["reply"], "copy-review", "{review}");
 }

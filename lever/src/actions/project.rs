@@ -1,5 +1,5 @@
 use super::{INVOKE_TIMEOUT, SpawnHarnessError, WorkerChild, set_child_env};
-use crate::cgroup::ProjectActionGroup;
+use crate::cgroup::ActionPlacement;
 use crate::project::copies;
 use crate::sys;
 use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectScriptRun, ProjectScriptStatus as Status};
@@ -24,7 +24,7 @@ pub(crate) struct Script {
     pub(crate) source: CopyFolder,
     pub(crate) destination: CopyFolder,
     pub(crate) copy: Option<Box<ProjectCopy>>,
-    pub(crate) group: PathBuf,
+    pub(crate) group: ActionPlacement,
     pub(crate) wayland_display: Option<PathBuf>,
 }
 
@@ -138,8 +138,7 @@ impl Script {
         cancel: &AtomicBool,
         report: impl FnMut(&ProjectScriptRun, &Printed),
     ) -> Result<(), &'static str> {
-        let (mut group, procs) =
-            ProjectActionGroup::open(&self.group, self.run.thread_id.is_none()).map_err(|_| GROUP_FAILED)?;
+        let (mut group, procs) = self.group.open().map_err(|_| GROUP_FAILED)?;
         if let Some(copy) = &self.copy {
             copies::verify_launch(copy).map_err(|_| FOLDER_FAILED)?;
         } else {

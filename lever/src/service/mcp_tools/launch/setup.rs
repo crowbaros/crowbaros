@@ -144,6 +144,28 @@ impl PendingLaunch {
 }
 
 impl Service {
+    pub(in crate::service) fn launch_setups(&self) -> Vec<crowbar_protocol::lever::ActivitySetup> {
+        let mut setups: Vec<_> = self
+            .mcp
+            .launches
+            .values()
+            .filter_map(|launch| {
+                let CopySetup::Attempt { thread, run, .. } = &launch.setup.as_ref()?.saved else {
+                    return None;
+                };
+                matches!(launch.stage, Stage::SettingUp).then_some(crowbar_protocol::lever::ActivitySetup {
+                    thread: thread.clone(),
+                    caller: launch.source.as_ref().map(|source| source.thread.clone()),
+                    project: launch.workspace.copy()?.project.clone(),
+                    run: run.clone(),
+                    processes: Vec::new(),
+                })
+            })
+            .collect();
+        setups.sort_by(|a, b| a.run.cmp(&b.run));
+        setups
+    }
+
     pub(in crate::service) fn setup_pending(&self, thread: &str) -> bool {
         self.mcp
             .launches
@@ -175,10 +197,16 @@ impl Service {
             result: None,
         };
         let caller = launch.source.as_ref().map(|s| s.thread.as_str());
-        self.record()
+        if let Err(error) = self
+            .record()
             .save_copy_setup(copy, Some(&setup.saved), &next, Some((caller, &launch.args)))
-            .map_err(project_error)?;
+        {
+            drop(script);
+            self.release_drained_copies();
+            return Err(project_error(error));
+        }
         if let Err(reason) = self.pending_actions.start_script(peer, script, None) {
+            self.release_drained_copies();
             self.record()
                 .save_copy_setup(copy, Some(&next), &setup.saved, None)
                 .map_err(project_error)?;

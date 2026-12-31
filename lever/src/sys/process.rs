@@ -2,8 +2,8 @@
 
 use super::fds::poll;
 use super::spawn::worker_children;
-use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-use std::cell::{OnceCell, RefCell};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, waitid};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -122,6 +122,13 @@ struct Cleanup {
 pub(crate) struct CleanupPass {
     pub(crate) began: Instant,
     owner: bool,
+    cached: bool,
+}
+
+impl CleanupPass {
+    pub(crate) fn process_scan_complete(&self) -> bool {
+        ProcessTree::current(|tree| !(tree.incomplete.get() || self.cached && tree.reused_children.get()))
+    }
 }
 
 impl Drop for CleanupPass {
@@ -138,6 +145,7 @@ pub(crate) fn cleanup_pass() -> CleanupPass {
             return CleanupPass {
                 began: pass.began,
                 owner: false,
+                cached: pass.snapshot.get().is_some(),
             };
         }
         let began = Instant::now();
@@ -146,7 +154,11 @@ pub(crate) fn cleanup_pass() -> CleanupPass {
             snapshot: OnceCell::new(),
             missing_lists: OnceCell::new(),
         });
-        CleanupPass { began, owner: true }
+        CleanupPass {
+            began,
+            owner: true,
+            cached: false,
+        }
     })
 }
 
@@ -170,6 +182,8 @@ fn needs_fresh_scan() -> bool {
 
 #[derive(Default)]
 struct ProcessTree {
+    incomplete: Cell<bool>,
+    reused_children: Cell<bool>,
     children: HashMap<u32, Vec<u32>>,
     groups: HashMap<u32, Vec<(u32, u64)>>,
 }
@@ -198,6 +212,9 @@ impl ProcessTree {
                 .filter(|pid| !seen.contains(pid) && tree.may_belong_to_harness(*pid, harness))
                 .collect();
             tree.refresh_branches(snapshot, &mut seen, adopted);
+            if tree.incomplete.get() {
+                snapshot.incomplete.set(true);
+            }
             tree
         })
     }
@@ -206,13 +223,16 @@ impl ProcessTree {
         while let Some(pid) = next.pop() {
             if seen.insert(pid) {
                 self.record(pid);
-                if let Some(children) = task_children(pid) {
-                    next.extend(children);
-                } else if let Some(children) = snapshot.children.get(&pid) {
-                    next.extend(children);
-                }
+                next.extend(task_children(pid).unwrap_or_else(|| snapshot.cached_children(pid)));
             }
         }
+    }
+
+    fn cached_children(&self, pid: u32) -> Vec<u32> {
+        if !pid_is_dead(pid) {
+            self.reused_children.set(true);
+        }
+        self.children.get(&pid).cloned().unwrap_or_default()
     }
 
     fn may_belong_to_harness(&self, pid: u32, harness: u32) -> bool {
@@ -236,9 +256,14 @@ impl ProcessTree {
         #[cfg(test)]
         PROCESS_SCANS.set(PROCESS_SCANS.get() + 1);
         let Ok(entries) = std::fs::read_dir("/proc") else {
+            tree.incomplete.set(true);
             return tree;
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                tree.incomplete.set(true);
+                continue;
+            };
             if let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
                 tree.record(pid);
             }
@@ -247,7 +272,12 @@ impl ProcessTree {
     }
 
     fn record(&mut self, pid: u32) {
-        let Some(stat) = read_stat(pid) else { return };
+        let Some(stat) = read_stat(pid) else {
+            if !pid_is_dead(pid) {
+                self.incomplete.set(true);
+            }
+            return;
+        };
         let Some((_, rest)) = stat.rsplit_once(')') else { return };
         let mut fields = rest.split_ascii_whitespace();
         let live = live_process(fields.clone());
@@ -297,9 +327,8 @@ pub fn become_subreaper() -> io::Result<()> {
 /// exposes `CONFIG_PROC_CHILDREN`, falling back to scanning `/proc` by `ppid`
 /// on kernels built without it.
 fn own_children() -> Vec<u32> {
-    task_children(std::process::id()).unwrap_or_else(|| {
-        ProcessTree::current(|tree| tree.children.get(&std::process::id()).cloned().unwrap_or_default())
-    })
+    task_children(std::process::id())
+        .unwrap_or_else(|| ProcessTree::current(|tree| tree.cached_children(std::process::id())))
 }
 
 fn task_children(pid: u32) -> Option<Vec<u32>> {
@@ -311,11 +340,10 @@ fn task_children(pid: u32) -> Option<Vec<u32>> {
     }
     let mut found = Vec::new();
     let mut saw_children_file = false;
-    for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()?.flatten() {
-        if let Ok(children) = std::fs::read_to_string(task.path().join("children")) {
-            saw_children_file = true;
-            found.extend(children.split_whitespace().filter_map(|p| p.parse::<u32>().ok()));
-        }
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()? {
+        let children = std::fs::read_to_string(task.ok()?.path().join("children")).ok()?;
+        saw_children_file = true;
+        found.extend(children.split_whitespace().filter_map(|p| p.parse::<u32>().ok()));
     }
     saw_children_file.then_some(found)
 }
@@ -598,8 +626,20 @@ impl PidFd {
         self.fd.as_raw_fd()
     }
 
+    fn current(pid: u32, started: u64) -> Option<Self> {
+        let fd = Self::open(pid).ok()?;
+        (start_time(pid) == Some(started) && !fd.has_exited()).then_some(fd)
+    }
+
+    fn signal_for_stop(&self, signal: Signal) -> bool {
+        #[cfg(test)]
+        if refused(self.pid, signal.as_raw()) {
+            return false;
+        }
+        rustix::process::pidfd_send_signal(&self.fd, signal).is_ok()
+    }
+
     pub(crate) fn terminate(&self, force: bool) -> io::Result<()> {
-        use rustix::process::Signal;
         rustix::process::pidfd_send_signal(&self.fd, if force { Signal::KILL } else { Signal::TERM })
             .map_err(Into::into)
     }
@@ -879,11 +919,19 @@ fn live_process<'a>(mut fields: impl Iterator<Item = &'a str>) -> bool {
     }
 }
 
+pub(crate) fn note_unreadable_process(pid: u32) {
+    if cleanup_started().is_some() && !pid_is_dead(pid) {
+        ProcessTree::current(|tree| tree.incomplete.set(true));
+    }
+}
+
 fn is_live(pid: u32) -> bool {
-    read_stat(pid).is_some_and(|stat| {
-        stat.rsplit_once(')')
-            .is_some_and(|(_, rest)| live_process(rest.split_ascii_whitespace()))
-    })
+    let Some(stat) = read_stat(pid) else {
+        note_unreadable_process(pid);
+        return false;
+    };
+    stat.rsplit_once(')')
+        .is_some_and(|(_, rest)| live_process(rest.split_ascii_whitespace()))
 }
 
 fn stopped_or_gone(pid: u32) -> bool {
@@ -939,6 +987,12 @@ pub(crate) struct CommandArguments {
     pub(crate) shared_server: bool,
 }
 
+impl CommandArguments {
+    pub(crate) fn matches_terminal(&self, terminal: &[&str]) -> bool {
+        matches_helper(&self.raw, terminal)
+    }
+}
+
 pub(crate) fn command_arguments(pid: u32) -> CommandArguments {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     let shared_server = matches_helper(&raw, &["crowbar-lever", super::MCP_SERVER_ARG]);
@@ -946,13 +1000,24 @@ pub(crate) fn command_arguments(pid: u32) -> CommandArguments {
 }
 
 pub(crate) fn is_harness_helper(command: Option<&str>, args: &CommandArguments, terminal_helper: &[&str]) -> bool {
-    if command == Some("crowbar-lever") || args.shared_server || matches_helper(&args.raw, terminal_helper) {
+    if command == Some("crowbar-lever") || args.shared_server || args.matches_terminal(terminal_helper) {
         return true;
     }
     let mut argv = args.raw.split(|&b| b == 0).filter(|s| !s.is_empty());
     let first = argv.next();
     argv.next() == Some(b"mcp-bridge")
         && first.is_some_and(|exe| String::from_utf8_lossy(exe).contains("crowbar-lever"))
+}
+
+pub(crate) fn retired_worker(pid: u32) -> io::Result<Option<u64>> {
+    let fd = PidFd::open(pid)?;
+    let started = start_time(pid).ok_or(io::ErrorKind::NotFound)?;
+    let args = command_arguments(pid);
+    let worker = args.shared_server || !is_harness_helper(process_command(pid).as_deref(), &args, &[]);
+    if fd.has_exited() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(worker.then_some(started))
 }
 
 pub(crate) fn parent_group_session(pid: u32) -> Option<(u32, u32, u32)> {
@@ -962,6 +1027,17 @@ pub(crate) fn parent_group_session(pid: u32) -> Option<(u32, u32, u32)> {
         fields.get(2)?.parse().ok()?,
         fields.get(3)?.parse().ok()?,
     ))
+}
+
+pub(crate) fn process_resources(pid: u32) -> Option<(Option<u64>, Option<u64>)> {
+    let fields = stat_fields(pid)?;
+    let ticks = |index: usize| fields.get(index)?.parse::<u64>().ok();
+    let cpu = ticks(11)
+        .and_then(|user| user.checked_add(ticks(12)?))
+        .and_then(|total| total.checked_mul(1000))
+        .and_then(|ms| ms.checked_div(rustix::param::clock_ticks_per_second()));
+    let resident = ticks(21).and_then(|pages| pages.checked_mul(rustix::param::page_size() as u64));
+    Some((cpu, resident))
 }
 
 pub(crate) fn boot_ticks() -> u64 {
@@ -1014,6 +1090,18 @@ impl LiveProcess {
         (parent.started <= child.started && Self::identity(pid) == Some((child, false))).then_some(parent)
     }
 
+    pub(crate) fn verified_session_leader(self) -> Option<Self> {
+        let (session, birth) = live_session(self.pid)?;
+        if birth != self.started || session == self.pid {
+            return None;
+        }
+        let leader = Self::read(session)?;
+        (leader.started <= birth
+            && live_session(session) == Some((session, leader.started))
+            && Self::read(self.pid) == Some(self))
+        .then_some(leader)
+    }
+
     pub(crate) fn verified_parent(self) -> Option<Self> {
         let parent = Self::read(self.parent)?;
         (parent.started <= self.started && Self::read(self.pid) == Some(self)).then_some(parent)
@@ -1023,6 +1111,10 @@ impl LiveProcess {
 /// When a process started, in clock ticks since boot.
 pub fn start_time(pid: u32) -> Option<u64> {
     crowbar_ipc::process::start_time_from(&read_stat(pid)?)
+}
+
+pub(crate) fn identity_ended(pid: u32, started: u64) -> bool {
+    start_time(pid).map_or_else(|| pid_is_dead(pid), |birth| birth != started)
 }
 
 /// Builds the set of PIDs belonging to workers or other active harnesses
@@ -1126,7 +1218,7 @@ pub(crate) fn group_needs_recheck(pgid: u32, started: u64, keep: &[u32]) -> bool
         })
 }
 
-fn live_session(pid: u32) -> Option<(u32, u64)> {
+pub(crate) fn live_session(pid: u32) -> Option<(u32, u64)> {
     let stat = read_stat(pid)?;
     let fields = stat_fields_from(&stat)?;
     if !live_process(fields.iter().copied()) {
@@ -1192,18 +1284,59 @@ pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Ve
     found
 }
 
+struct Hold {
+    resume: Option<PidFd>,
+}
+
+impl Hold {
+    fn begin(pid: u32, started: u64, eligible: impl Fn(u32) -> bool) -> Option<Self> {
+        let Some(fd) = PidFd::current(pid, started) else {
+            return (start_time(pid) == Some(started) && eligible(pid)).then_some(Self { resume: None });
+        };
+        let running = !matches!(process_state(pid)?, 'T' | 't');
+        if !eligible(pid) {
+            return None;
+        }
+        let stopped = fd.signal_for_stop(Signal::STOP);
+        Some(Self {
+            resume: (running && stopped).then_some(fd),
+        })
+    }
+
+    fn finish(&self, pid: u32, started: u64, eligible: impl Fn(u32) -> bool) {
+        let current = PidFd::current(pid, started);
+        if let Some(fd) = current.as_ref().or(self.resume.as_ref())
+            && eligible(pid)
+            && fd.signal_for_stop(Signal::KILL)
+        {
+            return;
+        }
+        if let Some(fd) = &self.resume {
+            fd.signal_for_stop(Signal::CONT);
+        }
+    }
+
+    fn finish_all(held: &mut HashMap<(u32, u64), Self>, eligible: impl Fn(u32) -> bool) {
+        for pinned in [true, false] {
+            for ((pid, started), hold) in held.extract_if(|_, hold| hold.resume.is_some() == pinned) {
+                hold.finish(pid, started, &eligible);
+            }
+        }
+    }
+}
+
 pub(crate) struct HeldTree {
     pub(crate) root: u32,
     pub(crate) started: u64,
     pub(crate) next: Instant,
     deadline: Instant,
     delay: Duration,
-    held: HashSet<(u32, u64)>,
+    held: HashMap<(u32, u64), Hold>,
     stopped_before_scan: bool,
 }
 
 impl HeldTree {
-    pub(crate) fn begin(root: u32, started: u64, keep: &[u32]) -> Option<Self> {
+    pub(crate) fn begin(root: u32, started: u64, keep: &[u32], eligible: impl Fn(u32) -> bool) -> Option<Self> {
         let began = cleanup_started()?;
         if !original_group_remains(root, started, keep) {
             return None;
@@ -1214,10 +1347,10 @@ impl HeldTree {
             next: began,
             deadline: began + Duration::from_millis(200),
             delay: Duration::from_millis(10),
-            held: HashSet::new(),
+            held: HashMap::new(),
             stopped_before_scan: false,
         };
-        tree.hold_new(keep);
+        tree.hold_new(keep, eligible);
         if needs_fresh_scan() {
             tree.stopped_before_scan = tree.stopped();
             tree.schedule(began);
@@ -1225,16 +1358,25 @@ impl HeldTree {
         Some(tree)
     }
 
-    pub(crate) fn ready(&mut self, keep: &[u32]) -> bool {
+    pub(crate) fn ready(&mut self, keep: &[u32], eligible: impl Fn(u32) -> io::Result<bool>) -> bool {
         let began = cleanup_started().unwrap_or_else(Instant::now);
         if self.next > began {
             return false;
         }
         let workers = worker_children().clone();
         let excluded = ProcessTree::current(|tree| excluded_pids(tree, None, keep, &workers));
-        self.held.retain(|(pid, _)| !excluded.contains(pid));
+        self.held.retain(|&(pid, started), hold| {
+            if identity_ended(pid, started) {
+                return false;
+            }
+            if excluded.contains(&pid) || matches!(eligible(pid), Ok(false)) {
+                hold.finish(pid, started, |_| false);
+                return false;
+            }
+            true
+        });
         let stopped = self.stopped();
-        let new = self.hold_new(keep);
+        let new = self.hold_new(keep, |pid| matches!(eligible(pid), Ok(true)));
         if stopped && !new {
             if self.stopped_before_scan || !needs_fresh_scan() {
                 return true;
@@ -1251,7 +1393,7 @@ impl HeldTree {
     }
 
     fn stopped(&self) -> bool {
-        self.held.iter().all(|&(pid, _)| stopped_or_gone(pid))
+        self.held.keys().all(|&(pid, _)| stopped_or_gone(pid))
     }
 
     fn schedule(&mut self, began: Instant) {
@@ -1261,14 +1403,16 @@ impl HeldTree {
         self.delay *= 2;
     }
 
-    fn hold_new(&mut self, keep: &[u32]) -> bool {
+    fn hold_new(&mut self, keep: &[u32], eligible: impl Fn(u32) -> bool) -> bool {
         let mut changed = false;
         for pid in live_of_harness(self.root, self.started, keep) {
             let Some(process) = LiveProcess::read(pid) else {
                 continue;
             };
-            if self.held.insert((pid, process.started)) {
-                signal_pid(pid, libc::SIGSTOP);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.held.entry((pid, process.started))
+                && let Some(hold) = Hold::begin(pid, process.started, &eligible)
+            {
+                slot.insert(hold);
                 changed = true;
             }
         }
@@ -1276,61 +1420,86 @@ impl HeldTree {
     }
 
     pub(crate) fn held_children(&self) -> impl Iterator<Item = (u32, u64)> {
-        self.held.iter().copied().filter(|&(pid, _)| pid != self.root)
+        self.held.keys().copied().filter(|&(pid, _)| pid != self.root)
     }
 
-    pub(crate) fn kill(&mut self) {
-        for (pid, started) in self.held.drain() {
-            if start_time(pid) == Some(started) {
-                signal_pid(pid, libc::SIGKILL);
+    pub(crate) fn retry_children(
+        children: impl Iterator<Item = (u32, u64)>,
+        keep: &[u32],
+        eligible: impl Fn(u32) -> bool,
+    ) {
+        let mut children = children.peekable();
+        if children.peek().is_none() {
+            return;
+        }
+        let workers = worker_children().clone();
+        let excluded = ProcessTree::current(|tree| excluded_pids(tree, None, keep, &workers));
+        for (pid, started) in children {
+            if excluded.contains(&pid) {
+                continue;
+            }
+            if let Some(fd) = PidFd::current(pid, started)
+                && eligible(pid)
+            {
+                fd.signal_for_stop(Signal::KILL);
             }
         }
+    }
+
+    pub(crate) fn finish(&mut self, eligible: impl Fn(u32) -> bool) {
+        Hold::finish_all(&mut self.held, eligible);
     }
 }
 
 impl Drop for HeldTree {
     fn drop(&mut self) {
-        self.kill();
+        self.finish(|_| false);
     }
 }
 
-fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>) {
-    let mut held: Vec<u32> = Vec::new();
+fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>, eligible: impl Fn(u32) -> bool) {
+    let mut held = HashMap::new();
     for _ in 0..100 {
-        let new: Vec<u32> = find_live().into_iter().filter(|pid| !held.contains(pid)).collect();
+        let mut new = Vec::new();
+        for pid in find_live() {
+            if let Some(started) = start_time(pid)
+                && let std::collections::hash_map::Entry::Vacant(slot) = held.entry((pid, started))
+                && let Some(hold) = Hold::begin(pid, started, &eligible)
+            {
+                slot.insert(hold);
+                new.push(pid);
+            }
+        }
         if new.is_empty() {
             break;
         }
-        for &pid in &new {
-            signal_pid(pid, libc::SIGSTOP);
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while new.iter().any(|&pid| !stopped_or_gone(pid)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
         }
-        // Wait for newly found descendants to enter stopped state ('T'/'t') before killing so mid-fork children cannot escape.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
-        while new.iter().any(|&pid| !stopped_or_gone(pid)) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        held.extend(new);
     }
-    for &pid in &held {
-        signal_pid(pid, libc::SIGKILL);
-    }
+    Hold::finish_all(&mut held, eligible);
 }
 
 /// Ends every process of a harness's at once: each is held still first,
 /// and they are found again once each held one has stopped, until no
 /// process is new, so none starts another while the others end.
 pub fn kill_all_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) {
-    hold_and_kill(|| live_of_harness(harness, started, keep_harnesses));
+    hold_and_kill(|| live_of_harness(harness, started, keep_harnesses), |_| true);
 }
 
 /// Ends every remaining process in POSIX process group `pgid` (started at or
 /// after `started`), used as fallback teardown when control groups are
 /// unavailable.
 pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
+    kill_fallback_group(pgid, started, keep_harnesses, |_| true);
+}
+
+pub(crate) fn kill_fallback_group(pgid: u32, started: u64, keep_harnesses: &[u32], eligible: impl Fn(u32) -> bool) {
     if !original_group_remains(pgid, started, keep_harnesses) {
         return;
     }
-    hold_and_kill(|| group_members(pgid, started, keep_harnesses));
+    hold_and_kill(|| group_members(pgid, started, keep_harnesses), eligible);
 }
 
 fn group_members(pgid: u32, started: u64, keep: &[u32]) -> Vec<u32> {
@@ -1340,21 +1509,30 @@ fn group_members(pgid: u32, started: u64, keep: &[u32]) -> Vec<u32> {
     live_in_process_group(&tree, pgid, started, &excluded)
 }
 
-pub(crate) fn retry_process_group(pgid: u32, started: u64, keep: &[u32]) {
+pub(crate) fn retry_process_group(pgid: u32, started: u64, keep: &[u32], eligible: impl Fn(u32) -> bool) {
     if original_group_remains(pgid, started, keep) {
-        for pid in group_members(pgid, started, keep) {
-            signal_pid(pid, libc::SIGKILL);
-        }
+        let members = group_members(pgid, started, keep)
+            .into_iter()
+            .filter_map(|pid| Some((pid, start_time(pid)?)));
+        HeldTree::retry_children(members, keep, eligible);
     }
+}
+
+#[cfg(test)]
+fn refused(pid: u32, sig: libc::c_int) -> bool {
+    if REFUSE_SIGNALS_TO.get() != Some(pid) {
+        return false;
+    }
+    if sig == libc::SIGSTOP {
+        REFUSED_STOPS.set(REFUSED_STOPS.get() + 1);
+    }
+    true
 }
 
 /// Sends a signal to a child process.
 pub fn signal_pid(pid: u32, sig: libc::c_int) {
     #[cfg(test)]
-    if REFUSE_SIGNALS_TO.get() == Some(pid) {
-        if sig == libc::SIGSTOP {
-            REFUSED_STOPS.set(REFUSED_STOPS.get() + 1);
-        }
+    if refused(pid, sig) {
         return;
     }
     let Some(pid) = single_process(pid) else {
@@ -1405,6 +1583,36 @@ pub(crate) fn in_reaper_test() -> bool {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn machine_activity_confirms_an_empty_scan_after_a_process_group_changes_hands() {
+        if !in_reaper_test() {
+            return;
+        }
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let worker = |group| {
+            Command::new("cat")
+                .process_group(group)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let mut leader = worker(0);
+        let group = leader.id();
+        let started = start_time(group).unwrap();
+        let mut successor = worker(i32::try_from(group).unwrap());
+        drop(leader.stdin.take());
+        assert!(leader.wait().unwrap().success());
+        let _pass = cleanup_pass();
+        CLEANUP.with_borrow(|pass| assert!(pass.as_ref().unwrap().snapshot.set(ProcessTree::default()).is_ok()));
+        let retained = group_needs_recheck(group, started, &[]);
+        assert!(original_group_remains(group, started, &[]));
+        drop(successor.stdin.take());
+        assert!(successor.wait().unwrap().success());
+        assert!(!group_needs_recheck(group, started, &[]));
+        assert!(retained, "the group was dropped while its successor was still alive");
+    }
 
     #[test]
     fn unavailable_process_folders_do_not_block_unrelated_copy_reviews() {
@@ -1585,7 +1793,7 @@ mod tests {
         let mut first = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         let mut second = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         let pass = cleanup_pass();
-        let hold = |pid| HeldTree::begin(pid, start_time(pid).unwrap(), &[]).unwrap();
+        let hold = |pid| HeldTree::begin(pid, start_time(pid).unwrap(), &[], |_| true).unwrap();
         let a = hold(first.id());
         let b = hold(second.id());
         let deadlines = [(a.next, a.deadline), (b.next, b.deadline)];

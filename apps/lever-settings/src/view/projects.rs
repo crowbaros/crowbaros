@@ -503,5 +503,6 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
     })
     .child(section_title("Delegation", palette))
     .child(settings_group(palette).child(project_limit(view, project, window, cx)))
+    .child(super::resources::limits(view, Some(&id), window, cx))
     .child(super::project_actions::render(view, &id, window, cx))
 }

@@ -744,3 +744,33 @@ fn a_popped_picture_tracks_its_area_and_waits_for_visibility_before_requesting_a
     draw(&mut peer, number, "112233");
     wait_for(win, |win| colour(&view, win, number) == Some([0x33, 0x22, 0x11, 255]));
 }
+
+#[gpui::test]
+fn machine_activity_pauses_visible_workspace_previews_and_disconnect_releases_them(cx: &mut TestAppContext) {
+    let (model, view, win, mut peer) = parent_surface(cx, false, short_parent());
+    win.run_until_parked();
+    let handle = win.update(|w, _| w.window_handle());
+    model.update(win, |m, _| m.agent_window = Some(handle));
+    let number = show(&view, win, &mut peer, "right");
+    let cover = |win: &mut VisualTestContext, peer: &mut UnixStream| {
+        win.update(|w, cx| view.update(cx, |v, cx| v.show_machine_activity(w, cx)));
+        win.run_until_parked();
+        assert!(has(win, Role::Dialog, "Activity"));
+        assert_eq!(colour(&view, win, number), None);
+        no_frames(&model, win, peer);
+    };
+    cover(win, &mut peer);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert_eq!(request(&mut peer), number);
+    draw(&mut peer, number, "112233");
+    wait_for(win, |win| colour(&view, win, number) == Some([0x33, 0x22, 0x11, 255]));
+    cover(win, &mut peer);
+    win.cx.update(|cx| {
+        crate::drawer::handle_agent_event(&model, crate::agent::AgentEvent::Disconnected, cx);
+    });
+    close(&mut peer, number);
+    no_frames(&model, win, &mut peer);
+    assert_eq!(colour(&view, win, number), None);
+    assert!(has(win, Role::Dialog, "Activity"));
+}

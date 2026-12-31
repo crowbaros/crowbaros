@@ -2444,6 +2444,17 @@ exercise the choices and verify which prompts reach the harness.
   Lever Settings. Press the square
   beside an active row to stop that work without opening it. Up and
   Down reach both controls. Enter activates them.
+- Shift-click the Agent's mark for **Activity** across this machine,
+  including threads without a project. In the drawer, press `Ctrl+Shift+A`
+  or choose **Activity** at the foot of the thread list. Use the arrow
+  keys to choose a thread and Enter to open it. Each row shows the thread's
+  subagents, processes and MCP servers. Tab reaches **Preview Stop** on
+  rows with work to stop. Review the affected threads, queued messages and
+  paired assignments before choosing **Stop work**. Work sent to another
+  machine can continue until that machine confirms Stop. Escape cancels the
+  review or closes Activity.
+  Activity refreshes while open, drops the snapshot and any pending
+  confirmation on disconnect, and reads it again after reconnecting.
 - The list counts waiting requests and threads that are working, queued
   or stopping. If you stop work at a request, its choices and shortcuts
   close immediately. The thread says **Stopping** until Lever reports

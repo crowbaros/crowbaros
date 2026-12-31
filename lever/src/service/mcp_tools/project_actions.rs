@@ -206,6 +206,7 @@ enum Plan {
 }
 
 pub(super) struct PendingProjectAction {
+    id: String,
     caller: Caller,
     operation: Operation,
     plan: Plan,
@@ -368,6 +369,9 @@ impl Service {
         let bridge = caller.thread().is_some();
         let result = (|| {
             caller.needs_approval(self)?;
+            if matches!(&operation, Operation::Integrate(..)) {
+                self.release_drained_copies();
+            }
             let plan = operation.prepare(self, &caller)?;
             if matches!(&plan, Plan::Page { rows, .. } if rows.is_empty()) && caller.owner(self)?.is_none() {
                 return Ok(RequestOutcome {
@@ -379,6 +383,7 @@ impl Service {
             self.check_project_action(
                 peer,
                 PendingProjectAction {
+                    id: format!("action-{}", crate::sys::random_hex(12)),
                     caller,
                     operation,
                     plan,

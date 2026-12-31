@@ -108,10 +108,15 @@ fn open_from_mark(
     output: String,
     width: f32,
     display: Option<DisplayId>,
+    inspect: bool,
     cx: &mut App,
 ) {
     if let Some(visit) = mark_visit(model, mark, cx) {
-        window::open_at(model, output, width, display, cx, visit);
+        if inspect && model.read(cx).agent.state().ask_threads().is_empty() {
+            window::open_at(model, output, width, display, cx, AgentSurface::show_machine_activity);
+        } else {
+            window::open_at(model, output, width, display, cx, visit);
+        }
     }
 }
 
@@ -864,6 +869,7 @@ impl AgentSurface {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update(cx, |this, cx| {
+                    this.tick_machine_activity(cx);
                     if this.model.read(cx).agent.elapsed_time_running() {
                         cx.notify();
                     }

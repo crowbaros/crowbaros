@@ -83,7 +83,14 @@ pub(crate) fn project_actions_changed(model: &Entity<Model>, cx: &mut App) {
 /// `AgentEvent`, applying its emitted effects. Returns `true` when windows
 /// should be refreshed.
 pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::AgentEvent, cx: &mut App) -> bool {
+    let reconnect = matches!(agent_event, agent::AgentEvent::Connected { .. });
     let agent_event = match agent_event {
+        agent::AgentEvent::ActivityReport { request, report } => {
+            on_surface(model, cx, |surface, window, cx| {
+                surface.receive_machine_activity(request, report, window, cx);
+            });
+            return false;
+        }
         agent::AgentEvent::Attachment { id, data_base64, .. } => {
             on_surface(model, cx, |surface, window, cx| {
                 surface.deliver_lightbox_attachment(&id, data_base64, window, cx);
@@ -118,6 +125,7 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
         agent::AgentEvent::Disconnected => {
             on_surface(model, cx, |surface, window, cx| {
                 surface.remember_place(Some(window), cx);
+                surface.disconnect_machine_activity(cx);
                 surface.clear_workspace_previews(Some(window), cx);
                 surface.fail_lightbox_attachment("The Agent is not reachable right now.", window, cx);
             });
@@ -146,7 +154,11 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
     } else if assignment_changed {
         recheck_workspace_previews(model, cx);
     }
-    apply_effects_from_app(model, effects, cx)
+    let refresh = apply_effects_from_app(model, effects, cx);
+    if reconnect {
+        on_surface(model, cx, |surface, _, cx| surface.refresh_machine_activity(cx));
+    }
+    refresh
 }
 
 /// The Agent's surface as a window of its own: an ordinary window the

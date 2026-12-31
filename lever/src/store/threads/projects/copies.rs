@@ -2,6 +2,7 @@ mod integration;
 mod removal;
 
 use super::Store;
+use crate::cgroup::{CopyRelease, SavedGroup};
 use crate::project::actions::CopySetup;
 use crate::project::copies::removal::REMOVING;
 use crate::project::copies::{BRANCH_TAKEN, CopyPage, CopyPlan, CopyUse};
@@ -11,7 +12,7 @@ use crowbar_protocol::lever::{
     ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, ProjectCopies, ProjectCopy, ThreadCopy, ThreadLaunch,
 };
 use rusqlite::{OptionalExtension, params};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
@@ -64,6 +65,104 @@ impl Store {
             .map_err(|e| format!("could not read project action owners: {e}"))?;
         rows.collect::<Result<HashSet<_>, _>>()
             .map_err(|e| format!("could not read a project action owner: {e}"))
+    }
+
+    fn mark_groups(&self, statement: &str) -> Result<HashMap<String, SavedGroup>, String> {
+        let failed = |e| format!("could not save control group recovery: {e}");
+        let guard = self.conn.unchecked_transaction().map_err(failed)?;
+        let saved = self.saved_groups()?;
+        let marked = guard.execute(statement, []).map_err(failed)?;
+        if marked != saved.len() {
+            return Err("Could not mark all control groups for recovery.".into());
+        }
+        guard.commit().map_err(failed)?;
+        Ok(saved)
+    }
+
+    pub(crate) fn recover_groups(
+        &self,
+        inspect: impl FnOnce(&HashMap<String, SavedGroup>) -> Vec<(String, Option<SavedGroup>)>,
+    ) -> Result<(), String> {
+        let (saved, status) = match self
+            .mark_groups("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key GLOB 'process_group:*'")
+        {
+            Ok(groups) => (groups, Ok(())),
+            Err(error) => {
+                let groups = self.mark_groups(
+                    "INSERT OR REPLACE INTO meta(key,value)
+                     SELECT key,json_set(value,'$.recovering',1) FROM meta WHERE key GLOB 'process_group:*'",
+                )?;
+                (groups, Err(error))
+            }
+        };
+        let updates = inspect(&saved).into_iter().collect::<HashMap<_, _>>();
+        let failed = |e| format!("could not finish control group recovery: {e}");
+        let finish = self.conn.unchecked_transaction().map_err(failed)?;
+        for (owner, group) in &saved {
+            self.save_group(owner, updates.get(owner).map_or(Some(group), Option::as_ref))?;
+        }
+        finish.commit().map_err(failed)?;
+        status
+    }
+
+    pub(crate) fn save_group(&self, owner: &str, group: Option<&SavedGroup>) -> Result<(), String> {
+        let key = format!("process_group:{owner}");
+        let written = if let Some(group) = group {
+            let value = serde_json::to_string(group).map_err(|e| format!("could not record the control group: {e}"))?;
+            self.conn.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES (?1,?2)",
+                params![key, value],
+            )
+        } else {
+            self.conn.execute("DELETE FROM meta WHERE key=?1", [key])
+        }
+        .map_err(|e| format!("could not save the control group: {e}"))?;
+        if written != 1 {
+            return Err("Could not save the control group.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release_group_copy(&self, owner: &str, copy: &str, kind: CopyRelease) -> bool {
+        let sql = match kind {
+            CopyRelease::Standalone => {
+                "DELETE FROM meta WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND json_extract(value,'$.standalone')"
+            }
+            CopyRelease::Thread => {
+                "UPDATE meta SET value=json_remove(value,'$.copy')
+                 WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND NOT json_extract(value,'$.standalone')"
+            }
+            CopyRelease::AbsentThread => {
+                "UPDATE meta SET value=json_set(json_remove(value,'$.copy'),'$.absent',json('true'))
+                 WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND NOT json_extract(value,'$.standalone')"
+            }
+        };
+        self.conn
+            .execute(sql, params![format!("process_group:{owner}"), copy])
+            .is_ok_and(|written| written == 1)
+    }
+
+    pub(crate) fn saved_groups(&self) -> Result<HashMap<String, SavedGroup>, String> {
+        let failed = |e| format!("could not read control groups: {e}");
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT substr(key,length('process_group:')+1),
+                        CASE WHEN json_extract(value,'$.recovering')
+                             THEN json_set(value,'$.absent',json('true')) ELSE value END
+                 FROM meta WHERE key GLOB 'process_group:*'",
+            )
+            .map_err(failed)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+            .map_err(failed)?;
+        let mut groups = HashMap::new();
+        for row in rows {
+            let (owner, value) = row.map_err(failed)?;
+            let group = serde_json::from_str(&value).map_err(|_| "Could not read a saved control group.")?;
+            groups.insert(owner, group);
+        }
+        Ok(groups)
     }
 
     pub(crate) fn copies_directory(&self) -> Result<PathBuf, ProjectError> {

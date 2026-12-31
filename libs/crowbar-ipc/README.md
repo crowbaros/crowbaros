@@ -19,18 +19,20 @@ both, [the layers](../../docs/architecture.md)).
   parser.
   Pins Base's delegated subtree (`/sys/fs/cgroup/crowbar-lever`, hierarchy path
   `/crowbar-lever`), Lever's own leaf (`/crowbar-lever/lever`), and each
-  thread's directory (`/crowbar-lever/threads/<thread_id>`). Thread directory
+  thread's directory under `threads/<thread_id>` or
+  `threads/.projects/<project_id>/<thread_id>`. Thread directory
   names are 1–255 bytes of ASCII `[A-Za-z0-9_-]` (`is_valid_thread_cgroup_name`),
   which every Lever thread ID (`t-<12 lowercase hex digits>`) satisfies
   literally with no escaping, no `.` / `..` traversal, and no collision with
   cgroup interface files or `.probe-<pid>`. Exposes `thread_cgroup_dir`,
-  `cgroup_path_from_dir`, `thread_id_from_proc_cgroup_under`,
+  `cgroup_path_from_dir`, `thread_scope_from_proc_cgroup_under`,
+  `thread_id_from_proc_cgroup_under`,
   `thread_id_from_proc_cgroup_bytes_under`, `thread_id_from_cgroup_path`,
   `thread_id_for_pid_under`, `CgroupCaller`, `caller_from_proc_cgroup_under`,
   `caller_for_peer_under` (using `SO_PEERPIDFD` when
   supported to rule out PID reuse), and `*_under` variants for custom test
-  subtrees: processes in `/crowbar-lever/threads/<thread_id>` (including nested
-  subgroups) map to `CgroupCaller::Thread(thread_id)` / `Some(thread_id)`,
+  subtrees. Processes in either kind of thread directory, including nested
+  subgroups, map to `CgroupCaller::Thread(thread_id)` / `Some(thread_id)`,
   Lever's own `lever` leaf maps to `CgroupCaller::Lever` / `None`, and
   everything else maps to no thread. Of that, a path inside Lever's subtree,
   dead (` (deleted)`) and non-UTF-8 ones included, and a file that cannot be

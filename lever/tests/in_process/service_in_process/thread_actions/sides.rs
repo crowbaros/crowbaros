@@ -116,7 +116,6 @@ impl Beside {
 
     fn act_as(&mut self, thread: &str) {
         let pair = &mut self.pair;
-        let _ = std::fs::remove_dir_all(pair._dir.0.join("simulated-groups"));
         (pair.auth, pair.token) = mcp_credentials(&pair.harness, thread);
         pair.peer = thread_process(&mut pair.service, &mut pair.log, &pair._dir, thread);
         pair.harness.set_process(thread, pair.peer);
@@ -1205,6 +1204,42 @@ fn a_planning_side_with_full_access_asks_before_it_messages_its_parent() {
 }
 
 #[test]
+fn machine_activity_checks_side_deliveries_again_before_stopping_a_parent_turn() {
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    let inspect = |query: Value| json!({"op":"inspect-activity","request":8,"query":query});
+    let preview = inspect(json!({"action":"preview","thread":side}));
+    let stop = |token: &Value| inspect(json!({"action":"stop","thread":side,"preview":token}));
+    beside.queue_message();
+    let queued = beside.person(preview.clone())["report"].clone();
+    let id: String = beside
+        .pair
+        .db
+        .query_row("SELECT id FROM queued WHERE state='queued'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        queued["targets"][0]["outgoing"],
+        json!([{"thread":parent,"message":id}]),
+        "{queued}"
+    );
+    assert_eq!(beside.queue_states(), ["queued"]);
+    beside.end_parent_before_its_next_prompt();
+    let stale = beside.person(stop(&queued["preview"]));
+    assert_eq!(stale["report"]["view"], "unavailable", "{stale}");
+    assert_eq!(beside.state(&parent), "working");
+    let pending = beside.person(preview)["report"].clone();
+    assert_eq!(
+        pending["targets"][0]["outgoing"],
+        json!([{"thread":parent,"turn":3}]),
+        "{pending}"
+    );
+    let stopped = beside.person(stop(&pending["preview"]));
+    assert_eq!(stopped["report"]["view"], "stopped", "{stopped}");
+    assert_eq!(beside.state(&parent), "stopped");
+    assert!(beside.prompts(&parent).is_empty());
+}
+
+#[test]
 fn stop_in_side_withdraws_every_message_it_still_has_queued() {
     for running in [false, true] {
         let mut beside = Beside::new("full-access");
@@ -2131,4 +2166,51 @@ fn auto_parent_that_tightens_stops_its_side() {
         "side cancelled={cancelled} parent shown as {shown} side mode={}",
         beside.mode()
     );
+}
+
+#[test]
+fn machine_activity_stop_cancels_an_attached_message_during_its_folder_check() {
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    beside.end(&side, 1);
+    beside.run_parent(2);
+    let inspect = |query: Value| json!({"op":"inspect-activity","request":8,"query":query});
+    let before = beside.person(inspect(json!({"action":"preview","thread":parent})))["report"].clone();
+    let pair = &mut beside.pair;
+    let send = json!({"op":"send","thread":side,"text":"Check another page"});
+    let pending = pair.service.handle_request(4, true, false, &send, &mut pair.log);
+    assert!(pending.reply.is_none(), "{:?}", pending.reply);
+    let stale = beside.person(inspect(
+        json!({"action":"stop","thread":parent,"preview":before["preview"]}),
+    ));
+    assert_eq!(stale["report"]["view"], "unavailable", "{stale}");
+    let preview = beside.person(inspect(json!({"action":"preview","thread":parent})))["report"].clone();
+    assert_eq!(preview["targets"][1]["thread"], side, "{preview}");
+    assert_eq!(preview["targets"][1]["pending"], json!([{"kind":"message"}]));
+    assert!(!preview.to_string().contains("Check another page"));
+    let pair = &mut beside.pair;
+    pair.service.on_peer_gone(4);
+    assert!(
+        pair.service
+            .handle_request(6, true, false, &send, &mut pair.log)
+            .reply
+            .is_none()
+    );
+    let stale = beside.person(inspect(
+        json!({"action":"stop","thread":parent,"preview":preview["preview"]}),
+    ));
+    assert_eq!(stale["report"]["view"], "unavailable", "{stale}");
+    let preview = beside.person(inspect(json!({"action":"preview","thread":parent})))["report"].clone();
+    let stopped = beside.person(inspect(
+        json!({"action":"stop","thread":parent,"preview":preview["preview"]}),
+    ));
+    assert_eq!(stopped["report"]["view"], "stopped", "{stopped}");
+    let pair = &mut beside.pair;
+    let replies = pair.service.take_peer_replies();
+    assert!(
+        replies.iter().any(|r| r.peer_id == 6 && r.message["code"] == "refused"),
+        "{preview}"
+    );
+    beside.wake();
+    assert_eq!(latest_author(&beside.pair.db, &side), (1, true));
 }

@@ -5,7 +5,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 78;
+pub(super) const SCHEMA_VERSION: u32 = 79;
 
 /// How a subagent that worked when Lever ended is recorded: as stopped where
 /// the person had asked for a Stop, and as interrupted otherwise.
@@ -118,6 +118,27 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            OR NEW.pre_move_mode NOT IN ('auto','{0}')
          BEGIN
              DELETE FROM meta WHERE key='unreviewed_delegates:'||NEW.id;
+         END;
+         CREATE TEMP TRIGGER reset_usage AFTER UPDATE OF harness_session_id, session_instance ON main.threads
+         WHEN NEW.harness_session_id IS NOT OLD.harness_session_id OR NEW.session_instance IS NOT OLD.session_instance
+         BEGIN
+             DELETE FROM meta WHERE key='activity_usage:'||NEW.id;
+         END;
+         CREATE TEMP TRIGGER clear_result_usage AFTER INSERT ON main.turns
+         WHEN NEW.state='working'
+         BEGIN
+             UPDATE meta SET value=CASE json_extract(value,'$.tokens.scope')
+                 WHEN 'session' THEN json_remove(value,'$.result_estimate')
+                 ELSE json_remove(value,'$.tokens','$.result_estimate') END
+             WHERE key='activity_usage:'||NEW.thread_id AND json_valid(value);
+         END;
+         CREATE TEMP TRIGGER forget_group AFTER DELETE ON main.threads
+         BEGIN
+             DELETE FROM meta WHERE key='process_group:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER forget_usage AFTER DELETE ON main.threads
+         BEGIN
+             DELETE FROM meta WHERE key='activity_usage:'||OLD.id;
          END;
          CREATE TEMP TRIGGER forget_unreviewed_delegates AFTER DELETE ON main.threads
          BEGIN
@@ -294,6 +315,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
          BEGIN
              DELETE FROM meta WHERE key='task_project:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER forget_task_deadline AFTER DELETE ON main.tasks
+         BEGIN
+             DELETE FROM meta WHERE key='task_deadline:'||OLD.id;
          END;
          CREATE TEMP TRIGGER forget_project_wait AFTER DELETE ON main.waiting_tasks
          BEGIN

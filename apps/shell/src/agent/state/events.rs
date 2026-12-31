@@ -297,6 +297,7 @@ impl AgentState {
             // The controller puts it on the clipboard: nothing on screen changes.
             AgentEvent::Transcript { .. }
             | AgentEvent::Attachment { .. }
+            | AgentEvent::ActivityReport { .. }
             | AgentEvent::ViewedImage(_)
             | AgentEvent::ViewedImageLaunch { .. }
             | AgentEvent::ProjectScript(_)

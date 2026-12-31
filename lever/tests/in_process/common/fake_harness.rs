@@ -484,6 +484,11 @@ impl HarnessFactory for FakeHarnessFactory {
         if let Some(err) = g.start_failure.take() {
             return Err(err);
         }
+        if let Some(group) = &options.cgroup_dir
+            && group.read_dir().is_ok_and(|mut entries| entries.next().is_none())
+        {
+            std::fs::File::create_new(group.join("cgroup.procs")).unwrap();
+        }
         g.launch_options.push((config.id.clone(), options.clone()));
         g.wayland_displays
             .push((options.thread_id.clone(), options.wayland_display.clone()));
@@ -585,6 +590,7 @@ impl FakeHarness {
             }
             HarnessEvent::PromptSuggestion { session_id, .. }
             | HarnessEvent::Compaction { session_id, .. }
+            | HarnessEvent::Usage { session_id, .. }
             | HarnessEvent::ContextUsage { session_id, .. } => self.session_to_thread.contains_key(session_id),
             HarnessEvent::ModelsProbed { .. } | HarnessEvent::EffortsProbed { .. } => self.owner.is_none(),
             HarnessEvent::Commands { thread_id: None, .. } => self.owner.is_none(),

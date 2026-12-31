@@ -805,7 +805,7 @@ fn opening_activity_does_not_paint_the_previous_list_before_the_destination(cx: 
         });
         cx.update(|cx| {
             let mark = model.read(cx).agent.state().mark();
-            crate::drawer::open_from_mark(&model, mark, "Virtual-1".into(), 1280., None, cx);
+            crate::drawer::open_from_mark(&model, mark, "Virtual-1".into(), 1280., None, false, cx);
             let m = model.read(cx);
             assert!(m.agent.drawer_up());
             let surface = m.agent_window.unwrap().downcast::<AgentSurface>().unwrap();

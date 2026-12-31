@@ -27,7 +27,7 @@ use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 
 pub(crate) use crowbar_protocol::lever::CapabilityTarget;
-pub(crate) use delegation::DelegateLimit;
+pub(crate) use delegation::{DelegateLimit, Resource};
 pub(crate) use draft::{InstanceDraft, format_shell_args, parse_shell_args};
 pub(crate) use install::{InstallFailure, InstallRun, Installation, can_install, can_sign_in};
 use models::InstanceOffers;
@@ -859,6 +859,35 @@ impl LeverSettingsState {
             None => next.project_limits.remove(id),
         };
         self.save_delegation(next, backend)
+    }
+
+    pub(crate) fn set_resource_limit(
+        &mut self,
+        project: Option<&str>,
+        resource: Resource,
+        limit: Option<crowbar_protocol::lever::ResourceLimit>,
+        backend: &dyn LeverBackend,
+    ) -> bool {
+        let mut next = self.instances.delegation.clone();
+        let limits = match resource {
+            Resource::Cpu => &mut next.resources.cpu_percent,
+            Resource::Memory => &mut next.resources.memory_mib,
+        };
+        match (project, limit) {
+            (Some(id), Some(value)) => {
+                limits.projects.insert(id.to_owned(), value);
+            }
+            (Some(id), None) => {
+                limits.projects.remove(id);
+            }
+            (None, Some(value)) => limits.default = value,
+            (None, None) => return false,
+        }
+        if !self.save_delegation(next, backend) {
+            return false;
+        }
+        self.notice = Some("Saved resource limits. Check Activity for enforcement.".into());
+        true
     }
 
     pub(crate) fn allow_delegation(&mut self, id: &str, allow: bool, backend: &dyn LeverBackend) -> bool {

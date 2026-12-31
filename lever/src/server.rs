@@ -655,6 +655,23 @@ pub(crate) fn read_harness_output(
     effects
 }
 
+fn recover_control_groups(store: &Store, root: PathBuf, log: &mut Log) -> Result<CgroupManager, String> {
+    let mut cgroups = CgroupManager::init(root, log);
+    let owners = store.project_action_owners()?;
+    let mut inspected = false;
+    let recovery = store.recover_groups(|saved| {
+        inspected = true;
+        cgroups.recover_work(&owners, saved)
+    });
+    if let Err(err) = recovery {
+        if !inspected {
+            return Err(format!("Could not begin control group recovery: {err}"));
+        }
+        let _ = log.write(Event::Error, &format!("control groups left by an earlier Lever: {err}"));
+    }
+    Ok(cgroups)
+}
+
 fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), String> {
     sys::limit_allocator_arenas();
     let pid = std::process::id();
@@ -700,6 +717,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         );
     }
 
+    let cgroups = recover_control_groups(&store, options.cgroup_dir, log)?;
     let person_channel = Channel {
         peer: "the person",
         whose: "the person's",
@@ -771,16 +789,6 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     service::sweep_stale_secrets();
     for sweep in ALL_HARNESS_SPECS.iter().filter_map(|spec| spec.sweep_at_start) {
         sweep();
-    }
-    let cgroups = CgroupManager::init(options.cgroup_dir, log);
-    match store.project_action_owners() {
-        Ok(owners) => cgroups.end_abandoned_project_actions(&owners),
-        Err(err) => {
-            let _ = log.write(
-                Event::Error,
-                &format!("project actions left by an earlier Lever: {err}"),
-            );
-        }
     }
     let settings_path = options.settings.unwrap_or_else(settings::default_settings_path);
     let settings_mgr = SettingsManager::from_file(settings_path);
@@ -1210,6 +1218,116 @@ mod tests {
     use super::*;
     use crowbar_protocol::lever::{TurnOrigin, WaitMessage};
     use serde_json::{Value, json};
+
+    fn saved_worker_after_move(state: &Path, log: &mut Log) -> (Store, PathBuf, PathBuf) {
+        use std::fs;
+
+        let path = database_in(state);
+        let store = Store::open(&path, 1).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects(id,name) VALUES ('book','Book'),('trip','Trip');
+             INSERT INTO threads(id,harness_instance,harness_name,mode,project_id,project_state,title,cwd,created_at,updated_at)
+             VALUES ('writer','fake','Example','ask-first','trip','chosen','Draft','/tmp',1,2);",
+        ).unwrap();
+        let root = state.join("groups");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("cgroup.procs"), "").unwrap();
+        let mut before = CgroupManager::init(root.clone(), log);
+        let leaf = before.prepare_work("writer", Some("book"), None).unwrap().unwrap();
+        store
+            .save_group("writer", before.saved_group("writer").as_ref())
+            .unwrap();
+        for dir in [leaf.as_path(), leaf.parent().unwrap()] {
+            fs::write(dir.join("cgroup.events"), "populated 1\n").unwrap();
+        }
+        fs::write(leaf.join("cgroup.kill"), "").unwrap();
+        let action = leaf.join("project-action");
+        fs::create_dir(&action).unwrap();
+        fs::write(action.join("cgroup.kill"), "").unwrap();
+        fs::write(action.join("cgroup.events"), "populated 1\n").unwrap();
+        drop(before);
+        (store, root, leaf)
+    }
+
+    #[test]
+    fn project_budgets_restart_recovers_existing_workers_when_the_placement_probe_fails() {
+        let state = tempfile::tempdir().unwrap();
+        let mut log = Log::open(state.path().join("lever.log")).unwrap();
+        let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
+        let probe = root.join("threads").join(format!(".probe-{}", std::process::id()));
+        std::fs::write(probe, "").unwrap();
+        let mut groups = recover_control_groups(&store, root, &mut log).unwrap();
+        assert!(groups.prepare_work("reader", Some("trip"), None).unwrap().is_none());
+        assert!(groups.prepare_work("writer", Some("trip"), None).is_err());
+        assert_eq!(groups.placed_project("writer"), Some("book"));
+        assert_eq!(groups.thread_dir("writer").as_ref(), Some(&leaf));
+        assert!(groups.retired("writer"));
+        assert!(groups.project_action_running("writer"));
+        assert_eq!(std::fs::read(leaf.join("project-action/cgroup.kill")).unwrap(), b"1\n");
+    }
+
+    #[test]
+    fn project_budgets_restart_blocks_only_saved_owners_when_the_root_is_unavailable() {
+        let state = tempfile::tempdir().unwrap();
+        let mut log = Log::open(state.path().join("lever.log")).unwrap();
+        let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
+        let mut groups = recover_control_groups(&store, root.join("missing"), &mut log).unwrap();
+        assert!(groups.prepare_work("reader", Some("trip"), None).unwrap().is_none());
+        assert!(groups.prepare_work("writer", Some("trip"), None).is_err());
+        assert!(groups.thread_dir("writer").is_none());
+        assert!(groups.project_action_running("writer"));
+        assert!(!groups.project_action_idle("writer"));
+        assert_eq!(std::fs::read(leaf.join("project-action/cgroup.kill")).unwrap(), b"");
+        let mut recovered = recover_control_groups(&store, root, &mut log).unwrap();
+        assert!(recovered.prepare_work("writer", Some("trip"), None).is_err());
+        assert_eq!(recovered.thread_dir("writer"), Some(leaf));
+    }
+
+    #[test]
+    fn project_budgets_a_failed_recovery_marker_cannot_move_a_populated_thread_to_a_new_group() {
+        use std::fs;
+
+        let state = tempfile::tempdir().unwrap();
+        let mut log = Log::open(state.path().join("lever.log")).unwrap();
+        let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
+        let db = rusqlite::Connection::open(database_in(state.path())).unwrap();
+        let action = leaf.join("project-action");
+        db.execute_batch(
+            "CREATE TRIGGER skip_marker BEFORE UPDATE ON meta WHEN NEW.key='process_group:writer'
+             BEGIN SELECT RAISE(ABORT,'full'); END;
+             CREATE TRIGGER skip_replacement BEFORE INSERT ON meta WHEN NEW.key='process_group:writer'
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+        assert!(recover_control_groups(&store, root.clone(), &mut log).is_err());
+        assert_eq!(fs::read(action.join("cgroup.kill")).unwrap(), b"");
+        db.execute_batch("DROP TRIGGER skip_replacement").unwrap();
+        let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();
+        assert!(groups.prepare_work("writer", Some("trip"), None).is_err());
+        assert_eq!(groups.placed_project("writer"), Some("book"));
+        assert_eq!(groups.thread_dir("writer").as_ref(), Some(&leaf));
+        assert!(!groups.project_action_idle("writer"));
+        assert!(groups.project_action_running("writer"));
+        assert_eq!(fs::read(action.join("cgroup.kill")).unwrap(), b"1\n");
+        assert!(groups.retired("writer"));
+        assert!(!root.join("threads/.projects/trip/writer").exists());
+        drop(groups);
+        db.execute_batch("DROP TRIGGER skip_marker").unwrap();
+        let mut recovered = recover_control_groups(&store, root.clone(), &mut log).unwrap();
+        assert_eq!(recovered.placed_project("writer"), Some("book"));
+        assert_eq!(recovered.thread_dir("writer").as_ref(), Some(&leaf));
+        assert!(recovered.prepare_work("writer", Some("trip"), None).is_err());
+        assert_eq!(fs::read(leaf.join("cgroup.kill")).unwrap(), b"");
+        fs::write(action.join("cgroup.events"), "populated 0\n").unwrap();
+        fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+        assert!(recovered.project_action_idle("writer"));
+        assert!(!recovered.project_action_running("writer"));
+        assert_eq!(
+            recovered.prepare_work("writer", Some("trip"), None).unwrap(),
+            Some(root.join("threads/.projects/trip/writer"))
+        );
+    }
 
     #[test]
     fn a_state_lock_let_go_while_lever_waits_is_taken() {

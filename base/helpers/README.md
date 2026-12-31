@@ -63,8 +63,9 @@ The decisions settled here:
      frame is read or written.
    - **Caller attribution:** the helper inspects the peer's Linux control group
      via `crowbar_ipc::cgroup::caller_for_peer_under` (preferring `SO_PEERPIDFD`
-     verification when supported). A peer in `/crowbar-lever/threads/<thread_id>`
-     is attributed to that thread (overriding any `thread_id` tag); a peer in
+     verification when supported). A peer in `threads/<thread_id>` or
+     `threads/.projects/<project_id>/<thread_id>` under `/crowbar-lever`
+     is attributed to that thread, overriding any `thread_id` tag. A peer in
      `/crowbar-lever/lever`, or any peer when `/crowbar-lever/threads` does not
      exist, honors a valid non-empty `thread_id` tag; every other caller is
      attributed to the person's own program. That includes one that one of the

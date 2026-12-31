@@ -93,6 +93,16 @@ impl Service {
             HarnessEvent::Compaction { session_id, id, status } => {
                 self.on_compaction(key, &session_id, id, status, log)
             }
+            HarnessEvent::Usage { session_id, usage } => {
+                if let Some(thread) = key.thread_id()
+                    && !usage.is_unknown()
+                    && self.thread_harness(thread).and_then(|h| h.session_for_thread(thread)) == Some(&session_id)
+                    && let Err(error) = self.record().record_usage(thread, &session_id, usage)
+                {
+                    store_failed(log, &error);
+                }
+                Effects::default()
+            }
             HarnessEvent::ContextUsage { session_id, usage } => {
                 if let Some(thread) = key.thread_id()
                     && usage.is_some_and(ContextUsage::below_limit)
@@ -774,12 +784,17 @@ impl Service {
         let mut effects = Effects::default();
         for (tid, held) in self.take_released_holds() {
             let key = HarnessKey::Thread(tid.clone());
-            if let Held::Start { instance_id, config } | Held::BackgroundArchive { instance_id, config } = held {
+            let waited_for_group = matches!(held, Held::Start { drain: Some(_), .. });
+            if let Held::Start {
+                instance_id, config, ..
+            }
+            | Held::BackgroundArchive { instance_id, config } = held
+            {
                 if !self.slot_has_active_work(&key) {
                     self.cancel_thread_socket_request(&tid);
                     continue;
                 }
-                if let Err(err) = self.ensure_harness_with_config(key.clone(), &instance_id, config, log) {
+                if let Err(err) = self.try_harness_start(key.clone(), &instance_id, config, waited_for_group, log) {
                     if let Some(turn) = self.turns.working_turn_number(&tid) {
                         effects.broadcasts.extend(self.fail_turn(&tid, turn, err.clone(), log));
                     }

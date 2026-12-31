@@ -1599,6 +1599,10 @@ impl<'a> Recorded<'a> {
         self.store.projectless_assignment(thread, folders)
     }
 
+    pub(super) fn resource_project(&self, thread: &str) -> Result<Option<String>, String> {
+        self.store.resource_project(thread)
+    }
+
     pub(super) fn delegation_project(&self, thread: &str) -> Result<Option<String>, String> {
         self.store.delegation_project(thread)
     }
@@ -1613,6 +1617,55 @@ impl<'a> Recorded<'a> {
         limit: u8,
     ) -> Result<crowbar_protocol::lever::ProjectCapacity, String> {
         self.store.project_capacity(project, limit)
+    }
+
+    pub(super) fn outgoing_deliveries(&self) -> HashMap<String, Vec<crowbar_protocol::lever::OutgoingDelivery>> {
+        self.turns.outgoing_deliveries()
+    }
+
+    pub(super) fn activity_paired(&self) -> Result<Vec<(String, crowbar_protocol::lever::PairedAssignment)>, String> {
+        self.store.activity_paired()
+    }
+
+    pub(super) fn waiting_assignments(&self) -> Result<Vec<crate::store::WaitingAssignment>, String> {
+        self.store.waiting_assignments(unix_now())
+    }
+
+    pub(super) fn turn_timing(
+        &self,
+        thread: &str,
+        turn: u64,
+    ) -> Result<Option<crowbar_protocol::lever::TurnTiming>, String> {
+        self.store.turn_timing(thread, turn, unix_now())
+    }
+
+    pub(super) fn activity_timings(
+        &self,
+    ) -> Result<std::collections::HashMap<String, crowbar_protocol::lever::TurnTiming>, String> {
+        self.store.activity_timings(unix_now())
+    }
+
+    pub(super) fn activity_usage(
+        &self,
+    ) -> Result<std::collections::HashMap<String, crowbar_protocol::lever::ActivityUsage>, String> {
+        self.store.activity_usage()
+    }
+
+    pub(super) fn activity_helpers(&self, thread: &str) -> Vec<crowbar_protocol::lever::ActivityHelper> {
+        let mut helpers = self
+            .turns
+            .working_subagents()
+            .filter(|helper| helper.thread_id == thread)
+            .map(|helper| crowbar_protocol::lever::ActivityHelper {
+                id: helper.subagent_id.clone(),
+                turn: helper.turn,
+                title: crowbar_protocol::lever::MessageSender::title_line(&crate::fulcrum::strip_share_fences(
+                    &helper.title,
+                )),
+            })
+            .collect::<Vec<_>>();
+        helpers.sort_by(|a, b| a.id.cmp(&b.id));
+        helpers
     }
 
     pub(super) fn any_waiting(&self) -> Result<bool, String> {
@@ -2468,6 +2521,14 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn release_group_copy(&self, owner: &str, copy: &str, kind: crate::cgroup::CopyRelease) -> bool {
+        self.store.release_group_copy(owner, copy, kind)
+    }
+
+    pub(super) fn save_group(&self, owner: &str, group: Option<&crate::cgroup::SavedGroup>) -> Result<(), String> {
+        self.store.save_group(owner, group)
+    }
+
     pub(super) fn keep_turn_private(&self, thread: &str, turn: u64) -> Result<(), String> {
         self.store.keep_turn_private(thread, turn)
     }
@@ -4498,6 +4559,15 @@ impl<'a> Recorder<'a> {
         error: &str,
     ) -> Result<Option<ThreadMoveRecord>, String> {
         self.store.mark_thread_move_failed(thread_id, turn_number, error)
+    }
+
+    pub(super) fn record_usage(
+        &self,
+        thread: &str,
+        session: &str,
+        usage: crowbar_protocol::lever::ActivityUsage,
+    ) -> Result<(), String> {
+        self.store.record_usage(thread, session, usage)
     }
 
     pub(super) fn bind_turn_reference(&self, thread_id: &str, turn: u64, reference: &str) -> Result<(), String> {

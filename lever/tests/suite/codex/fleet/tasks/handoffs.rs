@@ -668,6 +668,7 @@ fn a_verified_offer_is_local_to_one_parent_and_cannot_carry_implicit_context_or_
         ("workspace", json!({"type":"copy"})),
         ("continue_child", json!("other")),
         ("after", json!([1])),
+        ("deadline", json!("2030-06-01T18:00:00Z")),
     ] {
         let mut task = give(&offered, "wait");
         task["arguments"]["assignments"][0][field] = value;
@@ -1236,6 +1237,8 @@ fn independence_keeps_the_assigned_answer_available_but_removes_the_parents_stop
     wait_until("the owner to confirm independence", || {
         origin.tasks()[0]["fleet"]["independent"] == true
     });
+    let report = activity(&mut origin, json!({"action":"read"}));
+    assert!(report["threads"][0].get("paired").is_none(), "{report}");
     drop(control);
     let _again = open(&origin, &owner, &pair, address);
     let refused = lifecycle::cancel(&mut origin, json!({"task":task}));
@@ -1271,4 +1274,72 @@ fn a_protected_question_stays_on_the_destination_and_the_parent_can_still_stop_w
     origin.wait_for("stopped", 1);
     assert_eq!(origin.tasks()[0]["fleet"]["state"], "stopped");
     assert_eq!(owner.tasks()[0]["state"], "stopped");
+}
+
+fn activity(machine: &mut Machine, query: Value) -> Value {
+    let reply = call(
+        &mut machine.person,
+        json!({"op":"inspect-activity","request":7,"query":query}),
+    );
+    assert_eq!(reply["reply"], "activity-report", "{reply}");
+    reply["report"].clone()
+}
+
+#[test]
+fn machine_activity_names_the_paired_assignment_before_a_handoff_can_send_stop() {
+    let mut origin = Machine::new();
+    let owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "wait")]));
+    let result = origin.respond(turn, &card, "once");
+    let task = &result[0]["tasks"][0]["task"];
+    owner.wait_for("working", 1);
+    let preview = json!({"action":"preview","thread":origin.thread});
+    let report = activity(&mut origin, preview);
+    let paired = &report["targets"][0]["paired"][0];
+    assert_eq!(paired["task"], *task, "{report}");
+    assert_eq!(paired["machine"]["id"], pair.peer.id.0);
+    assert_eq!(paired["contacted"], true);
+    assert!(!report.to_string().contains(&pair.pairing));
+    let stop = json!({"action":"stop","thread":origin.thread,"preview":report["preview"]});
+    assert_eq!(activity(&mut origin, stop)["view"], "stopped");
+    owner.wait_for("stopped", 1);
+    origin.wait_for("stopped", 1);
+}
+
+#[test]
+fn machine_activity_rechecks_before_a_local_cancellation_can_reach_a_paired_machine() {
+    let mut origin = Machine::new();
+    let owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (_, tasks) = origin.start_group("review", vec![member(&pair, &owner, "wait")]);
+    let preview = json!({"action":"preview","thread":origin.thread});
+    let initial = activity(&mut origin, preview.clone());
+    assert_eq!(initial["targets"][0]["paired"][0]["contacted"], false, "{initial}");
+    assert_eq!(origin.status(&tasks[0], address, false).state, State::Working);
+    owner.wait_for("working", 1);
+    let thread = origin.thread.clone();
+    let confirm = |report: &Value| json!({"action":"stop","thread":thread,"preview":report["preview"]});
+    let stale = confirm(&initial);
+    assert_eq!(activity(&mut origin, stale)["view"], "unavailable");
+    assert_eq!(origin.tasks()[0]["fleet"]["state"], "working");
+    let next = activity(&mut origin, preview);
+    assert_eq!(next["targets"][0]["paired"][0]["contacted"], true, "{next}");
+    let approved = confirm(&next);
+    assert_eq!(activity(&mut origin, approved)["view"], "stopped");
+    assert_eq!(origin.tasks()[0]["fleet"]["state"], "stopping");
+    let pending = activity(&mut origin, json!({"action":"read"}));
+    let row: crowbar_protocol::lever::ActivityThread = serde_json::from_value(pending["threads"][0].clone()).unwrap();
+    assert_eq!(row.status(), "Waiting for Stop confirmation");
+    assert!(!row.can_stop());
+    let sent = origin.status(&tasks[0], address, false);
+    assert!(matches!(sent.state, State::Stopping | State::Stopped));
+    owner.wait_for("stopped", 1);
+    assert_eq!(origin.status(&tasks[0], address, false).state, State::Stopped);
+    let finished = activity(&mut origin, json!({"action":"read"}));
+    assert!(finished["threads"][0].get("paired").is_none(), "{finished}");
 }

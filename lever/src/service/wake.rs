@@ -201,6 +201,7 @@ impl Service {
             broadcasts: self.peers.take_broadcasts(),
             replies: self.drain_peer_replies(),
         };
+        self.peers.collect_activity(&mut effects);
         self.take_fulcrum_input_on_wake();
         for peer in self.disconnected_tools() {
             effects

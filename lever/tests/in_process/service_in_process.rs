@@ -2,6 +2,7 @@
 //! directly against `FakeHarness` and real SQLite (`Store`) in milliseconds.
 
 mod access_choice;
+mod activity;
 mod bridge_reviews;
 mod catalog;
 mod changes;
@@ -12765,12 +12766,16 @@ fn thread_process(
     thread: &str,
 ) -> crowbar_lever::channel::PeerProcess {
     let pid = std::process::id();
-    let root = dir.0.join("simulated-groups");
-    let group = root.join("threads").join(thread);
-    std::fs::create_dir_all(&group).unwrap();
+    let root = dir
+        .0
+        .join(format!("simulated-groups-{}", crowbar_lever::sys::random_hex(8)));
+    std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("cgroup.procs"), "").unwrap();
-    std::fs::write(group.join("cgroup.procs"), pid.to_string()).unwrap();
     svc.set_cgroup_root_for_test(root, log);
+    let group = svc.place_thread_for_test(thread).unwrap();
+    std::fs::write(group.join("cgroup.procs"), pid.to_string()).unwrap();
+    std::fs::write(group.join("cgroup.kill"), "").unwrap();
+    std::fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
     crowbar_lever::channel::PeerProcess {
         pid,
         start_time: crowbar_lever::sys::start_time(pid),

@@ -407,12 +407,12 @@ fn shift_tab_after_a_delete_from_the_list_goes_up_from_the_footer_to_keep_thread
         assert!(rx.try_iter().any(deletes), "{thread}");
         let closing = json!({"revision":"r1","end":"delete","windows":["Workspace 1: Editor — notes.txt"],"count":1,"asked":true});
         deliver(&view, win, waiting(&closing));
-        let order = [(); 3].map(|()| {
+        let order = [(); 4].map(|()| {
             win.simulate_keystrokes("shift-tab");
             focused(win).unwrap_or_default()
         });
         let end = "End anyway. Unsaved work in Workspace 1: Editor — notes.txt is lost.";
-        assert_eq!(order, ["Lever Settings", end, "Keep thread"], "{thread}");
+        assert_eq!(order, ["Activity", "Lever Settings", end, "Keep thread"], "{thread}");
         settles(win);
         win.simulate_keystrokes("enter");
         assert_eq!(answers(&rx), [(thread.to_owned(), false)]);

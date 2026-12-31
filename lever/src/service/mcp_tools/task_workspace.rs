@@ -201,7 +201,9 @@ impl Service {
         let Some(action) = self.workspace_action(plan.thing, plan.act) else {
             return refused(NO_DESKTOP);
         };
-        let cgroup_dir = self.cgroups.prepare_thread_group(thread, log);
+        let Ok(cgroup_dir) = self.helper_group(thread) else {
+            return refused(UNAVAILABLE);
+        };
         self.pending_actions.spawn(ActionInvocationRequest {
             target: crate::service::action_worker::ActionTarget::Bridge(peer_id),
             thread_id: thread.into(),

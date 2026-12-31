@@ -1237,3 +1237,40 @@ fn the_next_task_gets_the_answers_in_order_cut_at_a_whole_character_and_knows_wh
     assert_eq!((&results[1].answer, results[1].truncated), (&None, false));
     discard(store);
 }
+
+#[test]
+fn machine_activity_queued_deadlines_have_a_separate_database_and_omission_stays_absent() {
+    let store = store_for("assigned-time");
+    begin_thread(&store, "parent", "Plan");
+    store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
+    let mut work = request("parent", "step", &TaskReport::Each, &[&[], &[1], &[1]]);
+    let deadline = "2030-06-01T18:00:00Z";
+    work.assignments[1].deadline = Some(deadline.into());
+    let (_, tasks) = give(&store, &work, LIMITED).unwrap();
+    for (task, expected) in tasks.iter().skip(1).zip([Some(deadline), None]) {
+        let saved: String = store
+            .conn
+            .query_row("SELECT assignment FROM waiting_tasks WHERE task=?1", [&task.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(data.get("deadline"), expected.map(serde_json::Value::from).as_ref());
+        let deadline: Option<String> = store
+            .conn
+            .query_row(
+                "SELECT (SELECT value FROM meta WHERE key='task_deadline:'||?1)",
+                [&task.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(deadline.as_deref(), expected);
+    }
+    let state = Path::new("/state");
+    for earlier in [74, 75, 76, 77, 78] {
+        assert_ne!(
+            database_in(state),
+            state.join(schema::file_name(earlier, schema::SCHEMA))
+        );
+    }
+}

@@ -9,8 +9,9 @@ use crate::service::wire::{
     Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, files_edited, goal_activity, ok_reply,
 };
 use crowbar_protocol::lever::{
-    CopyFolder, Event, GoalAttention, GoalPage, GoalState, GoalWork, IntegrationGoal, IntegrationNotice, ProjectCopy,
-    ProjectScript, ProjectScriptRun, ProjectScriptStatus as Status, RunProjectScript,
+    ActivityScript, CopyFolder, Event, GoalAttention, GoalPage, GoalState, GoalWork, IntegrationAction,
+    IntegrationGoal, IntegrationNotice, ProjectCopy, ProjectScript, ProjectScriptRun, ProjectScriptStatus as Status,
+    RunProjectScript,
 };
 
 const MODE: &str =
@@ -229,6 +230,69 @@ fn action_goal(action: &PendingProjectAction) -> Option<&IntegrationGoal> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Stage {
+    Preparing,
+    Integrating,
+}
+
+impl Stage {
+    fn owner(self, action: &PendingProjectAction) -> Option<(&str, Option<u64>)> {
+        match &action.caller {
+            Caller::Main(main) => Some((&main.thread, Some(main.caller.turn))),
+            Caller::Person | Caller::Shell => {
+                let thread = match &action.plan {
+                    Plan::Run(run) => run
+                        .thread
+                        .as_deref()
+                        .or_else(|| run.goal.as_ref().map(|g| g.thread.as_str())),
+                    Plan::Integrate(plan) if matches!(self, Self::Integrating) => {
+                        plan.goal.as_ref().map(|g| g.thread.as_str())
+                    }
+                    _ => action_goal(action).map(|g| g.thread.as_str()),
+                }?;
+                Some((thread, None))
+            }
+            Caller::Reader(_) => None,
+        }
+    }
+
+    fn stopped_by(self, action: &PendingProjectAction, thread: Option<&str>, turn: Option<u64>) -> bool {
+        !matches!(action.operation, Operation::List(_))
+            && thread.is_none_or(|thread| {
+                self.owner(action)
+                    .is_some_and(|(owner, current)| owner == thread && (turn.is_none() || current == turn))
+            })
+    }
+
+    fn activity(self, action: &PendingProjectAction) -> Option<(&str, ActivityScript)> {
+        let (thread, _) = self.owner(action)?;
+        let name = match (&action.operation, &action.plan) {
+            (_, Plan::Run(run)) => &run.script.name,
+            (Operation::Integrate(request, _), _) => match request.action {
+                IntegrationAction::Compare { .. } => "Compare copies",
+                IntegrationAction::Preview { .. } => "Preview changes",
+                IntegrationAction::Apply { .. } => "Apply changes",
+                IntegrationAction::History { .. } => "Read project history",
+                IntegrationAction::Review { .. } => "Review changes",
+                IntegrationAction::Inspect { .. } => "Inspect changes",
+                IntegrationAction::Recover { .. } => "Recover changes",
+                IntegrationAction::Check { .. } => "Check changes",
+            },
+            (Operation::Update(_), _) => "Update project",
+            _ => return None,
+        };
+        Some((
+            thread,
+            ActivityScript {
+                run: action.id.clone(),
+                name: name.to_owned(),
+                pending: matches!(self, Self::Preparing),
+            },
+        ))
+    }
+}
+
 pub(in crate::service::mcp_tools) fn progress(run: &ProjectScriptRun) -> Broadcast {
     Broadcast {
         thread_id: PROJECTS_SUBSCRIPTION.into(),
@@ -322,10 +386,17 @@ impl RunPlan {
             stopping: false,
             disconnected: false,
         });
-        service
-            .pending_actions
-            .start_checked_script(peer, script, turn, check)
-            .map_err(refused)?;
+        let standalone = script.run.thread_id.is_none().then(|| script.run.run_id.clone());
+        if let Err(reason) = service.pending_actions.start_checked_script(peer, script, turn, check) {
+            if let Some(run) = standalone {
+                if service.record().save_group(&run, None).is_ok() {
+                    service.cgroups.release_standalone_action(&run);
+                }
+            } else {
+                service.release_drained_copies();
+            }
+            return Err(refused(reason));
+        }
         service.mcp.project_runs.insert(
             peer,
             ActiveRun {
@@ -342,8 +413,8 @@ impl RunPlan {
 }
 
 impl Service {
-    pub(in crate::service::mcp_tools) fn project_command(
-        &self,
+    pub(in crate::service) fn project_command(
+        &mut self,
         project: String,
         script: ProjectScript,
         source: CopyFolder,
@@ -351,13 +422,45 @@ impl Service {
         thread: Option<String>,
         setup: bool,
     ) -> Result<Script, RequestOutcome> {
+        if let Some(owner) = &thread
+            && self.thread_harness(owner).is_some()
+            && self.cgroups.changed_project(owner, Some(&project))
+        {
+            return Err(refused(
+                "The project changed during this turn. Wait for the turn to finish, then run the project action again.",
+            ));
+        }
+        if thread
+            .as_deref()
+            .is_some_and(|owner| self.pending_actions.running_script(owner))
+        {
+            return Err(refused(
+                "Another action is running in this thread. Wait for it to finish or stop it.",
+            ));
+        }
         let run_id = format!("a-{}", crate::sys::random_hex(12));
+        let budget = self.project_budgets().map(|budgets| budgets.for_project(&project));
         let group = self
             .cgroups
-            .project_action_dir(thread.as_deref().unwrap_or(&run_id))
+            .action_dir(
+                &project,
+                thread.as_deref(),
+                &run_id,
+                copy.as_ref().map(|copy| copy.id.as_str()),
+                budget,
+            )
             .ok_or_else(|| {
                 refused("The action needs a control group. Check that Lever can create one and try again.")
             })?;
+        if self.record_group(thread.as_deref().unwrap_or(&run_id)).is_err() {
+            drop(group);
+            if let Some(owner) = &thread {
+                self.cgroups.release_action_copy(owner);
+            } else {
+                self.cgroups.release_standalone_action(&run_id);
+            }
+            return Err(refused("Could not save this action’s control group. No command ran."));
+        }
         let destination = copy.as_ref().map_or(&source, |copy| &copy.working);
         let display = thread
             .as_deref()
@@ -392,6 +495,11 @@ impl Service {
             wayland_display: display,
             copy,
         })
+    }
+
+    pub(in crate::service::mcp_tools) fn action_uses_copy(&self, copy: &ProjectCopy) -> bool {
+        self.pending_actions.running_in_copy(&copy.working.path)
+            || self.cgroups.action_uses_copy(&copy.project, &copy.id)
     }
 
     pub(in crate::service) fn untracked_project_action(&self, thread: &str) -> bool {
@@ -463,6 +571,39 @@ impl Service {
         });
     }
 
+    pub(in crate::service) fn activity_scripts(&self) -> impl Iterator<Item = (&str, ActivityScript)> {
+        let approvals = self.mcp.confirmations.values().filter_map(|request| match request {
+            super::Confirmation::Project(action) => Some(action.as_ref()),
+            _ => None,
+        });
+        let preparing = self
+            .mcp
+            .project_actions
+            .values()
+            .chain(approvals)
+            .filter_map(|action| Stage::Preparing.activity(action));
+        let integrating = self
+            .mcp
+            .integrations
+            .cancellable()
+            .filter_map(|action| Stage::Integrating.activity(action));
+        let running = self.pending_actions.active_scripts().filter_map(|(peer, run)| {
+            let thread = run.thread_id.as_deref().or_else(|| {
+                let check = self.mcp.project_runs.get(&peer)?.check.as_ref()?;
+                (check.run == run.run_id).then_some(check.thread.as_str())
+            })?;
+            Some((
+                thread,
+                ActivityScript {
+                    run: run.run_id.clone(),
+                    name: run.name.clone(),
+                    pending: false,
+                },
+            ))
+        });
+        preparing.chain(integrating).chain(running)
+    }
+
     fn stop_integration_checks(&mut self, thread: &str, goal: Option<&str>) {
         for check in self
             .mcp
@@ -488,7 +629,9 @@ impl Service {
     }
 
     pub(in crate::service) fn stop_project_actions(&mut self, thread: Option<&str>, turn: Option<u64>) {
-        self.mcp.integrations.cancel(thread, turn);
+        self.mcp
+            .integrations
+            .cancel(|action| Stage::Integrating.stopped_by(action, thread, turn));
         if thread.is_none() {
             self.pending_actions.cancel_scripts();
         } else if turn.is_none()
@@ -496,21 +639,7 @@ impl Service {
         {
             self.stop_integration_checks(thread, None);
         }
-        self.withdraw_project_actions(|action| {
-            if matches!(action.operation, Operation::List(_)) {
-                return false;
-            }
-            let Some(thread) = thread else { return true };
-            match &action.caller {
-                Caller::Main(main) => main.thread == thread && turn.is_none_or(|n| main.caller.turn == n),
-                Caller::Person | Caller::Shell => {
-                    turn.is_none()
-                        && (matches!(&action.plan, Plan::Run(run) if run.thread.as_deref() == Some(thread))
-                            || action_goal(action).is_some_and(|goal| goal.thread == thread))
-                }
-                Caller::Reader(_) => false,
-            }
-        });
+        self.withdraw_project_actions(|action| Stage::Preparing.stopped_by(action, thread, turn));
     }
 
     fn withdraw_project_actions(&mut self, withdraw: impl Fn(&PendingProjectAction) -> bool) {
@@ -544,6 +673,13 @@ impl Service {
         for (peer_id, run, printed) in self.pending_actions.script_updates() {
             effects.broadcasts.push(progress(&run));
             if run.status.finished() {
+                if run.thread_id.is_some() {
+                    self.release_drained_copies();
+                } else if self.cgroups.action_ended(&run.project, &run.run_id)
+                    && self.record().save_group(&run.run_id, None).is_ok()
+                {
+                    self.cgroups.release_standalone_action(&run.run_id);
+                }
                 effects.broadcasts.push(files_edited(
                     run.thread_id.clone(),
                     Some(IntegrationNotice::Run(run.run_id.clone())),

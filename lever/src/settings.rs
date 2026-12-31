@@ -28,7 +28,8 @@ pub use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
 };
 /// Current schema version of `lever.json`.
-pub const SETTINGS_VERSION: u32 = 7;
+pub const SETTINGS_VERSION: u32 = 8;
+const COPY_RETENTION_SETTINGS_VERSION: u32 = 7;
 const MCP_SETTINGS_VERSION: u32 = 6;
 const BASIC_SETTINGS_VERSION: u32 = 1;
 const PROJECT_SETTINGS_VERSION: u32 = 2;
@@ -206,8 +207,10 @@ impl Default for LeverSettings {
 
 impl LeverSettings {
     fn file_version(&self) -> u32 {
-        if !self.copy_retention.is_forever() {
+        if !self.delegation.resources.is_default() {
             SETTINGS_VERSION
+        } else if !self.copy_retention.is_forever() {
+            COPY_RETENTION_SETTINGS_VERSION
         } else if !self.mcp_servers.is_empty() {
             MCP_SETTINGS_VERSION
         } else if !self.delegation.default_limits() {
@@ -439,6 +442,21 @@ pub(crate) fn validate_delegation(settings: &DelegationSettings) -> Result<(), S
     if settings.project_limits.keys().any(|id| !is_valid_instance_id(id)) {
         return Err("Choose a valid project for each limit.".into());
     }
+    for (limits, range, resource) in [
+        (&settings.resources.cpu_percent, 1..=100_000, "CPU percentage"),
+        (&settings.resources.memory_mib, 64..=4_194_304, "memory in MiB"),
+    ] {
+        if limits.projects.keys().any(|id| !is_valid_instance_id(id)) {
+            return Err("Choose a valid project for each resource limit.".into());
+        }
+        for limit in std::iter::once(&limits.default).chain(limits.projects.values()) {
+            if let crowbar_protocol::lever::ResourceLimit::Maximum(value) = limit
+                && !range.contains(value)
+            {
+                return Err(format!("Choose {} to {} for {resource}.", range.start(), range.end()));
+            }
+        }
+    }
     if !active.contains(&settings.active) {
         return Err(format!(
             "Choose {} to {} delegates at once.",
@@ -628,6 +646,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
             | PROJECT_CAPABILITY_SETTINGS_VERSION
             | DELEGATION_SETTINGS_VERSION
             | MCP_SETTINGS_VERSION
+            | COPY_RETENTION_SETTINGS_VERSION
             | SETTINGS_VERSION
     ) {
         return Err(format!("Unsupported settings file version {}.", settings.version));
@@ -821,6 +840,7 @@ pub struct SettingsManager {
     path: Option<PathBuf>,
     watcher: Option<DirWatcher>,
     settings: LeverSettings,
+    has_valid_settings: bool,
     error: Option<String>,
     last_raw: Option<Vec<u8>>,
     revisions: HashMap<String, String>,
@@ -869,6 +889,7 @@ impl SettingsManager {
             path: Some(path),
             watcher,
             settings,
+            has_valid_settings: error.is_none(),
             error,
             last_raw,
             revisions: HashMap::new(),
@@ -886,6 +907,7 @@ impl SettingsManager {
             path: None,
             watcher: None,
             settings,
+            has_valid_settings: true,
             error: None,
             last_raw: None,
             revisions: HashMap::new(),
@@ -909,6 +931,10 @@ impl SettingsManager {
 
     pub fn settings(&self) -> &LeverSettings {
         &self.settings
+    }
+
+    pub(crate) fn project_budgets(&self) -> Option<&crowbar_protocol::lever::ProjectBudgets> {
+        self.has_valid_settings.then_some(&self.settings.delegation.resources)
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -996,6 +1022,7 @@ impl SettingsManager {
     }
 
     fn activate(&mut self, next: LeverSettings) {
+        self.has_valid_settings = true;
         if self.settings.instances != next.instances
             || self.settings.project_delegation != next.project_delegation
             || self.settings.project_capabilities != next.project_capabilities
@@ -1842,6 +1869,85 @@ mod tests {
     }
 
     #[test]
+    fn project_budgets_save_and_reject_invalid_or_unversioned_limits_without_losing_a_good_choice() {
+        use crowbar_protocol::lever::ResourceLimit::{Maximum, Unlimited};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        let mut settings = LeverSettings::default();
+        let budgets = &mut settings.delegation.resources;
+        budgets.cpu_percent.default = Maximum(150);
+        budgets.memory_mib.default = Maximum(4096);
+        budgets.cpu_percent.projects.insert("p-book".into(), Unlimited);
+        budgets.memory_mib.projects.insert("p-trip".into(), Maximum(2048));
+        manager.save(settings).unwrap();
+        let loaded = SettingsManager::from_file(path.clone());
+        assert_eq!(loaded.settings(), manager.settings());
+        assert_eq!(loaded.settings().version, 8);
+        let budgets = &loaded.settings().delegation.resources;
+        assert_eq!(budgets.for_project("p-book").cpu_percent, Unlimited);
+        assert_eq!(budgets.for_project("p-book").memory_mib, Maximum(4096));
+        assert_eq!(budgets.for_project("p-trip").cpu_percent, Maximum(150));
+        assert_eq!(budgets.for_project("p-trip").memory_mib, Maximum(2048));
+        for (part, value) in [
+            ("cpu_percent", serde_json::json!({"default":{"maximum":0}})),
+            ("cpu_percent", serde_json::json!({"projects":{"bad/path":"unlimited"}})),
+            ("memory_mib", serde_json::json!({"projects":{"p-trip":{"maximum":63}}})),
+            ("memory_mib", serde_json::json!({"default":{"maximum":4_194_305}})),
+            ("memory_mib", serde_json::json!({"projects":{"p-trip":null}})),
+            ("unknown", serde_json::json!({})),
+        ] {
+            let mut bad = serde_json::to_value(manager.settings()).unwrap();
+            bad["delegation"]["resources"][part] = value;
+            std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(matches!(manager.reload_now(), ReloadOutcome::Error(_)));
+            assert_eq!(manager.settings(), loaded.settings());
+            assert!(matches!(manager.reload_now(), ReloadOutcome::Unchanged));
+            assert!(manager.error().is_some());
+            write_settings_file(&path, loaded.settings()).unwrap();
+            assert!(matches!(manager.reload_now(), ReloadOutcome::Updated));
+            assert!(manager.error().is_none());
+        }
+        let mut old = serde_json::to_value(manager.settings()).unwrap();
+        old["version"] = serde_json::json!(6);
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(matches!(manager.reload_now(), ReloadOutcome::Error(_)));
+        assert_eq!(manager.settings(), loaded.settings());
+        manager.save(LeverSettings::default()).unwrap();
+        assert_eq!(manager.settings().version, 1);
+    }
+
+    #[test]
+    fn project_budgets_preserve_copy_retention_and_restore_its_version_when_cleared() {
+        use crowbar_protocol::lever::ResourceLimit::Maximum;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        for choice in CopyRetention::ALL {
+            manager
+                .save(LeverSettings {
+                    copy_retention: choice,
+                    ..Default::default()
+                })
+                .unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let mut limited = manager.settings().clone();
+            assert_eq!(limited.version, if choice.is_forever() { 1 } else { 7 });
+            limited.delegation.resources.cpu_percent.default = Maximum(75);
+            limited.version = 7;
+            assert!(validate_settings(&limited).is_err(), "{choice:?}");
+            manager.save(limited).unwrap();
+            let mut restored = SettingsManager::from_file(path.clone()).settings().clone();
+            assert_eq!(&restored, manager.settings());
+            assert_eq!(restored.version, 8);
+            assert_eq!(restored.copy_retention, choice);
+            restored.delegation.resources = Default::default();
+            manager.save(restored).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
     fn shared_mcp_settings_require_version_six_and_removal_restores_the_earlier_file() {
         use crowbar_protocol::lever::{McpSetup, McpTarget, SharedMcpServer};
         let dir = tempfile::tempdir().unwrap();
@@ -1896,7 +2002,7 @@ mod tests {
                     if choice.is_forever() {
                         MCP_SETTINGS_VERSION
                     } else {
-                        SETTINGS_VERSION
+                        COPY_RETENTION_SETTINGS_VERSION
                     }
                 );
             }
@@ -1993,6 +2099,7 @@ mod tests {
             r#"{"version":7,"copy_retention":"immediate"}"#,
             r#"{"version":7,"copy_retention":1}"#,
             r#"{"version":7}"#,
+            r#"{"version":8,"copy_retention":"one-day"}"#,
         ] {
             std::fs::write(&path, raw).unwrap();
             let manager = SettingsManager::from_file(path.clone());

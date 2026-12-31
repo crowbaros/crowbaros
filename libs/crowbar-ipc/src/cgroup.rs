@@ -6,7 +6,8 @@
 //! `/sys/fs/cgroup/crowbar-lever` to the person's account, places Lever itself
 //! in `/sys/fs/cgroup/crowbar-lever/lever`, and lets Lever place each thread's
 //! harness and its descendants in
-//! `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`.
+//! `threads/<thread_id>` or `threads/.projects/<project_id>/<thread_id>`
+//! under the delegated root.
 //!
 //! Every thread ID Lever generates has the form `t-<12 lowercase hex digits>`,
 //! which satisfies [`is_valid_thread_cgroup_name`] (1 to 255 bytes of ASCII
@@ -77,6 +78,8 @@ pub const LEVER_LEAF_NAME: &str = "lever";
 
 /// Directory under Lever's subtree that holds one child cgroup per thread.
 pub const THREADS_DIR_NAME: &str = "threads";
+
+pub const PROJECT_GROUPS_DIR_NAME: &str = ".projects";
 
 /// Maximum byte length of a thread cgroup directory name (Linux `NAME_MAX`).
 pub const MAX_THREAD_CGROUP_NAME_LEN: usize = 255;
@@ -263,6 +266,17 @@ pub fn caller_from_proc_cgroup_under(content: &str, lever_subtree: &str) -> Cgro
 /// `<lever_subtree>/threads/<thread_id>` and any safe nested subgroup beneath
 /// it.
 pub fn thread_id_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Option<String> {
+    thread_scope(cgroup_path, lever_subtree).map(|(_, id)| id.to_owned())
+}
+
+pub fn thread_scope_from_proc_cgroup_under<'a>(
+    contents: &'a str,
+    lever_subtree: &str,
+) -> Option<(Option<&'a str>, &'a str)> {
+    thread_scope(extract_v2_cgroup_path(contents.as_bytes())?, lever_subtree)
+}
+
+fn thread_scope<'a>(cgroup_path: &'a str, lever_subtree: &str) -> Option<(Option<&'a str>, &'a str)> {
     if !is_valid_cgroup_subtree(lever_subtree) || cgroup_path.ends_with(DELETED_SUFFIX) {
         return None;
     }
@@ -272,14 +286,23 @@ pub fn thread_id_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Opt
         .strip_prefix(THREADS_DIR_NAME)?
         .strip_prefix('/')?;
     let mut segments = rest.split('/');
-    let thread_id = segments.next()?;
+    let (project, thread_id) = match segments.next()? {
+        PROJECT_GROUPS_DIR_NAME => {
+            let id = segments.next()?;
+            if !is_valid_thread_cgroup_name(id) {
+                return None;
+            }
+            (Some(id), segments.next()?)
+        }
+        thread => (None, thread),
+    };
     if !is_valid_thread_cgroup_name(thread_id) {
         return None;
     }
     if !segments.all(is_safe_nested_segment) {
         return None;
     }
-    Some(thread_id.to_string())
+    Some((project, thread_id))
 }
 
 /// Reads `/proc/<pid>/cgroup` and returns the thread ID when `pid` lives in a
@@ -481,6 +504,24 @@ mod tests {
             let caller = caller_from_proc_cgroup_bytes_under(
                 &proc_cgroup(&path, deleted, hybrid), DEFAULT_LEVER_CGROUP_PATH);
             prop_assert!(!matches!(caller, CgroupCaller::StartedByBus | CgroupCaller::Other), "{:?}", caller);
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn project_cgroups_name_the_exact_thread_even_inside_nested_controls(
+            project in "[A-Za-z0-9_-]{1,255}",
+            thread in "[A-Za-z0-9_-]{1,255}",
+            nested in "(/[A-Za-z0-9_-]{1,24}){0,5}",
+        ) {
+            let root = DEFAULT_LEVER_CGROUP_PATH;
+            let proc = format!("0::{root}/threads/.projects/{project}/{thread}{nested}\n");
+            proptest::prop_assert_eq!(thread_scope_from_proc_cgroup_under(&proc, root), Some((Some(project.as_str()), thread.as_str())));
+            proptest::prop_assert_eq!(caller_from_proc_cgroup_under(&proc, root), CgroupCaller::Thread(thread.clone()));
+            for invalid in ["", ".", "..", "bad.group", "p?"] {
+                let malformed = format!("0::{root}/threads/.projects/{invalid}/{thread}{nested}\n");
+                proptest::prop_assert_eq!(caller_from_proc_cgroup_under(&malformed, root), CgroupCaller::UnderLever);
+            }
         }
     }
 

@@ -1871,3 +1871,41 @@ fn a_childs_streamed_prompt_joins_until_its_message_changes_and_is_taken_from_on
         Box::new(harness).kill_tree(&[]);
     }
 }
+
+#[test]
+fn machine_activity_uses_acp_cost_and_result_tokens_without_counting_context_or_child_updates() {
+    use crowbar_protocol::lever::{ReportedTokens, UsageAmount};
+    let mut harness = compaction_harness();
+    harness.initialized = true;
+    assert!(harness.bind_session("t", "main"));
+    harness.child_to_thread.insert("child".into(), "t".into());
+    let mut events = Vec::new();
+    for (session, amount) in [("child", 4.), ("main", -1.), ("main", 0.125)] {
+        harness.handle_message(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,
+            "update":{"sessionUpdate":"usage_update","used":850,"size":1000,"cost":{"amount":amount,"currency":"EUR"}}}}),&mut events);
+    }
+    harness.send_prompt("t", 1, "main", None, Default::default(), "Read");
+    let id = *harness.pending.keys().max().unwrap();
+    assert!(harness.bind_session("t", "later"));
+    harness.handle_message(
+        json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn",
+        "usage":{"totalTokens":45,"inputTokens":30,"outputTokens":15}}}),
+        &mut events,
+    );
+    let reports = events
+        .iter()
+        .filter_map(|event| match event {
+            HarnessEvent::Usage { session_id, usage } => {
+                assert_eq!(session_id, "main");
+                Some(usage)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reports.len(), 2, "{events:?}");
+    assert_eq!(reports[0].tokens, None);
+    assert_eq!(reports[0].session_cost, UsageAmount::new(0.125, "EUR"));
+    assert_eq!(reports[1].tokens, Some(ReportedTokens::Result(45)));
+    assert_eq!(reports[1].session_cost, None);
+    Box::new(harness).kill_tree(&[]);
+}

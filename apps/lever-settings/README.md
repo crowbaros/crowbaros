@@ -206,7 +206,13 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   **Delegates per project** (1 to 16, 8 by default) is how many can work
   across all threads in one project. Extra
   [tasks wait for a place](../../lever/README.md#waiting-for-a-project-place).
-  Lowering a limit stops nothing already working. Under **Titles**, choose which harness and
+  Lowering a delegation limit stops nothing already working.
+  **Resource limits per project** sets CPU and memory defaults shared
+  across a project's threads, helpers and MCP servers. CPU uses 100% for
+  one core. Linux can slow work at the CPU limit and end it at the memory
+  limit. Open **Activity** with Ctrl+Shift+A in the drawer to check the
+  processes, usage and which limits the machine can enforce.
+  Under **Titles**, choose which harness and
   Model write a thread's title. Use the thread's own harness or one
   instance for every thread.
   Under **Manage roles**, edit an example or enter a name for a new role.
@@ -247,6 +253,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   their own choices. If a saved choice is unavailable, choose another
   value or reset it. A project cannot switch on a harness, widen access,
   allow delegation or grant a Share or root allowance.
+  Under **Resource limits**, set **CPU** or **Memory** just for this
+  project. **No limit** exempts this project from that default.
+  **Use Lever Settings** restores the default for that resource.
   Under **Delegation**, set **Delegates at once** for this project alone.
   This choice belongs to the project, including its other folders. Choose
   **Use Lever Settings** in that menu to follow the default again.

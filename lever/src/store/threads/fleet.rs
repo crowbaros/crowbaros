@@ -104,6 +104,33 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(crate) fn activity_paired(&self) -> Result<Vec<(String, crowbar_protocol::lever::PairedAssignment)>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT g.parent_thread,t.id,f.summary->'$.machine' AS machine,f.contact>0,t.stop_scope IS NOT NULL
+                 FROM fleet_outbox f JOIN tasks t ON t.id=f.task JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.ended_at IS NULL AND NOT (f.summary->>'$.independent')
+                   AND (t.stop_scope IS NOT NULL OR g.delivery IN ('collecting','ready','held'))
+                 ORDER BY t.id",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| {
+                        Ok((
+                            row.get(0)?,
+                            crowbar_protocol::lever::PairedAssignment {
+                                task: row.get(1)?,
+                                machine: from_json(row, "machine", &row.get::<_, String>(2)?)?,
+                                contacted: row.get(3)?,
+                                stopping: row.get(4)?,
+                            },
+                        ))
+                    })?
+                    .collect()
+            })
+            .map_err(failed)
+    }
+
     pub(crate) fn attached_fleet_work(&self, parent: &str) -> Result<Option<FleetContact>, String> {
         self.conn
             .query_row(

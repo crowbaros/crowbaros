@@ -112,11 +112,10 @@ fn two_models_get_the_same_project_reviewer_only_when_the_parent_gives_work() {
     assert_eq!(reviewer["source"]["shadowed"].as_array().unwrap().len(), 2);
     assert!(!choices.to_string().contains(REVIEW));
     no_tasks(&pair);
-    let call = call_for(
-        &pair,
-        "check-two",
-        &[assignment("reviewer", MODEL), assignment("reviewer", OTHER)],
-    );
+    let due = "2030-06-01T18:00:00Z";
+    let mut timed = assignment("reviewer", MODEL);
+    timed["deadline"] = json!(due);
+    let call = call_for(&pair, "check-two", &[timed, assignment("reviewer", OTHER)]);
     let started = result(&pair.response(&call));
     let tasks = started["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 2);
@@ -135,12 +134,14 @@ fn two_models_get_the_same_project_reviewer_only_when_the_parent_gives_work() {
             "{prompt}"
         );
         assert!(!prompt.contains("fallback."), "{prompt}");
+        assert_eq!(prompt.contains(due), model == MODEL, "{prompt}");
         work.end(child, 1);
     }
     let found = work.result();
     assert_eq!(found["role"]["name"], "reviewer", "{found}");
     assert_eq!(found["role"]["revision"], revision);
     assert_eq!(found["role"]["supplied"], true);
+    assert_eq!(found["conditions"]["deadline"], due);
     assert_eq!(result(&work.pair.response(&call)), started);
     let home = service_request(&mut work.pair, &json!({"op":"agent-home","action":"read","path":path}));
     assert_eq!(home["text"], REVIEW);

@@ -1384,9 +1384,8 @@ impl Service {
         let Some(mut process) = crate::sys::LiveProcess::read(peer.pid) else {
             return RequestSender::Unknown;
         };
-        let sender = request_sender(peer.start_time, Some(process.started), || {
-            self.cgroups.thread_id_for_pid(process)
-        });
+        let owner = self.cgroups.identified_thread(peer.pid);
+        let sender = request_sender(peer.start_time, crate::sys::start_time(peer.pid), owner);
         if sender != RequestSender::Person || !(self.cgroups.ending_processes() || self.harnesses.rechecking_stops()) {
             return sender;
         }
@@ -1400,8 +1399,10 @@ impl Service {
             let Some(parent) = process.verified_parent() else {
                 return RequestSender::Unknown;
             };
-            if let Some(thread) = self.cgroups.thread_id_for_pid(parent) {
-                return RequestSender::Thread(thread);
+            match self.cgroups.identified_thread(parent.pid) {
+                Ok(Some(thread)) => return RequestSender::Thread(thread),
+                Err(_) => return RequestSender::Unknown,
+                Ok(None) => {}
             }
             process = parent;
         }
@@ -1555,6 +1556,12 @@ impl Service {
         broadcasts.extend(above);
     }
 
+    fn release_drained_copies(&mut self) {
+        let record = Recorder::new(&self.store, &mut self.journal, &mut self.turns);
+        self.cgroups
+            .release_drained_copies(|owner, copy, kind| record.release_group_copy(owner, copy, kind));
+    }
+
     fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns).finish_tasks(
             |thread| {
@@ -1564,12 +1571,6 @@ impl Service {
             },
             log,
         )
-    }
-
-    /// Configures per-thread control group management (called by `crowbar-lever`
-    /// at startup).
-    pub fn set_cgroups(&mut self, cgroups: CgroupManager) {
-        self.cgroups = cgroups;
     }
 
     fn pending_share_alias(&self, target: &str) -> Option<String> {
@@ -1739,13 +1740,16 @@ impl Service {
     fn next_held_start_wait(&self) -> Option<Duration> {
         self.harnesses
             .held_starts()
-            .map(|tid| self.fulcrum.socket_wait(tid))
+            .map(|(tid, next)| {
+                let socket = self.fulcrum.socket_wait(tid);
+                next.map_or(socket, |at| socket.max(at.saturating_duration_since(Instant::now())))
+            })
             .min()
     }
 
     fn take_released_holds(&mut self) -> Vec<(String, slots::Held)> {
         self.harnesses
-            .take_released(|tid| self.fulcrum.socket_wait(tid).is_zero())
+            .take_released(&self.cgroups, |tid| self.fulcrum.socket_wait(tid).is_zero())
     }
 
     /// Marks running per-thread harnesses stale whenever Fulcrum's Wayland
@@ -2031,7 +2035,13 @@ impl Service {
         if matches!(step, action_worker::CopyStep::CheckOwner(_)) {
             self.begin_copy_session(child);
         }
-        let cgroup_dir = self.cgroups.prepare_thread_group(child, log);
+        let cgroup_dir = self.cgroups.helper_dir(child).map_err(|err| {
+            let _ = log.write(
+                Event::Error,
+                &format!("could not confirm the experiment’s control group: {err}"),
+            );
+            action_worker::COPY_UNAVAILABLE
+        })?;
         self.pending_actions.spawn(ActionInvocationRequest {
             target: action_worker::ActionTarget::Copy(step),
             thread_id: child.into(),
@@ -2561,10 +2571,12 @@ impl Service {
 fn request_sender(
     started_at_connect: Option<u64>,
     started_now: Option<u64>,
-    owner: impl FnOnce() -> Option<String>,
+    owner: std::io::Result<Option<String>>,
 ) -> RequestSender {
-    match (started_at_connect, started_now) {
-        (Some(then), Some(now)) if then == now => owner().map_or(RequestSender::Person, RequestSender::Thread),
+    match (started_at_connect, started_now, owner) {
+        (Some(then), Some(now), Ok(thread)) if then == now => {
+            thread.map_or(RequestSender::Person, RequestSender::Thread)
+        }
         _ => RequestSender::Unknown,
     }
 }
@@ -2575,15 +2587,19 @@ mod sender_tests {
 
     #[test]
     fn only_the_process_that_connected_and_is_in_no_thread_counts_as_the_person() {
-        assert_eq!(request_sender(Some(7), Some(7), || None), RequestSender::Person);
+        assert_eq!(request_sender(Some(7), Some(7), Ok(None)), RequestSender::Person);
         assert_eq!(
-            request_sender(Some(7), Some(7), || Some("work".into())),
+            request_sender(Some(7), Some(7), Ok(Some("work".into()))),
             RequestSender::Thread("work".into())
         );
+        assert_eq!(
+            request_sender(Some(7), Some(7), Err(std::io::Error::other("No owner"))),
+            RequestSender::Unknown
+        );
         for (then, now) in [(Some(7), None), (Some(7), Some(9)), (None, Some(7))] {
-            assert_eq!(request_sender(then, now, || None), RequestSender::Unknown);
+            assert_eq!(request_sender(then, now, Ok(None)), RequestSender::Unknown);
             assert_eq!(
-                request_sender(then, now, || Some("work".into())),
+                request_sender(then, now, Ok(Some("work".into()))),
                 RequestSender::Unknown
             );
         }

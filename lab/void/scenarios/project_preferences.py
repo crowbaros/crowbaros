@@ -1,12 +1,11 @@
 import guest
 from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle, frames_differ
-from scenarios import drawer, lever_settings
+from scenarios import drawer, lever_settings, side
 from scenarios.agent_threads import StubModelSession
 
 
 SPARE = 'spare/spare-1'
 STUB = 'stub/stub-1'
-PROJECT_MENU_ITEMS = 9
 
 
 def run(session):
@@ -68,8 +67,13 @@ def configure(stub, chosen, other):
     session.key('down')
     session.key('down')
     session.key('shift', 'f10')
-    session.wait('Shift+F10 opens Project settings', lambda: stub.control(session.agent_view(), 'thread-menu:project-settings'))
-    for _ in range(PROJECT_MENU_ITEMS - 1):
+
+    def project_menu():
+        menu = {item for item in side.controls(session.agent_view()) if item.startswith('thread-menu:')}
+        return menu if 'thread-menu:project-settings' in menu else None
+
+    menu = session.wait('Shift+F10 offers Project settings', project_menu)
+    for _ in range(len(menu) - 1):
         session.key('down')
     photograph(session, '01-menu')
     session.key('ret')
@@ -102,6 +106,39 @@ def configure(stub, chosen, other):
     choose('mode', 'ask-first', ['ask-first'], '06-mode')
     choose('mode', None, [], '07-reset')
     photograph(session, '08-saved', settings=True)
+
+    def overrides():
+        budgets = side.person(stub, op='instances').get('delegation', {}).get('resources', {})
+        return {key: spec['projects'] for key, spec in budgets.items() if 'projects' in spec}
+
+    chosen_limits = {}
+
+    def check_limits(label):
+        session.check(label, session.wait(label, lambda: overrides() == chosen_limits))
+
+    session.key('tab')
+    for resource, maximum, stage in [('cpu_percent', 25, '08a-cpu'), ('memory_mib', 256, '08b-memory')]:
+        session.key('tab')
+        session.key('ret')
+        photograph(session, stage, settings=True)
+        for _ in range(3):
+            session.key('tab')
+        session.key('ret')
+        chosen_limits[resource] = {chosen['id']: {'maximum': maximum}}
+        choice = f'{maximum}% CPU' if resource == 'cpu_percent' else f'{maximum} MiB of memory'
+        check_limits('only the selected project saves ' + choice)
+    session.key('ret')
+    session.key('tab')
+    session.key('ret')
+    del chosen_limits['memory_mib']
+    check_limits('resetting memory preserves the CPU override')
+    photograph(session, '08c-override', settings=True)
+    session.key('shift', 'tab')
+    session.key('ret')
+    session.key('tab')
+    session.key('ret')
+    del chosen_limits['cpu_percent']
+    check_limits('both project limits inherit again')
     session.check('inspecting, saving and resetting made no Model request', not stub.stub_requests())
     session.key('esc')
     session.wait('Escape closes Lever Settings',

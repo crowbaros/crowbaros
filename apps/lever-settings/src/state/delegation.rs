@@ -1,5 +1,50 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::DelegationSettings;
+use crowbar_protocol::lever::{DelegationSettings, ProjectBudgets, ProjectLimit, ResourceBudget, ResourceLimit};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Resource {
+    Cpu,
+    Memory,
+}
+
+impl Resource {
+    pub(crate) fn limits(self, budgets: &ProjectBudgets) -> &ProjectLimit {
+        match self {
+            Self::Cpu => &budgets.cpu_percent,
+            Self::Memory => &budgets.memory_mib,
+        }
+    }
+
+    pub(crate) fn offer(self, current: ResourceLimit) -> Vec<ResourceLimit> {
+        let mut levels = match self {
+            Self::Cpu => vec![25, 50, 100, 150, 200, 400, 800, 1600],
+            Self::Memory => vec![256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536],
+        };
+        if let ResourceLimit::Maximum(value) = current
+            && let Err(index) = levels.binary_search(&value)
+        {
+            levels.insert(index, value);
+        }
+        std::iter::once(ResourceLimit::Unlimited)
+            .chain(levels.into_iter().map(ResourceLimit::Maximum))
+            .collect()
+    }
+
+    pub(crate) fn label(self, limit: ResourceLimit) -> String {
+        match self {
+            Self::Cpu => ResourceBudget {
+                cpu_percent: limit,
+                ..Default::default()
+            }
+            .cpu_label(),
+            Self::Memory => ResourceBudget {
+                memory_mib: limit,
+                ..Default::default()
+            }
+            .memory_label(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DelegateLimit {

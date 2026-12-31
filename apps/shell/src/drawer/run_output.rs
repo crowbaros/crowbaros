@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::reading::scroll_by_key;
+use super::focus::scroll_by_key;
 use super::review_gate::Sheet;
 use crowbar_protocol::lever::ProjectScriptRun;
 use gpui::{Pixels, ScrollHandle, px};

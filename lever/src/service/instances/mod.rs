@@ -329,6 +329,10 @@ impl InstanceCoordinator {
         self.settings.error()
     }
 
+    pub(super) fn project_budgets(&self) -> Option<&crowbar_protocol::lever::ProjectBudgets> {
+        self.settings.project_budgets()
+    }
+
     /// Where the settings file is, when the settings are kept in one.
     pub(super) fn settings_path(&self) -> Option<String> {
         self.settings.path_string()
@@ -896,6 +900,7 @@ impl Service {
             ReloadOutcome::Unchanged => Effects::default(),
             ReloadOutcome::Updated => {
                 let _ = log.write(Event::Harness, "reloaded harness settings from file");
+                self.apply_project_budgets();
                 let mut effects = self.apply_settings_diff(prev, SettingsChange::Reload, log);
                 effects.broadcasts.extend(self.activity_changed(log));
                 effects.replies.extend(self.drain_peer_replies());
