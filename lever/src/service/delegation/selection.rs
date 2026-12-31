@@ -544,7 +544,7 @@ impl AssignmentChoices {
 
     fn check_refused_limits(&self, request: &mut DelegateGroup) -> bool {
         for held in request.unapproved.values_mut() {
-            let Some(task) = held.as_ref().and_then(|limit| limit.kept.as_ref()) else {
+            let Some(task) = held.as_mut().and_then(|limit| limit.kept.as_mut()) else {
                 continue;
             };
             let Some(source) = self.saved.iter().find(|choice| &choice.task == task) else {
@@ -560,6 +560,15 @@ impl AssignmentChoices {
                 }
                 if source.replaced_in_place {
                     *held = None;
+                } else if !source.system_copy
+                    && let Some(reader) = self.saved.iter().find(|choice| {
+                        !choice.replaced
+                            && !choice.system_copy
+                            && choice.remote.is_none()
+                            && choice.target == source.target
+                    })
+                {
+                    task.clone_from(&reader.task);
                 }
             }
         }

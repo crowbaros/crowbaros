@@ -575,3 +575,103 @@ fn a_refused_system_copy_cannot_borrow_a_reader_replaced_earlier_on_the_turn() {
         }
     }
 }
+
+fn overlapping_refusals(has_role: bool, late: bool) {
+    let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+    let mut work = failed_group_in(&[reader.clone(), reader], late);
+    let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+    let mut missing = as_reviewer(
+        with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}})),
+        has_role,
+    );
+    let first = if late {
+        std::fs::write(work.pair.project.join("text"), "original").unwrap();
+        copies::repository(&work.pair.project);
+        let mut copy = writer.clone();
+        copy["workspace"] = json!({"type":"copy","compare_with":"0".repeat(40)});
+        missing = as_reviewer(asking::assign("opencode"), has_role);
+        missing["files"] = json!(["text"]);
+        group_card(&mut work, "replace", &[copy, asking::assign("fake")])
+    } else {
+        group_card(
+            &mut work,
+            "two",
+            &[asking::assign("fake"), missing.clone(), missing.clone()],
+        )
+    };
+    let other = named(asking::asks("opencode", "files-only"), "researcher");
+    let pair = &mut work.pair;
+    let second = teammate_card(pair, &[other.clone(), missing]);
+    if late {
+        pair.service.hold_copies_for_test(true);
+        assert_eq!(pair.answer(&first, "once")["reply"], "ok");
+        assert!(pair.until("the copy begins", |p| !p.copies().is_empty()).is_empty());
+    }
+    assert_eq!(pair.answer(&second, "once")["reply"], "ok");
+    let early = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL + 1));
+    assert!(early["tasks"][1]["refusal"].is_string(), "{early}");
+    if late {
+        pair.service.hold_copies_for_test(false);
+    } else {
+        assert_eq!(pair.answer(&first, "once")["reply"], "ok");
+    }
+    let later = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL));
+    let started = if late {
+        assert!(
+            later["tasks"][0]["refusal"]
+                .as_str()
+                .unwrap()
+                .contains("Commit 0000000"),
+            "{later}"
+        );
+        1
+    } else {
+        for index in [1, 2] {
+            assert!(later["tasks"][index]["refusal"].is_string(), "{later}");
+        }
+        0
+    };
+    for (task, model) in [
+        (&early["tasks"][0], other["model"].as_str().unwrap()),
+        (&later["tasks"][started], MODEL),
+    ] {
+        let child = task["child"].as_str().unwrap();
+        work.opens(child, 1, model);
+        work.finishes(child, 1);
+    }
+    finish_report(&mut work, 2);
+    assert_eq!(standing_limits(&work), 1);
+    let mut choices = vec![writer];
+    if !has_role {
+        choices.push(asking::assign("fake"));
+    }
+    approve_choices(&mut work, "grant", &choices, None);
+    finish_report(&mut work, 3);
+    assert_eq!(standing_limits(&work), 0);
+    let remaining = work.pair.count(
+        "tasks t JOIN meta m ON m.key='message_member:'||t.id
+         WHERE m.value->>'$.claim'='limit' AND t.replaced_turn IS NULL",
+    );
+    let default = as_reviewer(asking::assign("opencode"), has_role);
+    let reply = asking::reply(&mut work.pair, asking::request("default", &[default]));
+    let given = asking::receipt(&reply);
+    assert_eq!(
+        (remaining, given["tasks"][0]["access"].as_str()),
+        (0, Some("parent")),
+        "{given}"
+    );
+}
+
+#[test]
+fn replacing_the_last_reader_clears_overlapping_refusals_after_a_copy_fails() {
+    for has_role in [true, false] {
+        overlapping_refusals(has_role, true);
+    }
+}
+
+#[test]
+fn replacing_the_last_reader_clears_overlapping_refusals_after_a_teammate_starts() {
+    for has_role in [true, false] {
+        overlapping_refusals(has_role, false);
+    }
+}
