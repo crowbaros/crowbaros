@@ -1674,6 +1674,19 @@ fn a_nested_report_checks_both_assignments_before_a_fresh_session_takes_the_hand
     }
 }
 
+fn retire_for_handoff(work: &mut Working, middle: &str) {
+    work.pair.harness.set_pending_schedule(Some(middle.to_owned()));
+    work.finishes(middle, 2);
+    work.pair.harness.mark_exited(middle);
+    work.rows_until(|w| {
+        w.text(
+            "SELECT (needs_handoff AND harness_session_id IS NULL)||'' FROM threads WHERE id=?1",
+            middle,
+        ) == "1"
+    });
+    work.pair.harness.set_pending_schedule(None);
+}
+
 fn check_assignment_handoff(goal: bool, report: bool, allowed: &[&str]) {
     let (mut work, _, _, middle) = nested_reminder(goal);
     wake_nested_reminder(&work, &middle);
@@ -1688,16 +1701,7 @@ fn check_assignment_handoff(goal: bool, report: bool, allowed: &[&str]) {
         );
         assert_eq!(reply["ok"], true, "{reply}");
     }
-    work.pair.harness.set_pending_schedule(Some(middle.clone()));
-    work.finishes(&middle, 2);
-    work.pair.harness.mark_exited(&middle);
-    work.rows_until(|w| {
-        w.text(
-            "SELECT (needs_handoff AND harness_session_id IS NULL)||'' FROM threads WHERE id=?1",
-            &middle,
-        ) == "1"
-    });
-    work.pair.harness.set_pending_schedule(None);
+    retire_for_handoff(&mut work, &middle);
     let pair = &mut work.pair;
     let rules = json!({"op":"set-project-delegation","expected":[],
         "projects":[{"folder":pair.project,"allowed":allowed}]});
@@ -1776,5 +1780,122 @@ fn a_report_to_an_open_nested_assignment_checks_its_own_and_its_parents_access()
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_reminder_keeps_its_handoff_across_promotion_and_restart_during_an_access_choice() {
+    for (promote, restart, revoke) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        let mut work = parent_on(HarnessKind::ClaudeCode, FULL);
+        let parent = work.parent.clone();
+        let (middle, _) = work.child_of(&parent, "middle", &assign("fake"));
+        let wait = |work: &mut Working, note: &str| {
+            let reply = work.calls_tool(&middle, "set_wait", json!({"on":"time","in_minutes":60,"note":note}));
+            assert_eq!(reply["ok"], true, "{reply}");
+        };
+        wait(&mut work, "Check the first chapter.");
+        work.finishes(&middle, 1);
+        wake_nested_reminder(&work, &middle);
+        assert!(work.prompt_in(&middle, 2).is_some());
+        work.child_of(&middle, "check", &assign("fake"));
+        wait(&mut work, "Check the second chapter.");
+        retire_for_handoff(&mut work, &middle);
+        work.pair
+            .db
+            .execute("UPDATE threads SET mode='auto' WHERE id=?1", [&middle])
+            .unwrap();
+        wake_nested_reminder(&work, &middle);
+        work.rows_until(|w| w.pair.count("turns WHERE turn_number=3") == 1);
+        open_on(&mut work, &middle, "fresh", "auto", MODEL);
+        work.pair.selected(HarnessEvent::ModeSetFailed {
+            thread_id: middle.clone(),
+            turn: Some(3),
+            message: "Auto is unavailable.".into(),
+        });
+        let request = work.text(
+            "SELECT id FROM requests WHERE thread_id=?1 AND kind='choose-access' AND state='waiting'",
+            &middle,
+        );
+        if promote {
+            let given = work.task_id(&middle);
+            let reply = person(&mut work.pair, &json!({"op":"promote","thread":middle,"task":given}));
+            assert_eq!(reply["reply"], "ok", "{reply}");
+        }
+        if restart {
+            work = work.restart_with_every_harness(HarnessKind::ClaudeCode);
+        }
+        let reply = person(
+            &mut work.pair,
+            &json!({"op":"answer","thread":middle,"request":request,"answer":"ask-first"}),
+        );
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        if revoke {
+            assert_eq!(
+                work.pair
+                    .db
+                    .execute("UPDATE threads SET project_state='unavailable' WHERE id=?1", [&parent])
+                    .unwrap(),
+                1
+            );
+        }
+        open_on(&mut work, &middle, "fresh", "ask-first", MODEL);
+        if revoke && !promote {
+            assert!(work.prompt_in(&middle, 3).is_none());
+            assert_eq!(work.turn_state(&middle, 3), "failed");
+            continue;
+        }
+        let prompt = work.prompt_in(&middle, 3).unwrap_or_else(|| {
+            panic!(
+                "promote={promote} restart={restart} revoke={revoke} {}",
+                work.text(
+                    "SELECT coalesce(error,'') FROM turns WHERE thread_id=?1 AND turn_number=3",
+                    &middle
+                )
+            )
+        });
+        assert!(
+            prompt.contains("Check the first chapter.") && prompt.contains("Check the second chapter."),
+            "{prompt}"
+        );
+        done_once(&mut work, &middle);
+    }
+}
+
+#[test]
+fn a_report_outside_a_goal_fails_when_the_parent_has_a_staged_harness_change() {
+    for staged in [false, true] {
+        let mut work = parent_on(HarnessKind::OpenCode, FULL);
+        let parent = work.parent.clone();
+        let (middle, _) = work.child_of(&parent, "middle", &assign("fake"));
+        let (leaf, _) = work.child_of(&middle, "leaf", &assign("fake"));
+        work.finishes(&middle, 1);
+        work.finishes(&parent, 1);
+        if staged {
+            let reply = person(
+                &mut work.pair,
+                &json!({"op":"set-model","thread":parent,"instance":"opencode","model":"opencode/sample-free"}),
+            );
+            assert_eq!(reply["reply"], "model-set", "{reply}");
+        }
+        work.finishes(&leaf, 1);
+        let prompt = work.prompt_in(&middle, 2);
+        if staged {
+            assert!(prompt.is_none());
+            assert_eq!(work.turn_state(&middle, 2), "failed");
+            let error = work.text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &middle);
+            assert!(
+                error.contains("The parent, its access or the folder changed"),
+                "{error}"
+            );
+        } else {
+            assert!(prompt.unwrap().contains("Answer 1"));
+        }
+        assert_eq!(work.pair.count("goal_turns WHERE wake_hold IS NOT NULL"), 0);
     }
 }
