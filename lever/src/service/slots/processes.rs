@@ -1680,6 +1680,58 @@ else:
     }
 
     #[test]
+    fn a_held_reports_server_inherits_its_shells_turn_across_an_independent_command() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+
+        for scan_first in [false, true] {
+            let mut processes = Processes::default();
+            processes.begin(1);
+            processes.await_report();
+            let mut shell = Command::new("sh")
+                .args(["-c", "exec 3<&0; read start; cat <&3 & echo $!; wait"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let pid = shell.id();
+            let began = sys::start_time(pid).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while sys::boot_ticks() <= began {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            processes.command(1, Some("independent"));
+            writeln!(shell.stdin.as_mut().unwrap(), "start").unwrap();
+            let mut line = String::new();
+            BufReader::new(shell.stdout.take().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let server = line.trim().parse().unwrap();
+            let started = sys::start_time(server).unwrap();
+            let scan = || {
+                let mut found = children(vec![pid, server], &[]);
+                let listener = found.iter_mut().find(|child| child.process.id.pid == server).unwrap();
+                assert_eq!(listener.parent, Some(pid));
+                listener.sockets.insert(1, Listener::Local);
+                found
+            };
+            if scan_first {
+                checked(&mut processes, scan());
+                processes.changes();
+            }
+            let before = processes.command_owners();
+            processes.track_report(2, true);
+            checked(&mut processes, scan());
+            processes.changes();
+            let after = processes.command_owners();
+            assert!(shell.wait().unwrap().success());
+            assert_eq!(before.get(&(server, started)), None);
+            assert_eq!(after.get(&(server, started)), Some(&(2, None)));
+        }
+    }
+
+    #[test]
     fn a_later_report_command_cannot_claim_an_independent_helpers_earlier_server() {
         use std::process::{Command, Stdio};
 
