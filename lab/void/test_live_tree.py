@@ -252,13 +252,16 @@ class Placing(unittest.TestCase):
             left, top, width, height = source.randint(0, 40), source.randint(0, 20), 300, 200
             rows = [[source.randbytes(3) for _ in range(400)] for _ in range(400)]
             frame, inside = b'\x49\xd7\xe8', b'\x01\x02\x03'
-            covered = source.choice((None, 'top', 'bottom'))
+            covered = source.choice((None, 'top', 'bottom', 'right'))
             for y in range(height):
                 for x in range(width):
                     edge = min(x, y, width - 1 - x, height - 1 - y)
                     if min(x, width - 1 - x) + min(y, height - 1 - y) >= corner:
                         rows[top + down + y][left + x] = frame if edge < thick else inside
-            if covered:
+            if covered == 'right':
+                for row in rows:
+                    row[left + 180:] = [source.randbytes(3)] * (220 - left)
+            elif covered:
                 over = top + down if covered == 'top' else top + down + height - 1
                 for y in range(max(0, over - 4), over + 5):
                     rows[y] = [source.randbytes(3) for _ in range(400)]
