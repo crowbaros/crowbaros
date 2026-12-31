@@ -1121,6 +1121,29 @@ impl LiveProcess {
         Some((process, live))
     }
 
+    pub(crate) fn in_harness(mut self, group: (u32, u64), available: impl Fn(Self) -> bool) -> bool {
+        let mut seen = HashSet::new();
+        while self.started >= group.1 && available(self) {
+            if self.pid == group.0 {
+                return group.1 != 0 && self.started == group.1;
+            }
+            if self.group == group.0 {
+                return self.member().belongs_to(group).unwrap_or(false);
+            }
+            if self.parent <= 1 || !seen.insert(self.pid) {
+                break;
+            }
+            let parent = if self.parent == std::process::id() {
+                self.verified_session_leader()
+            } else {
+                self.verified_parent()
+            };
+            let Some(parent) = parent else { break };
+            self = parent;
+        }
+        false
+    }
+
     pub(crate) fn verified_parent_of_exit(pid: u32) -> Option<Self> {
         let (child, false) = Self::identity(pid)? else {
             return None;
@@ -1398,6 +1421,7 @@ impl HeldTree {
         &mut self,
         keep: &[u32],
         follow_group: bool,
+        claim: impl Fn(u32) -> bool,
         eligible: impl Fn(u32) -> io::Result<bool>,
     ) -> bool {
         let began = cleanup_started().unwrap_or_else(Instant::now);
@@ -1417,7 +1441,7 @@ impl HeldTree {
             true
         });
         let stopped = self.stopped();
-        let new = follow_group && self.hold_new(keep, |pid| matches!(eligible(pid), Ok(true)));
+        let new = follow_group && self.hold_new(keep, claim);
         if stopped && !new {
             if self.stopped_before_scan || !needs_fresh_scan() {
                 return true;
@@ -1498,14 +1522,14 @@ impl Drop for HeldTree {
     }
 }
 
-fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>, eligible: impl Fn(u32) -> bool) {
+fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>, claim: impl Fn(u32) -> bool, eligible: impl Fn(u32) -> bool) {
     let mut held = HashMap::new();
     for _ in 0..100 {
         let mut new = Vec::new();
         for pid in find_live() {
             if let Some(started) = start_time(pid)
                 && let std::collections::hash_map::Entry::Vacant(slot) = held.entry((pid, started))
-                && let Some(hold) = Hold::begin(pid, started, &eligible)
+                && let Some(hold) = Hold::begin(pid, started, &claim)
             {
                 slot.insert(hold);
                 new.push(pid);
@@ -1526,21 +1550,37 @@ fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>, eligible: impl Fn(u32)
 /// and they are found again once each held one has stopped, until no
 /// process is new, so none starts another while the others end.
 pub fn kill_all_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) {
-    hold_and_kill(|| live_of_harness(harness, started, keep_harnesses), |_| true);
+    hold_and_kill(
+        || live_of_harness(harness, started, keep_harnesses),
+        |pid| LiveProcess::read(pid).is_some_and(|process| process.in_harness((harness, started), |_| true)),
+        |_| true,
+    );
 }
 
 /// Ends every remaining process in POSIX process group `pgid` (started at or
 /// after `started`), used as fallback teardown when control groups are
 /// unavailable.
 pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
-    kill_fallback_group(pgid, started, keep_harnesses, |_| true);
+    kill_fallback_group(
+        pgid,
+        started,
+        keep_harnesses,
+        |pid| LiveProcess::read(pid).is_some_and(|process| process.in_harness((pgid, started), |_| true)),
+        |_| true,
+    );
 }
 
-pub(crate) fn kill_fallback_group(pgid: u32, started: u64, keep_harnesses: &[u32], eligible: impl Fn(u32) -> bool) {
+pub(crate) fn kill_fallback_group(
+    pgid: u32,
+    started: u64,
+    keep_harnesses: &[u32],
+    claim: impl Fn(u32) -> bool,
+    eligible: impl Fn(u32) -> bool,
+) {
     if !original_group_remains(pgid, started, keep_harnesses) {
         return;
     }
-    hold_and_kill(|| group_members(pgid, started, keep_harnesses), eligible);
+    hold_and_kill(|| group_members(pgid, started, keep_harnesses), claim, eligible);
 }
 
 fn group_members(pgid: u32, started: u64, keep: &[u32]) -> Vec<u32> {

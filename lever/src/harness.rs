@@ -1267,9 +1267,8 @@ pub trait Harness {
     /// Ends the harness and every descendant process at once without touching
     /// PIDs in `keep_pids` (other active harnesses).
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]);
-    fn finish_kill(self: Box<Self>, keep_pids: &[u32]) {
-        self.kill_tree(keep_pids);
-    }
+    /// Releases the adapter after Lever has finished signalling the processes it owns.
+    fn finish_kill(self: Box<Self>, _keep_pids: &[u32]) {}
     /// Flushes eligible pending writes and closes stdin ahead of [`Self::stop`].
     fn prepare_stop(&mut self) {}
     /// Closes the harness's input and returns at once with what has yet to

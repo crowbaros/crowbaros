@@ -693,7 +693,12 @@ impl HarnessSlots {
             .iter()
             .filter(move |(k, _)| exclude != Some(*k))
             .filter_map(|(_, s)| s.harness.pid())
-            .chain(self.held_kills.iter().map(|tree| tree.root))
+            .chain(
+                self.held_kills
+                    .iter()
+                    .filter(|tree| !crate::sys::identity_ended(tree.root, tree.started))
+                    .map(|tree| tree.root),
+            )
             .chain(
                 self.departures
                     .iter()
@@ -752,15 +757,11 @@ impl Service {
         })
     }
 
-    fn rechecking_member(&self, thread: &str, member: crate::sys::GroupMember) -> bool {
-        self.rechecking_groups(thread)
-            .any(|group| member.belongs_to(group).unwrap_or(false))
-    }
-
-    pub(super) fn rechecking_exit(&self, thread: &str, orphan: &crate::sys::ReapedOrphan) -> bool {
-        orphan
-            .member()
-            .is_some_and(|member| self.rechecking_member(thread, member))
+    pub(super) fn stopping_member(&self, thread: &str, member: crate::sys::GroupMember) -> bool {
+        self.cgroups.ending_member(thread, member)
+            || self
+                .rechecking_groups(thread)
+                .any(|group| member.belongs_to(group).unwrap_or(false))
     }
 
     pub(super) fn wait_processes(
@@ -812,7 +813,7 @@ impl Service {
             let Some(process) = next else {
                 return false;
             };
-            if self.rechecking_member(thread, process.member()) || self.cgroups.ending_member(thread, process) {
+            if self.stopping_member(thread, process.member()) {
                 return true;
             }
             if process.parent <= 1 || process.parent == std::process::id() {
@@ -2796,10 +2797,14 @@ impl Service {
         let Some((pid, started)) = harness.pid().zip(harness.start_time()) else {
             return harness.kill_tree(keep);
         };
+        if self.cgroups.superseded((pid, started)) {
+            return harness.finish_kill(keep);
+        }
         let placed = placed.filter(|_| harness.is_in_cgroup());
-        if let Some(mut tree) =
-            crate::sys::HeldTree::begin(pid, started, keep, |child| self.cgroups.stop_target(child, placed))
-        {
+        if let Some(mut tree) = crate::sys::HeldTree::begin(pid, started, keep, |child| match placed {
+            Some(thread) => self.cgroups.stop_target(child, Some(thread)),
+            None => self.cgroups.claim_fallback(child, (pid, started)),
+        }) {
             if let Some(thread) = placed {
                 self.cgroups.kill_placed_harness(thread, &mut tree);
             } else {
@@ -3271,6 +3276,7 @@ mod tests {
         background: bool,
         background_work_changed_at: Option<Instant>,
         pid: Option<u32>,
+        started: Option<u64>,
         store: Option<String>,
         initialized: bool,
         probing: bool,
@@ -3309,6 +3315,7 @@ mod tests {
                     background: false,
                     background_work_changed_at: None,
                     pid: None,
+                    started: None,
                     store: store.map(str::to_string),
                     initialized: true,
                     probing: false,
@@ -3361,7 +3368,7 @@ mod tests {
             self.pid
         }
         fn start_time(&self) -> Option<u64> {
-            None
+            self.started
         }
         fn stdout_fd(&self) -> Option<RawFd> {
             None
@@ -3381,7 +3388,11 @@ mod tests {
         fn fault(&self) -> Option<&'static str> {
             None
         }
-        fn kill_tree(self: Box<Self>, _: &[u32]) {}
+        fn kill_tree(self: Box<Self>, keep: &[u32]) {
+            if let Some((pid, started)) = self.pid.zip(self.started) {
+                crate::sys::kill_all_of_harness(pid, started, keep);
+            }
+        }
         fn prepare_stop(&mut self) {
             *self.prepare_stop_called.lock().unwrap() = true;
             if self.stop_flushes_resolved {

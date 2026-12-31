@@ -542,6 +542,37 @@ fn project_budgets_recognize_only_the_registered_owner_and_never_elevate_an_unkn
 }
 
 #[test]
+fn machine_activity_drops_a_delayed_inspection_after_pruning_a_reused_group() {
+    use crate::cgroup::tests::group_child;
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let mut leader = group_child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut worker = group_child(i32::try_from(group).unwrap());
+    let mut groups = CgroupManager::disabled();
+    groups.prepare_work("earlier", Some("book"), None).unwrap();
+    groups.prepare_work("current", Some("trip"), None).unwrap();
+    groups.record_fallback_process("earlier", group, birth - 1);
+    let delayed = Inspection {
+        groups: groups.clone(),
+        owners: HashMap::new(),
+    };
+    groups.prune_fallback_groups("earlier", &[]);
+    groups.record_fallback_process("current", group, birth);
+    assert!(leader.wait().unwrap().success());
+    let mut rows = [row("earlier", "book")];
+    delayed.measure(&mut rows);
+    let owner = groups.thread_id_for_pid(worker.id());
+    assert!(worker.wait().unwrap().success());
+    assert_eq!(owner.as_deref(), Some("current"));
+    assert!(!delayed.placements().current());
+    assert!(rows[0].processes.is_empty());
+}
+
+#[test]
 fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_group() {
     let root = tempfile::tempdir().unwrap();
     let mut groups = manager(root.path());
@@ -551,19 +582,26 @@ fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_gro
     let group = leader.id();
     let mut worker = crate::cgroup::tests::group_child(i32::try_from(group).unwrap());
     let process = sys::LiveProcess::read(worker.id()).unwrap();
-    groups.record_fallback_process("other", group, sys::start_time(group).unwrap());
+    let birth = sys::start_time(group).unwrap();
+    groups.record_fallback_process("other", group, birth);
+    groups.record_ending_group("other", (group, birth));
     assert!(worker.wait().unwrap().success());
     groups.root_dir = Some(PathBuf::from("/sys/fs/cgroup/example"));
-    let owner = |path: &str| {
-        groups.thread_id_for_orphan(&crate::sys::ReapedOrphan {
-            pid: process.pid,
-            command: None,
-            pgrp: Some(process.group),
-            start_time: Some(process.started),
-            proc_cgroup: Some(format!("0::{path}\n")),
-            status: crate::sys::decode_wait_status(0),
-        })
+    let orphan = |path: &str| crate::sys::ReapedOrphan {
+        pid: process.pid,
+        command: None,
+        pgrp: Some(process.group),
+        start_time: Some(process.started),
+        proc_cgroup: Some(format!("0::{path}\n")),
+        status: crate::sys::decode_wait_status(0),
     };
+    let owner = |path| groups.thread_id_for_orphan(&orphan(path));
+    let stopping = |path| {
+        let (thread, member) = groups.orphan_owner(&orphan(path)).unwrap();
+        member.is_some_and(|process| groups.ending_member(&thread, process))
+    };
+    assert!(!stopping("/example/threads/.projects/book/editor/task"));
+    assert!(stopping("/example/lever"));
     assert_eq!(
         owner("/example/threads/.projects/book/editor/task").as_deref(),
         Some("editor")

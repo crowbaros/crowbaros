@@ -644,11 +644,11 @@ impl Service {
         let _cleanup = sys::cleanup_pass();
         let mut retired = HashSet::new();
         for orphan in sys::reap_orphans_with_info(&keep) {
-            let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) else {
+            let Some((tid, fallback)) = self.cgroups.orphan_owner(&orphan) else {
                 continue;
             };
             if !sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
-                let pid_only = self.cgroups.ending_command(&orphan) || self.rechecking_exit(&tid, &orphan);
+                let pid_only = fallback.is_some_and(|member| self.stopping_member(&tid, member));
                 self.waits.buffer_process_exit(
                     &tid,
                     orphan.pid,

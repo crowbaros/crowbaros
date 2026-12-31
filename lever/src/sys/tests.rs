@@ -160,7 +160,7 @@ fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() 
         std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
         let _pass = cleanup_pass();
         checks += 1;
-        if held.ready(&[], true, |_| Ok(true)) {
+        if held.ready(&[], true, |_| true, |_| Ok(true)) {
             held.finish(|_| true);
             break;
         }
@@ -226,14 +226,14 @@ fn fork_before_stop(delay: Duration) {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
-    let too_soon = held.ready(&[], true, |_| Ok(true));
+    let too_soon = held.ready(&[], true, |_| true, |_| Ok(true));
     drop(pass);
     if !too_soon {
         loop {
             assert!(Instant::now() < deadline);
             std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
             let _pass = cleanup_pass();
-            if held.ready(&[], true, |_| Ok(true)) {
+            if held.ready(&[], true, |_| true, |_| Ok(true)) {
                 break;
             }
         }

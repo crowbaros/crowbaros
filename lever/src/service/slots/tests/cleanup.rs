@@ -89,26 +89,27 @@ fn check_reaped(service: &mut Service, log: &mut Log, parent: u32, child: u32) {
     assert_eq!(alive, [false, false], "parent or late child survived");
 }
 
-#[test]
-fn machine_activity_a_reused_group_cannot_inherit_a_pending_stop_after_the_leader_exits() {
+fn group_child(group: u32) -> std::process::Child {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
+    Command::new("cat")
+        .process_group(i32::try_from(group).unwrap())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn machine_activity_a_reused_group_cannot_inherit_a_pending_stop_after_the_leader_exits() {
     if !sys::in_reaper_test() {
         return;
     }
     let (mut service, dir) = test_service("reused-group");
-    let child = |group| {
-        Command::new("cat")
-            .process_group(group)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap()
-    };
-    let mut leader = child(0);
+    let mut leader = group_child(0);
     let group = leader.id();
     let birth = sys::start_time(group).unwrap();
-    let mut worker = child(i32::try_from(group).unwrap());
+    let mut worker = group_child(group);
     service.cgroups.record_fallback_process("thread", group, birth - 1);
     service.cgroups.retire("thread", None);
     service.harnesses.retired_stops.insert(
@@ -130,6 +131,85 @@ fn machine_activity_a_reused_group_cannot_inherit_a_pending_stop_after_the_leade
     assert_eq!(visible, [worker.id()]);
     assert!(!selected && stopping.is_empty());
     assert!(service.harnesses.retired_stops.is_empty());
+}
+
+fn finish_held_trees(service: &mut Service) {
+    until(|| {
+        let pass = sys::cleanup_pass();
+        service.advance_fallback_kills(pass.began);
+        service.harnesses.held_kills.is_empty()
+    });
+}
+
+#[test]
+fn one_cleanup_pass_never_stops_a_replacement_through_a_stale_harness() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for deferred in [false, true] {
+        let (mut service, dir) = test_service("reused-harness");
+        let mut leader = group_child(0);
+        let group = leader.id();
+        let birth = sys::start_time(group).unwrap();
+        let mut worker = group_child(group);
+        service.cgroups.record_fallback_process("earlier", group, birth - 1);
+        service.cgroups.record_fallback_process("current", group, birth);
+        assert!(leader.wait().unwrap().success());
+        let mut old = StubHarness::new(None).0;
+        old.pid = Some(group);
+        old.started = Some(birth - 1);
+        let mut keep = Vec::new();
+        {
+            let _pass = deferred.then(sys::cleanup_pass);
+            service.kill_harness(Box::new(old), None, &mut keep);
+        }
+        let pending = !service.harnesses.held_kills.is_empty();
+        finish_held_trees(&mut service);
+        let status = worker.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            status.success() && !pending && keep.is_empty(),
+            "deferred={deferred}, {status}, {keep:?}"
+        );
+    }
+}
+
+#[test]
+fn one_cleanup_pass_a_held_tree_cannot_hide_or_follow_a_reused_group() {
+    use std::os::unix::process::ExitStatusExt;
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("held-tree-reuse");
+    let mut leader = group_child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut held = group_child(group);
+    assert!(leader.wait().unwrap().success());
+    service.cgroups.record_fallback_process("earlier", group, birth - 1);
+    {
+        let _pass = sys::cleanup_pass();
+        service.kill_thread_group("earlier", &[]);
+    }
+    assert_eq!(service.harnesses.held_kills.len(), 1);
+    service.cgroups.record_fallback_process("current", group, birth);
+    let mut worker = group_child(group);
+    let current = HarnessKey::Thread("current".into());
+    let keep = service.active_harness_pids(Some(&current));
+    service.forget_thread_group_if_gone(&current, &keep);
+    let visible = service.cgroups.thread_child_pids("current", None, &[]);
+    let borrowed = service.cgroups.pid_belongs_to_thread("current", held.id(), None, &[]);
+    service.cgroups.prune_fallback_groups("current", &[group]);
+    finish_held_trees(&mut service);
+    let status = held.wait().unwrap();
+    let survived = worker.wait().unwrap().success();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert!(survived);
+    assert_eq!(visible, [worker.id()]);
+    assert!(!borrowed && !keep.contains(&group));
 }
 
 #[test]

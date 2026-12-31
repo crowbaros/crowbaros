@@ -3554,15 +3554,18 @@ Apply these rules at each step of a
   show the project as unknown.
 - **Keep one generation of each fallback group.** In memory, the control
   group manager records the harness PID and its start time. A newer
-  launch with the same PID retires the old group across threads,
-  invalidates pending Activity reads and ends group-wide Stop retries.
+  launch with the same PID permanently ends discovery and retries
+  for the older group. Removing a registration invalidates pending
+  Activity reads. Before the first signal, verify that the process
+  still belongs to the group or descends from a verified member.
   A child already held for cleanup keeps its own PID, start time and
-  original owner even if it changes groups. For live processes and
-  reaped exits, [Lever’s process checks](../lever/src/sys/process.rs)
+  original owner even if it changes groups. A new harness with the old
+  leader’s PID cannot cancel retries for that child. For live processes
+  and reaped exits, [Lever’s process checks](../lever/src/sys/process.rs)
   require the recorded leader’s exact start time and a member born no
   earlier. A departed leader can leave members behind. An unreadable
-  leader cannot confirm membership. A replacement cannot inherit a
-  pending Stop, even after its own leader exits.
+  leader cannot confirm membership. A verified control group determines
+  the owner of an exit and takes precedence over a pending fallback Stop.
 - **Check what the operating system can confirm.** Activity,
   accounting, project budgets, Stop and copy cleanup must use the
   same observation. Verify each process and its start time or the
