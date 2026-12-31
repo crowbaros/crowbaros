@@ -3660,7 +3660,10 @@ impl Service {
     ) {
         if !matches!(state, Some(ActState::Done | ActState::Stopped | ActState::Failed))
             && self.turns.unrecorded_report(thread) == Some(source)
-            && self.turns.report_command(thread, helper, call).is_none()
+            && self
+                .turns
+                .session_launches(thread)
+                .open_report_command(helper, call, source)
         {
             self.await_report_processes(thread);
         }
@@ -3771,18 +3774,14 @@ impl Service {
     }
 
     pub(super) fn on_command_process(&mut self, thread: &str, helper: Option<&str>, call: &str, pid: u32) {
-        if let Some(report) = self
+        if let Some((report, opened)) = self
             .turns
             .launches
             .get_mut(thread)
             .and_then(|session| session.defer_process(helper, call, pid))
         {
             if let Some(id) = report.id() {
-                let held = self
-                    .turns
-                    .unrecorded_report(thread)
-                    .is_some_and(|source| self.turns.report_command(thread, helper, call) == Some(source));
-                self.note_deferred_process(thread, id, held);
+                self.note_deferred_process(thread, id, opened);
             }
             return;
         }

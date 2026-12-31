@@ -14,7 +14,7 @@ pub(super) struct SessionLaunches {
     stopped: HashMap<u64, LaunchStop>,
     stopped_commands_before: Option<(u64, Instant)>,
     pub(super) helpers: HashMap<String, ReportHelper>,
-    commands: HashMap<ReportCall, (Source, ReportCommandState)>,
+    commands: HashMap<ReportCall, ReportCommand>,
     pub(super) unresolved: HashMap<String, Option<Source>>,
     deferred_processes: HashMap<ReportCall, ReportedProcess>,
     pub(super) parent_stop: Option<ParentStop>,
@@ -24,6 +24,13 @@ pub(super) struct SessionLaunches {
 pub(super) struct RecoveredCommand {
     pub(super) cancelled: bool,
     pub(super) process: Option<ReportedProcess>,
+}
+
+#[derive(Clone, Copy)]
+struct ReportCommand {
+    source: Source,
+    state: ReportCommandState,
+    opened: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -147,7 +154,7 @@ impl SessionLaunches {
                 .helpers
                 .values()
                 .any(|helper| helper.source == owner && helper.state == SubagentState::Working)
-            || self.commands.values().any(|&(source, _)| source == owner)
+            || self.commands.values().any(|command| command.source == owner)
             || self
                 .calls
                 .values()
@@ -163,7 +170,7 @@ impl SessionLaunches {
             .chain(
                 self.commands
                     .values()
-                    .filter_map(|(source, state)| (*state != ReportCommandState::Foreground).then_some(source)),
+                    .filter_map(|command| (command.state != ReportCommandState::Foreground).then_some(&command.source)),
             )
             .filter_map(|source| source.stopped())
     }
@@ -174,15 +181,30 @@ impl SessionLaunches {
         }
         self.commands
             .get(&ReportCall::new(helper, call))
-            .map(|(source, _)| *source)
+            .map(|command| command.source)
     }
 
     pub(super) fn background_commands(&self, turn: u64) -> Vec<(Option<String>, String)> {
         self.commands
             .iter()
-            .filter(|(_, (source, state))| source.turn() == Some(turn) && *state != ReportCommandState::Foreground)
+            .filter(|(_, command)| {
+                command.source.turn() == Some(turn) && command.state != ReportCommandState::Foreground
+            })
             .map(|(key, _)| (key.helper.clone(), key.call.clone()))
             .collect()
+    }
+
+    pub(super) fn open_report_command(&mut self, helper: Option<&str>, call: &str, source: Source) -> bool {
+        let std::collections::hash_map::Entry::Vacant(entry) = self.commands.entry(ReportCall::new(helper, call))
+        else {
+            return false;
+        };
+        entry.insert(ReportCommand {
+            source,
+            state: ReportCommandState::Foreground,
+            opened: true,
+        });
+        true
     }
 
     pub(super) fn stop_report_command(
@@ -199,14 +221,15 @@ impl SessionLaunches {
             self.deferred_processes.remove(&key);
             return false;
         }
-        let (_, status) = self
-            .commands
-            .entry(key)
-            .or_insert((source, ReportCommandState::Foreground));
-        if state != Some(&ActState::Background) || *status == ReportCommandState::Stopping {
+        let command = self.commands.entry(key).or_insert(ReportCommand {
+            source,
+            state: ReportCommandState::Foreground,
+            opened: false,
+        });
+        if state != Some(&ActState::Background) || command.state == ReportCommandState::Stopping {
             return false;
         }
-        *status = if can_stop {
+        command.state = if can_stop {
             ReportCommandState::Stopping
         } else {
             ReportCommandState::Background
@@ -214,15 +237,21 @@ impl SessionLaunches {
         can_stop
     }
 
-    pub(super) fn defer_process(&mut self, helper: Option<&str>, call: &str, pid: u32) -> Option<&ReportedProcess> {
-        if helper.is_none() && self.unresolved.contains_key(call) || self.report_command(helper, call).is_some() {
-            return Some(
-                self.deferred_processes
-                    .entry(ReportCall::new(helper, call))
-                    .or_insert_with(|| pid.into()),
-            );
+    pub(super) fn defer_process(
+        &mut self,
+        helper: Option<&str>,
+        call: &str,
+        pid: u32,
+    ) -> Option<(&ReportedProcess, bool)> {
+        let key = ReportCall::new(helper, call);
+        let command = self.commands.get(&key);
+        if command.is_none() && (helper.is_some() || !self.unresolved.contains_key(call)) {
+            return None;
         }
-        None
+        let opened = command
+            .is_some_and(|command| command.opened && Some(command.source) == self.unrecorded().map(Source::Unrecorded));
+        let process = self.deferred_processes.entry(key).or_insert_with(|| pid.into());
+        Some((process, opened))
     }
 
     pub(super) fn clear_deferred_background(&mut self, call: &str) {
@@ -247,7 +276,7 @@ impl SessionLaunches {
         }
         let key = ReportCall::new(helper, call);
         let previous = self.commands.get(&key).copied();
-        let belongs = previous.is_none_or(|(source, _)| source.turn() == Some(turn));
+        let belongs = previous.is_none_or(|command| command.source.turn() == Some(turn));
         if !belongs || matches!(state, ActState::Done | ActState::Failed | ActState::Stopped) {
             self.commands.remove(&key);
             self.deferred_processes.remove(&key);
@@ -258,25 +287,27 @@ impl SessionLaunches {
         }
         self.commands.remove(&key);
         RecoveredCommand {
-            cancelled: matches!(previous, Some((_, ReportCommandState::Stopping))),
+            cancelled: previous.is_some_and(|command| command.state == ReportCommandState::Stopping),
             process: self.deferred_processes.remove(&key),
         }
     }
 
     pub(super) fn end_report(&mut self) {
         if let Some(asked) = self.unrecorded() {
-            self.commands.retain(|call, (source, status)| {
+            self.commands.retain(|call, command| {
                 call.helper.is_none()
-                    || *status != ReportCommandState::Foreground
-                    || *source != Source::Unrecorded(asked)
+                    || command.state != ReportCommandState::Foreground
+                    || command.source != Source::Unrecorded(asked)
             });
             self.parent_stop = None;
         }
     }
 
     pub(super) fn finish_helper_commands(&mut self, session: &str, owner: Source) {
-        self.commands.retain(|key, (source, status)| {
-            key.helper.as_deref() != Some(session) || *source != owner || *status != ReportCommandState::Foreground
+        self.commands.retain(|key, command| {
+            key.helper.as_deref() != Some(session)
+                || command.source != owner
+                || command.state != ReportCommandState::Foreground
         });
     }
 
@@ -299,7 +330,7 @@ impl SessionLaunches {
             .helpers
             .values_mut()
             .map(|helper| &mut helper.source)
-            .chain(self.commands.values_mut().map(|(source, _)| source))
+            .chain(self.commands.values_mut().map(|command| &mut command.source))
             .chain(self.unresolved.values_mut().flatten())
         {
             if *source == Source::Unrecorded(asked) {
