@@ -111,7 +111,10 @@ def sign_in(name, environ=os.environ):
     folder = lab_folder(name, environ)
     if (folder / harness.saved).is_file():
         return SignIn("the lab's own login", folder=folder)
-    files = GATEWAYS[name](Path(environ['HOME'])) if name in GATEWAYS else {}
+    try:
+        files = GATEWAYS[name](Path(environ['HOME'])) if name in GATEWAYS else {}
+    except (ValueError, AttributeError) as error:
+        raise NotSignedIn(f"{harness.label}'s own settings cannot be read for a gateway: {type(error).__name__}") from None
     if files:
         return SignIn('the gateway key in your own CLI settings', files=files)
     raise NotSignedIn(f'{harness.label} has no login a session can use. Ask the person to run: '

@@ -15,6 +15,7 @@ import argparse
 from contextlib import contextmanager, suppress
 import ctypes
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -55,6 +56,7 @@ WATCHED = {'fulcrum': FULCRUM / 'crowbar-compositor', 'lever': PROGRAMS / 'crowb
 TOOLS = ('bwrap', 'sway', 'grim', 'xkbcli')
 IDLE_LIMIT = 2 * 3600
 STEP_LIMIT = 20
+START_LIMIT = 60
 APPEAR_LIMIT = 3
 SWITCH_LIMIT = 1
 STILL = 0.25
@@ -86,7 +88,7 @@ STEPS = (
     ('release', 'point', 'let it go on'),
     ('restart', '+programs', 'restart lever, shell or both, keeping the threads'),
     ('run', 'command', "run a shell command where the harness runs, and print what it says"),
-    ('app', 'command', "start an app on the session's desktop"),
+    ('app', 'command', "start an app on the session's desktop, in place of the last one"),
 )
 WAITS = {'idle': 0, 'request': 0, 'text': 1, 'control': 1, 'gone': 1, 'state': 2}
 
@@ -570,7 +572,8 @@ class Session:
 
     def do_app(self, command):
         env = dict(self.env, WAYLAND_DISPLAY=str(self.trusted / 'apps'))
-        self.children.pop('app', None)
+        if 'app' in self.children:
+            self.stop('app')
         self.spawn('app', shlex.split(command), env, lambda: True)
 
     def do_restart(self, *names):
@@ -853,9 +856,15 @@ def watcher():
     return path
 
 
+def unused(path):
+    """`path`, or the first of `path-2`, `path-3` and on that nothing has."""
+    names = itertools.chain([path], (path.with_name(f'{path.name}-{number}') for number in itertools.count(2)))
+    return next(name for name in names if not name.exists())
+
+
 def fresh(folder):
     if folder.exists():
-        kept = folder.with_name(f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}")
+        kept = unused(folder.with_name(f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}"))
         folder.rename(kept)
         print(f'The last session is kept in {kept}')
     for name in ('home', 'released', 'display'):
@@ -890,7 +899,7 @@ def show_display(folder, window):
 
 def out_of_reach(folder):
     """Where a harness's own files go after a session: outside every folder a session can write to."""
-    return folder.parent / '.harness' / f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}"
+    return unused(folder.parent / '.harness' / f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}")
 
 
 def keep(request):
@@ -967,16 +976,21 @@ def up(folder, options):
     with (folder / 'session.log').open('wb') as log:
         keeper = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), 'keep'], stdin=subprocess.PIPE,
                                   stdout=log, stderr=log, env=OUTER, pass_fds=locks, start_new_session=True)
-    with keeper.stdin as pipe:
-        pipe.write(json.dumps(request).encode())
-    for descriptor in locks:
-        os.close(descriptor)
-    until = time.monotonic() + 60
-    while not alive(folder):
-        if keeper.poll() is not None or time.monotonic() > until:
+    started = False
+    try:
+        with keeper.stdin as pipe:
+            pipe.write(json.dumps(request).encode())
+        for descriptor in locks:
+            os.close(descriptor)
+        until = time.monotonic() + START_LIMIT
+        while not (started := alive(folder)) and keeper.poll() is None and time.monotonic() < until:
+            time.sleep(0.05)
+    finally:
+        if not started:
             keeper.terminate()
-            raise SystemExit(f"The session did not start.\n{(folder / 'session.log').read_text()[-3000:]}")
-        time.sleep(0.05)
+            keeper.wait()
+    if not started:
+        raise SystemExit(f"The session did not start.\n{(folder / 'session.log').read_text()[-3000:]}")
     print(f'Running in {folder}')
 
 

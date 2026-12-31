@@ -15,7 +15,7 @@ import threading
 import time
 import tomllib
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 import zlib
 
 import live_accounts
@@ -201,6 +201,15 @@ class Accounts(unittest.TestCase):
         self.assertEqual(tomllib.loads(found.files['.codex/config.toml'].decode()),
                          dict(model_provider='own', model_providers=dict(own=provider)))
         self.assertNotIn(SECRET, repr(found))
+
+    def test_settings_that_cannot_be_read_are_said_without_what_they_hold(self):
+        for name, path, texts in (('claude', '.claude/settings.json', (f'{{"env": {SECRET}', f'["{SECRET}"]')),
+                                  ('codex', '.codex/config.toml', (f'key = {SECRET}', 'model_providers = "text"\nmodel_provider = "a"'))):
+            for text in texts:
+                self.write(path, text)
+                with self.subTest(text=text), self.assertRaisesRegex(live_accounts.NotSignedIn, 'cannot be read') as said:
+                    live_accounts.sign_in(name, self.environ)
+                self.assertNotIn(SECRET, str(said.exception))
 
     def test_a_login_that_refreshes_is_never_borrowed(self):
         self.write('.claude/.credentials.json', json.dumps(dict(claudeAiOauth=dict(refreshToken=SECRET))))
@@ -481,6 +490,28 @@ class Steps(unittest.TestCase):
             self.assertTrue(ended)
             timer.join()
 
+    def test_a_start_that_is_interrupted_or_fails_leaves_nothing_running(self):
+        for alive, error in ((KeyboardInterrupt, KeyboardInterrupt), ([False] * 9, SystemExit)):
+            keeper = MagicMock(**{'poll.return_value': None if error is KeyboardInterrupt else 1})
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as root, \
+                    patch.object(live_session, 'SESSIONS', Path(root)), patch.object(live_session, 'seed_home'), \
+                    patch.object(live_session.shutil, 'which', return_value='tool'), \
+                    patch.object(live_session.subprocess, 'Popen', return_value=keeper), \
+                    patch.object(live_session, 'alive', side_effect=alive), self.assertRaises(error):
+                live_session.main(['up', '--no-build'])
+            keeper.terminate.assert_called_once()
+            keeper.wait.assert_called_once()
+
+    def test_sessions_kept_in_the_same_second_stay_apart(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(live_session, 'seed_home'), \
+                patch.object(live_session.time, 'strftime', return_value='now'), contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(root) / 'main'
+            for number in range(4):
+                live_session.fresh(folder)
+                (folder / 'number').write_text(str(number))
+            self.assertEqual({path.name: (path / 'number').read_text() for path in Path(root).iterdir()},
+                             {'main-now': '0', 'main-now-2': '1', 'main-now-3': '2', 'main': '3'})
+
     def test_a_missing_tool_stops_before_the_build(self):
         with patch.object(live_session.shutil, 'which', return_value=None), \
                 patch.object(live_session, 'build') as build, self.assertRaisesRegex(SystemExit, 'bwrap, sway'):
@@ -622,6 +653,15 @@ class Driving(unittest.TestCase):
                             (crashed, 'turn 1 interrupted: The harness ended')):
             with self.subTest(words):
                 self.assertIn(words, self.session(drawer([last])).do_wait('idle')[0])
+
+    def test_a_second_app_takes_the_place_of_the_first(self):
+        session = self.session(drawer())
+        first = Mock()
+        session.children, session.env, session.trusted = dict(app=first), {}, Path('/run')
+        with patch.object(session, 'spawn') as spawn:
+            session.do_app('viewer "a picture.png"')
+        first.terminate.assert_called_once()
+        self.assertEqual(spawn.call_args.args[:2], ('app', ['viewer', 'a picture.png']))
 
     def test_settings_lever_refused_stop_the_start(self):
         with self.assertRaisesRegex(RuntimeError, 'no mode bogus'):
