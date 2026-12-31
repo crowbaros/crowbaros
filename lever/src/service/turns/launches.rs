@@ -1,5 +1,6 @@
 use crate::harness::{LaunchEvent, LaunchSender};
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 #[derive(Default)]
 pub(super) struct SessionLaunches {
@@ -7,7 +8,13 @@ pub(super) struct SessionLaunches {
     calls: HashMap<u64, LaunchSender>,
     runs: HashMap<u64, Source>,
     candidates: HashMap<u64, Vec<Candidate>>,
-    pub(super) stopped: HashSet<u64>,
+    pub(super) stopped: HashMap<u64, Instant>,
+    pub(super) parent_stop: Option<ParentStop>,
+}
+
+pub(super) struct ParentStop {
+    pub(super) session: String,
+    pub(super) whole_thread: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -38,26 +45,26 @@ impl Source {
 }
 
 impl SessionLaunches {
-    pub(super) fn stop(&mut self, turn: Option<u64>) {
+    pub(super) fn stop(&mut self, turn: Option<u64>, now: Instant) {
         if let Some(turn) = turn {
-            self.stopped.insert(turn);
+            self.stopped.entry(turn).or_insert(now);
             return;
         }
-        self.stopped.extend(self.root);
-        self.stopped.extend(
-            self.calls
-                .values()
-                .chain(self.candidates.values().flatten().map(|candidate| &candidate.sender))
-                .filter_map(|sender| match sender {
-                    LaunchSender::Turn(turn) => Some(*turn),
-                    _ => None,
-                }),
-        );
-        self.stopped
-            .extend(self.runs.values().filter_map(|source| match source {
-                Source::Known(turn) => Some(*turn),
-                Source::Pending { .. } => None,
-            }));
+        let senders = self
+            .calls
+            .values()
+            .chain(self.candidates.values().flatten().map(|candidate| &candidate.sender))
+            .filter_map(|sender| match sender {
+                LaunchSender::Turn(turn) => Some(*turn),
+                _ => None,
+            });
+        let owners = self.runs.values().filter_map(|source| match source {
+            Source::Known(turn) => Some(*turn),
+            Source::Pending { .. } => None,
+        });
+        for turn in self.root.into_iter().chain(senders).chain(owners) {
+            self.stopped.entry(turn).or_insert(now);
+        }
     }
 
     pub(super) fn source(&self, call: u64) -> Option<Source> {
@@ -98,7 +105,7 @@ impl SessionLaunches {
             };
             for candidate in calls {
                 match self.sender_source(&candidate.sender) {
-                    Some(Source::Known(turn)) if !self.stopped.contains(&turn) && allowed(turn) => {}
+                    Some(Source::Known(turn)) if !self.stopped.contains_key(&turn) && allowed(turn) => {}
                     Some(Source::Pending { run, .. }) => todo.push(run),
                     _ => return false,
                 }
@@ -323,7 +330,7 @@ mod tests {
                 for event in before {
                     launches.apply(event.clone());
                 }
-                launches.stop(scope);
+                launches.stop(scope, Instant::now());
                 for event in after {
                     launches.apply(event.clone());
                 }
@@ -346,7 +353,7 @@ mod tests {
                 });
                 launches.apply(Started { run: 6, calls: vec![5] });
                 assert_eq!(launches.owner(6), Some(Source::Known(4)));
-                assert!(!launches.stopped.contains(&4));
+                assert!(!launches.stopped.contains_key(&4));
             }
         }
     }
@@ -380,7 +387,7 @@ mod tests {
                         calls: vec![run - 2, run - 1],
                     });
                 }
-                launches.stop(Some(1));
+                launches.stop(Some(1), Instant::now());
                 let mut updates = Vec::new();
                 for first in [true, false] {
                     if first == failure_first {
@@ -468,7 +475,7 @@ mod tests {
                     }
                     launches.observe(last.clone());
                     assert!(!launches.all_senders(6, |_| true));
-                    launches.stop(Some(1));
+                    launches.stop(Some(1), Instant::now());
                     for call in [4, 5] {
                         assert!(launches.observe(Matched { run: 6, call }).is_empty());
                         launches.observe(Finished {
@@ -509,7 +516,7 @@ mod tests {
                 });
                 assert!(launches.all_senders(3, |_| true));
                 if before {
-                    launches.stop(stop);
+                    launches.stop(stop, Instant::now());
                 }
                 launches.apply(LaunchEvent::UncertainFailure { run: 3, call: 1 });
                 assert_eq!(launches.apply(Matched { run: 3, call: 1 }), None);
@@ -518,11 +525,11 @@ mod tests {
                     unresolved: Vec::new(),
                 });
                 if !before {
-                    launches.stop(stop);
+                    launches.stop(stop, Instant::now());
                 }
                 assert!(!launches.all_senders(3, |turn| turn != 1));
                 assert_eq!(launches.all_senders(3, |_| true), stop == Some(5));
-                assert_eq!(launches.stopped.contains(&1), stop.is_none_or(|turn| turn == 1));
+                assert_eq!(launches.stopped.contains_key(&1), stop.is_none_or(|turn| turn == 1));
                 assert_eq!(launches.apply(Matched { run: 3, call: 2 }), Some((3, Source::Known(2))));
             }
         }

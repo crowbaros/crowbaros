@@ -117,6 +117,7 @@ struct Inner {
     pending_schedule: Option<String>,
     hurried: usize,
     stopped_commands: Vec<String>,
+    cancelled_prompts: Vec<(String, Option<u64>)>,
     confirm_bridge: bool,
     hold_prompt_check: bool,
     planning: HashMap<String, bool>,
@@ -425,6 +426,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn calls(&self) -> Vec<RecordedCall> {
         self.inner.lock().unwrap().calls.clone()
+    }
+
+    pub(crate) fn take_cancelled_prompts(&self) -> Vec<(String, Option<u64>)> {
+        std::mem::take(&mut self.inner.lock().unwrap().cancelled_prompts)
     }
 
     pub(crate) fn mcp_servers_for(&self, thread_id: &str) -> Vec<McpServerSpec> {
@@ -1086,6 +1091,16 @@ impl Harness for FakeHarness {
             documents: attachments.documents.to_vec(),
             text: text.to_string(),
         });
+    }
+
+    fn cancel_prompt(&mut self, session_id: &str, turn: Option<u64>) {
+        self.handle
+            .inner
+            .lock()
+            .unwrap()
+            .cancelled_prompts
+            .push((session_id.into(), turn));
+        self.cancel_session(session_id);
     }
 
     fn cancel_session(&mut self, session_id: &str) {

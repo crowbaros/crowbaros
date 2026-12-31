@@ -1354,15 +1354,19 @@ impl<'a> Recorded<'a> {
         self.turns.has_waiting_subagent_request(thread_id)
     }
 
+    pub(super) fn helper_stop_time(&self, thread: &str, turn: u64) -> Instant {
+        self.turns.launch_stop_time(thread, turn).unwrap_or_else(Instant::now)
+    }
+
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
         if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
-            return Some(Instant::now());
+            return Some(self.helper_stop_time(thread_id, turn));
         }
         if let Some(active) = self.turns.working_turn(thread_id) {
             return active.stop_time().filter(|_| active.turn == turn);
         }
         match self.latest_turn(thread_id) {
-            Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
+            Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(self.helper_stop_time(thread_id, turn)),
             _ => None,
         }
     }
@@ -1372,8 +1376,9 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn stop_for_launch(&self, thread: &str, turn: u64) -> Option<Instant> {
-        (self.turns.launch_stopped(thread, turn) || self.stop_caught(thread, turn) || self.turn_stopped(thread, turn))
-            .then(Instant::now)
+        self.turns
+            .launch_stop_time(thread, turn)
+            .or_else(|| (self.stop_caught(thread, turn) || self.turn_stopped(thread, turn)).then(Instant::now))
     }
 
     pub(super) fn stopped_launch(&self, thread_id: &str, child: &str, turn: u64) -> bool {
@@ -1399,7 +1404,7 @@ impl<'a> Recorded<'a> {
         turn: u64,
     ) -> Option<HelperStop> {
         if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
-            return Some(HelperStop::Thread(Instant::now()));
+            return Some(HelperStop::Thread(self.helper_stop_time(thread_id, turn)));
         }
         if let Some((owner, scope)) = self.unsaved_launch_stop(thread_id, session) {
             return (owner == turn).then_some(scope);
@@ -1432,7 +1437,7 @@ impl<'a> Recorded<'a> {
         }
         if let Some(original) = original {
             return (self.stop_caught(thread_id, original) || self.turn_stopped(thread_id, original))
-                .then(|| HelperStop::Thread(Instant::now()));
+                .then(|| HelperStop::Thread(self.helper_stop_time(thread_id, original)));
         }
         self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread)
     }

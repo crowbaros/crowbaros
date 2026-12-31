@@ -162,7 +162,7 @@ impl Service {
                 return self
                     .recorded()
                     .stop_held(thread_id)
-                    .then(|| HelperStop::Thread(Instant::now()));
+                    .then(|| HelperStop::Thread(self.recorded().helper_stop_time(thread_id, recorded_turn)));
             }
             self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn, launch)
         });
@@ -206,7 +206,7 @@ impl Service {
                 return self
                     .recorded()
                     .stop_held(thread_id)
-                    .then(|| HelperStop::Thread(Instant::now()));
+                    .then(|| HelperStop::Thread(self.recorded().helper_stop_time(thread_id, recorded_turn)));
             }
             if launch.turn.is_some() {
                 return self.stop_for_identified_launch(
@@ -225,7 +225,9 @@ impl Service {
                 .recorded()
                 .stopped_launch(thread_id, harness_subagent_id, recorded_turn)
         {
-            return Some(HelperStop::Thread(Instant::now()));
+            return Some(HelperStop::Thread(
+                self.recorded().helper_stop_time(thread_id, recorded_turn),
+            ));
         }
         match self.launcher_session(thread_id, harness_subagent_id) {
             Some(session) => self

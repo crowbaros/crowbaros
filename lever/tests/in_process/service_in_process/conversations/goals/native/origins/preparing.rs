@@ -185,13 +185,16 @@ fn a_repeated_stop_reaches_the_waiting_prompt_report_and_whole_session_once_each
     let prompt = json!({"op":"stop","thread":thread,"turn":3});
     assert_eq!(book.call(prompt.clone())["reply"], "ok");
     assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), Some(3))]);
     assert_eq!(book.call(prompt.clone())["reply"], "ok");
     assert!(task_cancellations(&book.harness).is_empty());
     stop(&mut book, &thread, &first);
     assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), None)]);
     let whole = json!({"op":"stop","thread":thread});
     assert_eq!(book.call(whole.clone())["reply"], "ok");
     assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert!(book.harness.take_cancelled_prompts().is_empty());
     assert_eq!(book.call(whole)["reply"], "ok");
     assert_eq!(book.call(prompt)["reply"], "ok");
     assert!(task_cancellations(&book.harness).is_empty());
