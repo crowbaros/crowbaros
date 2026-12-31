@@ -3564,9 +3564,12 @@ Apply these rules at each step of a
   and reaped exits, [Lever’s process checks](../lever/src/sys/process.rs)
   require the recorded leader’s exact start time and a member born no
   earlier. Apply the same check when excluding another harness’s
-  processes. A departed leader can leave members behind. Remove its
-  registration when the last member exits, even if the slot already
-  runs another harness. An unreadable leader cannot confirm membership.
+  processes. A worker in another verified harness session stays
+  with that session even if its process group has the old number
+  and its group leader has exited. A departed leader can leave
+  members behind. Check for an empty group even when the adapter
+  reaped its own transport or another thread received the exit.
+  Remove the registration when the last member exits. An unreadable leader cannot confirm membership.
   A verified control group determines the owner of an exit and takes
   precedence over a pending fallback Stop.
 - **Check what the operating system can confirm.** Activity,

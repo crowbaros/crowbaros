@@ -351,17 +351,7 @@ fn task_children(pid: u32) -> Option<Vec<u32>> {
 /// Returns `true` when `pid` (alive or zombie) belongs to the POSIX process
 /// group `pgid` started at `started` (or has `ppid == pgid`).
 pub fn pid_in_process_group_including_zombie(pid: u32, pgid: u32, started: u64) -> bool {
-    let Some((process, _)) = LiveProcess::identity(pid) else {
-        return false;
-    };
-    (process.group == pgid || process.parent == pgid)
-        && GroupMember {
-            pid,
-            group: pgid,
-            started: process.started,
-        }
-        .belongs_to((pgid, started))
-        .unwrap_or(false)
+    LiveProcess::including_zombie(pid).is_some_and(|process| process.in_group_or_child((pgid, started)))
 }
 
 /// How a process ended, decoded from a Linux wait status (`waitpid`,
@@ -421,6 +411,7 @@ pub struct ReapedOrphan {
     pub pid: u32,
     pub command: Option<String>,
     pub pgrp: Option<u32>,
+    pub session: Option<u32>,
     pub start_time: Option<u64>,
     pub proc_cgroup: Option<String>,
     pub status: ProcessExitStatus,
@@ -480,6 +471,7 @@ pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
                 pid,
                 command,
                 pgrp,
+                session: fields.as_ref().and_then(|f| f.get(3)?.parse().ok()),
                 start_time: started,
                 proc_cgroup,
                 status: decode_wait_status(status),
@@ -1044,6 +1036,7 @@ pub(crate) struct LiveProcess {
     pub(crate) pid: u32,
     pub(crate) parent: u32,
     pub(crate) group: u32,
+    pub(crate) session: u32,
     pub(crate) started: u64,
 }
 
@@ -1051,6 +1044,7 @@ pub(crate) struct LiveProcess {
 pub(crate) struct GroupMember {
     pub(crate) pid: u32,
     pub(crate) group: u32,
+    pub(crate) session: u32,
     pub(crate) started: u64,
 }
 
@@ -1069,18 +1063,19 @@ fn current_group(leader: u32, started: u64) -> io::Result<bool> {
 }
 
 impl GroupMember {
-    fn fits(self, (leader, birth): (u32, u64)) -> bool {
-        self.group == leader
-            && birth != 0
-            && if self.pid == leader {
-                self.started == birth
+    fn matches_birth(pid: u32, started: u64, (leader, birth): (u32, u64)) -> bool {
+        birth != 0
+            && if pid == leader {
+                started == birth
             } else {
-                self.started >= birth
+                started >= birth
             }
     }
 
     pub(crate) fn belongs_to(self, group: (u32, u64)) -> io::Result<bool> {
-        Ok(self.fits(group) && (self.pid == self.group || current_group(group.0, group.1)?))
+        Ok(self.group == group.0
+            && Self::matches_birth(self.pid, self.started, group)
+            && (self.pid == self.group || current_group(group.0, group.1)?))
     }
 }
 
@@ -1089,6 +1084,7 @@ impl ReapedOrphan {
         Some(GroupMember {
             pid: self.pid,
             group: self.pgrp?,
+            session: self.session?,
             started: self.start_time?,
         })
     }
@@ -1099,8 +1095,23 @@ impl LiveProcess {
         GroupMember {
             pid: self.pid,
             group: self.group,
+            session: self.session,
             started: self.started,
         }
+    }
+
+    pub(crate) fn including_zombie(pid: u32) -> Option<Self> {
+        Some(Self::identity(pid)?.0)
+    }
+
+    pub(crate) fn in_group_or_child(self, group: (u32, u64)) -> bool {
+        (self.group == group.0 || self.parent == group.0)
+            && GroupMember {
+                group: group.0,
+                ..self.member()
+            }
+            .belongs_to(group)
+            .unwrap_or(false)
     }
 
     pub(crate) fn read(pid: u32) -> Option<Self> {
@@ -1116,6 +1127,7 @@ impl LiveProcess {
             pid,
             parent: fields.nth(1)?.parse().ok()?,
             group: fields.next()?.parse().ok()?,
+            session: fields.next()?.parse().ok()?,
             started: crowbar_ipc::process::start_time_from(&stat)?,
         };
         Some((process, live))
@@ -1220,12 +1232,7 @@ fn live_in_process_group(tree: &ProcessTree, pgid: u32, started: u64, excluded: 
     }
     let mut found = Vec::new();
     for &(pid, birth) in tree.groups.get(&pgid).into_iter().flatten() {
-        let member = GroupMember {
-            pid,
-            group: pgid,
-            started: birth,
-        };
-        if !excluded.contains(&pid) && member.fits((pgid, started)) {
+        if !excluded.contains(&pid) && GroupMember::matches_birth(pid, birth, (pgid, started)) {
             found.push(pid);
             found.extend(tree.descendants(pid));
         }

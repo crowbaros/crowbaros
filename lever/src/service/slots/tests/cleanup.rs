@@ -166,6 +166,7 @@ fn one_cleanup_pass_never_stops_a_replacement_through_a_stale_harness() {
             .harnesses
             .slots
             .insert(earlier.clone(), managed("instance", old, false, false));
+        let protected = service.thread_harness_identity("earlier").0;
         let current = HarnessKey::Thread("current".into());
         let mut keep = service.active_harness_pids(Some(&current));
         service.forget_thread_group_if_gone(&current, &keep);
@@ -182,6 +183,7 @@ fn one_cleanup_pass_never_stops_a_replacement_through_a_stale_harness() {
         finish_held_trees(&mut service);
         let status = worker.wait().unwrap();
         fs::remove_dir_all(dir).unwrap();
+        assert_eq!(protected, None);
         assert_eq!(owner.as_deref(), Some("current"));
         assert!(
             status.success() && !pending && keep.is_empty(),
@@ -195,7 +197,14 @@ fn one_cleanup_pass_forgets_a_replaced_harness_group_only_after_its_last_worker_
     if !sys::in_reaper_test() {
         return;
     }
-    for (reaped, survivor) in [(false, false), (false, true), (true, true), (true, false)] {
+    for (reaped, survivor, retired) in [
+        (false, false, false),
+        (false, true, false),
+        (true, true, false),
+        (true, false, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
         let (mut service, dir) = test_service("replaced-groups");
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let key = HarnessKey::Thread("book".into());
@@ -212,6 +221,9 @@ fn one_cleanup_pass_forgets_a_replaced_harness_group_only_after_its_last_worker_
             .slots
             .insert(key.clone(), managed("instance", stub, false, false));
         service.cgroups.record_fallback_process("book", old.0, old.1);
+        if retired {
+            service.cgroups.retire("book", None);
+        }
         if reaped {
             assert!(first.wait().unwrap().success());
             service.sync_fallback_pid(&key);
@@ -1406,6 +1418,64 @@ fn one_cleanup_pass_defers_a_retired_command_that_cannot_stop() {
     assert_eq!(project_cpu(&held), [("book", None), ("trip", Some(5))]);
     assert_eq!(project_cpu(&reports), [("book", None), ("trip", None)]);
     assert_eq!(after, [Some(5), None]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_a_missing_resume_retry_forgets_the_exited_transport_group() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("missing-resume");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let program = dir.join("fixture");
+    fs::write(
+        &program,
+        "#!/bin/sh\ncase \"$*\" in *--resume*) exit 1;; esac\nexec cat >/dev/null\n",
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let config = HarnessConfig {
+        id: "instance".into(),
+        name: "Fixture".into(),
+        program: program.to_str().unwrap().into(),
+        args: Vec::new(),
+        env: [("CLAUDE_CONFIG_DIR".into(), dir.to_str().unwrap().into())].into(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::ClaudeCode,
+    };
+    let options = HarnessLaunchOptions {
+        thread_id: Some("thread".into()),
+        ..Default::default()
+    };
+    let key = HarnessKey::Thread("thread".into());
+    let mut slot = managed("instance", StubHarness::new(None).0, false, false);
+    slot.harness = ProductionHarnessFactory.spawn(&config, options).unwrap();
+    service.harnesses.slots.insert(key.clone(), slot);
+    let harness = service.thread_harness_mut("thread").unwrap();
+    harness.ensure_session(
+        "thread",
+        1,
+        dir.to_str().unwrap(),
+        Some("11111111-1111-4111-8111-111111111111"),
+        &[],
+    );
+    let old = (harness.pid().unwrap(), harness.start_time().unwrap());
+    service.sync_fallback_pid(&key);
+    assert!(service.cgroups.tracks_fallback("thread", old));
+    until(|| {
+        service.frames_on_wake(&mut log);
+        service.thread_harness("thread").and_then(Harness::pid) != Some(old.0)
+    });
+    service.sync_fallback_pid(&key);
+    let harness = service.thread_harness("thread").unwrap();
+    let current = (harness.pid().unwrap(), harness.start_time().unwrap());
+    service.frames_on_wake(&mut log);
+    assert!(sys::pid_is_dead(old.0));
+    assert!(!service.cgroups.tracks_fallback("thread", old));
+    assert!(service.cgroups.tracks_fallback("thread", current));
+    assert!(!service.cgroups.retired("thread"));
+    service.kill_slot(&key, "end of test", &mut log);
     fs::remove_dir_all(dir).unwrap();
 }
 

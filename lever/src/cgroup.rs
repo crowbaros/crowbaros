@@ -544,6 +544,12 @@ impl CgroupManager {
         }
     }
 
+    pub(crate) fn empty_fallback_owners(&self) -> impl Iterator<Item = String> + '_ {
+        self.fallback_registrations()
+            .filter(|&((pgid, _), _)| sys::group_gone(pgid))
+            .map(|(_, thread)| thread.clone())
+    }
+
     pub(crate) fn forget_reaped_groups(&mut self) {
         self.ending_harnesses
             .retain(|&(pid, started)| !sys::identity_ended(pid, started));
@@ -563,15 +569,6 @@ impl CgroupManager {
                 self.remove_fallback_group(&owner.thread, identity);
                 self.clear_empty_retirement(&owner.thread);
             }
-        }
-        let empty: Vec<_> = self
-            .fallback_registrations()
-            .filter(|&((pgid, _), _)| sys::group_gone(pgid))
-            .map(|(group, thread)| (group, thread.clone()))
-            .collect();
-        for (group, thread) in empty {
-            self.remove_fallback_group(&thread, group);
-            self.clear_empty_retirement(&thread);
         }
         let gone: Vec<_> = self
             .ending_children
@@ -712,6 +709,29 @@ impl CgroupManager {
         self.fallback_target(pid) && self.fallback_member(pid, group)
     }
 
+    fn registered_session(&self, member: sys::GroupMember) -> Option<((u32, u64), &String)> {
+        if member.session == member.group || member.pid == member.group {
+            return None;
+        }
+        self.registered_groups().find(|&((pid, birth), _)| {
+            pid == member.session && birth <= member.started && sys::live_session(pid) == Some((pid, birth))
+        })
+    }
+
+    pub(crate) fn member_of(&self, member: sys::GroupMember, group: (u32, u64)) -> io::Result<bool> {
+        match self.registered_session(member) {
+            Some((owner, _)) => Ok(owner == group),
+            None => member.belongs_to(group),
+        }
+    }
+
+    pub(crate) fn member_including_zombie(&self, pid: u32, group: (u32, u64)) -> bool {
+        sys::LiveProcess::including_zombie(pid).is_some_and(|process| {
+            self.registered_session(process.member())
+                .map_or_else(|| process.in_group_or_child(group), |(owner, _)| owner == group)
+        })
+    }
+
     fn fallback_member(&self, pid: u32, group: (u32, u64)) -> bool {
         let Some(process) = sys::LiveProcess::read(pid) else {
             return false;
@@ -720,6 +740,9 @@ impl CgroupManager {
             return child.group == group;
         }
         process.in_harness(group, |candidate| {
+            if let Some((session, _)) = self.registered_session(candidate.member()) {
+                return session == group;
+            }
             candidate.group == group.0
                 || !self
                     .registered_groups()
@@ -814,15 +837,16 @@ impl CgroupManager {
             || self
                 .ending_groups
                 .iter()
-                .any(|(&group, owner)| owner.thread == thread && process.belongs_to(group).unwrap_or(false))
+                .any(|(&group, owner)| owner.thread == thread && self.member_of(process, group).unwrap_or(false))
     }
 
     pub(crate) fn ending_pid(&self, thread: &str, pid: u32) -> bool {
-        self.ending_groups.iter().any(|(&(group, birth), owner)| {
-            owner.thread == thread && sys::pid_in_process_group_including_zombie(pid, group, birth)
-        }) || self.ending_children.iter().any(|(&(child, birth), owner)| {
-            pid == child && owner.belongs_to(thread) && sys::start_time(pid) == Some(birth)
-        })
+        self.ending_groups
+            .iter()
+            .any(|(&group, owner)| owner.thread == thread && self.member_including_zombie(pid, group))
+            || self.ending_children.iter().any(|(&(child, birth), owner)| {
+                pid == child && owner.belongs_to(thread) && sys::start_time(pid) == Some(birth)
+            })
     }
 
     pub(crate) fn ending_group(&self, thread: &str, group: u32, started: u64) -> bool {
@@ -843,6 +867,9 @@ impl CgroupManager {
     fn fallback_owner(&self, member: sys::GroupMember) -> io::Result<Option<String>> {
         if let Some(child) = self.ending_children.get(&(member.pid, member.started)) {
             return Ok(child.thread.clone());
+        }
+        if let Some((_, thread)) = self.registered_session(member) {
+            return Ok(Some(thread.clone()));
         }
         for (group, thread) in self.registered_groups() {
             if member.belongs_to(group)? {
@@ -1023,7 +1050,7 @@ impl CgroupManager {
         // Also match un-reaped zombies in fallback PGIDs so wait(process_exited) can open a pidfd without racing.
         if let Some(groups) = self.fallback_groups.get(thread_id) {
             for &(pgid, started) in groups {
-                if sys::pid_in_process_group_including_zombie(pid, pgid, started) {
+                if self.member_including_zombie(pid, (pgid, started)) {
                     return self.fallback_target(pid);
                 }
             }
@@ -1463,6 +1490,7 @@ mod tests {
         let orphan = sys::ReapedOrphan {
             pid: process.pid,
             pgrp: Some(process.group),
+            session: Some(process.session),
             start_time: Some(process.started),
             proc_cgroup: None,
             command: None,
@@ -2308,6 +2336,7 @@ mod tests {
         let mut orphan = sys::ReapedOrphan {
             pid,
             pgrp: Some(pid),
+            session: Some(pid),
             start_time: Some(started),
             proc_cgroup: Some(format!("0::{path}\n")),
             command: Some("cat".into()),

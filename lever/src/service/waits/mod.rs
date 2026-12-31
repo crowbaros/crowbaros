@@ -570,7 +570,9 @@ impl Service {
     /// them: what tells a thread's own processes from theirs.
     pub(super) fn thread_harness_identity(&self, thread_id: &str) -> (Option<u32>, Vec<u32>) {
         let key = super::HarnessKey::Thread(thread_id.to_string());
-        let harness_pid = self.thread_harness(thread_id).and_then(crate::harness::Harness::pid);
+        let harness_pid = self
+            .thread_harness(thread_id)
+            .and_then(super::slots::protected_harness_pid);
         let mut other_harnesses = self.active_harness_pids(Some(&key));
         other_harnesses.extend(self.departing_pids_of(&key));
         (harness_pid, other_harnesses)
@@ -662,6 +664,7 @@ impl Service {
                 exited.insert(tid);
             }
         }
+        exited.extend(self.cgroups.empty_fallback_owners());
         for tid in exited {
             if self.cgroups.retired(&tid) {
                 self.retired_child_exited(&tid);

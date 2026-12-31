@@ -543,11 +543,17 @@ fn project_budgets_recognize_only_the_registered_owner_and_never_elevate_an_unkn
 
 #[test]
 fn machine_activity_a_reused_group_number_cannot_hide_a_command_or_an_adopted_worker() {
-    use std::io::{BufRead, BufReader};
-
     if !sys::in_reaper_test() {
         return;
     }
+    for older in [true, false] {
+        command_in_reused_group(older);
+    }
+}
+
+fn command_in_reused_group(older: bool) {
+    use std::io::{BufRead, BufReader};
+
     let program = r#"import os, subprocess, sys
 command = subprocess.Popen(["sleep", "30"], start_new_session=True)
 print(command.pid, flush=True)
@@ -570,7 +576,9 @@ sys.stdin.read()
     groups.prepare_work("other", Some("book"), None).unwrap();
     groups.prepare_work("current", Some("trip"), None).unwrap();
     groups.record_fallback_process("other", command, sys::start_time(command).unwrap() - 1);
-    groups.record_fallback_process("other", launcher, sys::start_time(worker).unwrap() + 1);
+    let birth = sys::start_time(worker).unwrap();
+    let stale = if older { birth - 1 } else { birth + 1 };
+    groups.record_fallback_process("other", launcher, stale);
     groups.record_fallback_process("current", harness.id(), sys::start_time(harness.id()).unwrap());
     let mut rows = [row("other", "book"), row("current", "trip")];
     Inspection {
@@ -579,6 +587,9 @@ sys.stdin.read()
     }
     .measure(&mut rows);
     let visible = groups.thread_child_pids("current", Some(harness.id()), &[]);
+    let owner = groups.thread_id_for_pid(worker);
+    let stale_stop = groups.claim_fallback(worker, (launcher, stale));
+    let stale_wait = groups.pid_belongs_to_thread("other", worker, None, &[]);
     let mut pending = {
         let _pass = sys::cleanup_pass();
         groups.kill_thread_group("current", &[])
@@ -601,6 +612,8 @@ sys.stdin.read()
         ended
     });
     reap_workers(&children, &[]);
+    assert_eq!(owner.as_deref(), Some("current"));
+    assert!(!stale_stop && !stale_wait);
     assert_eq!(stopped, [true, true]);
     assert!(rows[0].processes.is_empty());
     for child in children {
@@ -665,6 +678,7 @@ fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_gro
         pid: process.pid,
         command: None,
         pgrp: Some(process.group),
+        session: Some(process.session),
         start_time: Some(process.started),
         proc_cgroup: Some(format!("0::{path}\n")),
         status: crate::sys::decode_wait_status(0),
@@ -686,10 +700,12 @@ fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_gro
     running.root_dir.clone_from(&groups.root_dir);
     let moved = orphan("/example/threads/.projects/book/editor/task");
     assert_eq!(running.thread_id_for_orphan(&moved).as_deref(), Some("editor"));
-    running.forget_reaped_groups();
+    assert!(running.empty_fallback_owners().next().is_none());
     assert!(running.tracks_fallback("other", (group, birth)));
     assert!(leader.wait().unwrap().success());
-    running.forget_reaped_groups();
+    for thread in running.empty_fallback_owners().collect::<Vec<_>>() {
+        running.prune_empty_fallback_groups(&thread, &[]);
+    }
     assert!(!running.tracks_fallback("other", (group, birth)));
 }
 

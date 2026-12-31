@@ -770,7 +770,7 @@ impl Service {
         self.cgroups.ending_member(thread, member)
             || self
                 .rechecking_groups(thread)
-                .any(|group| member.belongs_to(group).unwrap_or(false))
+                .any(|group| self.cgroups.member_of(member, group).unwrap_or(false))
     }
 
     pub(super) fn wait_processes(
@@ -811,7 +811,7 @@ impl Service {
         if next.is_none() {
             if self
                 .rechecking_groups(thread)
-                .any(|(group, birth)| crate::sys::pid_in_process_group_including_zombie(pid, group, birth))
+                .any(|group| self.cgroups.member_including_zombie(pid, group))
                 || self.cgroups.ending_pid(thread, pid)
             {
                 return true;
@@ -2971,7 +2971,11 @@ impl Service {
                 let keep = self.active_harness_pids(Some(&d.key));
                 self.forget_thread_group_if_gone(&d.key, &keep);
             } else if let Some(thread) = d.key.thread_id() {
-                self.cgroups.prune_empty_fallback_groups(thread, &[]);
+                if self.cgroups.retired(thread) {
+                    self.retired_child_exited(thread);
+                } else {
+                    self.cgroups.prune_empty_fallback_groups(thread, &[]);
+                }
             }
             let who = self.harness_label(&d.key, Some(&d.instance_id), Some(d.pid));
             let _ = log.write(Event::Harness, &format!("{who} {}", d.ending.describe()));
