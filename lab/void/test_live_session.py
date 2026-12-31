@@ -583,6 +583,14 @@ class Steps(unittest.TestCase):
             live_session.main(['up'])
         build.assert_not_called()
 
+    def test_only_a_scripted_session_needs_a_compiler(self):
+        for words, missing in ((['up'], 'cc'), (['up', '--harness', 'claude'], None)):
+            with self.subTest(words), patch.object(live_session.shutil, 'which', lambda name: name != 'cc'), \
+                    patch.object(live_session, 'lock_session', side_effect=KeyboardInterrupt), \
+                    self.assertRaises(SystemExit if missing else KeyboardInterrupt) as stopped:
+                live_session.main(words)
+            self.assertIn(missing or '', str(stopped.exception))
+
     def test_a_reload_restarts_what_differs_from_the_running_programs(self):
         for changed, expected in ((['shell'], ['shell']), (['lever', 'shell'], ['lever', 'shell']), ([], None),
                                   (['fulcrum'], SystemExit)):

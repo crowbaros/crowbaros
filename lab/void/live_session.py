@@ -60,7 +60,7 @@ AGENT_WINDOW = 'com.crowbaros.Agent'
 SHOWN = 'agent surface shown '
 WATCHED = {'fulcrum': FULCRUM / 'crowbar-compositor', 'lever': PROGRAMS / 'crowbar-lever',
            'shell': PROGRAMS / 'crowbaros-shell'}
-TOOLS = ('bwrap', 'sway', 'grim', 'xkbcli', 'cc')
+TOOLS = ('bwrap', 'sway', 'grim', 'xkbcli')
 IDLE_LIMIT = 2 * 3600
 STEP_LIMIT = 20
 START_LIMIT = 60
@@ -1089,10 +1089,11 @@ def lock_session(folder):
 
 
 def up(folder, options):
-    missing = [name for name in TOOLS if not shutil.which(name)]
+    names = list(dict.fromkeys(options.harness or [STUB]))
+    scripted = names == [STUB]
+    missing = [name for name in (*TOOLS, *(['cc'] if scripted else [])) if not shutil.which(name)]
     if missing:
         raise SystemExit(f"Missing on PATH: {', '.join(missing)}")
-    names = list(dict.fromkeys(options.harness or [STUB]))
     harnesses, logins, files, locks = {}, {}, {}, []
     try:
         window = str(watcher()) if options.window else None
@@ -1118,9 +1119,9 @@ def up(folder, options):
         (folder / 'released' / name).touch()
     for path in files:
         (folder / 'home' / path).parent.mkdir(mode=0o700, exist_ok=True)
-    if names == [STUB]:
+    if scripted:
         build_clock(folder)
-    request = dict(folder=str(folder), window=window, logins=logins, files=files, network=names != [STUB],
+    request = dict(folder=str(folder), window=window, logins=logins, files=files, network=not scripted,
                    session=dict(harnesses=harnesses, model=options.model, effort=options.effort, mode=options.mode))
     with (folder / 'session.log').open('wb') as log:
         keeper = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), 'keep'], stdin=subprocess.PIPE,

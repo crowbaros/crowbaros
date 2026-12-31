@@ -224,7 +224,7 @@ One user runs every program, so checks between accounts are not exercised.
 There is no launcher service, so saved themes, text size and starting apps are
 missing. Software draws the display, so use the [timing
 checks](#measure-interaction-performance) for any claim about speed. The host
-needs `bwrap`, `sway`, `grim`, `xkbcli` and `cc`.
+needs `bwrap`, `sway`, `grim` and `xkbcli`, and `cc` for a scripted session.
 
 ### Measure launch performance
 
