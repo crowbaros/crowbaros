@@ -144,6 +144,5 @@ fn a_second_identical_reader_still_limits_the_next_turn_after_its_sibling_is_rep
     work.finishes(child, 1);
     finish_experiment(&mut work, &given["tasks"][1], &system);
     finish_report(&mut work, 3);
-    asking::ask_before(&mut work.pair);
     check_reviewer_limit(&mut work);
 }
