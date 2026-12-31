@@ -7,6 +7,7 @@ mod capabilities;
 mod captures;
 mod catalog;
 mod closing;
+mod command_process;
 mod compaction;
 mod coords;
 mod decisions;

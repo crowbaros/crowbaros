@@ -35,7 +35,7 @@ use crowbar_protocol::lever::{
 };
 pub(super) use instructions::{Given, SessionStart};
 pub(super) use launches::Source;
-use launches::{ParentStop, ReportActivity, SessionLaunches, UnrecordedReport};
+use launches::{ParentStop, RecoveredCommand, ReportActivity, SessionLaunches, UnrecordedReport};
 use retries::AfterFailure;
 pub(super) use retries::{Missing, NextRead};
 pub(super) use search::{SearchAccess, SearchHits, SearchPage, SearchRecipient};
@@ -1505,24 +1505,31 @@ impl TurnTracker {
             .or_insert(owner);
     }
 
-    pub(super) fn defer_command_process(&mut self, thread: &str, call: &str, pid: u32) -> bool {
-        if self.command_owner(thread, call).is_none()
-            && let Some(session) = self.launches.get_mut(thread)
-            && (session.unresolved.contains_key(call) || session.report_command(None, call).is_some())
+    pub(super) fn command_process_ready(&mut self, thread: &str, helper: Option<&str>, call: &str, pid: u32) -> bool {
+        if self
+            .launches
+            .get_mut(thread)
+            .is_some_and(|session| session.defer_process(helper, call, pid))
         {
-            session
-                .deferred_processes
-                .entry(call.into())
-                .or_insert_with(|| pid.into());
-            return true;
+            return false;
         }
-        false
+        let Some(command) = self.moved_commands.get(thread).and_then(|calls| calls.get(call)) else {
+            return false;
+        };
+        match (helper, &command.subagent) {
+            (None, None) => true,
+            (Some(session), Some(id)) => self
+                .harness_children
+                .get(thread)
+                .and_then(|sessions| sessions.get(session))
+                .is_some_and(|runs| runs.iter().any(|run| &run.subagent_id == id)),
+            _ => false,
+        }
     }
 
     pub(super) fn clear_deferred_background(&mut self, thread: &str, call: &str) {
         if let Some(session) = self.launches.get_mut(thread) {
-            session.unresolved.remove(call);
-            session.deferred_processes.remove(call);
+            session.clear_deferred_background(call);
         }
     }
 
@@ -3666,7 +3673,7 @@ impl Service {
         call: &str,
         state: &ActState,
     ) -> bool {
-        self.track_command_state(thread, turn, helper, call, state, false)
+        self.track_command_state(thread, turn, helper, call, state, RecoveredCommand::default())
     }
 
     pub(super) fn track_harness_command(
@@ -3677,10 +3684,14 @@ impl Service {
         call: &str,
         state: &ActState,
     ) -> bool {
-        let already_cancelled = self.turns.launches.get_mut(thread).is_some_and(|session| {
-            session.command_was_cancelled(helper.map(|(_, session)| session), call, turn, state)
-        });
-        self.track_command_state(thread, turn, helper.map(|(id, _)| id), call, state, already_cancelled)
+        let recovered = self
+            .turns
+            .launches
+            .get_mut(thread)
+            .map_or_else(RecoveredCommand::default, |session| {
+                session.recover_command(helper.map(|(_, session)| session), call, turn, state)
+            });
+        self.track_command_state(thread, turn, helper.map(|(id, _)| id), call, state, recovered)
     }
 
     fn track_command_state(
@@ -3690,7 +3701,7 @@ impl Service {
         helper: Option<&str>,
         call: &str,
         state: &ActState,
-        already_cancelled: bool,
+        recovered: RecoveredCommand,
     ) -> bool {
         let changed = self.turns.note_moved_command(thread, turn, helper, call, state);
         if changed {
@@ -3699,13 +3710,8 @@ impl Service {
         if !changed || *state != ActState::Background {
             return changed;
         }
-        if helper.is_none()
-            && let Some(session) = self.turns.launches.get_mut(thread)
-        {
-            session.unresolved.remove(call);
-            if let Some(report) = session.deferred_processes.remove(call) {
-                self.watch_command(thread, call.into(), report);
-            }
+        if let Some(report) = recovered.process {
+            self.watch_command(thread, call.into(), report);
         }
         let ends_harness = self.turns.stop_deadline_ends_harness(thread, Some(turn), helper);
         let helper_stop = helper.and_then(|id| self.turns.helper_stop(thread, id));
@@ -3733,7 +3739,7 @@ impl Service {
             } else {
                 CommandStop::Scoped(asked)
             });
-            if !already_cancelled {
+            if !recovered.cancelled {
                 self.stop_command(thread, call, CommandScope::Related);
             }
         }
@@ -5353,6 +5359,7 @@ impl Service {
                 source,
                 activity: ReportActivity::AwaitingEnd,
             });
+            self.await_report_processes(thread);
         }
     }
 
@@ -5531,6 +5538,7 @@ impl Service {
         let recovered = held && self.turns.has_unrecorded_report(thread_id);
         if held {
             self.turns.record_held_report(thread_id, &session_id, turn);
+            self.track_held_report(thread_id, turn, recovered);
             self.cancel_parent(thread_id, &session_id, whole_thread, None);
         }
         let report_from = if let Some((source, reference)) = report

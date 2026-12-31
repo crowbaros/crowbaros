@@ -1,5 +1,6 @@
 use super::ReportHelper;
 use crate::harness::{LaunchEvent, LaunchSender, OwnTurnSource};
+use crate::service::command_process::ReportedProcess;
 use crowbar_protocol::lever::{ActState, SubagentState};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -14,8 +15,14 @@ pub(super) struct SessionLaunches {
     pub(super) helpers: HashMap<String, ReportHelper>,
     commands: HashMap<ReportCall, (Source, ReportCommandState)>,
     pub(super) unresolved: HashMap<String, Option<Source>>,
-    pub(super) deferred_processes: HashMap<String, crate::service::slots::ReportedProcess>,
+    deferred_processes: HashMap<ReportCall, ReportedProcess>,
     pub(super) parent_stop: Option<ParentStop>,
+}
+
+#[derive(Default)]
+pub(super) struct RecoveredCommand {
+    pub(super) cancelled: bool,
+    pub(super) process: Option<ReportedProcess>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -188,6 +195,7 @@ impl SessionLaunches {
         let key = ReportCall::new(helper, call);
         if matches!(state, Some(ActState::Stopped | ActState::Done | ActState::Failed)) {
             self.commands.remove(&key);
+            self.deferred_processes.remove(&key);
             return false;
         }
         let (_, status) = self
@@ -205,30 +213,52 @@ impl SessionLaunches {
         can_stop
     }
 
-    pub(super) fn command_was_cancelled(
+    pub(super) fn defer_process(&mut self, helper: Option<&str>, call: &str, pid: u32) -> bool {
+        if helper.is_none() && self.unresolved.contains_key(call) || self.report_command(helper, call).is_some() {
+            self.deferred_processes
+                .entry(ReportCall::new(helper, call))
+                .or_insert_with(|| pid.into());
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn clear_deferred_background(&mut self, call: &str) {
+        self.unresolved.remove(call);
+        if !self.deferred_processes.is_empty() {
+            self.deferred_processes.remove(&ReportCall::new(None, call));
+        }
+    }
+
+    pub(super) fn recover_command(
         &mut self,
         helper: Option<&str>,
         call: &str,
         turn: u64,
         state: &ActState,
-    ) -> bool {
-        if self.commands.is_empty() {
-            return false;
+    ) -> RecoveredCommand {
+        if helper.is_none() && *state == ActState::Background {
+            self.unresolved.remove(call);
+        }
+        if self.commands.is_empty() && self.deferred_processes.is_empty() {
+            return RecoveredCommand::default();
         }
         let key = ReportCall::new(helper, call);
-        let Some(&(source, status)) = self.commands.get(&key) else {
-            return false;
-        };
-        let belongs = source.turn() == Some(turn);
-        if !belongs
-            || matches!(
-                state,
-                ActState::Background | ActState::Done | ActState::Failed | ActState::Stopped
-            )
-        {
+        let previous = self.commands.get(&key).copied();
+        let belongs = previous.is_none_or(|(source, _)| source.turn() == Some(turn));
+        if !belongs || matches!(state, ActState::Done | ActState::Failed | ActState::Stopped) {
             self.commands.remove(&key);
+            self.deferred_processes.remove(&key);
+            return RecoveredCommand::default();
         }
-        belongs && status == ReportCommandState::Stopping
+        if *state != ActState::Background {
+            return RecoveredCommand::default();
+        }
+        self.commands.remove(&key);
+        RecoveredCommand {
+            cancelled: matches!(previous, Some((_, ReportCommandState::Stopping))),
+            process: self.deferred_processes.remove(&key),
+        }
     }
 
     pub(super) fn end_report(&mut self) {

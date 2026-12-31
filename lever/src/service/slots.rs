@@ -3,7 +3,7 @@
 mod limits;
 mod processes;
 
-pub(super) use processes::ReportedProcess;
+use super::command_process::ReportedProcess;
 
 use super::compaction::{Candidate, LiveContext, shows_usage};
 use super::instance_resolve::LaunchSecrets;
@@ -1904,6 +1904,24 @@ impl Service {
     pub(super) fn begin_process_tracking(&mut self, thread: &str, turn: u64) {
         if let Some(processes) = self.thread_processes(thread) {
             processes.begin(turn);
+        }
+    }
+
+    pub(super) fn await_report_processes(&mut self, thread: &str) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.await_report();
+        }
+    }
+
+    pub(super) fn forget_report_processes(&mut self, thread: &str) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.forget_report();
+        }
+    }
+
+    pub(super) fn track_held_report(&mut self, thread: &str, turn: u64, recovered: bool) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.track_report(turn, recovered);
         }
     }
 

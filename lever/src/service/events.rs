@@ -630,11 +630,17 @@ impl Service {
             ),
             HarnessEvent::CommandProcess {
                 thread_id,
+                harness_subagent_id,
                 harness_call_id,
                 pid,
             } => {
                 if key.thread_id() == Some(&thread_id)
-                    && !self.turns.defer_command_process(&thread_id, &harness_call_id, pid)
+                    && self.turns.command_process_ready(
+                        &thread_id,
+                        harness_subagent_id.as_deref(),
+                        &harness_call_id,
+                        pid,
+                    )
                 {
                     self.watch_command(&thread_id, harness_call_id, pid);
                 }
@@ -718,6 +724,7 @@ impl Service {
                 None => {
                     if key.thread_id() == Some(&thread_id) {
                         self.turns.unrecorded_report_ended(&thread_id);
+                        self.forget_report_processes(&thread_id);
                     }
                     Effects::default()
                 }

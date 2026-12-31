@@ -10,8 +10,9 @@ mod connection;
 mod route;
 mod scan;
 mod terminals;
+use crate::service::command_process::{Process, ProcessId, ReportedProcess};
 use connection::Connections;
-use scan::{Child, Families, Listener, Process, ProcessId};
+use scan::{Child, Families, Listener};
 
 #[cfg(test)]
 fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
@@ -28,14 +29,6 @@ pub(in crate::service) struct Owner {
     pub(in crate::service) helper: Option<String>,
 }
 
-pub(in crate::service) struct ReportedProcess(Option<Process>);
-
-impl From<u32> for ReportedProcess {
-    fn from(pid: u32) -> Self {
-        Self(Process::open(pid))
-    }
-}
-
 struct Prompt {
     owner: Owner,
     began: u64,
@@ -44,6 +37,7 @@ struct Prompt {
 #[derive(Default)]
 pub(super) struct Processes {
     prompts: Vec<Prompt>,
+    unrecorded_report: Option<u64>,
     commands: HashSet<Owner>,
     group_stop: GroupStop,
     checked_idle: Option<Instant>,
@@ -163,9 +157,26 @@ impl Processes {
     pub(super) fn begin(&mut self, turn: u64) {
         self.connection = None;
         self.group_stop = GroupStop::None;
+        self.track_report(turn, false);
+    }
+
+    pub(super) fn await_report(&mut self) {
+        self.unrecorded_report = Some(sys::boot_ticks());
+    }
+
+    pub(super) fn forget_report(&mut self) {
+        self.unrecorded_report = None;
+    }
+
+    pub(super) fn track_report(&mut self, turn: u64, recovered: bool) {
+        let began = self
+            .unrecorded_report
+            .take()
+            .filter(|_| recovered)
+            .unwrap_or_else(sys::boot_ticks);
         self.prompts.push(Prompt {
             owner: Owner { turn, helper: None },
-            began: sys::boot_ticks(),
+            began,
         });
     }
 
@@ -497,6 +508,7 @@ impl Processes {
     fn owners(&mut self, children: &[Child]) -> HashMap<ProcessId, Owner> {
         let mut owners = HashMap::new();
         let mut by_pid = HashMap::new();
+        let pending = self.unrecorded_report.map(|start| (start, self.reported_roots()));
         for child in children {
             let id = child.process.id;
             let parent = child.parent.and_then(|pid| by_pid.get(&pid));
@@ -505,6 +517,12 @@ impl Processes {
                 .get(&id)
                 .or_else(|| parent.and_then(|key| owners.get(key)))
                 .or_else(|| {
+                    if let Some((start, reported)) = &pending
+                        && id.started >= *start
+                        && !reported.contains(&id)
+                    {
+                        return None;
+                    }
                     self.prompts
                         .iter()
                         .rev()
