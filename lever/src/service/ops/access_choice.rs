@@ -51,7 +51,7 @@ impl WorkingTurn {
             wait_spec: self.wait_spec.clone(),
             check_launch: self.launch.is_some(),
             first: self.launch.as_ref().is_some_and(|launch| launch.session.is_some()),
-            handoff: self.task_context == Some(TaskContext::Handoff),
+            handoff: self.is_handoff(),
             follow_up: self.is_follow_up(),
             parked_assignment: self.parked_assignment(),
             harness_command: Some(self.harness_command),
@@ -155,7 +155,7 @@ impl Service {
             active.effort_required = held.effort_required.unwrap_or(active.desired_effort.is_some());
             active.desired_switches = held.switches;
             if held.handoff {
-                active.task_context = Some(TaskContext::Handoff);
+                active.task_context = Some(TaskContext::Handoff(held.parked_assignment));
                 active.handoff_pending = !active.harness_command;
             }
             if let Some(mut pending) = held.pending_move {

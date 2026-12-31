@@ -1085,7 +1085,7 @@ impl Service {
             return Err(invalid.into());
         }
         let pending = active.move_commit.as_ref().filter(|mc| !mc.committed);
-        if active.task_context == Some(super::turns::TaskContext::Handoff)
+        if active.is_handoff()
             && (pending.is_some() || active.carries_persons_goals() && active.handoff_pending)
             && record.has_open_goals(thread)?
         {

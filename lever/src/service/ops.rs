@@ -4548,7 +4548,10 @@ impl Service {
     fn returning_to_goal(&self, thread: &str, active: &WorkingTurn) -> bool {
         active.wait_spec.is_some()
             || active.private_input.is_some()
-            || matches!(active.task_context, Some(TaskContext::Report(_)))
+            || matches!(
+                active.task_context,
+                Some(TaskContext::Report(_) | TaskContext::Handoff(Some(_)))
+            ) && !active.from_person
                 && !matches!(
                     self.recorded().goal_turn(thread, active.turn),
                     Ok(crate::store::GoalTurn::Unscoped)
@@ -4567,7 +4570,7 @@ impl Service {
                     active.task_context,
                     active.launch.is_some(),
                     self.returning_to_goal(thread, active)
-                        || active.task_context == Some(TaskContext::Handoff)
+                        || active.task_context == Some(TaskContext::Handoff(None))
                             && self.recorded().has_open_goals(thread).unwrap_or(true),
                 )
             })
@@ -4590,7 +4593,7 @@ impl Service {
                     session: session.to_owned(),
                     folders: self.folder_rules(cwd),
                 }
-            } else if context == Some(TaskContext::Handoff)
+            } else if context == Some(TaskContext::Handoff(None))
                 || context == Some(TaskContext::Report(None)) && !self.recheck_after_pause(&child)
                 || continuation && context.is_none()
             {
@@ -4655,7 +4658,7 @@ impl Service {
             let folders = &checked.session;
             let current = result.folder()?;
             if !folders.first()?.is(&current.cwd, &current.identity)
-                || (active.task_context != Some(TaskContext::Handoff) || active.folder.is_some())
+                || (active.task_context != Some(TaskContext::Handoff(None)) || active.folder.is_some())
                     && active.folder != Some(FolderFingerprint::checked(folders))
                 || !self.session_matches_folders(thread, folders)
             {
@@ -4664,7 +4667,7 @@ impl Service {
             self.checked_thread_folder(thread, &active.cwd, checked.projects(), result.checked_copy.as_ref())
                 .ok()
         });
-        if active.task_context == Some(TaskContext::Handoff) {
+        if active.task_context == Some(TaskContext::Handoff(None)) {
             if let Some(meta) = checked
                 && self.recorded().is_goal_conversation(thread)
             {
@@ -4724,7 +4727,10 @@ impl Service {
                             && !h.is_subagent_session(&session)
                     }) =>
             {
-                if matches!(active.task_context, Some(TaskContext::Report(_))) {
+                if matches!(
+                    active.task_context,
+                    Some(TaskContext::Report(_) | TaskContext::Handoff(_))
+                ) {
                     return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
                 }
                 return self.send_ready_prompt(thread, session, None, log);
@@ -4763,7 +4769,7 @@ impl Service {
         };
         let evidence = match active.task_context {
             Some(TaskContext::Report(_)) => TaskEvidence::Report(turn),
-            Some(TaskContext::Handoff) => TaskEvidence::Handoff(turn),
+            Some(TaskContext::Handoff(_)) => TaskEvidence::Handoff(turn),
             Some(TaskContext::Delegate | TaskContext::FollowUp(_)) | None => return Vec::new(),
         };
         if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
@@ -4773,7 +4779,7 @@ impl Service {
             }
             return self.fail_turn(thread, turn, &message, log);
         }
-        let tasks = if active.task_context == Some(TaskContext::Handoff) && !active.harness_command {
+        let tasks = if active.is_handoff() && !active.harness_command {
             match self.task_handoff(thread, turn, &folder.cwd) {
                 Ok(context) => context,
                 Err(message) => return self.fail_turn(thread, turn, &message, log),
@@ -4962,7 +4968,7 @@ impl Service {
         if matches!(
             active.task_context,
             Some(TaskContext::Delegate | TaskContext::Report(_))
-        ) || active.is_follow_up() && self.limited_slot(child).is_none()
+        ) || (active.is_follow_up() || active.is_handoff()) && self.limited_slot(child).is_none()
         {
             return self.checked_delegate_prompt(child, turn, folders, result, log);
         }
@@ -4998,6 +5004,9 @@ impl Service {
                 return self.fail_turn(child, turn, why, log);
             }
         };
+        if active.is_handoff() {
+            return self.checked_parent_prompt(child, turn, session_id, result.folder(), log);
+        }
         let experiment = self
             .limited_slot(child)
             .is_some_and(|(_, session, _)| session.system_copy);
@@ -5127,8 +5136,11 @@ impl Service {
         let Some(active) = self.turns.working_turn(child) else {
             return Vec::new();
         };
-        let report = matches!(active.task_context, Some(TaskContext::Report(_)));
-        let goal = active.wait_spec.is_some() || report && self.returning_to_goal(child, active);
+        let parent = matches!(
+            active.task_context,
+            Some(TaskContext::Report(_) | TaskContext::Handoff(_))
+        );
+        let goal = active.wait_spec.is_some() || parent && self.returning_to_goal(child, active);
         let session = match self.verified_delegate_session(child, active.into(), folders, result) {
             Ok(session) => session,
             Err(_) if goal => {
@@ -5144,7 +5156,7 @@ impl Service {
         if goal || active.is_follow_up() && active.needs_return_folder() {
             return self.checked_goal_prompt(child, turn, session, result, log);
         }
-        if report {
+        if parent {
             return self.checked_parent_prompt(child, turn, session, result.folder(), log);
         }
         if active.is_follow_up() {
@@ -5686,7 +5698,7 @@ impl Service {
         } else if (target.move_commit.is_some() || target.needs_handoff && !defer_goals)
             && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
         {
-            Some(TaskContext::Handoff)
+            Some(TaskContext::Handoff(parked_assignment))
         } else if matches!(origin, SendOrigin::TaskResult(..))
             && !matches!(self.recorded().read_only_thread(&target.thread_id), Ok(Some(_)))
         {
@@ -5704,7 +5716,8 @@ impl Service {
         let handoff_pending = handoff_prompt.is_some()
             || !is_slash
                 && !defer_goals
-                && (target.handoff_kind == Some(HandoffKind::Tasks) || task_context == Some(TaskContext::Handoff));
+                && (target.handoff_kind == Some(HandoffKind::Tasks)
+                    || matches!(task_context, Some(TaskContext::Handoff(_))));
         if reconnect
             && let Some(session) = target.existing_session_id.as_deref()
             && self.lost_idle_connection(&thread_key, &target.instance_id, session)
