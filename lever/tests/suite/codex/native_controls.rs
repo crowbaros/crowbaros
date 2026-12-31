@@ -510,3 +510,37 @@ fn a_helper_waiting_for_its_launch_shows_no_controls_until_it_has_an_owner() {
     let saved = resume(&mut peer, &thread);
     assert_eq!(saved["turns"][1]["subagents"][0]["controls"], resolved["controls"]);
 }
+
+#[test]
+fn a_stopped_sender_stops_nested_helpers_when_their_launcher_is_identified() {
+    for (steps, launcher_state) in [("nested named", "stopped"), ("nested named, helper ends", "done")] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("hold-interrupt"), "").unwrap();
+        let mut lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let (thread, turn) = send(&mut peer, None, "network: helper starts, helper ends, parent ends");
+        turn_events(&mut peer, &thread, turn);
+        let input = format!("network: sibling starts, helper continues, {steps}, parent says, sibling follows");
+        send(&mut peer, Some(&thread), &input);
+        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Still here. ");
+        let mut other = handshake(&lever.surface);
+        let before = resume(&mut other, &thread);
+        let sender = &before["turns"][1]["subagents"][0];
+        assert_eq!(sender["title"], "Sibling", "{before}");
+        let stop =
+            json!({"op":"stop-subagent","thread":thread,"subagent":sender["subagent"],"run":sender["controls"]["run"]});
+        assert_eq!(call(&mut other, stop)["reply"], "ok");
+        std::fs::write(dir.0.join("name-sender"), "").unwrap();
+        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Sender named.");
+        let during = resume(&mut other, &thread);
+        let reader = &during["turns"][1]["subagents"][2];
+        assert_eq!(reader["title"], "Reader", "{during}");
+        assert!(reader.get("controls").is_none(), "{reader}");
+        lever.kill_and_wait();
+        let restarted = start(&dir.0);
+        let saved = resume(&mut handshake(&restarted.surface), &thread);
+        let rows = &saved["turns"][1]["subagents"];
+        let states = [0, 1, 2].map(|n| rows[n]["state"].as_str().unwrap());
+        assert_eq!(states, ["stopped", launcher_state, "stopped"], "{rows}");
+    }
+}

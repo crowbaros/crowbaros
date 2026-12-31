@@ -1327,6 +1327,14 @@ for line in sys.stdin:
                            "senderThreadId": sid, "receiverThreadIds": ["worker"], "agentsStates": {}}
                     emit("item/started", turnId=str(turn), item={**act, "status": "inProgress"})
                     emit("item/completed", turnId=str(turn), item={**act, "status": "completed"})
+                elif step == "sibling follows":
+                    while not (home / "name-sender").exists():
+                        time.sleep(.01)
+                    act = {"type": "collabAgentToolCall", "id": f"passed-{turn}", "tool": "sendInput",
+                           "senderThreadId": "sibling", "receiverThreadIds": ["worker"], "agentsStates": {}}
+                    emit("item/started", threadId="sibling", turnId="sibling-turn", item={**act, "status": "inProgress"})
+                    emit("item/completed", threadId="sibling", turnId="sibling-turn", item={**act, "status": "completed"})
+                    emit("item/agentMessage/delta", turnId=str(turn), itemId="named", delta="Sender named.")
                 elif step == "helper continues":
                     helper_turn = f"more-{turn}"
                     emit("turn/started", threadId="worker", turn={"id": helper_turn})
