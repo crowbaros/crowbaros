@@ -1791,4 +1791,42 @@ mod tests {
             assert!(name.len() <= avail, "avail={avail}, name={name}");
         }
     }
+    #[test]
+    fn recovered_sibling_keeps_its_verified_placement_after_copy_retry() {
+        for (copy, refusal) in [(true, false), (false, true), (true, true)] {
+            let state = tempfile::tempdir().unwrap();
+            let mut log = Log::open(state.path().join("lever.log")).unwrap();
+            let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
+            std::fs::write(leaf.join("project-action/cgroup.events"), "populated 0\n").unwrap();
+            let db = rusqlite::Connection::open(database_in(state.path())).unwrap();
+            db.execute("UPDATE threads SET project_id='book' WHERE id='writer'", [])
+                .unwrap();
+            if copy {
+                db.execute(
+                    "UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:writer'",
+                    [],
+                )
+                .unwrap();
+            }
+            if refusal {
+                db.execute_batch("CREATE TRIGGER refuse_save BEFORE INSERT ON meta WHEN NEW.key='process_group:writer' BEGIN SELECT RAISE(ABORT,'full'); END;").unwrap();
+            }
+            let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();
+            if refusal {
+                db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+            }
+            groups.confirm_vacancies(|owner, group| store.save_vacant_group(owner, group));
+            groups.release_drained_copies(|owner, copy, kind| store.release_group_copy(owner, copy, kind));
+            assert!(!groups.action_uses_copy("book", "draft"));
+            assert!(groups.retired("writer"));
+            assert!(groups.group_draining("writer"));
+            let action = groups.project_action_running("writer");
+            let known = groups.thread_dir("writer").as_ref() == Some(&leaf);
+            let ready = groups.prepare_work("writer", Some("book"), None);
+            assert!(
+                !action && known && ready.is_ok(),
+                "copy={copy}, refusal={refusal}, action={action}, known={known}, ready={ready:?}"
+            );
+        }
+    }
 }

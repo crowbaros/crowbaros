@@ -361,7 +361,19 @@ impl CgroupManager {
         if !group.standalone {
             self.groups.unverified.insert(id.into(), group.clone());
         }
+        self.remember_reserved_copy(id, group);
+    }
+
+    fn remember_reserved_copy(&mut self, id: &str, group: &SavedGroup) {
         if let Some(mut reservation) = group.reservation(id) {
+            if self
+                .groups
+                .reserved_copies
+                .iter()
+                .any(|copy| copy.owner == id && copy.copy == reservation.copy)
+            {
+                return;
+            }
             if let Some(threads) = self.threads_dir() {
                 reservation.observe(&threads);
             }
@@ -437,15 +449,22 @@ impl CgroupManager {
     ) {
         for (id, update) in updates {
             let Some(prior) = saved.get(&id) else { continue };
-            let pending = match update {
-                None => prior.standalone && prior.copy.is_some(),
-                Some(next) => {
-                    prior.copy.is_some() && next.copy.is_none()
-                        || prior.identity != SavedIdentity::Vacant && next.identity == SavedIdentity::Vacant
-                }
-            };
+            let copy_cleared = update
+                .as_ref()
+                .is_some_and(|next| prior.copy.is_some() && next.copy.is_none());
+            let vacancy_cleared = update
+                .as_ref()
+                .is_some_and(|next| prior.identity != SavedIdentity::Vacant && next.identity == SavedIdentity::Vacant);
+            let pending =
+                update.is_none() && prior.standalone && prior.copy.is_some() || copy_cleared || vacancy_cleared;
             if pending {
-                self.remember_unverified_group(&id, prior);
+                let verified_owner =
+                    copy_cleared && self.groups.threads.get(&id).is_some_and(|leaf| leaf.dir.current());
+                if verified_owner {
+                    self.remember_reserved_copy(&id, prior);
+                } else {
+                    self.remember_unverified_group(&id, prior);
+                }
             }
         }
     }
