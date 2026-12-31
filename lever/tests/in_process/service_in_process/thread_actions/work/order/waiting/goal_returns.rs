@@ -652,6 +652,46 @@ fn claimed_reader() -> (Working, String, String) {
 }
 
 #[test]
+fn a_promoted_reader_rechecks_its_session_and_receives_its_claimed_report_once() {
+    for changed in [false, true] {
+        let (mut work, _, reader) = claimed_reader();
+        let task = work.task_id(&reader);
+        open_on(&mut work, &reader, &reader, "read-only+never", "gpt");
+        let pair = &mut work.pair;
+        pair.service.start_prompt_checks_for_test(&mut pair.log);
+        let old = pair
+            .service
+            .hold_prompt_folder_for_test(&reader)
+            .expect("an assignment folder check");
+        old(&mut pair.service);
+        pair.service.expire_project_checks_for_test();
+        let promoted = by_person(pair, &json!({"op":"promote","thread":reader,"task":task}));
+        assert_eq!(promoted["reply"], "ok", "{promoted}");
+        if changed {
+            pair.harness.set_session_mode(&reader, FULL);
+        }
+        let prompt = work.prompt_in(&reader, 2);
+        if changed {
+            assert!(prompt.is_none());
+            assert_eq!(work.turn_state(&reader, 2), "failed");
+        } else {
+            let prompt = prompt.expect("the independent reader receives the report");
+            assert!(prompt.contains("Answer 1 of"), "{prompt}");
+        }
+        work.rows_until(|_| true);
+        assert_eq!(
+            work.pair
+                .harness
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, RecordedCall::SendPrompt {thread_id,turn:2,..} if thread_id==&reader))
+                .count(),
+            usize::from(!changed)
+        );
+    }
+}
+
+#[test]
 fn project_capacity_a_delegate_reclaims_its_place_before_its_return_prompt_is_sent() {
     let (mut work, thread, reader) = claimed_reader();
     let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
@@ -1416,6 +1456,30 @@ fn a_nested_goal_report_records_the_outer_parents_pending_move() {
             .count("goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold='goal-access' AND NOT dispatch_attempted"),
         1
     );
+}
+
+#[test]
+fn a_nested_goal_reminder_keeps_a_storage_failure_reading_the_ancestor_thread() {
+    let (mut work, _, middle, child) = nested_reminder(true);
+    work.pair.harness.hold_next_prompt_check();
+    wake_nested_reminder(&work, &child);
+    work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+    assert_eq!(
+        work.pair
+            .db
+            .execute(
+                "UPDATE threads SET harness_name=CAST(harness_name AS BLOB) WHERE id=?1",
+                [&middle]
+            )
+            .unwrap(),
+        1
+    );
+    work.pair.harness.push_event(HarnessEvent::PromptAccessReady {
+        thread_id: child.clone(),
+        session_id: child.clone(),
+        turn: 2,
+    });
+    check_reminder_failure(&mut work, &child, "could not query thread");
 }
 
 #[test]

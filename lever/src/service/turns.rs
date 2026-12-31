@@ -3724,7 +3724,7 @@ impl Service {
             if let Some(active) = self.turns.working_turn_mut(thread_id)
                 && matches!(
                     active.dispatch,
-                    TurnDispatch::WaitingForSession | TurnDispatch::WaitingForInit
+                    TurnDispatch::WaitingForSession | TurnDispatch::WaitingForInit | TurnDispatch::WaitingForReport
                 )
             {
                 self.catalog.forget_pending_effort(thread_id);

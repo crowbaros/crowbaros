@@ -2021,8 +2021,10 @@ impl Service {
                 Err(error) => return error_outcome(error.code(), error.message()),
             };
             for owner in owners {
-                let Ok(Some(meta)) = record.meta(&owner.child.thread) else {
-                    return failed();
+                let meta = match record.meta(&owner.child.thread) {
+                    Ok(Some(meta)) => meta,
+                    Ok(None) => return failed(),
+                    Err(error) => return error_outcome(ErrorCode::StorageError, &error),
                 };
                 let copy = match record.copy_for_thread(&owner.child.thread) {
                     Ok(copy) => copy,
