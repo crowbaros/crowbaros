@@ -12,9 +12,9 @@ pub(super) enum ReadScope {
 }
 
 use super::HarnessKey;
-use super::journal::{PendingStop, WriteBehindJournal};
+use super::journal::{HelperStop, PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
-use super::turns::{HarnessStart, HelperStop, PendingHelper, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
+use super::turns::{HarnessStart, PendingHelper, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
     queued_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event,

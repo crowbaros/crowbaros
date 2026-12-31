@@ -1,7 +1,7 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
-use super::journal::{PendingStop, StoppedLaunch};
-use super::turns::{HelperStop, WorkingSubagent};
+use super::journal::{HelperStop, PendingStop, StoppedLaunch};
+use super::turns::WorkingSubagent;
 use super::wire::{
     Broadcast, Effects, RequestOutcome, STOP_UNSAVED, UNFOLLOWED_MESSAGE, error_outcome, error_reply, ok_reply,
     store_failed, subagent_event, unix_now,

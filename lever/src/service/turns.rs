@@ -10,6 +10,7 @@ mod rows;
 mod search;
 
 use super::compaction::{COMPACT, Candidate};
+use super::journal::HelperStop;
 use super::notices::{Notices, PendingNotice};
 use super::secrets::{CallReply, OutputRedactor, Secrets};
 use super::share_ledger::ShareLedger;
@@ -356,12 +357,6 @@ pub(super) struct WorkingSubagent {
     pub(super) stop_asked: Option<HelperStop>,
     /// Whether the store last saved that a Stop was asked, once it saved either.
     pub(super) stop_saved: Option<bool>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum HelperStop {
-    Thread(Instant),
-    Individual,
 }
 
 impl WorkingSubagent {

@@ -3,7 +3,6 @@
 //! overlaid onto `list`/`resume` reads so peers never observe stale `working`
 //! or `waiting` state.
 
-use super::turns::HelperStop;
 use super::wire::unix_now;
 use crate::store::{
     GroupStop, Store, SubagentRecord, TaskReturn, TaskStop, ThreadRecord, ThreadSummary, answer_questions,
@@ -39,6 +38,12 @@ struct RequestEnd {
     state: RequestState,
     answer: Option<String>,
     question_answers: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HelperStop {
+    Thread(Instant),
+    Individual,
 }
 
 #[derive(PartialEq, Eq)]
