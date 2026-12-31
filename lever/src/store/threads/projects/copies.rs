@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 const PAGE_SIZE: usize = 16;
 const RECOVERING: &str = r#"{"recovering":1}"#;
 const INTERRUPTED_VACANCY: &str = r#"{"recovering":2}"#;
-const REPOPULATED: &str = r#"{"recovering":1,"absent":true,"vacant":false}"#;
+const UNVERIFIED_GROUP: &str = r#"{"recovering":1,"absent":true,"vacant":false}"#;
 const MARK_GROUPS: &str = "UPDATE meta SET value=json_insert(value,'$.recovering',1)
     WHERE key GLOB 'process_group:*'";
 const REPLACE_GROUP_MARKS: &str = "INSERT OR REPLACE INTO meta(key,value)
@@ -31,6 +31,16 @@ const USES_COPY: &str = "copy_id=?1 OR cwd=?2 OR (cwd>=?2||'/' AND cwd<?2||'0')
               WHERE w.copy_id=?1)";
 const COPY_IN_USE: &str = "Another thread already uses this copy. Choose a different copy.";
 pub(super) const COPY_FOR_TASK: &str = "This copy is being prepared for a delegate. Choose a different copy.";
+
+fn recovery_mark(group: &SavedGroup) -> Option<&'static str> {
+    if group.vacancy_observed() {
+        Some(INTERRUPTED_VACANCY)
+    } else if group.unverified() {
+        Some(UNVERIFIED_GROUP)
+    } else {
+        None
+    }
+}
 
 fn invalid(message: &str) -> ProjectError {
     ProjectError::Invalid(message.into())
@@ -102,12 +112,7 @@ impl Store {
         };
         let updates = inspect(&saved).into_iter().collect::<HashMap<_, _>>();
         for (owner, update) in &updates {
-            let Some(update) = update else { continue };
-            let mark = if update.retired() {
-                INTERRUPTED_VACANCY
-            } else if saved.get(owner).is_some_and(|prior| prior.repopulated_from(update)) {
-                REPOPULATED
-            } else {
+            let Some(mark) = update.as_ref().and_then(recovery_mark) else {
                 continue;
             };
             if !self.mark_group(&format!("process_group:{owner}"), mark) {
@@ -145,13 +150,7 @@ impl Store {
     }
 
     pub(crate) fn save_vacant_group(&self, owner: &str, group: &SavedGroup) -> bool {
-        let mark = if group.retired() {
-            INTERRUPTED_VACANCY
-        } else if group.repopulated() {
-            REPOPULATED
-        } else {
-            RECOVERING
-        };
+        let mark = recovery_mark(group).unwrap_or(RECOVERING);
         self.mark_group(&format!("process_group:{owner}"), mark) && self.save_group(owner, Some(group)).is_ok()
     }
 

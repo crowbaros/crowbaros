@@ -22,8 +22,6 @@ pub(crate) struct SavedGroup {
     identity: SavedIdentity,
     #[serde(skip)]
     pending_observation: bool,
-    #[serde(skip)]
-    repopulated: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,16 +250,12 @@ impl ReservedCopy {
 }
 
 impl SavedGroup {
-    pub(crate) fn repopulated(&self) -> bool {
-        self.repopulated
+    pub(crate) fn unverified(&self) -> bool {
+        self.identity == SavedIdentity::Unverified
     }
 
-    pub(crate) fn retired(&self) -> bool {
-        self.identity == SavedIdentity::Vacant
-    }
-
-    pub(crate) fn repopulated_from(&self, next: &Self) -> bool {
-        self.identity.previously_drained() && next.identity == SavedIdentity::Unverified
+    pub(crate) fn vacancy_observed(&self) -> bool {
+        matches!(self.identity, SavedIdentity::Vacant | SavedIdentity::InterruptedVacancy)
     }
 
     fn interrupted_drain(&self) -> bool {
@@ -429,7 +423,6 @@ impl CgroupManager {
             parent,
             identity: SavedIdentity::Recorded,
             pending_observation: false,
-            repopulated: false,
         })
     }
 
@@ -543,7 +536,6 @@ impl CgroupManager {
                 parent,
                 identity: SavedIdentity::Unverified,
                 pending_observation: false,
-                repopulated: false,
             };
             self.remember_unverified_group(&id, &group);
             self.clear_empty_retirement(&id);
@@ -560,9 +552,6 @@ impl CgroupManager {
         for (id, group) in &mut self.groups.unverified {
             let observation = group.observation(&threads, id);
             let identity = group.identity.after(observation);
-            if group.identity.previously_drained() && identity == SavedIdentity::Unverified {
-                group.repopulated = true;
-            }
             if identity == group.identity && !group.pending_observation {
                 continue;
             }
@@ -571,7 +560,7 @@ impl CgroupManager {
                 group.identity = identity;
                 group.pending_observation = !save(id, group);
                 if group.pending_observation && interrupted {
-                    group.identity = if group.retired() {
+                    group.identity = if group.vacancy_observed() {
                         SavedIdentity::InterruptedVacancy
                     } else {
                         SavedIdentity::InterruptedDrain
@@ -590,7 +579,6 @@ impl CgroupManager {
             let vacant = SavedGroup {
                 identity,
                 pending_observation: false,
-                repopulated: false,
                 copy: None,
                 ..group.clone()
             };
@@ -624,7 +612,7 @@ impl CgroupManager {
                 .is_some_and(|next| !prior.identity.vacant() && next.identity.vacant());
             if prior.interrupted_drain() && vacancy_cleared {
                 let mut interrupted = prior.clone();
-                if update.as_ref().is_some_and(SavedGroup::retired) {
+                if update.as_ref().is_some_and(SavedGroup::vacancy_observed) {
                     interrupted.identity = SavedIdentity::InterruptedVacancy;
                 }
                 self.remember_unverified_group(&id, &interrupted);

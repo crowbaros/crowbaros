@@ -1252,21 +1252,56 @@ fn machine_activity_a_failed_recheck_of_the_same_empty_leaf_cannot_hide_a_late_w
 }
 
 #[test]
-fn machine_activity_a_second_failed_recovery_keeps_the_observed_replacement() {
-    let (mut service, dir, mut log, group) = drained_project_leaf();
-    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
-    refuse_group_writes(&db);
-    replace(&dir, &group, true);
-    fail_recovery(&mut service, &dir, &mut log);
-    fs::remove_dir_all(&group).unwrap();
-    fs::rename(dir.join("prior"), &group).unwrap();
-    fs::write(group.join("cgroup.events"), "unavailable\n").unwrap();
-    fail_recovery(&mut service, &dir, &mut log);
-    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
-    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
-    recover(&mut service, dir.join("groups"), &mut log);
-    check_finished(&mut service, &mut log);
-    assert!(service.prepare_work_group(THREAD).is_err());
-    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
-    fs::remove_dir_all(dir).unwrap();
+fn machine_activity_an_unreadable_retry_keeps_the_observed_replacement() {
+    for retries in 0..=2 {
+        let (mut service, dir, mut log, group) = drained_project_leaf();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        refuse_group_writes(&db);
+        replace(&dir, &group, true);
+        fail_recovery(&mut service, &dir, &mut log);
+        fs::remove_dir_all(&group).unwrap();
+        fs::rename(dir.join("prior"), &group).unwrap();
+        fs::write(group.join("cgroup.events"), "unavailable\n").unwrap();
+        fail_recovery(&mut service, &dir, &mut log);
+        for _ in 0..retries {
+            service.release_drained_copies();
+        }
+        db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+        fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+        recover(&mut service, dir.join("groups"), &mut log);
+        check_finished(&mut service, &mut log);
+        assert!(service.prepare_work_group(THREAD).is_err());
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn machine_activity_a_retry_keeps_a_late_worker_after_both_group_writes_fail() {
+    for batch in [true, false] {
+        let (mut service, dir, mut log, group) = drained_project_leaf();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        refuse_group_writes(&db);
+        db.execute_batch(
+            "CREATE TRIGGER refuse_observation BEFORE UPDATE ON meta
+             WHEN NEW.key='process_group:thread' AND json_extract(NEW.value,'$.absent')=1
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+        if batch {
+            fail_recovery(&mut service, &dir, &mut log);
+        } else {
+            service.release_drained_copies();
+        }
+        db.execute_batch("DROP TRIGGER refuse_observation").unwrap();
+        service.release_drained_copies();
+        replace(&dir, &group, false);
+        db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+        recover(&mut service, dir.join("groups"), &mut log);
+        check_unknown(&mut service, &mut log);
+        assert!(service.prepare_work_group(THREAD).is_err());
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
