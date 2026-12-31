@@ -631,6 +631,8 @@ impl Service {
             .broadcasts
             .extend(self.start_again(std::time::Instant::now(), log));
         effects.broadcasts.extend(self.check_prompt_folders(log));
+        self.turns
+            .note_quiet_reports(self.stop_timeout, |thread| self.harnesses.ends_its_own_turns(thread));
         for (thread_id, turn) in self.harness_turns_stopped_and_quiet() {
             effects
                 .broadcasts

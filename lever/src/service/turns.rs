@@ -34,7 +34,7 @@ use crowbar_protocol::lever::{
     TurnState,
 };
 pub(super) use instructions::{Given, SessionStart};
-use launches::{ParentStop, SessionLaunches, Source};
+use launches::{ParentStop, ReportActivity, SessionLaunches, Source, UnrecordedReport};
 use retries::AfterFailure;
 pub(super) use retries::{Missing, NextRead};
 pub(super) use search::{SearchAccess, SearchHits, SearchPage, SearchRecipient};
@@ -1508,7 +1508,7 @@ impl TurnTracker {
 
     pub(super) fn has_unstopped_work(&self, thread: &str, stopping_turn: Option<u64>) -> bool {
         self.working_turn(thread).is_some_and(|turn| {
-            let blocks_prompt = stopping_turn == Some(turn.turn) && self.stop_held(thread);
+            let blocks_prompt = stopping_turn == Some(turn.turn);
             turn.stop_asked.is_none()
                 || !blocks_prompt && turn.waiting_prompt().is_some_and(|prompt| prompt.stop_asked.is_none())
         }) || self
@@ -2093,7 +2093,36 @@ impl TurnTracker {
     pub(super) fn unrecorded_report_stops(&self) -> impl Iterator<Item = (&String, Instant)> {
         self.launches
             .iter()
-            .filter_map(|(thread, launches)| Some((thread, launches.parent_stop.as_ref()?.unrecorded?)))
+            .filter_map(|(thread, launches)| Some((thread, launches.parent_stop.as_ref()?.unrecorded.as_ref()?.asked)))
+    }
+
+    pub(super) fn note_quiet_reports(&mut self, timeout: Duration, reports_end: impl Fn(&str) -> bool) {
+        for (thread, launches) in &mut self.launches {
+            if let Some(stop) = &mut launches.parent_stop
+                && !stop.whole_thread
+                && let Some(report) = &mut stop.unrecorded
+                && report.activity == ReportActivity::AwaitingEnd
+                && report.asked.elapsed() >= timeout
+                && !reports_end(thread)
+            {
+                report.activity = ReportActivity::Quiet;
+            }
+        }
+    }
+
+    fn report_source(&mut self, thread: &str, source: OwnTurnSource) -> OwnTurnSource {
+        let Some(launches) = self.launches.get_mut(thread) else {
+            return source;
+        };
+        let Some(report) = launches.parent_stop.as_mut().and_then(|stop| stop.unrecorded.as_mut()) else {
+            return source;
+        };
+        if report.activity == ReportActivity::Quiet {
+            launches.parent_stop = None;
+            return source;
+        }
+        report.activity = ReportActivity::Continued;
+        report.source.clone()
     }
 
     pub(super) fn unrecorded_report_ended(&mut self, thread: &str) {
@@ -2104,14 +2133,14 @@ impl TurnTracker {
 
     fn record_held_report(&mut self, thread: &str, session: &str, turn: u64) {
         let launches = self.session_launches(thread);
-        if let Some(asked) = launches
+        if let Some(report) = launches
             .parent_stop
             .as_mut()
             .filter(|stop| stop.session == session)
             .and_then(|stop| stop.unrecorded.take())
         {
             launches.root = Some(turn);
-            launches.stop_held_report(turn, asked);
+            launches.stop_held_report(turn, report.asked);
         } else {
             self.session_ran(thread, turn);
         }
@@ -2151,12 +2180,12 @@ impl TurnTracker {
         self.held_stops.contains_key(thread_id)
     }
 
-    pub(super) fn stop_deadline_ends_harness(&self, thread: &str, turn: u64, helper: Option<&str>) -> bool {
+    pub(super) fn stop_deadline_ends_harness(&self, thread: &str, turn: Option<u64>, helper: Option<&str>) -> bool {
         self.harness_stop_time(thread).is_some()
             || self.working_turn(thread).is_some_and(|active| {
-                std::iter::once(active)
-                    .chain(active.waiting_prompt())
-                    .any(|working| working.turn == turn && working.stop_asked.is_some_and(|stop| stop.whole_thread))
+                std::iter::once(active).chain(active.waiting_prompt()).any(|working| {
+                    Some(working.turn) == turn && working.stop_asked.is_some_and(|stop| stop.whole_thread)
+                })
             })
             || helper.is_some_and(|id| {
                 self.current_helper_stops
@@ -3362,7 +3391,7 @@ impl Service {
         if !changed || *state != ActState::Background {
             return changed;
         }
-        let ends_harness = self.turns.stop_deadline_ends_harness(thread, turn, helper);
+        let ends_harness = self.turns.stop_deadline_ends_harness(thread, Some(turn), helper);
         let helper_stop = helper.and_then(|id| self.turns.helper_stop(thread, id));
         let launch_stop = helper_stop
             .map(HelperStop::asked)
@@ -3501,7 +3530,7 @@ impl Service {
         if previous.is_some_and(|sent| sent.whole_thread || !whole_thread) {
             return;
         }
-        let unrecorded = previous.and_then(|sent| sent.unrecorded);
+        let unrecorded = previous.and_then(|sent| sent.unrecorded.clone());
         if let Some(harness) = self.thread_harness_mut(thread) {
             if whole_thread {
                 harness.cancel_session(session);
@@ -4994,7 +5023,13 @@ impl Service {
         }
     }
 
-    fn stop_unrecorded_report(&mut self, thread: &str, session: Option<&str>, reason: &'static str) {
+    fn stop_unrecorded_report(
+        &mut self,
+        thread: &str,
+        session: Option<&str>,
+        source: OwnTurnSource,
+        reason: &'static str,
+    ) {
         if self
             .turns
             .launches
@@ -5004,16 +5039,18 @@ impl Service {
         {
             return;
         }
-        let Some(session) =
-            session.filter(|_| self.turns.stop_held(thread) && self.turns.harness_stop_time(thread).is_none())
-        else {
+        let Some(session) = session.filter(|_| self.turns.harness_stop_time(thread).is_none()) else {
             self.request_kill_for_thread(thread, reason);
             return;
         };
         self.turns.session_launches(thread).parent_stop = None;
         self.cancel_parent(thread, session, false, None);
         if let Some(stop) = &mut self.turns.session_launches(thread).parent_stop {
-            stop.unrecorded = Some(Instant::now());
+            stop.unrecorded = Some(UnrecordedReport {
+                asked: Instant::now(),
+                source,
+                activity: ReportActivity::AwaitingEnd,
+            });
         }
     }
 
@@ -5026,6 +5063,11 @@ impl Service {
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> Option<u64> {
+        let source = if opens {
+            self.turns.report_source(thread_id, source)
+        } else {
+            source
+        };
         let separate_prompt = opens && self.report_precedes_prompt(thread_id, &source);
         if !separate_prompt && self.choosing_access(thread_id) {
             return None;
@@ -5075,10 +5117,17 @@ impl Service {
             .and_then(|h| h.session_for_thread(thread_id))
             .map(str::to_string);
         let settled = !self.turns.deleting(thread_id) && !self.recorded().turn_end_unsaved(thread_id);
-        if opens && self.turns.stop_held(thread_id) && self.recorded().turn_end_unsaved(thread_id) {
+        let held_on_failure = |service: &Self| {
+            service.turns.stop_held(thread_id)
+                || service.turns.has_unrecorded_report(thread_id)
+                || matches!(&source, OwnTurnSource::Report { turn, reference }
+                    if !reference.is_empty() && service.recorded().harness_source_stopped(thread_id, *turn))
+        };
+        if opens && self.recorded().turn_end_unsaved(thread_id) && held_on_failure(self) {
             self.stop_unrecorded_report(
                 thread_id,
                 session_id.as_deref().filter(|_| !separate_prompt),
+                source,
                 "it went on under a Stop while Lever could not record a turn for it",
             );
             return None;
@@ -5097,10 +5146,11 @@ impl Service {
             Ok(None) => return None,
             Err(err) => {
                 store_failed(log, &err);
-                if separate_prompt || self.turns.stop_held(thread_id) {
+                if separate_prompt || held_on_failure(self) {
                     self.stop_unrecorded_report(
                         thread_id,
                         (!separate_prompt).then_some(session_id.as_str()),
+                        source,
                         "could not read the thread for a new harness turn",
                     );
                     return None;
@@ -5109,14 +5159,14 @@ impl Service {
             }
         };
         let separate = separate_prompt || ends_its_own_turns || !matches!(source, OwnTurnSource::Callback);
-        let (origin, report) = match source {
+        let (origin, report) = match &source {
             OwnTurnSource::Scheduled => (None, None),
             OwnTurnSource::Report { turn, reference }
                 if !reference.is_empty()
                     && meta.latest_turn.is_some_and(|latest| (1..=latest).contains(&turn))
-                    && matches!(self.recorded().turn_state(thread_id, turn), Ok(Some(_))) =>
+                    && matches!(self.recorded().turn_state(thread_id, *turn), Ok(Some(_))) =>
             {
-                (Some(turn), Some((turn, reference)))
+                (Some(*turn), Some((*turn, reference)))
             }
             OwnTurnSource::Report { .. } if separate_prompt => {
                 self.request_kill_for_thread(thread_id, "could not verify the source of a report");
@@ -5126,6 +5176,7 @@ impl Service {
         };
         let whole_thread = self.turns.harness_stop_time(thread_id).is_some();
         let held = self.turns.stop_held(thread_id)
+            || self.turns.has_unrecorded_report(thread_id)
             || origin.is_some_and(|turn| self.recorded().harness_source_stopped(thread_id, turn));
         let report_mode = if self.choosing_access(thread_id) {
             self.thread_harness(thread_id)
@@ -5150,6 +5201,7 @@ impl Service {
                 self.stop_unrecorded_report(
                     thread_id,
                     (!separate_prompt).then_some(session_id.as_str()),
+                    source,
                     "could not record a separate harness turn",
                 );
                 return None;
@@ -5171,7 +5223,7 @@ impl Service {
         let report_from = if let Some((source, reference)) = report
             && source < turn
         {
-            match self.record().bind_turn_reference(thread_id, turn, &reference) {
+            match self.record().bind_turn_reference(thread_id, turn, reference) {
                 Ok(())
                     if !held
                         && self

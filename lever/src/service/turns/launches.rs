@@ -1,4 +1,4 @@
-use crate::harness::{LaunchEvent, LaunchSender};
+use crate::harness::{LaunchEvent, LaunchSender, OwnTurnSource};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -29,7 +29,21 @@ impl LaunchStop {
 pub(super) struct ParentStop {
     pub(super) session: String,
     pub(super) whole_thread: bool,
-    pub(super) unrecorded: Option<Instant>,
+    pub(super) unrecorded: Option<UnrecordedReport>,
+}
+
+#[derive(Clone)]
+pub(super) struct UnrecordedReport {
+    pub(super) asked: Instant,
+    pub(super) source: OwnTurnSource,
+    pub(super) activity: ReportActivity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReportActivity {
+    AwaitingEnd,
+    Continued,
+    Quiet,
 }
 
 #[derive(Clone, Copy)]

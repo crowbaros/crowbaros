@@ -3601,7 +3601,14 @@ Apply these rules at each step of a
   When the store cannot open a held report, keep its cancellation and
   deadline with the session until the harness confirms the end or
   Lever can record the report. Keep the thread visible in Activity
-  and leave the previous answer intact.
+  and leave the previous answer intact. Hold new prompts while
+  the report owns the session. Track its helpers and commands with
+  that first deadline and bind them to the turn when the store opens
+  it. Work attributed to earlier turns keeps its owner.
+  Some harnesses do not announce the end of a report. If a check
+  at or after the deadline finds no output since cancellation, the
+  next report gets its own cancellation. Continued output keeps
+  the original deadline.
   Retry a failed write without cancelling the same work twice. A Stop
   for the whole session can follow one for a prompt, helper or command
   without extending an existing deadline. Before ending a harness,

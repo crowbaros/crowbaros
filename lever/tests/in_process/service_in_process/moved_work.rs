@@ -511,6 +511,14 @@ enum HeldReportFailure {
 }
 
 fn begin_held_report(rig: &mut Rig, failure: HeldReportFailure) -> rusqlite::Connection {
+    let event = HarnessEvent::TextChunk {
+        thread_id: rig.thread.clone(),
+        text: "REPORT-WORDS".into(),
+    };
+    begin_report(rig, failure, event)
+}
+
+fn begin_report(rig: &mut Rig, failure: HeldReportFailure, event: HarnessEvent) -> rusqlite::Connection {
     let thread = rig.thread.clone();
     let db = rusqlite::Connection::open(&rig.db).unwrap();
     if matches!(failure, HeldReportFailure::End) {
@@ -532,12 +540,20 @@ fn begin_held_report(rig: &mut Rig, failure: HeldReportFailure) -> rusqlite::Con
     }
     rig.harness.take_calls();
     rig.harness.take_cancelled_prompts();
-    rig.harness.push_event(HarnessEvent::TextChunk {
-        thread_id: thread,
-        text: "REPORT-WORDS".into(),
-    });
+    rig.harness.push_event(event);
     rig.heard();
     db
+}
+
+fn restore_held_report_db(db: &rusqlite::Connection, failure: HeldReportFailure) {
+    match failure {
+        HeldReportFailure::Read => db
+            .execute_batch("ALTER TABLE offline_threads RENAME TO threads")
+            .unwrap(),
+        HeldReportFailure::End => db.execute_batch("DROP TRIGGER deny_end").unwrap(),
+        HeldReportFailure::Insert => db.execute_batch("DROP TRIGGER deny_begin").unwrap(),
+        HeldReportFailure::None => {}
+    }
 }
 
 fn held_report_with_recording_failure(failure: HeldReportFailure, helper: bool) -> Rig {
@@ -548,14 +564,7 @@ fn held_report_with_recording_failure(failure: HeldReportFailure, helper: bool) 
         rig.heard();
     }
     let db = begin_held_report(&mut rig, failure);
-    match failure {
-        HeldReportFailure::Read => db
-            .execute_batch("ALTER TABLE offline_threads RENAME TO threads")
-            .unwrap(),
-        HeldReportFailure::End => db.execute_batch("DROP TRIGGER deny_end").unwrap(),
-        HeldReportFailure::Insert => db.execute_batch("DROP TRIGGER deny_begin").unwrap(),
-        HeldReportFailure::None => {}
-    }
+    restore_held_report_db(&db, failure);
     rig.svc.on_wake(&mut rig.log);
     rig
 }
@@ -691,24 +700,50 @@ fn a_held_report_waiting_for_confirmation_is_still_working() {
     assert!(!rig.works());
 }
 
+fn follow_up_after_stopping_goal(rig: &mut Rig) {
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    let thread = &rig.thread;
+    db.execute_batch(&format!(
+        "INSERT INTO projects (id, name) VALUES ('p-1', 'proj');
+         INSERT INTO project_conversations (project, thread) VALUES ('p-1', '{thread}');
+         INSERT INTO project_goals (id, project, thread, turn) VALUES ('g-1', 'p-1', '{thread}', 1);
+         INSERT INTO goal_keys (key_hash) VALUES (X'01'), (X'02');
+         INSERT INTO goal_revisions (goal, revision, text, state, actor, action, changed, key_hash, digest)
+           VALUES ('g-1', 1, 'goal', 'open', 'drawer', 'add', 1, X'01', X'11'),
+                  ('g-1', 2, 'goal', 'stopped', 'drawer', 'stop', 2, X'02', X'22');
+         INSERT INTO goal_turns (id, thread, turn, goal, revision) VALUES (1, '{thread}', 1, 'g-1', 1);"
+    ))
+    .unwrap();
+    let sent = rig.ask(&json!({"op":"send","thread":thread,"text":"Person follow-up."}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+fn delayed_report(rig: &Rig) -> HarnessEvent {
+    HarnessEvent::OwnTurnBegan {
+        thread_id: rig.thread.clone(),
+        message: "Delayed report.".into(),
+        source: crowbar_lever::harness::OwnTurnSource::Report {
+            turn: 1,
+            reference: "report".into(),
+        },
+    }
+}
+
 #[test]
 fn a_held_report_cannot_wait_for_a_prompt_parked_behind_it() {
-    for own_turns in [false, true] {
+    for (own_turns, stopped_goal) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut rig = if own_turns {
             held_after_stop_with_own_turns(Duration::ZERO, false)
         } else {
             held_after_stop(Duration::ZERO, false)
         };
-        send_independent_message(&mut rig);
+        if stopped_goal {
+            follow_up_after_stopping_goal(&mut rig);
+        } else {
+            send_independent_message(&mut rig);
+        }
         rig.harness.take_cancelled_prompts();
-        rig.harness.push_event(HarnessEvent::OwnTurnBegan {
-            thread_id: rig.thread.clone(),
-            message: "Delayed report.".into(),
-            source: crowbar_lever::harness::OwnTurnSource::Report {
-                turn: 1,
-                reference: "report".into(),
-            },
-        });
+        rig.harness.push_event(delayed_report(&rig));
         rig.heard();
         rig.harness.push_event(HarnessEvent::TextChunk {
             thread_id: rig.thread.clone(),
@@ -1186,5 +1221,108 @@ fn each_operation_waits_for_what_the_thread_still_works_on() {
     });
     for (operation, check) in checks {
         check.join().unwrap_or_else(|_| panic!("{operation:?}"));
+    }
+}
+
+#[test]
+fn a_stopped_goals_report_spares_an_independent_helper_during_a_storage_failure() {
+    for failure in [
+        HeldReportFailure::None,
+        HeldReportFailure::Insert,
+        HeldReportFailure::End,
+        HeldReportFailure::Read,
+    ] {
+        let mut rig = held_after_stop(Duration::ZERO, false);
+        follow_up_after_stopping_goal(&mut rig);
+        rig.harness.push_event(reader(&rig.thread, "fresh", "working"));
+        rig.heard();
+        let report = delayed_report(&rig);
+        let db = begin_report(&mut rig, failure, report);
+        restore_held_report_db(&db, failure);
+        assert_eq!(rig.harness.take_cancelled_prompts(), [("s-1".into(), None)]);
+        rig.harness.push_event(HarnessEvent::TextChunk {
+            thread_id: rig.thread.clone(),
+            text: "Still reporting.".into(),
+        });
+        rig.heard();
+        rig.svc.on_wake(&mut rig.log);
+        let record = rig.record();
+        assert_eq!(record["turns"][1]["answer"], "ok-2", "{record}");
+        assert_eq!(record["turns"][1]["subagents"][0]["state"], "working", "{record}");
+        assert!(rig.harness.take_cancelled_prompts().is_empty());
+        rig.harness.push_event(reader(&rig.thread, "fresh", "done"));
+        rig.heard();
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], false);
+    }
+}
+
+#[test]
+fn a_wider_stop_on_a_held_report_cannot_be_blocked_by_a_scheduled_job() {
+    for failure in [HeldReportFailure::None, HeldReportFailure::Insert] {
+        let mut rig = independent_message_with_helper_from(held_after_stop_with_own_turns(Duration::ZERO, false));
+        let db = begin_held_report(&mut rig, failure);
+        restore_held_report_db(&db, failure);
+        rig.svc.on_wake(&mut rig.log);
+        let thread = rig.thread.clone();
+        assert_eq!(rig.ask(&json!({"op":"stop","thread":thread}))["reply"], "ok");
+        rig.harness.set_session_wait(Some(
+            serde_json::from_value(json!({"wait":"w-s","thread":thread,"on":"session","what":"Scheduled job"}))
+                .unwrap(),
+        ));
+        rig.harness.push_event(reader(&thread, "fresh", "cancelled"));
+        rig.heard();
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], false);
+    }
+}
+
+#[test]
+fn a_second_report_after_a_quiet_wake_gets_its_own_cancellation() {
+    for failure in [
+        HeldReportFailure::None,
+        HeldReportFailure::End,
+        HeldReportFailure::Insert,
+        HeldReportFailure::Read,
+    ] {
+        let mut rig = held_report_with_recording_failure(failure, true);
+        assert_eq!(rig.harness.take_cancelled_prompts(), [("s-1".into(), None)]);
+        rig.svc.on_wake(&mut rig.log);
+        rig.harness.push_event(HarnessEvent::TextChunk {
+            thread_id: rig.thread.clone(),
+            text: "Second report.".into(),
+        });
+        rig.heard();
+        assert_eq!(rig.harness.take_cancelled_prompts(), [("s-1".into(), None)]);
+        assert_eq!(rig.record()["turns"][1]["subagents"][0]["state"], "working");
+    }
+}
+
+#[test]
+fn continued_output_or_an_expected_end_keeps_the_same_report_cancellation() {
+    for own_turns in [false, true] {
+        let mut rig = if own_turns {
+            independent_message_with_helper_from(held_after_stop_with_own_turns(Duration::ZERO, false))
+        } else {
+            independent_message_with_helper(Duration::ZERO)
+        };
+        let db = begin_held_report(&mut rig, HeldReportFailure::Insert);
+        assert_eq!(rig.harness.take_cancelled_prompts(), [("s-1".into(), None)]);
+        if !own_turns {
+            rig.harness.push_event(HarnessEvent::TextChunk {
+                thread_id: rig.thread.clone(),
+                text: "More.".into(),
+            });
+            rig.heard();
+        }
+        rig.svc.on_wake(&mut rig.log);
+        restore_held_report_db(&db, HeldReportFailure::Insert);
+        rig.harness.push_event(HarnessEvent::TextChunk {
+            thread_id: rig.thread.clone(),
+            text: "Still reporting.".into(),
+        });
+        rig.heard();
+        assert!(rig.harness.take_cancelled_prompts().is_empty());
+        assert_eq!(rig.record()["turns"][1]["subagents"][0]["state"], "working");
     }
 }

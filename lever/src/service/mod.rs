@@ -2291,8 +2291,7 @@ impl Service {
         let asked = asked?;
         let last = latest.get(thread).copied().map_or(asked, |last| last.max(asked));
         let remaining = self.stop_timeout.saturating_sub(last.elapsed());
-        if !remaining.is_zero() || turn.is_some_and(|turn| self.turns.stop_deadline_ends_harness(thread, turn, helper))
-        {
+        if !remaining.is_zero() || self.turns.stop_deadline_ends_harness(thread, turn, helper) {
             return Some(remaining);
         }
         if self.turns.has_unstopped_work(thread, turn.filter(|_| helper.is_none()))
