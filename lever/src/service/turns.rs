@@ -5289,6 +5289,7 @@ mod tests {
         service.record().save_subagent_stop(&id, &mut log);
         let record = service.recorded();
         assert!(record.stop_pending(None));
+        assert!(record.standing_choices("thread", 2).unwrap().is_empty());
         assert!(!record.work_stop_pending("thread"));
         assert_eq!(record.history_turn("thread", "reader", true), None);
         assert_eq!(record.history_turn("thread", "root", false), Some((2, None)));
@@ -5296,11 +5297,15 @@ mod tests {
             record.history_turn("thread", "sibling", true),
             Some((2, Some("sibling".into())))
         );
+        service
+            .record()
+            .retry_stop(crate::service::journal::PendingStop::Queue("other".into()));
+        assert!(service.recorded().standing_choices("thread", 2).is_err());
     }
 
     #[test]
     fn native_controls_a_retry_after_a_refusal_cannot_stop_the_next_run() {
-        for block_clear in [false, true] {
+        for (block_clear, interrupt) in [(false, false), (true, false), (false, true), (true, true)] {
             let dir = TempDir::new();
             let (mut service, id, mut log) = stopping_reader(&dir);
             let db = rusqlite::Connection::open(dir.0.join("lever.sqlite")).unwrap();
@@ -5335,6 +5340,19 @@ mod tests {
             let marks = "SELECT count(*) FROM meta WHERE key='stopping_subagent:'||?1";
             let marked = || db.query_row(marks, [&id], |row| row.get::<_, bool>(0)).unwrap();
             assert_eq!(marked(), block_clear);
+            if interrupt {
+                service.interrupt_thread("thread", &mut log);
+                assert_eq!(service.recorded().stop_pending(None), block_clear);
+                db.execute_batch("DROP TRIGGER full").unwrap();
+                service.retry_stops(&mut log);
+                assert!(!service.recorded().stop_pending(None));
+                drop(service);
+                db.execute_batch("DROP TRIGGER untouchable").unwrap();
+                let store = Store::open(&dir.0.join("lever.sqlite"), unix_now()).unwrap();
+                let row = store.subagent_summary("thread", "reader").unwrap().unwrap();
+                assert_eq!(row.state, SubagentState::Interrupted);
+                continue;
+            }
             service.turns.working_subagents.get_mut(&id).unwrap().controls =
                 Some(crowbar_protocol::lever::SubagentControls::stop_only(8, "Reading"));
             db.execute_batch("DROP TRIGGER full; DROP TRIGGER untouchable").unwrap();

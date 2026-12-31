@@ -2330,7 +2330,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
-        if self.journal.stop_pending(None) || self.journal.has_unsaved_turn_endings() {
+        if self.journal.standing_choices_wait_for_writes() {
             return Err("how some work ended is not saved yet".into());
         }
         self.store.standing_choices(thread, turn)
@@ -4843,8 +4843,9 @@ impl<'a> Recorder<'a> {
     pub(super) fn retry_subagent_stop(&mut self, id: &str, log: &mut Log) -> Result<(), String> {
         if self.turns.is_working_subagent(id) {
             self.save_subagent_stop(id, log);
-        } else if self.journal.subagent_ending(id) == Some(&SubagentState::Stopped) {
-            self.store.mark_subagent_stopping(id, true)?;
+        } else if let Some(state) = self.journal.subagent_ending(id) {
+            self.store
+                .mark_subagent_stopping(id, state == &SubagentState::Stopped)?;
         }
         Ok(())
     }
