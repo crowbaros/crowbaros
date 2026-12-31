@@ -2300,7 +2300,7 @@ impl ClaudeHarness {
             .is_none_or(|id| id.trim().is_empty())
         {
             return;
-        };
+        }
         if let Some(pos) = self.pending_steers.iter().position(|steer| steer.uuid == *command) {
             self.accept_steer(pos, events);
         }
@@ -2326,7 +2326,10 @@ impl ClaudeHarness {
             let Some(session) = value["session_id"].as_str().filter(|id| !id.trim().is_empty()) else {
                 return false;
             };
-            if ids.as_slice() != [command.as_str()] || Some(session) == self.steer_session() {
+            if ids.as_slice() != [command.as_str()]
+                || Some(session) == self.steer_session()
+                || Some(session) == self.main_session_id()
+            {
                 return false;
             }
         } else if !self.matches_steer_session(value) {
