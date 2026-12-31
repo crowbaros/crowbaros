@@ -67,3 +67,48 @@ fn reader_input(report: bool, offline: bool) {
         }
     }
 }
+
+#[test]
+fn group_pause_rechecks_the_middle_reader_before_delivering_a_queued_message() {
+    for revoke in [false, true] {
+        let mut plan = Plan::new(FULL, "group", &[asks("codex", "commands")]);
+        let middle = plan.child(0).unwrap();
+        plan.working.opens(&middle, 1, "gpt");
+        let choice = asks("opencode", "files-only");
+        let (child, _) = plan.working.child_of(&middle, "files", &choice);
+        let model = choice["model"].as_str().unwrap();
+        let mode = plan.working.text("SELECT mode FROM threads WHERE id=?1", &child);
+        queue(&mut plan, &child, "Read chapter two.");
+        change(&mut plan, "pause-group");
+        plan.working.finishes(&child, 1);
+        plan.working.finishes(&middle, 1);
+        plan = without_harness(plan);
+        change(&mut plan, "resume-group");
+        plan.until("the queued message stays with the finished assignment", |p| {
+            p.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'") == 1
+        });
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+        plan = waiting::again(plan);
+        if revoke {
+            let pair = &mut plan.working.pair;
+            let rules = json!({"op":"set-project-delegation","expected":[],
+                "projects":[{"folder":pair.project,"allowed":["fake","opencode"]}]});
+            assert_eq!(by_person(pair, &rules)["reply"], "ok");
+        }
+        plan.until("the reader begins its next turn", |p| {
+            p.working.pair.count("task_input_turns") == 1
+        });
+        open_on(&mut plan.working, &child, &child, &mode, model);
+        assert_eq!(plan.working.text(
+            "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number=2",
+            &child,
+        ), plan.working.task_id(&child));
+        assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke, "revoke={revoke}");
+        assert_eq!(follow_up_prompts(&plan, &child), usize::from(!revoke));
+        assert_eq!(
+            plan.working.turn_state(&child, 2),
+            if revoke { "failed" } else { "working" }
+        );
+    }
+}

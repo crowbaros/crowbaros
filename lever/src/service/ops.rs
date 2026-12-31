@@ -4913,7 +4913,7 @@ impl Service {
             if !current.iter().eq(result.parents.iter().map(|item| &item.0))
                 || !result.parents.iter().all(|(owner, rules, checked)| {
                     matches!(
-                        self.verify_input_assignment(owner, rules, checked),
+                        self.verify_follow_up_parent(owner, rules, checked),
                         Ok(super::instances::AssignmentAccess::Current)
                     )
                 })
