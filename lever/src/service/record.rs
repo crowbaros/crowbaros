@@ -152,10 +152,16 @@ impl<'a> Recorded<'a> {
 
     /// The act a harness's call stands for, unless its thread is being
     /// deleted.
-    pub(super) fn act_of_call(&self, thread: &str, subagent: Option<&str>, call: &str) -> Option<ActPlace> {
-        (!self.being_deleted(thread))
-            .then(|| self.store.act_of_call(thread, subagent, call).ok().flatten())
-            .flatten()
+    pub(super) fn act_of_call(
+        &self,
+        thread: &str,
+        subagent: Option<&str>,
+        call: &str,
+    ) -> Result<Option<ActPlace>, String> {
+        if self.being_deleted(thread) {
+            return Ok(None);
+        }
+        self.store.act_of_call(thread, subagent, call)
     }
 
     /// Whether an act is still in the record of a thread that is not being
@@ -1329,25 +1335,29 @@ impl<'a> Recorded<'a> {
         launch: Option<SubagentLaunch>,
         parent: Option<&str>,
         retired: bool,
-    ) -> Option<Source> {
+    ) -> Result<Option<Source>, String> {
         if self.working_subagent_of_session(thread, session).is_some() {
-            return None;
+            return Ok(None);
         }
         if let Some(run) = launch.and_then(|launch| launch.run) {
-            return self.turns.run_owner(thread, run);
+            return Ok(self.turns.run_owner(thread, run));
         }
         if launch.is_some_and(|launch| launch.turn.is_some() || launch.pending.is_some()) {
-            return None;
+            return Ok(None);
         }
         if let Some(source) = self.report_helper(thread, session) {
-            return Some(source);
+            return Ok(Some(source));
         }
         if let Some(parent) = parent {
-            return self.report_helper(thread, parent);
+            return Ok(self.report_helper(thread, parent));
         }
-        let report = self.turns.unrecorded_report(thread)?;
-        (!retired && (launch.is_some() || self.subagent_turn(thread, session).ok().flatten().is_none()))
-            .then_some(report)
+        if !retired
+            && let Some(report) = self.turns.unrecorded_report(thread)
+            && (launch.is_some() || self.subagent_turn(thread, session)?.is_none())
+        {
+            return Ok(Some(report));
+        }
+        Ok(None)
     }
 
     /// A subagent that works, by Lever's ID for it.

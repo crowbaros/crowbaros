@@ -2052,10 +2052,12 @@ impl Service {
         let (turn, sub_id) = match source {
             SubagentActSource::Recorded(turn, id) => (turn, id),
             SubagentActSource::Session(subagent_title) => {
-                if let Some(owner) = self.turns.report_command(thread_id, harness_call_id)
+                if let Some(owner) = self
+                    .turns
+                    .report_command(thread_id, Some(harness_subagent_id), harness_call_id)
                     && owner.turn().is_none()
                 {
-                    self.hold_report_command(thread_id, harness_call_id, state, owner);
+                    self.hold_report_command(thread_id, Some(harness_subagent_id), harness_call_id, state, owner);
                     return Effects::default();
                 }
                 let Some((turn, sub)) = self.ensure_subagent(
@@ -2067,7 +2069,7 @@ impl Service {
                     log,
                 ) else {
                     if let Some(owner) = self.turns.report_helper(thread_id, harness_subagent_id) {
-                        self.hold_report_command(thread_id, harness_call_id, state, owner);
+                        self.hold_report_command(thread_id, Some(harness_subagent_id), harness_call_id, state, owner);
                     }
                     return Effects::default();
                 };
@@ -2117,8 +2119,15 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let moved =
-            state.is_some_and(|state| self.track_command(thread_id, turn, Some(&sub_id), harness_call_id, state));
+        let moved = state.is_some_and(|state| {
+            self.track_harness_command(
+                thread_id,
+                turn,
+                Some((&sub_id, harness_subagent_id)),
+                harness_call_id,
+                state,
+            )
+        });
         if let Some((act, event)) = self.record().subagent_harness_act(&patch, turn, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);
@@ -2268,35 +2277,37 @@ impl Service {
             launch_turn
         } else if is_new {
             None
-        } else if let Some(owner) = self.turns.report_command(thread_id, harness_call_id) {
+        } else if let Some(owner) = self.turns.report_command(thread_id, None, harness_call_id) {
             let Some(turn) = owner.turn() else {
-                self.hold_report_command(thread_id, harness_call_id, state, owner);
+                self.hold_report_command(thread_id, None, harness_call_id, state, owner);
                 return Effects::default();
             };
             Some(turn)
-        } else {
-            self.turns.command_turn(thread_id, harness_call_id, None).or_else(|| {
-                if state == Some(&ActState::Background) || self.turns.has_unrecorded_report(thread_id) {
-                    self.recorded()
-                        .act_of_call(thread_id, None, harness_call_id)
-                        .map(|act| act.turn)
-                } else {
-                    None
+        } else if let Some(turn) = self.turns.command_turn(thread_id, harness_call_id, None) {
+            Some(turn)
+        } else if state == Some(&ActState::Background) || self.turns.has_unrecorded_report(thread_id) {
+            match self.recorded().act_of_call(thread_id, None, harness_call_id) {
+                Ok(place) => place.map(|act| act.turn),
+                Err(error) => {
+                    store_failed(log, &error);
+                    return Effects::default();
                 }
-            })
+            }
+        } else {
+            None
         };
         let turn = if let Some(turn) = background {
             turn
         } else {
             if !is_new && let Some(owner) = self.turns.unrecorded_report(thread_id) {
-                self.hold_report_command(thread_id, harness_call_id, state, owner);
+                self.hold_report_command(thread_id, None, harness_call_id, state, owner);
                 return Effects::default();
             }
             let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
                 if (kind == Some("command") || state == Some(&ActState::Background))
                     && let Some(owner) = self.turns.unrecorded_report(thread_id)
                 {
-                    self.hold_report_command(thread_id, harness_call_id, state, owner);
+                    self.hold_report_command(thread_id, None, harness_call_id, state, owner);
                 }
                 return Effects::default();
             };
@@ -2364,7 +2375,8 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let moved = state.is_some_and(|state| self.track_command(thread_id, turn, None, harness_call_id, state));
+        let moved =
+            state.is_some_and(|state| self.track_harness_command(thread_id, turn, None, harness_call_id, state));
         if let Some((act, event)) = self.record().harness_act(&patch, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);

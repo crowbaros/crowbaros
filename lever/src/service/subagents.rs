@@ -307,8 +307,8 @@ impl Service {
         Some(turn)
     }
 
-    fn hold_report_helper(&mut self, thread: &str, session: &str, update: &SubagentUpdate<'_>) -> bool {
-        let Some(source @ Source::Unrecorded(_)) = self.recorded().report_helper_source(
+    fn hold_report_helper(&mut self, thread: &str, session: &str, update: &SubagentUpdate<'_>, log: &mut Log) -> bool {
+        let source = match self.recorded().report_helper_source(
             thread,
             session,
             update.launch,
@@ -316,8 +316,13 @@ impl Service {
             self.thread_harness(thread)
                 .and_then(|h| h.retired_turn_of(session))
                 .is_some(),
-        ) else {
-            return false;
+        ) {
+            Ok(Some(source @ Source::Unrecorded(_))) => source,
+            Ok(_) => return false,
+            Err(error) => {
+                store_failed(log, &error);
+                return true;
+            }
         };
         if self.record().keep_report_helper(thread, session, source, update)
             && let Some(harness) = self.thread_harness_mut(thread)
@@ -353,6 +358,7 @@ impl Service {
                 error: None,
                 launch: None,
             },
+            log,
         ) {
             return None;
         }
@@ -614,7 +620,7 @@ impl Service {
         {
             return Effects::default();
         }
-        if self.hold_report_helper(thread_id, harness_subagent_id, &update) {
+        if self.hold_report_helper(thread_id, harness_subagent_id, &update, log) {
             return Effects::default();
         }
         let SubagentUpdate {

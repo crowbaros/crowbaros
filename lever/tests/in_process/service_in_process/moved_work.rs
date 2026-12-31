@@ -4,6 +4,8 @@ use super::*;
 use crowbar_lever::harness::ContextUsage;
 use serde_json::Value;
 
+mod calls;
+
 const PERSON: u64 = 1;
 
 struct Rig {

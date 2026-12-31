@@ -2183,12 +2183,11 @@ impl TurnTracker {
     pub(super) fn release_report_helper(&mut self, thread: &str, session: &str, turn: u64) -> bool {
         self.launches
             .get_mut(thread)
-            .and_then(|launches| launches.helpers.remove(session))
-            .is_some_and(|helper| helper.source.turn() == Some(turn) && helper.state == SubagentState::Working)
+            .is_some_and(|launches| launches.release_report_helper(session, turn))
     }
 
-    pub(super) fn report_command(&self, thread: &str, call: &str) -> Option<Source> {
-        self.launches.get(thread)?.report_command(call)
+    pub(super) fn report_command(&self, thread: &str, helper: Option<&str>, call: &str) -> Option<Source> {
+        self.launches.get(thread)?.report_command(helper, call)
     }
 
     pub(super) fn has_unrecorded_report(&self, thread: &str) -> bool {
@@ -2250,7 +2249,7 @@ impl TurnTracker {
 
     pub(super) fn unrecorded_report_ended(&mut self, thread: &str) {
         if let Some(launches) = self.launches.get_mut(thread) {
-            launches.parent_stop.take_if(|stop| stop.unrecorded.is_some());
+            launches.end_report();
         }
     }
 
@@ -3498,11 +3497,19 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn hold_report_command(&mut self, thread: &str, call: &str, state: Option<&ActState>, source: Source) {
+    pub(super) fn hold_report_command(
+        &mut self,
+        thread: &str,
+        helper: Option<&str>,
+        call: &str,
+        state: Option<&ActState>,
+        source: Source,
+    ) {
+        let can_stop = self.turns.command_owner(thread, call).is_none();
         if self
             .turns
             .session_launches(thread)
-            .stop_report_command(call, source, state)
+            .stop_report_command(helper, call, source, state, can_stop)
         {
             self.stop_command(thread, call, CommandScope::Related);
         }
@@ -3516,11 +3523,32 @@ impl Service {
         call: &str,
         state: &ActState,
     ) -> bool {
-        let already_cancelled = self
-            .turns
-            .launches
-            .get_mut(thread)
-            .is_some_and(|session| session.command_was_cancelled(call, turn, state));
+        self.track_command_state(thread, turn, helper, call, state, false)
+    }
+
+    pub(super) fn track_harness_command(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        helper: Option<(&str, &str)>,
+        call: &str,
+        state: &ActState,
+    ) -> bool {
+        let already_cancelled = self.turns.launches.get_mut(thread).is_some_and(|session| {
+            session.command_was_cancelled(helper.map(|(_, session)| session), call, turn, state)
+        });
+        self.track_command_state(thread, turn, helper.map(|(id, _)| id), call, state, already_cancelled)
+    }
+
+    fn track_command_state(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        helper: Option<&str>,
+        call: &str,
+        state: &ActState,
+        already_cancelled: bool,
+    ) -> bool {
         let changed = self.turns.note_moved_command(thread, turn, helper, call, state);
         if changed {
             self.turns.goal_work_changed(thread, turn);

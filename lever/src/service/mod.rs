@@ -1806,7 +1806,7 @@ impl Service {
         call: String,
         images: Vec<crate::harness::ViewedImage>,
     ) {
-        if let Some(act) = self.recorded().act_of_call(&thread, subagent.as_deref(), &call) {
+        if let Ok(Some(act)) = self.recorded().act_of_call(&thread, subagent.as_deref(), &call) {
             let call = ViewedCall { thread, subagent, call };
             if images.is_empty() {
                 self.pending_actions.viewed().withdraw(&call);
@@ -1820,7 +1820,9 @@ impl Service {
         for call in self.pending_actions.viewed().held_calls(thread) {
             let act = self
                 .recorded()
-                .act_of_call(&call.thread, call.subagent.as_deref(), &call.call);
+                .act_of_call(&call.thread, call.subagent.as_deref(), &call.call)
+                .ok()
+                .flatten();
             if act
                 .as_ref()
                 .is_some_and(|act| matches!(act.state, ActState::Pending | ActState::Working))
@@ -2085,6 +2087,8 @@ impl Service {
             let Some(act) = self
                 .recorded()
                 .act_of_call(&call.thread, call.subagent.as_deref(), &call.call)
+                .ok()
+                .flatten()
                 .filter(|act| act.id == looked.act.id)
             else {
                 continue;

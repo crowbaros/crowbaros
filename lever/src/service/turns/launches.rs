@@ -12,8 +12,30 @@ pub(super) struct SessionLaunches {
     candidates: HashMap<u64, Vec<Candidate>>,
     stopped: HashMap<u64, LaunchStop>,
     pub(super) helpers: HashMap<String, ReportHelper>,
-    commands: HashMap<String, (Source, bool)>,
+    commands: HashMap<ReportCall, (Source, ReportCommandState)>,
     pub(super) parent_stop: Option<ParentStop>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReportCommandState {
+    Foreground,
+    Background,
+    Stopping,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ReportCall {
+    helper: Option<String>,
+    call: String,
+}
+
+impl ReportCall {
+    fn new(helper: Option<&str>, call: &str) -> Self {
+        Self {
+            helper: helper.map(str::to_owned),
+            call: call.into(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -131,26 +153,60 @@ impl SessionLaunches {
             .chain(
                 self.commands
                     .values()
-                    .filter_map(|(source, background)| background.then_some(source)),
+                    .filter_map(|(source, state)| (*state != ReportCommandState::Foreground).then_some(source)),
             )
             .filter_map(|source| source.stopped())
     }
 
-    pub(super) fn report_command(&self, call: &str) -> Option<Source> {
-        self.commands.get(call).map(|(source, _)| *source)
+    pub(super) fn report_command(&self, helper: Option<&str>, call: &str) -> Option<Source> {
+        if self.commands.is_empty() {
+            return None;
+        }
+        self.commands
+            .get(&ReportCall::new(helper, call))
+            .map(|(source, _)| *source)
     }
 
-    pub(super) fn stop_report_command(&mut self, call: &str, source: Source, state: Option<&ActState>) -> bool {
+    pub(super) fn stop_report_command(
+        &mut self,
+        helper: Option<&str>,
+        call: &str,
+        source: Source,
+        state: Option<&ActState>,
+        can_stop: bool,
+    ) -> bool {
+        let key = ReportCall::new(helper, call);
         if matches!(state, Some(ActState::Stopped | ActState::Done | ActState::Failed)) {
-            self.commands.remove(call);
+            self.commands.remove(&key);
             return false;
         }
-        let (_, background) = self.commands.entry(call.into()).or_insert((source, false));
-        state == Some(&ActState::Background) && !std::mem::replace(background, true)
+        let (_, status) = self
+            .commands
+            .entry(key)
+            .or_insert((source, ReportCommandState::Foreground));
+        if state != Some(&ActState::Background) || *status == ReportCommandState::Stopping {
+            return false;
+        }
+        *status = if can_stop {
+            ReportCommandState::Stopping
+        } else {
+            ReportCommandState::Background
+        };
+        can_stop
     }
 
-    pub(super) fn command_was_cancelled(&mut self, call: &str, turn: u64, state: &ActState) -> bool {
-        let Some(&(source, background)) = self.commands.get(call) else {
+    pub(super) fn command_was_cancelled(
+        &mut self,
+        helper: Option<&str>,
+        call: &str,
+        turn: u64,
+        state: &ActState,
+    ) -> bool {
+        if self.commands.is_empty() {
+            return false;
+        }
+        let key = ReportCall::new(helper, call);
+        let Some(&(source, status)) = self.commands.get(&key) else {
             return false;
         };
         let belongs = source.turn() == Some(turn);
@@ -160,9 +216,32 @@ impl SessionLaunches {
                 ActState::Background | ActState::Done | ActState::Failed | ActState::Stopped
             )
         {
-            self.commands.remove(call);
+            self.commands.remove(&key);
         }
-        belongs && background
+        belongs && status == ReportCommandState::Stopping
+    }
+
+    pub(super) fn end_report(&mut self) {
+        if let Some(asked) = self.unrecorded() {
+            self.commands.retain(|call, (source, status)| {
+                call.helper.is_none()
+                    || *status != ReportCommandState::Foreground
+                    || *source != Source::Unrecorded(asked)
+            });
+            self.parent_stop = None;
+        }
+    }
+
+    pub(super) fn release_report_helper(&mut self, session: &str, turn: u64) -> bool {
+        let Some(helper) = self.helpers.remove(session) else {
+            return false;
+        };
+        if helper.source.turn() != Some(turn) {
+            self.commands
+                .retain(|key, (source, _)| key.helper.as_deref() != Some(session) || *source != helper.source);
+            return false;
+        }
+        helper.state == SubagentState::Working
     }
 
     pub(super) fn record_report(&mut self, turn: u64, asked: Instant) {
