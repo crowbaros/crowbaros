@@ -2731,7 +2731,7 @@ os.read(r, 1)
     }
     if mode == "partial" {
         assert!(service.processes_using_copy("thread"));
-        assert!(service.retirement("thread").is_none());
+        assert!(service.retirement("thread").confirmed().is_none());
         let (row, _) = thread_activity(&service, Some("trip"));
         assert!(row.retired && row.working);
         assert_eq!(service.cgroups.thread_id_for_pid(child), None);
@@ -2744,7 +2744,7 @@ os.read(r, 1)
         assert!(!stoppable, "unreadable command owner");
     }
     let used = service.processes_using_copy("thread");
-    let count = service.retirement("thread").map(|(_, count)| count);
+    let count = service.retirement("thread").confirmed().map(|(_, count)| count);
     let (row, _) = thread_activity(&service, Some("trip"));
     let owner = service.cgroups.thread_id_for_pid(child);
     let cpu = service.cgroups.resources("book", None).cpu_ms;
@@ -2945,7 +2945,7 @@ os.read(r, 1)
         sys::pid_is_dead(adopted)
     });
     let counts = |service: &Service| {
-        let count = service.retirement("thread").map(|(_, count)| count);
+        let count = service.retirement("thread").confirmed().map(|(_, count)| count);
         let (row, _) = thread_activity(service, Some("trip"));
         (count, row.working, row.processes.len())
     };
@@ -3094,7 +3094,7 @@ fn one_cleanup_pass_keeps_the_earlier_projects_usage_unknown_until_a_held_split_
         .cgroups
         .ending_member("thread", sys::LiveProcess::read(child.pid()).unwrap().member());
     let protected = service.processes_using_copy("thread");
-    let count = service.retirement("thread").map(|(_, count)| count);
+    let count = service.retirement("thread").confirmed().map(|(_, count)| count);
     let (row, reports) = thread_activity(&service, Some("trip"));
     let totals = |service: &Service| ["book", "trip"].map(|p| service.cgroups.resources(p, None).cpu_ms);
     let before = totals(&service);
@@ -3150,7 +3150,7 @@ fn surviving_generation(mode: &str) {
                 service.cgroups.retire("thread", Some(leader));
             }
         }
-        assert_eq!(service.retirement("thread").map(|(_, count)| count), Some(Some(count)));
+        assert_eq!(service.retirement("thread").confirmed().map(|(_, count)| count), Some(Some(count)));
         if live_harness {
             retire(service, log, harness);
         }
