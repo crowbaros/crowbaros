@@ -124,7 +124,7 @@ impl Service {
         if reviewed.is_none() {
             return choices.saved.is_empty();
         }
-        retries.is_empty() || !request.replaces.is_empty() && self.has_pending_retry(request, &retries)
+        retries.values().all(|task| request.replaces.contains(task))
     }
 
     pub(super) fn assignment_selection(&self, request: &DelegateGroup) -> Result<AssignmentChoices, RequestOutcome> {

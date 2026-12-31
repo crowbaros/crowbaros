@@ -348,10 +348,9 @@ fn a_damaged_limit_cannot_override_the_saved_access_for_a_refused_member() {
     rejects_damaged_choice(&mut work);
 }
 
-fn approve_other(work: &mut Working, assignment: Value) {
+fn begin_other(pair: &mut Pair, assignment: Value) -> u64 {
     let peer = TOOL + 1;
-    let call = tool(&work.pair, "main", "delegate", asking::request("other", &[assignment]));
-    let pair = &mut work.pair;
+    let call = tool(pair, "main", "delegate", asking::request("other", &[assignment]));
     let outcome = pair
         .service
         .handle_request_from(peer, false, true, Some(pair.peer), &call, &mut pair.log);
@@ -361,7 +360,47 @@ fn approve_other(work: &mut Working, assignment: Value) {
         .find(|e| e.message["event"] == "request")
         .unwrap();
     assert_eq!(pair.answer(&event.message, "once")["reply"], "ok");
+    peer
+}
+
+fn approve_other(work: &mut Working, assignment: Value) {
+    let pair = &mut work.pair;
+    let peer = begin_other(pair, assignment);
     asking::receipt(&project_reply(&mut pair.service, &mut pair.log, peer));
+}
+
+#[test]
+fn the_approved_replacement_starts_when_an_overlapping_retry_is_withdrawn() {
+    let mut work = parent_on(HarnessKind::OpenCode, FULL);
+    let first = by_person(
+        &mut work.pair,
+        &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","report":"group",
+                "assignments":[asking::assign("fake")]}),
+    );
+    report_failure(&mut work, &first["tasks"][0], MODEL);
+    let pair = &mut work.pair;
+    refresh_parent(pair);
+    std::fs::write(pair.project.join("text"), "original").unwrap();
+    copies::repository(&pair.project);
+    let copy = copies::copying(&json!({}));
+    pair.service.hold_copies_for_test(true);
+    pair.begins(asking::request("retry", std::slice::from_ref(&copy)));
+    assert!(pair.until("the retry begins", |p| !p.copies().is_empty()).is_empty());
+    let peer = begin_other(pair, copy);
+    assert!(
+        pair.until("the replacement begins", |p| p.copies().len() == 2)
+            .is_empty()
+    );
+    pair.service.hold_copies_for_test(false);
+    let replies = catalog::project_replies(&mut pair.service, &mut pair.log, 2);
+    assert_eq!((replies[0].peer_id, replies[1].peer_id), (TOOL, peer));
+    assert_eq!(replies[0].message["ok"], false);
+    let given = asking::receipt(&replies[1].message);
+    assert_eq!(given["key"], "other", "{given}");
+    assert!(given["tasks"][0]["copy"]["copy_id"].is_string(), "{given}");
+    assert_eq!(asking::tasks(pair), 2);
+    assert_eq!(pair.count("tasks WHERE replaced_turn IS NOT NULL"), 1);
+    assert_eq!(pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
 }
 
 #[test]
