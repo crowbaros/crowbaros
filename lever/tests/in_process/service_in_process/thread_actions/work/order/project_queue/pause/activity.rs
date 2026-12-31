@@ -718,7 +718,15 @@ fn recovery_checks_the_project_rule_for_the_middle_assignment() {
         assert_eq!(by_person(pair, &rules)["reply"], "ok");
         let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
         pair.service.set_root_helper_socket(helper.path.clone());
-        retry_desktop_question(&mut plan, &helper, revoke);
+        if delivered && !revoke {
+            pair.service.retry_parked_questions_for_test();
+            drive_harness_start(&mut pair.service, &mut pair.log, &child);
+            assert_eq!(plan.working.turn_state(&child, 2), "working");
+            assert_eq!(helper.requests().len(), 1);
+            assert_eq!(plan.working.pair.count("root_asks"), 0);
+        } else {
+            retry_desktop_question(&mut plan, &helper, revoke);
+        }
     }
 }
 
