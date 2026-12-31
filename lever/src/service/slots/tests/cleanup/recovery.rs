@@ -746,11 +746,7 @@ fn machine_activity_a_leaf_empty_at_recovery_stays_finished_without_access() {
 
 #[test]
 fn machine_activity_keeps_a_repopulated_group_unresolved_after_saving_its_vacancy() {
-    let (mut service, dir, mut log) = fixture();
-    let group = project_leaf(&mut service);
-    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
-    recover(&mut service, dir.join("groups"), &mut log);
-    check_finished(&mut service, &mut log);
+    let (mut service, dir, mut log, group) = drained_project_leaf();
     fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
     for _ in 0..2 {
         check_unknown(&mut service, &mut log);
@@ -770,17 +766,14 @@ fn machine_activity_keeps_a_repopulated_group_unresolved_after_saving_its_vacanc
 #[test]
 fn machine_activity_cleanup_removes_only_the_original_vacant_group() {
     for replaced in [false, true] {
-        let (mut service, dir, mut log) = fixture();
-        let group = project_leaf(&mut service);
-        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
-        recover(&mut service, dir.join("groups"), &mut log);
-        check_finished(&mut service, &mut log);
+        let (service, dir, _log, group) = drained_project_leaf();
         if replaced {
             fs::rename(&group, dir.join("original")).unwrap();
             fs::create_dir(&group).unwrap();
         } else {
             fs::remove_file(group.join("cgroup.events")).unwrap();
             fs::remove_file(group.join("cgroup.kill")).unwrap();
+            fs::create_dir(group.join("session-0123456789abcdef01234567")).unwrap();
         }
         service.cgroups.remove_if_empty(THREAD);
         assert_eq!(group.exists(), replaced);
@@ -790,27 +783,32 @@ fn machine_activity_cleanup_removes_only_the_original_vacant_group() {
 
 #[test]
 fn machine_activity_a_replacement_after_a_group_drained_cannot_revive_it() {
-    let (mut service, dir, mut log) = fixture();
-    let group = project_leaf(&mut service);
-    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
-    recover(&mut service, dir.join("groups"), &mut log);
-    check_finished(&mut service, &mut log);
-    replace(&dir, &group, true);
-    check_finished(&mut service, &mut log);
-    recover(&mut service, dir.join("groups"), &mut log);
-    check_finished(&mut service, &mut log);
-    assert!(service.prepare_work_group(THREAD).is_err());
-    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
-    fs::remove_dir_all(dir).unwrap();
+    for restart in [false, true] {
+        let (mut service, dir, mut log, group) = drained_project_leaf();
+        replace(&dir, &group, true);
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        refuse_group_writes(&db);
+        check_finished(&mut service, &mut log);
+        db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+        if restart {
+            check_finished(&mut service, &mut log);
+            recover(&mut service, dir.join("groups"), &mut log);
+            check_finished(&mut service, &mut log);
+        }
+        assert!(service.prepare_work_group(THREAD).is_err());
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+        fs::remove_dir_all(&group).unwrap();
+        fs::rename(dir.join("prior"), &group).unwrap();
+        check_finished(&mut service, &mut log);
+        assert!(service.prepare_work_group(THREAD).is_err());
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
 fn machine_activity_a_drained_group_cannot_return_after_confirmed_absence() {
-    let (mut service, dir, mut log) = fixture();
-    let group = project_leaf(&mut service);
-    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
-    recover(&mut service, dir.join("groups"), &mut log);
-    check_finished(&mut service, &mut log);
+    let (mut service, dir, mut log, group) = drained_project_leaf();
     fs::rename(&group, dir.join("old")).unwrap();
     check_finished(&mut service, &mut log);
     fs::rename(dir.join("old"), &group).unwrap();
@@ -821,4 +819,84 @@ fn machine_activity_a_drained_group_cannot_return_after_confirmed_absence() {
     assert!(service.prepare_work_group(THREAD).is_err());
     assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn drained_project_leaf() -> (Service, PathBuf, Log, PathBuf) {
+    let (mut service, dir, mut log) = fixture();
+    let group = project_leaf(&mut service);
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    (service, dir, log, group)
+}
+
+fn refuse_group_writes(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "CREATE TRIGGER refuse_save BEFORE INSERT ON meta
+         WHEN NEW.key='process_group:thread' BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+}
+
+#[test]
+fn machine_activity_a_repopulated_group_stays_unresolved_through_lost_access() {
+    for refuse in [false, true] {
+        let (mut service, dir, mut log, group) = drained_project_leaf();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        if refuse {
+            refuse_group_writes(&db);
+        }
+        fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+        check_unknown(&mut service, &mut log);
+        fs::write(group.join("cgroup.events"), "unavailable\n").unwrap();
+        db.execute_batch("DROP TRIGGER IF EXISTS refuse_save").unwrap();
+        check_unknown(&mut service, &mut log);
+        let saved: bool = db
+            .query_row(
+                "SELECT json_extract(value,'$.absent') AND NOT json_extract(value,'$.vacant')
+                 AND json_extract(value,'$.recovering') IS NULL FROM meta WHERE key='process_group:thread'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(saved);
+        recover(&mut service, dir.join("missing"), &mut log);
+        check_unknown(&mut service, &mut log);
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        recover(&mut service, dir.join("groups"), &mut log);
+        check_finished(&mut service, &mut log);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn machine_activity_interrupted_recovery_cannot_hide_a_repopulated_group() {
+    let (mut service, dir, mut log, group) = drained_project_leaf();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key='process_group:thread'",
+        [],
+    )
+    .unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_unknown(&mut service, &mut log);
+    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_moving_after_vacancy_cleans_only_the_original_session() {
+    for replaced in [false, true] {
+        let (mut service, dir, _log, group) = drained_project_leaf();
+        if replaced {
+            replace(&dir, &group, false);
+        }
+        let session = group.join("session-0123456789abcdef01234567");
+        fs::create_dir(&session).unwrap();
+        let next = service.cgroups.prepare_work(THREAD, None, None).unwrap().unwrap();
+        assert_ne!(next, group);
+        assert_eq!(session.exists(), replaced);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

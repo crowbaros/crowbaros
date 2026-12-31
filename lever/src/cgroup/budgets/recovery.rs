@@ -20,6 +20,8 @@ pub(crate) struct SavedGroup {
     parent: Option<(u64, u64)>,
     #[serde(flatten)]
     identity: SavedIdentity,
+    #[serde(skip)]
+    pending_observation: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +36,16 @@ enum SavedIdentity {
 impl SavedIdentity {
     fn vacant(self) -> bool {
         matches!(self, Self::Drained | Self::Vacant)
+    }
+
+    fn after(self, observation: Unresolved) -> Self {
+        match observation {
+            Unresolved::Drained => Self::Drained,
+            Unresolved::Vacant => Self::Vacant,
+            Unresolved::Displaced if self.vacant() => Self::Vacant,
+            Unresolved::Repopulated | Unresolved::Displaced => Self::Unverified,
+            Unresolved::Unreadable => self,
+        }
     }
 }
 
@@ -228,18 +240,21 @@ impl SavedGroup {
         })
     }
 
-    fn vacancy(&self, threads: &Directory, id: &str) -> Option<SavedIdentity> {
-        let identity = match self.locate(&threads.path, id) {
+    fn observation(&self, threads: &Directory, id: &str) -> Unresolved {
+        let observed = match self.locate(&threads.path, id) {
             Ok((project, dir)) if project.as_ref().is_none_or(Directory::current) => match GroupState::verified(&dir) {
-                GroupState::Empty => SavedIdentity::Drained,
-                GroupState::Missing => SavedIdentity::Vacant,
-                _ => return None,
+                GroupState::Empty => Unresolved::Drained,
+                GroupState::Missing => Unresolved::Vacant,
+                _ => Unresolved::Unreadable,
             },
-            Err(Unresolved::Drained) => SavedIdentity::Drained,
-            Err(Unresolved::Vacant) => SavedIdentity::Vacant,
-            _ => return None,
+            Err(reason) => reason,
+            _ => Unresolved::Unreadable,
         };
-        threads.current().then_some(identity)
+        if threads.current() {
+            observed
+        } else {
+            Unresolved::Unreadable
+        }
     }
 
     fn project_dir(&self, threads: &Path, id: &str) -> io::Result<Option<Directory>> {
@@ -369,6 +384,7 @@ impl CgroupManager {
             leaf: leaf.identity(),
             parent,
             identity: SavedIdentity::Recorded,
+            pending_observation: false,
         })
     }
 
@@ -432,6 +448,7 @@ impl CgroupManager {
                 leaf: leaf.dir.identity(),
                 parent,
                 identity: SavedIdentity::Unverified,
+                pending_observation: false,
             };
             self.remember_unverified_group(&id, &group);
             self.clear_empty_retirement(&id);
@@ -446,12 +463,19 @@ impl CgroupManager {
         let Some(threads) = self.threads_dir() else { return };
         self.retire_drained_leaves();
         for (id, group) in &mut self.groups.unverified {
-            if group.identity == SavedIdentity::Vacant {
+            let identity = if group.identity == SavedIdentity::Vacant {
+                SavedIdentity::Vacant
+            } else {
+                group.identity.after(group.observation(&threads, id))
+            };
+            if (group.identity == SavedIdentity::Drained && identity != group.identity)
+                || (group.pending_observation && identity == group.identity)
+            {
+                group.identity = identity;
+                group.pending_observation = !save(id, group);
+                self.groups.placements.invalidate();
                 continue;
             }
-            let Some(identity) = group.vacancy(&threads, id) else {
-                continue;
-            };
             if identity == group.identity {
                 continue;
             }
@@ -464,6 +488,7 @@ impl CgroupManager {
             }
             let vacant = SavedGroup {
                 identity,
+                pending_observation: false,
                 copy: None,
                 ..group.clone()
             };
@@ -537,9 +562,12 @@ impl CgroupManager {
     pub(super) fn unverified_thread(&self, id: &str) -> bool {
         self.groups.unverified.get(id).is_some_and(|group| {
             !group.identity.vacant()
-                || self
-                    .threads_dir()
-                    .is_none_or(|threads| group.vacancy(&threads, id).is_none())
+                || self.threads_dir().is_none_or(|threads| {
+                    !matches!(
+                        group.observation(&threads, id),
+                        Unresolved::Drained | Unresolved::Vacant
+                    )
+                })
         })
     }
 
@@ -663,12 +691,7 @@ impl CgroupManager {
                 }
                 Err(reason) => {
                     let mut observed = SavedGroup {
-                        identity: match reason {
-                            Unresolved::Drained => SavedIdentity::Drained,
-                            Unresolved::Repopulated => SavedIdentity::Unverified,
-                            Unresolved::Displaced if !group.identity.vacant() => SavedIdentity::Unverified,
-                            _ => SavedIdentity::Vacant,
-                        },
+                        identity: group.identity.after(reason),
                         ..group.clone()
                     };
                     if observed.identity.vacant()

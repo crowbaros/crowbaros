@@ -830,6 +830,11 @@ impl CgroupManager {
                 .ok_or_else(|| io::Error::other("No thread control group."))?
         };
         let dir = Directory::claim(path.clone())?;
+        if let Some(prior) = self.vacated_leaf(thread)
+            && prior.path != path
+        {
+            super::remove_vacated_leaf(prior);
+        }
         self.groups.unverified.remove(thread);
         self.groups.assign(thread, Placement::new(project));
         self.groups.threads.insert(

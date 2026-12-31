@@ -1243,9 +1243,12 @@ that takes no other program's word for who is asking.
   finished or releasing its copy. A failed write keeps the placement
   unresolved until a later check can save it. Distinguish an empty
   group from one that disappeared. If the same group fills again,
-  Activity reports unresolved work. Its former owner cannot authorize
-  a signal. Once the group disappears, a replacement cannot inherit
-  its placement even if the device and inode match.
+  save that observation and show unresolved work in Activity until
+  the group is verifiably empty or gone. A failed save or unreadable
+  membership cannot erase this observation. The earlier placement
+  gives no authority to signal the new occupant. Once the group
+  disappears, a replacement cannot inherit its placement even if the
+  device and inode match.
   Before inspecting the groups, recovery marks their records in the
   store. It clears those marks when it commits the results. If a nested
   action ends while other work continues, retrying the release of its

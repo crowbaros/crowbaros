@@ -411,7 +411,7 @@ impl CgroupManager {
             remove_empty_sessions(&dir);
             let _ = fs::remove_dir(dir);
         } else if let Some(leaf) = self.vacated_leaf(thread_id) {
-            let _ = fs::remove_dir(leaf.path);
+            remove_vacated_leaf(leaf);
         }
     }
 
@@ -1198,6 +1198,13 @@ fn kill_cgroup_procs_fallback(dir: &Path, keep_pids: &[u32]) {
 
 fn cgroup_is_empty(dir: &Path) -> bool {
     GroupState::read(dir).vacant()
+}
+
+fn remove_vacated_leaf(leaf: Directory) {
+    leaf.with_verified_dir(remove_empty_sessions);
+    if leaf.current() {
+        let _ = fs::remove_dir(leaf.path);
+    }
 }
 
 fn remove_empty_sessions(dir: &Path) {
