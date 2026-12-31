@@ -633,7 +633,9 @@ impl Service {
                 harness_call_id,
                 pid,
             } => {
-                if key.thread_id() == Some(&thread_id) {
+                if key.thread_id() == Some(&thread_id)
+                    && !self.turns.defer_command_process(&thread_id, &harness_call_id, pid)
+                {
                     self.watch_command(&thread_id, harness_call_id, pid);
                 }
                 Effects::default()
@@ -2295,10 +2297,7 @@ impl Service {
             Some(turn)
         } else if state == Some(&ActState::Background) || self.turns.has_unrecorded_report(thread_id) {
             match self.recorded().act_of_call(thread_id, None, harness_call_id) {
-                Ok(place) => {
-                    self.turns.clear_deferred_background(thread_id, harness_call_id);
-                    place.map(|act| act.turn)
-                }
+                Ok(place) => place.map(|act| act.turn),
                 Err(error) => {
                     if state == Some(&ActState::Background) {
                         self.turns.defer_background(thread_id, harness_call_id);

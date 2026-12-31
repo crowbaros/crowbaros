@@ -3,6 +3,8 @@
 mod limits;
 mod processes;
 
+pub(super) use processes::ReportedProcess;
+
 use super::compaction::{Candidate, LiveContext, shows_usage};
 use super::instance_resolve::LaunchSecrets;
 use super::turns::CommandScope;
@@ -1958,11 +1960,11 @@ impl Service {
         }
     }
 
-    pub(super) fn watch_command(&mut self, thread: &str, call: String, pid: u32) {
+    pub(super) fn watch_command(&mut self, thread: &str, call: String, report: impl Into<ReportedProcess>) {
         if let Some((turn, helper)) = self.recorded().command_owner(thread, &call)
             && let Some(processes) = self.thread_processes(thread)
         {
-            processes.reported(call, pid, processes::Owner { turn, helper });
+            processes.reported(call, report, processes::Owner { turn, helper });
         }
     }
 

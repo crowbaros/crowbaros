@@ -28,6 +28,14 @@ pub(in crate::service) struct Owner {
     pub(in crate::service) helper: Option<String>,
 }
 
+pub(in crate::service) struct ReportedProcess(Option<Process>);
+
+impl From<u32> for ReportedProcess {
+    fn from(pid: u32) -> Self {
+        Self(Process::open(pid))
+    }
+}
+
 struct Prompt {
     owner: Owner,
     began: u64,
@@ -215,11 +223,11 @@ impl Processes {
         }
     }
 
-    pub(super) fn reported(&mut self, call: String, pid: u32, owner: Owner) {
+    pub(super) fn reported(&mut self, call: String, report: impl Into<ReportedProcess>, owner: Owner) {
         if self.running.contains_key(&call) {
             return;
         }
-        let process = Process::open(pid);
+        let ReportedProcess(process) = report.into();
         let job = if let Some(id) = process.as_ref().map(|p| p.id)
             && self
                 .candidates

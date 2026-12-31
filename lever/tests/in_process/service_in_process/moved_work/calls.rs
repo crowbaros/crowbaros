@@ -277,3 +277,50 @@ fn restarting_a_helper_keeps_the_previous_runs_background_command_with_its_repor
     rig.svc.on_wake(&mut rig.log);
     assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], false);
 }
+
+#[test]
+fn a_background_process_report_survives_a_failed_owner_read() {
+    use crowbar_lever::channel::PeerProcess;
+    use std::time::Instant;
+
+    for recovery in ["stop", "wake", "repeat"] {
+        let mut rig = Rig::new(DEFAULT_STOP_TIMEOUT);
+        let thread = rig.thread.clone();
+        rig.harness.set_process(
+            &thread,
+            PeerProcess {
+                pid: u32::MAX,
+                start_time: None,
+            },
+        );
+        rig.act("working");
+        let db = rusqlite::Connection::open(&rig.db).unwrap();
+        db.execute_batch("ALTER TABLE acts RENAME TO offline_acts").unwrap();
+        rig.act("background");
+        rig.harness.push_event(HarnessEvent::CommandProcess {
+            thread_id: thread.clone(),
+            harness_call_id: "check".into(),
+            pid: u32::MAX - 1,
+        });
+        rig.heard();
+        rig.svc.on_wake(&mut rig.log);
+        db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
+        if recovery == "repeat" {
+            rig.act("background");
+        }
+        finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
+        assert!(rig.works());
+        if recovery == "stop" {
+            assert_eq!(rig.ask(&json!({"op":"stop","thread":thread}))["reply"], "ok");
+            assert!(rig.harness.take_stopped_commands().is_empty());
+        }
+        let deadline = Instant::now() + LIMIT;
+        while rig.works() {
+            rig.svc.on_wake(&mut rig.log);
+            assert!(Instant::now() < deadline, "{recovery}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let expected = if recovery == "stop" { "stopped" } else { "failed" };
+        assert_eq!(rig.record()["turns"][0]["acts"][0]["state"], expected, "{recovery}");
+    }
+}

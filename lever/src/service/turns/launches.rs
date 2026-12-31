@@ -14,6 +14,7 @@ pub(super) struct SessionLaunches {
     pub(super) helpers: HashMap<String, ReportHelper>,
     commands: HashMap<ReportCall, (Source, ReportCommandState)>,
     pub(super) unresolved: HashMap<String, Option<Source>>,
+    pub(super) deferred_processes: HashMap<String, crate::service::slots::ReportedProcess>,
     pub(super) parent_stop: Option<ParentStop>,
 }
 

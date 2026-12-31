@@ -1505,9 +1505,24 @@ impl TurnTracker {
             .or_insert(owner);
     }
 
+    pub(super) fn defer_command_process(&mut self, thread: &str, call: &str, pid: u32) -> bool {
+        if self.command_owner(thread, call).is_none()
+            && let Some(session) = self.launches.get_mut(thread)
+            && (session.unresolved.contains_key(call) || session.report_command(None, call).is_some())
+        {
+            session
+                .deferred_processes
+                .entry(call.into())
+                .or_insert_with(|| pid.into());
+            return true;
+        }
+        false
+    }
+
     pub(super) fn clear_deferred_background(&mut self, thread: &str, call: &str) {
         if let Some(session) = self.launches.get_mut(thread) {
             session.unresolved.remove(call);
+            session.deferred_processes.remove(call);
         }
     }
 
@@ -3561,6 +3576,7 @@ impl Service {
                 continue;
             };
             let Some(owner) = place.map(|act| Source::Known(act.turn)).or(fallback) else {
+                self.turns.clear_deferred_background(thread, &call);
                 continue;
             };
             if let Some(turn) = owner.turn() {
@@ -3682,6 +3698,14 @@ impl Service {
         }
         if !changed || *state != ActState::Background {
             return changed;
+        }
+        if helper.is_none()
+            && let Some(session) = self.turns.launches.get_mut(thread)
+        {
+            session.unresolved.remove(call);
+            if let Some(report) = session.deferred_processes.remove(call) {
+                self.watch_command(thread, call.into(), report);
+            }
         }
         let ends_harness = self.turns.stop_deadline_ends_harness(thread, Some(turn), helper);
         let helper_stop = helper.and_then(|id| self.turns.helper_stop(thread, id));
