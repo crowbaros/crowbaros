@@ -241,9 +241,8 @@ fn keep_unassigned_choices(
         .collect();
     let matching =
         |item: &StandingChoice, index: usize| choice_match(item, &request.assignments[index], &members[index]);
-    let names = |item: &StandingChoice, index: usize| {
-        request.assignments[index].role.is_some()
-            && matches!(matching(item, index), Some(ChoiceMatch::Role | ChoiceMatch::Placement))
+    let same_role = |item: &StandingChoice, index: usize| {
+        matches!(matching(item, index), Some(ChoiceMatch::Role | ChoiceMatch::Placement))
     };
     let reserved: BTreeMap<_, _> = remaining
         .iter()
@@ -278,7 +277,10 @@ fn keep_unassigned_choices(
                 let system_copy = in_system_copy(assignment, members[index].place());
                 if was_refused
                     && by == ChoiceMatch::Target
-                    && chosen.iter().any(|item| item.remote.is_none() && names(item, index))
+                    && assignment.role.is_some()
+                    && chosen
+                        .iter()
+                        .any(|item| item.remote.is_none() && same_role(item, index))
                 {
                     return true;
                 }
@@ -318,12 +320,12 @@ fn keep_unassigned_choices(
     for &index in refused {
         let mut shared = started
             .iter()
-            .filter(|(start, item)| names(item, index) && !names(item, *start))
+            .filter(|(start, item)| same_role(item, index) && !same_role(item, *start))
             .peekable();
         if shared.peek().is_some()
             && let Some((_, limit)) = shared
                 .chain(&kept)
-                .find(|(_, item)| names(item, index) && item.target.access.limited())
+                .find(|(_, item)| same_role(item, index) && item.target.access.limited())
         {
             request.unapproved.insert(index, Some(limit.target.clone()));
         }

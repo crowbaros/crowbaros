@@ -3651,7 +3651,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   first. On the same target, match the role and placement before a
   change of placement, then consider a different role. Two unnamed
   members match each other. When a start has a choice, leave the
-  closest match for a refused member.
+  closest match for a refused member. If a new role consumes the
+  only matching retry, retain the refused member’s access limit
+  even when the member had no named role.
   A member shown as refused keeps its retry and its access limit even
   when a teammate starts. Refuse the request if the choices cannot be
   read. While a Stop or ending awaits a write, keep the choices and ask

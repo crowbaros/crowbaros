@@ -381,3 +381,14 @@ fn an_unnamed_reader_cannot_take_the_refused_reviewers_ordinary_retry() {
         );
     }
 }
+
+#[test]
+fn a_single_unnamed_reader_keeps_its_limit_when_only_the_new_role_can_start() {
+    let plain = asking::asks("opencode", "files-only");
+    let mut work = failed_group(&[plain]);
+    let other = named(asking::asks("opencode", "files-only"), "researcher");
+    let refused = with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}}));
+    approve_choices(&mut work, "partial", &[other, refused], Some(1));
+    finish_report(&mut work, 2);
+    ask_for_more(&mut work);
+}
