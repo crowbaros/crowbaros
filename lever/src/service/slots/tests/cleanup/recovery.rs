@@ -721,3 +721,22 @@ fn machine_activity_saves_vacancy_when_a_recovered_leaf_becomes_readable() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn machine_activity_a_leaf_empty_at_recovery_stays_finished_without_access() {
+    let (mut service, dir, mut log) = fixture();
+    let group = service.prepare_work_group(THREAD).unwrap().unwrap();
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:thread'",
+        [],
+    )
+    .unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    recover(&mut service, dir.join("missing"), &mut log);
+    let used = service.processes_using_copy(THREAD);
+    assert!(!used);
+    fs::remove_dir_all(dir).unwrap();
+}

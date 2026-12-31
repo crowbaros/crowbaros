@@ -3976,3 +3976,26 @@ fn copy_review_a_replacement_project_cannot_release_another_folders_destination(
     finish_action(&original, child);
     assert_eq!(review["code"], "refused", "{review}");
 }
+
+#[test]
+fn copy_review_releases_a_nested_vacancy_before_first_review() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = draining_copy_action(desk_in_copy(), false, Some("t-original"));
+    let root = desk.dir.join("groups");
+    desk.sql("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key='process_group:t-original'");
+    finish_action(&group, child);
+    let sibling = group.with_file_name("job");
+    fs::create_dir(&sibling).unwrap();
+    fs::write(sibling.join("cgroup.events"), "populated 1\n").unwrap();
+    let id = desk.rows().into_keys().next().unwrap();
+    recover_actions(&mut desk, Some(root));
+    let saved = serde_json::to_value(&desk.service.store.saved_groups().unwrap()["t-original"]).unwrap();
+    assert!(!saved["copy"].is_string(), "saved={saved}");
+    assert!(desk.service.processes_using_copy("t-original"));
+    recover_actions(&mut desk, None);
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let review = desk.ask(&request);
+    assert_eq!(review["reply"], "copy-review", "still has copy = {}, {review}", saved["copy"].is_string());
+}

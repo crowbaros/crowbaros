@@ -2568,3 +2568,33 @@ fn project_budgets_action_reserves_only_its_destination_until_the_nested_group_d
     assert!(groups.action_uses_copy("book", "notes"));
     assert!(!groups.action_uses_copy("book", "draft"));
 }
+
+#[test]
+fn project_budgets_releases_an_unreadable_standalone_copy_after_its_leaf_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut before = manager(root.path());
+    let project = fixture(root.path(), "book");
+    let run = "a-run";
+    let action = before.action_dir("book", None, run, Some("draft"), None).unwrap();
+    let leaf = project.join(run);
+    mark_populated(&leaf);
+    let saved = HashMap::from([(run.into(), before.saved_group(run).unwrap())]);
+    drop(action);
+    let restore = fs::metadata(&project).unwrap().permissions();
+    fs::set_permissions(&project, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut groups = manager(root.path());
+    groups.recover_work(&HashSet::new(), &saved);
+    assert!(groups.action_uses_copy("book", "draft"));
+    fs::set_permissions(&project, restore).unwrap();
+    fs::remove_dir_all(&leaf).unwrap();
+    groups.confirm_vacancies(|_, _| true);
+    let mut released = false;
+    groups.release_drained_copies(|owner, id, _| {
+        released = owner == run && id == "draft";
+        released
+    });
+    assert!(!groups.action_uses_copy("book", "draft"));
+    assert!(released);
+}

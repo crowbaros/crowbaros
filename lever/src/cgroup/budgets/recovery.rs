@@ -171,8 +171,17 @@ impl ReservedCopy {
         }
         valid(&self.owner).ok()?;
         let project = project_dir(&threads.path, &self.project).ok()?;
-        let owner = Directory::identify(project.path.join(&self.owner)).ok()?;
-        if Some(project.identity()) != self.parent || owner.identity() != self.leaf {
+        if Some(project.identity()) != self.parent {
+            return None;
+        }
+        let owner = match Directory::identify(project.path.join(&self.owner)) {
+            Ok(owner) => owner,
+            Err(error) if self.standalone && error.kind() == io::ErrorKind::NotFound => {
+                return (project.current() && threads.current()).then_some(true);
+            }
+            Err(_) => return None,
+        };
+        if owner.identity() != self.leaf {
             return None;
         }
         let opened = owner.open_verified()?;
@@ -423,13 +432,31 @@ impl CgroupManager {
 
     pub(crate) fn retry_unsaved_vacancies(&mut self, saved: &HashMap<String, SavedGroup>) {
         for (id, prior) in saved {
-            if prior.identity != SavedIdentity::Vacant
+            let vacancy_retry = prior.identity != SavedIdentity::Vacant
                 && self
                     .groups
                     .unverified
                     .get(id)
-                    .is_some_and(|group| group.identity == SavedIdentity::Vacant)
-            {
+                    .is_some_and(|group| group.identity == SavedIdentity::Vacant);
+            let reserved = prior.copy.as_ref().is_some_and(|copy| {
+                self.groups
+                    .reserved_copies
+                    .iter()
+                    .any(|reservation| reservation.owner == *id && reservation.copy == *copy)
+            });
+            let copy_retry = prior.copy.is_some() && {
+                if reserved {
+                    false
+                } else if prior.standalone {
+                    !self.groups.actions.contains_key(id)
+                } else {
+                    self.groups
+                        .threads
+                        .get(id)
+                        .is_some_and(|leaf| leaf.action_copy.is_none())
+                }
+            };
+            if (vacancy_retry || copy_retry) && !reserved {
                 self.remember_unverified_group(id, prior);
             }
         }
@@ -573,6 +600,15 @@ impl CgroupManager {
                         },
                         ..group.clone()
                     };
+                    if displaced
+                        && group.copy.is_some()
+                        && group
+                            .reservation(id)
+                            .and_then(|mut reservation| reservation.observe(threads))
+                            .is_some_and(|vacant| vacant)
+                    {
+                        observed.copy = None;
+                    }
                     if observed.identity == SavedIdentity::Vacant {
                         observed.copy = None;
                     }
@@ -588,11 +624,22 @@ impl CgroupManager {
                 }
             };
             let mut group = group.clone();
+            let had_copy = group.copy.is_some();
             if !group.standalone && group.copy.is_some() && dir.nested_action_vacant() {
                 group.copy = None;
                 updates.push((id.clone(), Some(group.clone())));
             }
             let empty = confirmed_empty(&dir.path);
+            if !group.standalone && empty && (had_copy || group.identity == SavedIdentity::Unverified) {
+                updates.push((
+                    id.clone(),
+                    Some(SavedGroup {
+                        identity: SavedIdentity::Vacant,
+                        copy: None,
+                        ..group.clone()
+                    }),
+                ));
+            }
             if group.standalone && empty {
                 updates.push((id.clone(), None));
                 continue;
