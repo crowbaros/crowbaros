@@ -344,6 +344,7 @@ struct PendingSteer {
 
 #[derive(Default)]
 struct PendingPrompt {
+    prior_failure: Option<Failure>,
     behind_report: Option<(u64, String)>,
     request: Option<crate::harness::BackgroundRequest>,
     stopping: bool,
@@ -1251,6 +1252,7 @@ impl Harness for ClaudeHarness {
         self.options.limited.is_none()
             && self.active_turn.is_some()
             && self.deferred_turn_finish.is_none()
+            && self.pending_prompt.prior_failure.is_none()
             && !self.stop_requested
             && self.session_to_thread.contains_key(session_id)
     }

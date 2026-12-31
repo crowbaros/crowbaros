@@ -2234,7 +2234,6 @@ impl ClaudeHarness {
         if let Some((id, thread, outcome)) = &mut self.deferred_turn_finish
             && turn.is_none_or(|turn| turn == *id)
             && self.session_to_thread.get(session) == Some(thread)
-            && matches!(outcome, TurnOutcome::Done)
         {
             *outcome = TurnOutcome::Stopped;
         }
@@ -2251,15 +2250,17 @@ impl ClaudeHarness {
         let Some(session) = value["session_id"].as_str() else {
             return;
         };
-        if let Some((turn, thread, outcome)) = self.deferred_turn_finish.take_if(|(_, thread, outcome)| {
-            matches!(outcome, TurnOutcome::Done | TurnOutcome::Stopped)
-                && self.session_to_thread.get(session) == Some(thread)
-        }) {
+        if let Some((turn, thread, outcome)) = self
+            .deferred_turn_finish
+            .take_if(|(_, thread, _)| self.session_to_thread.get(session) == Some(thread))
+        {
             self.active_turn = Some((turn, thread));
             self.prompt_uuid = Some(uuid);
             self.suggestion_source = None;
-            if outcome == TurnOutcome::Stopped {
-                self.stop_main_run(false);
+            match outcome {
+                TurnOutcome::Done => {}
+                TurnOutcome::Stopped => self.stop_main_run(false),
+                TurnOutcome::Failed(failure) => self.pending_prompt.prior_failure = Some(failure),
             }
         }
     }
@@ -2504,8 +2505,11 @@ impl ClaudeHarness {
         let is_error = value.get("is_error").and_then(Value::as_bool).unwrap_or(false);
         let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("success");
 
+        let prior_failure = turn.and_then(|_| self.pending_prompt.prior_failure.take());
         let outcome = if was_stopped {
             TurnOutcome::Stopped
+        } else if let Some(failure) = prior_failure {
+            TurnOutcome::Failed(failure)
         } else if is_error || subtype != "success" {
             let detail = failure::result_error(value);
             let raw_msg = if detail.is_empty() {

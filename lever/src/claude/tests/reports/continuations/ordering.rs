@@ -279,20 +279,47 @@ fn a_steer_started_after_the_result_keeps_its_reply_with_the_same_turn() {
 }
 
 #[test]
-fn a_steer_cannot_keep_a_failed_turn_open() {
-    let (mut h, command, uuid) = steering();
-    let mut result = finish(&command, json!([]))[1].clone();
-    result["is_error"] = json!(true);
-    assert!(heard(&mut h, result).is_empty());
-    let events = heard(&mut h, lifecycle(&uuid, "started"));
-    let [
-        HarnessEvent::SteerAnswered { .. },
-        HarnessEvent::PromptFinished { turn: 7, outcome, .. },
-    ] = events.as_slice()
-    else {
-        panic!("{events:?}");
-    };
-    assert!(matches!(outcome, TurnOutcome::Failed(_)));
+fn a_late_steer_on_a_failed_turn_cannot_answer_the_next_prompt() {
+    for stop in [false, true] {
+        let (mut h, command, uuid) = steering();
+        let mut result = finish(&command, json!([]))[1].clone();
+        result["is_error"] = json!(true);
+        result["errors"] = json!(["Original failure."]);
+        assert!(heard(&mut h, result).is_empty());
+        start_steer(&mut h, &uuid);
+        heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "late"));
+        let mut start = init();
+        start["user_message_uuids"] = json!([uuid]);
+        assert!(heard(&mut h, start).is_empty());
+        assert!(!h.can_steer("s"));
+        let text = heard(&mut h, crate::claude::tests::spoken());
+        assert!(matches!(text.as_slice(), [HarnessEvent::TextChunk { .. }]), "{text:?}");
+        if stop {
+            h.cancel_prompt("s", Some(7));
+            steering_result(&mut h, &uuid, TurnOutcome::Stopped);
+        } else {
+            steering_result(
+                &mut h,
+                &uuid,
+                TurnOutcome::Failed("Original failure.".to_owned().into()),
+            );
+        }
+        let next = send(&mut h, 8);
+        heard(&mut h, lifecycle(&next, "started"));
+        assert!(h.can_steer("s"));
+        let ended = heard(&mut h, finish(&next, json!([]))[1].clone());
+        assert!(
+            matches!(
+                ended.as_slice(),
+                [HarnessEvent::PromptFinished {
+                    turn: 8,
+                    outcome: TurnOutcome::Done,
+                    ..
+                }]
+            ),
+            "{ended:?}"
+        );
+    }
 }
 
 #[test]
