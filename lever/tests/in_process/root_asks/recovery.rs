@@ -34,8 +34,37 @@ fn archiving_with_an_unsaved_withdrawal_cannot_restore_a_personal_question() {
     assert!(archived, "{reply}");
     drop(svc);
     db.execute_batch("DROP TRIGGER hold_withdrawal").unwrap();
-    assert_eq!(kept_root_asks(&dir.0), 1);
+    assert_no_pending_asks(&dir.0, &db, 1);
     no_question(&dir);
+    assert_no_pending_asks(&dir.0, &db, 0);
+}
+
+#[test]
+fn recovery_retries_deleting_only_the_ended_question_on_the_same_turn() {
+    let dir = parked_question();
+    let path = dir.0.join("lever.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let store = Store::open(&path, unix_now()).unwrap();
+    let mut other = store.root_asks().unwrap().pop().unwrap();
+    let ended = std::mem::replace(&mut other.id, "ra-other".into());
+    store.insert_root_ask(&other, unix_now()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER hold_withdrawal BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    assert!(store.forget_root_ask(&ended).is_err());
+    drop(store);
+    let store = Store::open(&path, unix_now()).unwrap();
+    assert_eq!(store.root_asks().unwrap().as_slice(), std::slice::from_ref(&other));
+    db.execute_batch("DROP TRIGGER hold_withdrawal").unwrap();
+    let away = dir.0.join("away.sock");
+    let (mut svc, _, mut log) = service_with_store(&dir.0, &away, store);
+    svc.on_wake(&mut log);
+    drop(svc);
+    let remaining: String = db
+        .query_row("SELECT group_concat(id) FROM root_asks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, other.id);
 }
 
 fn parked_side() -> (TempDir, rusqlite::Connection) {

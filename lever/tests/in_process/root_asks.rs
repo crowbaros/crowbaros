@@ -202,6 +202,14 @@ fn kept_root_asks(dir: &Path) -> usize {
         .len()
 }
 
+fn assert_no_pending_asks(dir: &Path, db: &rusqlite::Connection, awaiting_delete: i64) {
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM root_asks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, awaiting_delete);
+    assert_eq!(kept_root_asks(dir), 0);
+}
+
 #[test]
 fn run_as_root_reaches_the_root_helper_as_the_thread_and_answers_in_the_turn() {
     let dir = TempDir::new();
@@ -882,7 +890,7 @@ fn project_capacity_a_question_cannot_return_with_the_helper_while_storage_refus
         .unwrap();
     let stopped = svc.handle_request(1, true, false, &json!({"op":"stop-all"}), &mut log);
     assert_eq!(stopped.reply.unwrap()["code"], "storage-error");
-    assert_eq!(kept_root_asks(&dir.0), 1);
+    assert_no_pending_asks(&dir.0, &db, 1);
     pending_question_is_not_repeated(&mut svc, &mut log, &dir, &db);
 }
 
@@ -901,7 +909,7 @@ fn project_capacity_a_declined_ask_is_not_sent_again_while_storage_refuses_delet
     let answer = answer_of_call(&mut svc, &mut log);
     assert_eq!(answer["ok"], false, "{answer}");
     assert_eq!(root.requests().len(), 1);
-    assert_eq!(kept_root_asks(&dir.0), 1);
+    assert_no_pending_asks(&dir.0, &db, 1);
     pending_question_is_not_repeated(&mut svc, &mut log, &dir, &db);
 }
 
@@ -920,7 +928,7 @@ fn pending_question_is_not_repeated(svc: &mut Service, log: &mut Log, dir: &Temp
     );
     db.execute_batch("DROP TRIGGER deny_delete").unwrap();
     svc.on_wake(log);
-    assert_eq!(kept_root_asks(&dir.0), 0);
+    assert_no_pending_asks(&dir.0, db, 0);
     assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
 }
 
@@ -945,11 +953,11 @@ fn stop_without_helper(failure: Option<&str>) {
         ))
         .unwrap();
         let failure = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
-        assert_eq!(kept_root_asks(&dir.0), 1);
+        assert_no_pending_asks(&dir.0, &db, 1);
         assert_eq!(decisions(&mut svc, &mut log), 0);
         db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
         svc.on_wake(&mut log);
-        assert_eq!(kept_root_asks(&dir.0), 0, "the Stop must retry without another request");
+        assert_no_pending_asks(&dir.0, &db, 0);
         assert_eq!(failure.reply.unwrap()["code"], "storage-error");
     } else {
         let stopped = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);

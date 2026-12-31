@@ -809,6 +809,15 @@ impl Service {
             self.retry_desktop_questions();
             return;
         }
+        if checked.is_none()
+            && let Err(err) = self.store.retry_ended_root_asks()
+        {
+            let _ = log.write(
+                Event::Error,
+                &format!("could not remove ended desktop questions: {err}"),
+            );
+            self.retry_desktop_questions();
+        }
         let records = match self.store.root_asks() {
             Ok(records) => records,
             Err(err) => {

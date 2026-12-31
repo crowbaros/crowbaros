@@ -770,6 +770,47 @@ fn recovery_keeps_the_childs_desktop_question_when_the_turn_reading_its_report_s
 }
 
 #[test]
+fn recovery_retries_withdrawal_of_the_childs_question_after_a_whole_thread_stop() {
+    for failure in ["ABORT,'full'", "IGNORE"] {
+        let (mut plan, middle, _, _answer) = nested_desktop_question(true);
+        plan.working
+            .pair
+            .db
+            .execute_batch(&format!(
+                "CREATE TRIGGER hold_withdrawal BEFORE DELETE ON root_asks BEGIN SELECT RAISE({failure}); END;"
+            ))
+            .unwrap();
+        let stop = json!({"op":"stop","thread":middle});
+        let reply = by_person(&mut plan.working.pair, &stop);
+        assert_eq!(reply["code"], "storage-error", "{reply}");
+        plan.working.stops(&middle, 2);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("tasks WHERE stop_scope='thread'"), 1);
+        assert_eq!(
+            plan.working
+                .pair
+                .count("task_groups WHERE stopped OR delivery='suppressed'"),
+            0
+        );
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        pair.service.retry_parked_questions_for_test();
+        plan.rest();
+        assert!(helper.requests().is_empty());
+        assert_eq!(plan.working.pair.count("root_asks"), 1);
+        plan.working
+            .pair
+            .db
+            .execute_batch("DROP TRIGGER hold_withdrawal")
+            .unwrap();
+        retry_desktop_question(&mut plan, &helper, true);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'ended_desktop_ask:*'"), 0);
+    }
+}
+
+#[test]
 fn recovery_withdraws_the_childs_desktop_question_when_the_group_reading_its_report_stops() {
     for blocked in [false, true] {
         let (mut plan, _, _, _answer) = nested_desktop_question(true);

@@ -4203,10 +4203,16 @@ from what [Lever supports today](../lever/README.md#delegate).
   arrives. Recheck their folders together. Then read the question and
   its owners again before contacting the helper. Retry if a read fails,
   a parent’s move is pending or a rule changes during the check. If
-  authority has ended, withdraw only that question. Keep its answer
-  or the operation's outcome with that task, even when a nested report
-  advances the assignment or the task ends before Pause. Check the asking
-  task even when a pause on a later assignment holds the answer.
+  authority has ended, withdraw only that question. A Stop on the turn
+  reading a report leaves the child's earlier question alone. A Stop
+  on the whole thread reaches its attached children. If removing a
+  question fails, record its ID under `ended_desktop_ask:` in the store.
+  Exclude those questions from pending decisions and retry their
+  removal after restart.
+  Keep the answer or the operation's outcome with its task, even when
+  a nested report advances the assignment or the task ends before Pause.
+  Check the asking task even when a pause on a later assignment holds
+  the answer.
   A person's group Stop withdraws the question and drops its queued answer.
   Use the assignment that owns each question, reply and reminder so a Stop
   on a reused child leaves the other groups' inputs alone. An Agent's
