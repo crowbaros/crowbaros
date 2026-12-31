@@ -1204,8 +1204,12 @@ that takes no other program's word for who is asking.
   automatic removal wait while the action has a worker or Lever cannot
   inspect its group. If recovery is interrupted, the project, copy and
   thread or standalone run IDs keep the copy reserved until Lever confirms
-  that the action group is empty or gone. This reservation
-  gives Lever no permission to signal a process or apply a limit.
+  that the action group is empty or gone. To watch the action, the
+  manager verifies both the saved project and the owner directory
+  before opening the group. It follows the open handle across renames.
+  A replacement cannot release the original action’s copy.
+  This reservation gives Lever no permission to signal a process or
+  apply a limit.
   After a restart, a matching live thread group returns to Activity.
   Stop, archive and delete can still end its processes.
   When earlier workers remain, the next harness and its helpers start
@@ -1236,8 +1240,9 @@ that takes no other program's word for who is asking.
   empty replacement nor a missing leaf under a replacement project
   establishes that earlier work ended. When an unresolved placement
   becomes verifiably vacant, save that result before reporting the work
-  finished or releasing its copy. Losing access or finding a new
-  occupant cannot bring the earlier work back. A group that later
+  finished or releasing its copy. A failed write keeps the placement
+  unresolved until a later check can save it. Losing access or finding
+  a new occupant cannot bring the earlier work back. A group that later
   appears at the same path cannot inherit the old placement, even if
   its device and inode match. Before inspecting the groups,
   recovery marks their records in the store. It clears those marks

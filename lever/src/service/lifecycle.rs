@@ -139,6 +139,7 @@ impl Service {
     }
 
     pub(super) fn handle_finish_thread(&mut self, thread: &str, turns: u64, finished: bool) -> RequestOutcome {
+        self.confirm_group_vacancies();
         match self.finish_blocker(thread) {
             Ok(None) => {}
             Ok(Some(reason)) => return error_outcome(ErrorCode::Working, reason),

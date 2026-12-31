@@ -667,6 +667,7 @@ fn recover_control_groups(store: &Store, root: PathBuf, log: &mut Log) -> Result
         if !inspected {
             return Err(format!("Could not begin control group recovery: {err}"));
         }
+        cgroups.retry_unsaved_vacancies(&store.saved_groups()?);
         let _ = log.write(Event::Error, &format!("control groups left by an earlier Lever: {err}"));
     }
     Ok(cgroups)
@@ -1282,6 +1283,37 @@ mod tests {
         let mut recovered = recover_control_groups(&store, root, &mut log).unwrap();
         assert!(recovered.prepare_work("writer", Some("trip"), None).is_err());
         assert_eq!(recovered.thread_dir("writer"), Some(leaf));
+    }
+
+    #[test]
+    fn project_budgets_restart_retries_a_vacancy_that_failed_to_commit() {
+        for replaced in [false, true] {
+            let state = tempfile::tempdir().unwrap();
+            let mut log = Log::open(state.path().join("lever.log")).unwrap();
+            let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
+            let project = leaf.parent().unwrap();
+            std::fs::rename(&leaf, state.path().join("prior")).unwrap();
+            let db = rusqlite::Connection::open(database_in(state.path())).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER refuse_vacancy BEFORE INSERT ON meta
+                WHEN NEW.key='process_group:writer' BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+            let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();
+            assert!(groups.copy_in_use("writer", None, &[]));
+            db.execute_batch("DROP TRIGGER refuse_vacancy").unwrap();
+            groups.confirm_vacancies(|owner, group| store.save_vacant_group(owner, group));
+            assert!(!groups.copy_in_use("writer", None, &[]));
+            let restart = if replaced {
+                std::fs::rename(project, state.path().join("prior-project")).unwrap();
+                std::fs::create_dir(project).unwrap();
+                root
+            } else {
+                root.join("missing")
+            };
+            let groups = recover_control_groups(&store, restart, &mut log).unwrap();
+            assert!(!groups.copy_in_use("writer", None, &[]));
+        }
     }
 
     #[test]

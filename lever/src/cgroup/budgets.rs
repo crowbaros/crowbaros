@@ -301,6 +301,7 @@ fn confirmed_empty(path: &Path) -> bool {
 
 #[derive(Clone)]
 struct Leaf {
+    recovered: bool,
     project: Option<String>,
     dir: Directory,
     action_copy: Option<Arc<ActionCopy>>,
@@ -799,6 +800,9 @@ impl CgroupManager {
                 if let Some(id) = project {
                     self.project_dir(id, budget)?;
                 }
+                if let Some(leaf) = self.groups.threads.get_mut(thread) {
+                    leaf.recovered = false;
+                }
                 return Ok(Some(dir));
             }
             if !confirmed_empty(&leaf.dir.path) {
@@ -831,6 +835,7 @@ impl CgroupManager {
         self.groups.threads.insert(
             thread.to_owned(),
             Leaf {
+                recovered: false,
                 project: project.map(str::to_owned),
                 dir,
                 action_copy: None,

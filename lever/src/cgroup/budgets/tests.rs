@@ -658,6 +658,44 @@ fn project_budgets_restart_stops_only_the_recorded_standalone_action() {
 }
 
 #[test]
+fn project_budgets_release_an_interrupted_standalone_copy_only_after_its_own_group_drains() {
+    let root = tempfile::tempdir().unwrap();
+    let mut before = manager(root.path());
+    let project = fixture(root.path(), "book");
+    let run = "a-run";
+    let action = before.action_dir("book", None, run, Some("draft"), None).unwrap();
+    let leaf = project.join(run);
+    mark_populated(&leaf);
+    let mut value = serde_json::to_value(before.saved_group(run).unwrap()).unwrap();
+    value["absent"] = true.into();
+    let saved = HashMap::from([(run.into(), serde_json::from_value(value).unwrap())]);
+    drop(action);
+    let recover = || {
+        let mut groups = manager(root.path());
+        groups.recover_work(&HashSet::new(), &saved);
+        groups.release_drained_copies(|_, _, _| panic!("unverified action"));
+        assert!(groups.action_uses_copy("book", "draft"));
+        groups
+    };
+    let mut held = recover();
+    let old = root.path().join("old");
+    fs::rename(&leaf, &old).unwrap();
+    fs::create_dir(&leaf).unwrap();
+    fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+    recover();
+    held.release_drained_copies(|_, _, _| panic!("the replacement is empty"));
+    fs::rename(&project, root.path().join("prior")).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::rename(&old, &leaf).unwrap();
+    fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+    recover();
+    held.release_drained_copies(|_, _, _| false);
+    assert!(held.action_uses_copy("book", "draft"));
+    held.release_drained_copies(|owner, id, _| owner == run && id == "draft");
+    assert!(!held.action_uses_copy("book", "draft"));
+}
+
+#[test]
 fn project_budgets_restart_forgets_an_interrupted_standalone_action_without_touching_its_replacement() {
     interrupted_standalone(true);
 }

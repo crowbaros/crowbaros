@@ -3368,12 +3368,19 @@ fn copy_retention_keeps_the_copy_after_interrupted_recovery_without_signalling_a
     let (mut desk, group, child) = draining_action(expired_copy(), false);
     let root = desk.dir.join("groups");
     interrupt_action_recovery(&desk);
-    fs::rename(&group, group.with_file_name("old")).unwrap();
+    let old = group.with_file_name("old");
+    fs::rename(&group, &old).unwrap();
     fs::create_dir(&group).unwrap();
     fs::write(group.join("cgroup.kill"), "").unwrap();
     fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
     recover_actions(&mut desk, Some(root));
     assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    desk.service.release_drained_copies();
+    let id = desk.rows().into_keys().next().unwrap();
+    assert!(desk.service.cgroups.action_uses_copy(&desk.project, &id));
+    fs::rename(&group, group.with_file_name("replacement")).unwrap();
+    fs::rename(&old, &group).unwrap();
     check_retention_while_busy(desk, child, |child| finish_action(&group, child));
 }
 
@@ -3633,6 +3640,23 @@ fn copy_review_follows_the_action_that_was_still_running_at_recovery() {
 }
 
 #[test]
+fn copy_review_follows_an_interrupted_action_when_its_entire_owner_moves() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = draining_copy_action(desk_in_copy(), false, Some("t-original"));
+    desk.sql("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key='process_group:t-original'");
+    let root = desk.dir.join("groups");
+    recover_actions(&mut desk, Some(root));
+    let original = desk.dir.join("draining");
+    fs::rename(group.parent().unwrap(), &original).unwrap();
+    desk.service.release_drained_copies();
+    let id = desk.rows().into_keys().next().unwrap();
+    assert!(desk.service.cgroups.action_uses_copy(&desk.project, &id));
+    check_review_while_busy(desk, |_| finish_action(&original.join("project-action"), child));
+}
+
+#[test]
 fn copy_review_follows_a_standalone_action_after_its_recovered_group_moves() {
     if !crate::sys::in_reaper_test() {
         return;
@@ -3775,25 +3799,87 @@ fn copy_review_releases_the_destination_when_the_owner_exits_before_delivery() {
     assert_eq!(review["reply"], "copy-review", "{review}");
 }
 
-#[test]
-fn copy_review_a_vacant_group_cannot_keep_a_thread_busy_without_control_group_access() {
+fn prepared_copy_group() -> (Desk, PathBuf, PathBuf) {
     let mut desk = desk_in_copy();
     let root = desk.dir.join("groups");
     fs::create_dir(&root).unwrap();
     fs::write(root.join("cgroup.procs"), "").unwrap();
     desk.service.set_cgroup_root_for_test(root.clone(), &mut desk.log);
     let group = desk.service.prepare_work_group(PARENT).unwrap().unwrap();
-    fs::remove_dir(group).unwrap();
-    recover_actions(&mut desk, Some(root));
-    recover_actions(&mut desk, None);
-    assert!(desk.service.prepare_work_group(PARENT).is_err());
-    assert!(desk.service.helper_group(PARENT).is_err());
-    assert!(!desk.service.cgroups.project_action_running(PARENT));
-    let finish = desk.ask(&json!({"op":"finish-thread","thread":PARENT,"turns":0,"finished":true}));
-    assert_eq!(finish["reply"], "thread-finished", "{finish}");
-    let archive = desk.ask(&json!({"op":"preview-project-archive","project":desk.project}));
-    assert_eq!(archive["reply"], "project-archive-preview", "{archive}");
+    (desk, root, group)
+}
+
+fn occupy_group(group: &Path) {
+    fs::create_dir(group).unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+}
+
+#[test]
+fn copy_review_finish_and_archive_check_vacancy_without_an_activity_request() {
+    for archive in [false, true] {
+        let (mut desk, root, group) = prepared_copy_group();
+        fs::rename(&group, desk.dir.join("prior")).unwrap();
+        occupy_group(&group);
+        recover_actions(&mut desk, Some(root));
+        assert!(desk.service.cgroups.project_action_running(PARENT));
+        fs::rename(&group, desk.dir.join("other")).unwrap();
+        if archive {
+            let reply = desk.ask(&json!({"op":"preview-project-archive","project":desk.project}));
+            assert_eq!(reply["reply"], "project-archive-preview", "{reply}");
+        } else {
+            let reply = desk.ask(&json!({"op":"finish-thread","thread":PARENT,"turns":0,"finished":true}));
+            assert_eq!(reply["reply"], "thread-finished", "{reply}");
+        }
+    }
+}
+
+#[test]
+fn copy_review_a_vacant_group_stays_finished_after_replacement_or_loss_of_access() {
+    for occupied in [false, true] {
+        let (mut desk, root, group) = prepared_copy_group();
+        fs::remove_dir(&group).unwrap();
+        recover_actions(&mut desk, Some(root.clone()));
+        if occupied {
+            occupy_group(&group);
+            recover_actions(&mut desk, Some(root));
+        } else {
+            recover_actions(&mut desk, None);
+        }
+        assert!(!desk.service.processes_using_copy(PARENT));
+        assert!(desk.service.prepare_work_group(PARENT).is_err());
+        assert!(desk.service.helper_group(PARENT).is_err());
+        assert!(!desk.service.cgroups.project_action_running(PARENT));
+        let finish = desk.ask(&json!({"op":"finish-thread","thread":PARENT,"turns":0,"finished":true}));
+        assert_eq!(finish["reply"], "thread-finished", "{finish}");
+        let archive = desk.ask(&json!({"op":"preview-project-archive","project":desk.project}));
+        assert_eq!(archive["reply"], "project-archive-preview", "{archive}");
+        let id = desk.rows().into_keys().next().unwrap();
+        let review = desk.ask(&json!({"op":"review-copies","type":"copy","project":desk.project,"id":id}));
+        assert_eq!(review["reply"], "copy-review", "{review}");
+    }
+}
+
+#[test]
+fn copy_review_a_replacement_project_cannot_release_another_folders_destination() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, mut child) = draining_copy_action(desk_in_copy(), false, Some("t-original"));
     let id = desk.rows().into_keys().next().unwrap();
-    let review = desk.ask(&json!({"op":"review-copies","type":"copy","project":desk.project,"id":id}));
-    assert_eq!(review["reply"], "copy-review", "{review}");
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let before = desk.ask(&request);
+    assert_eq!(before["code"], "refused", "{before}");
+    let project = group.parent().unwrap().parent().unwrap();
+    let prior = desk.dir.join("prior");
+    fs::rename(project, &prior).unwrap();
+    fs::create_dir(project).unwrap();
+    let root = desk.dir.join("groups");
+    recover_actions(&mut desk, Some(root));
+    let review = desk.ask(&request);
+    assert!(child.try_wait().unwrap().is_none());
+    let original = prior.join("t-original/project-action");
+    assert!(fs::read(original.join("cgroup.kill")).unwrap().is_empty());
+    finish_action(&original, child);
+    assert_eq!(review["code"], "refused", "{review}");
 }

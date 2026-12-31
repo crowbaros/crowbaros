@@ -200,8 +200,11 @@ impl CgroupManager {
     }
 
     pub(crate) fn project_action_running(&self, owner: &str) -> bool {
+        if let Some(running) = self.saved_action_may_remain(owner) {
+            return running;
+        }
         if self.root_dir.is_none() {
-            return self.saved_action_may_remain(owner);
+            return false;
         }
         self.thread_dir(owner)
             .is_none_or(|group| !self.action_group_stopped(&group))
@@ -432,13 +435,16 @@ impl CgroupManager {
 
     fn kill_control_group(&mut self, thread_id: &str, keep_pids: &[u32]) {
         if matches!(self.retirement(thread_id, None, keep_pids), EarlierWork::Unverified) {
-            if let Some(session) = self
-                .retired_groups
-                .get(thread_id)
-                .and_then(|group| group.session.as_ref())
-                && self.thread_leaf(thread_id).is_some_and(Directory::current)
+            if self.thread_leaf(thread_id).is_some_and(Directory::current)
+                && let Some(group) = self.retired_groups.get_mut(thread_id)
+                && let Some(session) = group.session.take_if(|dir| dir.current_or_missing())
             {
-                session.with_verified_dir(|dir| kill_cgroup_dir(dir, keep_pids));
+                session.with_verified_dir(|dir| {
+                    kill_cgroup_dir(dir, keep_pids);
+                    if cgroup_is_empty(dir) {
+                        remove_cgroup_dir(&session);
+                    }
+                });
             }
             return;
         }

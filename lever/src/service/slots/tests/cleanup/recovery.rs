@@ -241,7 +241,7 @@ fn machine_activity_keeps_a_retired_worker_when_a_child_exits_during_an_unreadab
 #[test]
 fn machine_activity_can_stop_a_parent_without_stopping_an_unverified_child() {
     use crate::service::turns::{TurnDispatch, WorkingTurn};
-    for archived in [false, true] {
+    for (archived, populated) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
         let (mut service, dir, mut log) = fixture();
         service
             .store
@@ -271,17 +271,21 @@ fn machine_activity_can_stop_a_parent_without_stopping_an_unverified_child() {
         let target: crowbar_protocol::lever::StopTarget = serde_json::from_value(seen["targets"][0].clone()).unwrap();
         assert_eq!(target.thread, THREAD);
         assert_eq!(target.effects(), "Turn 1");
-        for populated in [0, 1] {
-            fs::write(group.join("cgroup.events"), format!("populated {populated}\n")).unwrap();
-            assert_eq!(confirm(&mut service, &mut log, &seen)["view"], "unavailable");
-            assert!(!service.recorded().stop_stands(THREAD));
-        }
+        fs::write(group.join("cgroup.events"), format!("populated {populated}\n")).unwrap();
+        assert_eq!(confirm(&mut service, &mut log, &seen)["view"], "unavailable");
+        assert!(!service.recorded().stop_stands(THREAD));
         fs::remove_file(group.join("cgroup.events")).unwrap();
-        let stopped = confirm(&mut service, &mut log, &seen);
+        let stopped = if populated == 0 {
+            assert_eq!(confirm(&mut service, &mut log, &seen)["view"], "unavailable");
+            let current = preview(&mut service, &mut log);
+            confirm(&mut service, &mut log, &current)
+        } else {
+            confirm(&mut service, &mut log, &seen)
+        };
         assert_eq!(stopped["view"], "stopped", "{stopped}");
         assert!(service.recorded().stop_stands(THREAD));
         assert!(!service.recorded().stop_stands("child"));
-        assert!(service.processes_using_copy("child"));
+        assert_eq!(service.processes_using_copy("child"), populated != 0);
         assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -301,7 +305,6 @@ fn machine_activity_stop_reaches_only_a_verified_session_when_earlier_work_is_un
         fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
         let session = service.prepare_work_group(THREAD).unwrap().unwrap();
         let mut leader = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
-        let mut child = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         let (mut harness, _) = StubHarness::new(None);
         harness.pid = Some(leader.id());
         harness.session = Some("session".into());
@@ -311,6 +314,7 @@ fn machine_activity_stop_reaches_only_a_verified_session_when_earlier_work_is_un
             managed("inst", harness, false, false),
         );
         service.begin_process_tracking(THREAD, 1);
+        let mut child = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         fs::write(
             session.join("cgroup.procs"),
             format!("{}\n{}\n", leader.id(), child.id()),
@@ -334,11 +338,8 @@ fn machine_activity_stop_reaches_only_a_verified_session_when_earlier_work_is_un
         let current_signal = fs::read(session.join("cgroup.kill")).unwrap();
         drop(earlier.stdin.take());
         drop(leader.stdin.take());
-        drop(child.stdin.take());
         assert!(earlier.wait().unwrap().success());
         leader.wait().unwrap();
-        child.wait().unwrap();
-        fs::remove_dir_all(dir).unwrap();
         if all {
             assert_eq!(reply["stopped"], json!([THREAD]));
         } else {
@@ -347,6 +348,21 @@ fn machine_activity_stop_reaches_only_a_verified_session_when_earlier_work_is_un
         assert!(parent_signal.is_empty());
         assert_eq!(current_signal, b"1\n", "{stop}, scheduling={scheduling}");
         assert!(service.thread_harness(THREAD).is_none());
+        fs::write(group.join("cgroup.procs"), "").unwrap();
+        fs::write(session.join("cgroup.procs"), child.id().to_string()).unwrap();
+        let seen = preview(&mut service, &mut log);
+        assert_eq!(seen["targets"][0]["background_processes"], 1, "{seen}");
+        assert!(service.processes_using_copy(THREAD));
+        assert!(service.stop_process_group(THREAD));
+        assert_eq!(service.helper_group(THREAD).unwrap().as_ref(), Some(&group));
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        fs::write(session.join("cgroup.events"), "populated 0\n").unwrap();
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        service.retired_child_exited(THREAD);
+        assert!(!service.cgroups.retired(THREAD));
+        check_finished(&mut service, &mut log);
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -648,4 +664,60 @@ fn machine_activity_a_failed_first_placement_can_retry_after_idle_removal() {
     db.execute_batch("DROP TRIGGER refuse_placement").unwrap();
     assert_eq!(service.prepare_work_group(THREAD).unwrap(), Some(group));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_replacement_project_keeps_the_original_action_copy_reserved() {
+    for leaf in [None, Some(0), Some(1)] {
+        let (mut service, dir, mut log) = fixture();
+        let group = project_leaf(&mut service);
+        let project = group.parent().unwrap();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        db.execute_batch("UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:thread'")
+            .unwrap();
+        fs::rename(project, dir.join("prior")).unwrap();
+        fs::create_dir(project).unwrap();
+        if let Some(populated) = leaf {
+            fs::create_dir(&group).unwrap();
+            fs::write(group.join("cgroup.events"), format!("populated {populated}\n")).unwrap();
+        }
+        recover(&mut service, dir.join("groups"), &mut log);
+        check_unknown(&mut service, &mut log);
+        let reserved = service.cgroups.action_uses_copy("book", "draft");
+        service.release_drained_copies();
+        let saved = serde_json::to_value(&service.store.saved_groups().unwrap()[THREAD]).unwrap();
+        check_unknown(&mut service, &mut log);
+        assert!(reserved, "{leaf:?}");
+        assert_eq!(saved["copy"], "draft", "{leaf:?}");
+        assert!(service.cgroups.action_uses_copy("book", "draft"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn machine_activity_saves_vacancy_when_a_recovered_leaf_becomes_readable() {
+    for fail in [false, true] {
+        let (mut service, dir, mut log) = fixture();
+        let group = service.prepare_work_group(THREAD).unwrap().unwrap();
+        recover(&mut service, dir.join("groups"), &mut log);
+        check_unknown(&mut service, &mut log);
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        if fail {
+            let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER refuse_vacancy BEFORE INSERT ON meta
+                WHEN NEW.key='process_group:thread' BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+            service.release_drained_copies();
+            check_unknown(&mut service, &mut log);
+            db.execute_batch("DROP TRIGGER refuse_vacancy").unwrap();
+        }
+        check_finished(&mut service, &mut log);
+        let saved = service.store.saved_groups().unwrap();
+        assert_eq!(serde_json::to_value(&saved[THREAD]).unwrap()["vacant"], true);
+        recover(&mut service, dir.join("missing"), &mut log);
+        check_finished(&mut service, &mut log);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
