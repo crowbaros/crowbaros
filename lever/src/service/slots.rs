@@ -2637,7 +2637,7 @@ impl Service {
 
         if !in_cgroup && let (Some(tid), Some(pid)) = (thread_id.as_deref(), harness.pid()) {
             self.cgroups
-                .record_fallback_process(tid, pid, harness.start_time().unwrap_or(0));
+                .record_fallback_group(tid, (pid, harness.start_time().unwrap_or(0)), harness.group_handle());
         }
 
         let who = self.harness_label(&key, Some(instance_id), harness.pid());
@@ -2690,8 +2690,11 @@ impl Service {
         if let Some(pid) = slot.harness.pid()
             && (!slot.in_cgroup || !slot.harness.is_in_cgroup())
         {
-            self.cgroups
-                .record_fallback_process(tid, pid, slot.harness.start_time().unwrap_or(0));
+            self.cgroups.record_fallback_group(
+                tid,
+                (pid, slot.harness.start_time().unwrap_or(0)),
+                slot.harness.group_handle(),
+            );
         }
     }
 
@@ -2797,10 +2800,16 @@ impl Service {
         let Some((pid, started)) = harness.pid().zip(harness.start_time()) else {
             return harness.kill_tree(keep);
         };
+        let placed = placed.filter(|_| harness.is_in_cgroup());
         if self.cgroups.superseded((pid, started)) {
             return harness.finish_kill(keep);
         }
-        let placed = placed.filter(|_| harness.is_in_cgroup());
+        if placed.is_none() && started != 0 {
+            self.cgroups.remember_group((pid, started), harness.group_handle());
+            if !self.cgroups.group_current((pid, started)).unwrap_or(false) {
+                return harness.finish_kill(keep);
+            }
+        }
         if let Some(mut tree) = crate::sys::HeldTree::begin(pid, started, keep, |child| match placed {
             Some(thread) => self.cgroups.stop_target(child, Some(thread)),
             None => self.cgroups.claim_fallback(child, (pid, started)),
@@ -2838,7 +2847,7 @@ impl Service {
             }
             let keep = self.keep_for_retired_group(&stop.thread);
             let (pgid, started) = group;
-            if !crate::sys::original_group_remains(pgid, started, &keep) {
+            if self.cgroups.superseded(group) || !crate::sys::original_group_remains(pgid, started, &keep) {
                 continue;
             }
             let commands = crate::cgroup::has_commands(|| {

@@ -241,6 +241,20 @@ enum Visit {
 }
 
 impl Membership {
+    pub(super) fn complete(&self) -> bool {
+        self.enumeration == Enumeration::Complete
+    }
+
+    pub(super) fn mark_uncounted(&mut self) {
+        self.enumeration = Enumeration::Uncounted;
+    }
+
+    pub(super) fn mark_unverified(&mut self) {
+        if self.complete() {
+            self.enumeration = Enumeration::Unverified;
+        }
+    }
+
     pub(super) fn unverified() -> Self {
         Self {
             pids: Vec::new(),

@@ -7,6 +7,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -431,6 +432,16 @@ fn no_exit_pending(which: WaitId<'_>) -> bool {
 /// Lever's group is one Lever started, and is left for the code that started
 /// it to wait for, as are the harnesses in `keep` and the worker children.
 pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
+    reap_with_snapshot(keep, |_, _, _| ())
+        .into_iter()
+        .map(|(orphan, ())| orphan)
+        .collect()
+}
+
+pub(crate) fn reap_with_snapshot<T>(
+    keep: &[u32],
+    snapshot: impl Fn(u32, Option<GroupMember>, Option<&str>) -> T,
+) -> Vec<(ReapedOrphan, T)> {
     if no_exit_pending(WaitId::All) {
         return Vec::new();
     }
@@ -462,20 +473,26 @@ pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
         let command = process_command(pid);
         let started = stat.as_deref().and_then(crowbar_ipc::process::start_time_from);
         let proc_cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
+        let session = fields.as_ref().and_then(|f| f.get(3)?.parse().ok());
+        let member = GroupMember::from_parts(pid, pgrp, session, started);
+        let captured = snapshot(pid, member, proc_cgroup.as_deref());
 
         let mut status = 0;
         // SAFETY: waiting, without blocking, for a child of Lever's.
         let rc = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
         if rc == pid as libc::pid_t {
-            reaped.push(ReapedOrphan {
-                pid,
-                command,
-                pgrp,
-                session: fields.as_ref().and_then(|f| f.get(3)?.parse().ok()),
-                start_time: started,
-                proc_cgroup,
-                status: decode_wait_status(status),
-            });
+            reaped.push((
+                ReapedOrphan {
+                    pid,
+                    command,
+                    pgrp,
+                    session,
+                    start_time: started,
+                    proc_cgroup,
+                    status: decode_wait_status(status),
+                },
+                captured,
+            ));
         }
     }
     reaped
@@ -568,6 +585,64 @@ fn exit_status_across_reap(
 ) -> Option<ProcessExitStatus> {
     let zombie = read_zombie();
     read_pidfd().or(zombie)
+}
+
+/// The original process group of a harness, identified by its leader’s pidfd.
+pub struct GroupHandle {
+    pub(crate) session: u32,
+    leader: PidFd,
+}
+
+impl GroupHandle {
+    pub(crate) fn capture(pid: u32, started: u64) -> Option<Arc<Self>> {
+        let leader = PidFd::open(pid).ok()?;
+        let process = LiveProcess::including_zombie(pid)?;
+        (process.started == started && process.group == pid).then(|| {
+            Arc::new(Self {
+                session: process.session,
+                leader,
+            })
+        })
+    }
+
+    pub(crate) fn current(handle: Option<&Self>, (pid, started): (u32, u64)) -> io::Result<bool> {
+        if let Some(handle) = handle
+            && let Ok(present) = handle.present()
+        {
+            return Ok(present);
+        }
+        if started != 0
+            && let Some(now) = start_time(pid)
+        {
+            return Ok(now == started);
+        }
+        if group_gone(pid) {
+            return Ok(false);
+        }
+        note_unreadable_process(pid);
+        Err(io::Error::other("Could not verify the original process group."))
+    }
+
+    pub(crate) fn present(&self) -> io::Result<bool> {
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.leader.raw_fd(),
+                0,
+                std::ptr::null::<libc::siginfo_t>(),
+                libc::PIDFD_SIGNAL_PROCESS_GROUP,
+            )
+        };
+        if rc == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            Ok(false)
+        } else {
+            Err(error)
+        }
+    }
 }
 
 /// Non-blocking Linux `pidfd` handle that becomes `POLLIN`-readable as soon as
@@ -1063,6 +1138,15 @@ fn current_group(leader: u32, started: u64) -> io::Result<bool> {
 }
 
 impl GroupMember {
+    fn from_parts(pid: u32, group: Option<u32>, session: Option<u32>, started: Option<u64>) -> Option<Self> {
+        Some(Self {
+            pid,
+            group: group?,
+            session: session?,
+            started: started?,
+        })
+    }
+
     fn matches_birth(pid: u32, started: u64, (leader, birth): (u32, u64)) -> bool {
         birth != 0
             && if pid == leader {
@@ -1081,12 +1165,7 @@ impl GroupMember {
 
 impl ReapedOrphan {
     pub(crate) fn member(&self) -> Option<GroupMember> {
-        Some(GroupMember {
-            pid: self.pid,
-            group: self.pgrp?,
-            session: self.session?,
-            started: self.start_time?,
-        })
+        GroupMember::from_parts(self.pid, self.pgrp, self.session, self.start_time)
     }
 }
 
@@ -1392,6 +1471,7 @@ impl Hold {
 }
 
 pub(crate) struct HeldTree {
+    pub(crate) command: bool,
     pub(crate) root: u32,
     pub(crate) started: u64,
     pub(crate) next: Instant,
@@ -1403,11 +1483,20 @@ pub(crate) struct HeldTree {
 
 impl HeldTree {
     pub(crate) fn begin(root: u32, started: u64, keep: &[u32], eligible: impl Fn(u32) -> bool) -> Option<Self> {
-        let began = cleanup_started()?;
         if !original_group_remains(root, started, keep) {
             return None;
         }
+        Self::start(root, started, keep, false, eligible)
+    }
+
+    pub(crate) fn command(root: u32, started: u64, keep: &[u32], eligible: impl Fn(u32) -> bool) -> Option<Self> {
+        Self::start(root, started, keep, true, eligible)
+    }
+
+    fn start(root: u32, started: u64, keep: &[u32], command: bool, eligible: impl Fn(u32) -> bool) -> Option<Self> {
+        let began = cleanup_started()?;
         let mut tree = Self {
+            command,
             root,
             started,
             next: began,
@@ -1492,7 +1581,10 @@ impl HeldTree {
     }
 
     pub(crate) fn held_children(&self) -> impl Iterator<Item = (u32, u64)> {
-        self.held.keys().copied().filter(|&(pid, _)| pid != self.root)
+        self.held
+            .keys()
+            .copied()
+            .filter(|&(pid, _)| self.command || pid != self.root)
     }
 
     pub(crate) fn retry_children(
@@ -1557,9 +1649,16 @@ fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>, claim: impl Fn(u32) ->
 /// and they are found again once each held one has stopped, until no
 /// process is new, so none starts another while the others end.
 pub fn kill_all_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) {
+    kill_captured_harness(harness, started, keep_harnesses, None);
+}
+
+pub(crate) fn kill_captured_harness(harness: u32, started: u64, keep_harnesses: &[u32], handle: Option<&GroupHandle>) {
     hold_and_kill(
         || live_of_harness(harness, started, keep_harnesses),
-        |pid| LiveProcess::read(pid).is_some_and(|process| process.in_harness((harness, started), |_| true)),
+        |pid| {
+            LiveProcess::read(pid).is_some_and(|process| process.in_harness((harness, started), |_| true))
+                && GroupHandle::current(handle, (harness, started)).unwrap_or(false)
+        },
         |_| true,
     );
 }
@@ -1572,9 +1671,22 @@ pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
         pgid,
         started,
         keep_harnesses,
-        |pid| LiveProcess::read(pid).is_some_and(|process| process.in_harness((pgid, started), |_| true)),
+        |pid| {
+            LiveProcess::read(pid).is_some_and(|process| process.in_harness((pgid, started), |_| true))
+                && GroupHandle::current(None, (pgid, started)).unwrap_or(false)
+        },
         |_| true,
     );
+}
+
+pub(crate) fn kill_command(
+    root: u32,
+    started: u64,
+    keep: &[u32],
+    claim: impl Fn(u32) -> bool,
+    eligible: impl Fn(u32) -> bool,
+) {
+    hold_and_kill(|| live_of_harness(root, started, keep), claim, eligible);
 }
 
 pub(crate) fn kill_fallback_group(

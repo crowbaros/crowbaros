@@ -103,6 +103,7 @@ struct Placement {
 struct History {
     earlier: HashMap<Identity, EarlierProcess>,
     observed: Mutex<HashMap<Identity, Origin>>,
+    commands: Mutex<HashMap<Identity, Identity>>,
 }
 
 struct EarlierProcess {
@@ -122,24 +123,29 @@ impl History {
         self.observed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn commands(&self) -> MutexGuard<'_, HashMap<Identity, Identity>> {
+        self.commands.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn forget_exits(&self) {
-        let identities: Vec<_> = self.observed().keys().copied().collect();
+        let mut identities: std::collections::HashSet<_> = self.observed().keys().copied().collect();
+        identities.extend(self.commands().keys().copied());
         let gone: Vec<_> = identities
             .into_iter()
             .filter(|&(pid, started)| sys::identity_ended(pid, started))
             .collect();
         if !gone.is_empty() {
             let mut observed = self.observed();
+            let mut commands = self.commands();
             for id in gone {
                 observed.remove(&id);
+                commands.remove(&id);
             }
         }
     }
 
     fn worker(&self, id: Identity) -> bool {
-        self.earlier
-            .get(&id)
-            .is_some_and(|p| matches!(p.role, EarlierRole::Worker))
+        self.commands().contains_key(&id)
     }
 
     fn inherited(&self, id: Identity, roots: &[Identity], selected: Option<&str>) -> Origin {
@@ -155,6 +161,9 @@ impl History {
             };
             let Some(parent) = parent else { break };
             let key = (parent.pid, parent.started);
+            if let Some(root) = self.commands().get(&key) {
+                return self.earlier[root].origin.clone();
+            }
             if let Some(process) = self.earlier.get(&key) {
                 return match process.role {
                     EarlierRole::Worker => process.origin.clone(),
@@ -199,6 +208,9 @@ impl Placement {
         };
         if let Some(process) = history.earlier.get(&id) {
             return process.origin.clone();
+        }
+        if let Some(root) = history.commands().get(&id) {
+            return history.earlier[root].origin.clone();
         }
         if roots.contains(&id) {
             return Origin::Known(self.project.clone());
@@ -664,12 +676,112 @@ impl CgroupManager {
                     EarlierRole::Unverified
                 }
             };
+            if matches!(role, EarlierRole::Worker) {
+                history.commands().insert(id, id);
+            }
             history.earlier.insert(id, EarlierProcess { origin, role });
         }
         let mut placement = Placement::new(project);
         placement.history = Some(Arc::new(history));
         self.groups.assign(thread, placement);
         true
+    }
+
+    fn command_history(&self, thread: &str) -> Option<&History> {
+        self.groups.assigned.get(thread)?.history.as_deref()
+    }
+
+    pub(super) fn has_move_history(&self, thread: &str) -> bool {
+        self.command_history(thread).is_some()
+    }
+
+    pub(super) fn has_moved_commands(&self) -> bool {
+        self.groups.assigned.values().any(|placement| {
+            placement
+                .history
+                .as_ref()
+                .is_some_and(|history| !history.commands().is_empty())
+        })
+    }
+
+    pub(super) fn moved_commands(&self, thread: &str) -> Vec<Identity> {
+        let Some(history) = self.command_history(thread) else {
+            return Vec::new();
+        };
+        let commands = history.commands();
+        let mut identities: Vec<_> = commands.keys().copied().collect();
+        identities.sort_unstable_by_key(|&id| (commands[&id] != id, id.1, id.0));
+        identities
+    }
+
+    pub(super) fn command_owner(&self, id: Identity) -> Option<&str> {
+        let mut owners = self
+            .groups
+            .assigned
+            .iter()
+            .filter_map(|(thread, placement)| placement.history.as_ref()?.worker(id).then_some(thread.as_str()));
+        let owner = owners.next()?;
+        owners.next().is_none().then_some(owner)
+    }
+
+    pub(super) fn command_member(&self, thread: &str, root: Identity, pid: u32) -> io::Result<bool> {
+        let Some(history) = self.command_history(thread) else {
+            return Ok(false);
+        };
+        let Some(mut process) = sys::LiveProcess::including_zombie(pid) else {
+            if sys::pid_is_dead(pid) {
+                return Ok(false);
+            }
+            return Err(io::Error::other("Could not identify the command."));
+        };
+        let id = (process.pid, process.started);
+        if process.pid == root.0 && process.started != root.1 {
+            return Ok(false);
+        }
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            if !seen.insert(process.pid)
+                || self
+                    .command_owner((process.pid, process.started))
+                    .is_some_and(|owner| owner != thread)
+                || self.pid_cgroup_owner(process.pid)?.is_some()
+                || self
+                    .registered_owner(process.member())?
+                    .is_some_and(|owner| owner != thread)
+            {
+                return Ok(false);
+            }
+            if (process.pid, process.started) == root {
+                if self.command_owner(root) != Some(thread) {
+                    return Ok(false);
+                }
+                let mut commands = history.commands();
+                let Some(&source) = commands.get(&root) else {
+                    return Ok(false);
+                };
+                commands.entry(id).or_insert(source);
+                return Ok(true);
+            }
+            if process.parent <= 1 || process.parent == std::process::id() || process.started < root.1 {
+                return Ok(false);
+            }
+            let Some(parent) = process.verified_parent() else {
+                return Ok(false);
+            };
+            process = parent;
+        }
+    }
+
+    fn surviving_commands(&self, thread: &str) -> impl Iterator<Item = &Origin> {
+        let history = self.command_history(thread);
+        self.moved_commands(thread).into_iter().filter_map(move |id| {
+            if !self.command_member(thread, id, id.0).unwrap_or(true) {
+                return None;
+            }
+            let history = history?;
+            let source = *history.commands().get(&id)?;
+            Some(&history.earlier.get(&source)?.origin)
+        })
     }
 
     pub(super) fn fallback_projects(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -687,6 +799,16 @@ impl CgroupManager {
             .chain(ending)
             .flat_map(|(thread, placement)| placement.projects().map(move |project| (thread, project)))
             .chain(
+                self.groups
+                    .assigned
+                    .keys()
+                    .filter(|thread| !self.fallback_groups.contains_key(*thread))
+                    .flat_map(|thread| {
+                        self.surviving_commands(thread)
+                            .filter_map(move |origin| Some((thread.as_str(), origin.project()?)))
+                    }),
+            )
+            .chain(
                 self.ending_children
                     .values()
                     .filter_map(|child| Some((child.thread.as_deref()?, child.origin.project()?))),
@@ -695,6 +817,7 @@ impl CgroupManager {
 
     pub(super) fn has_fallback_work(&self, thread: &str) -> bool {
         self.fallback_groups.contains_key(thread)
+            || self.surviving_commands(thread).next().is_some()
             || self
                 .ending_groups
                 .iter()
@@ -810,7 +933,7 @@ impl CgroupManager {
             self.groups.threads.remove(thread);
         }
         if self.placement_disabled {
-            if !self.fallback_groups.contains_key(thread) {
+            if !self.has_fallback_work(thread) {
                 self.groups.assign(thread, Placement::new(project));
             }
             return Ok(None);

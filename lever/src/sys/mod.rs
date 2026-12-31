@@ -38,12 +38,13 @@ use process::{
 };
 pub(crate) use process::{
     CleanupPass, GroupMember, HeldTree, LiveProcess, boot_ticks, cleanup_pass, cleanup_started, command_arguments,
-    group_gone, group_needs_recheck, identity_ended, is_harness_helper, is_mcp_bridge_process, kill_fallback_group,
-    limit_allocator_arenas, live_session, note_unreadable_process, original_group_remains, parent_group_session,
-    pid_is_dead, process_resources, retired_worker, retry_process_group, working_folders_except,
+    group_gone, group_needs_recheck, identity_ended, is_harness_helper, is_mcp_bridge_process, kill_captured_harness,
+    kill_command, kill_fallback_group, limit_allocator_arenas, live_session, note_unreadable_process,
+    original_group_remains, parent_group_session, pid_is_dead, process_resources, reap_with_snapshot, retired_worker,
+    retry_process_group, working_folders_except,
 };
 pub use process::{
-    PidFd, ProcEvent, ProcEventBatch, ProcEvents, ProcessExitStatus, ReapedOrphan, become_subreaper,
+    GroupHandle, PidFd, ProcEvent, ProcEventBatch, ProcEvents, ProcessExitStatus, ReapedOrphan, become_subreaper,
     decode_wait_status, descendants, has_live_in_process_group, has_other_threads, kill_all_of_harness,
     kill_process_group, live_of_harness, pid_in_process_group_including_zombie, process_command, process_group,
     reap_orphans, reap_orphans_with_info, signal_label, signal_pid, start_time,

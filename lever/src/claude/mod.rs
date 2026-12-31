@@ -640,6 +640,10 @@ impl Harness for ClaudeHarness {
         self.transport.as_ref().map(|t| t.process.started())
     }
 
+    fn group_handle(&self) -> Option<std::sync::Arc<crate::sys::GroupHandle>> {
+        self.transport.as_ref()?.process.group.clone()
+    }
+
     fn stdout_fd(&self) -> Option<RawFd> {
         if self.workflow_exit.is_some() {
             return None;

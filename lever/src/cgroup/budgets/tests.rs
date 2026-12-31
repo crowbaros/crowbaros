@@ -2774,3 +2774,274 @@ sys.stdin.read()
     assert_eq!(owners, [Some("current".to_owned()), Some("current".to_owned())]);
     assert_eq!(seen, [true, true]);
 }
+
+#[test]
+fn project_budgets_keep_a_moved_workers_group_after_the_private_harness_exits() {
+    use std::io::{BufRead, BufReader};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for split in ["same", "before", "after"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut groups = manager(root.path());
+        for (thread, project) in [("editor", "book"), ("planner", "trip")] {
+            fixture(root.path(), project);
+            groups.prepare_work(thread, Some(project), Some(budget())).unwrap();
+        }
+        groups.placement_disabled = true;
+        groups.prepare_work("review", Some("book"), Some(budget())).unwrap();
+        let program = r#"import os, signal, subprocess, sys
+read, write = os.pipe()
+if os.fork() == 0:
+    os.close(read)
+    signal.alarm(30)
+    if sys.argv[1] == "before":
+        os.setpgid(0, 0)
+    print(os.getpid(), flush=True)
+    input()
+    if sys.argv[1] == "after":
+        os.setpgid(0, 0)
+    child = subprocess.Popen(["cat"], stdin=subprocess.PIPE)
+    print(child.pid, flush=True)
+    input()
+    os.close(write)
+    sys.stdin.read()
+    child.communicate()
+    os._exit(0)
+os.close(write)
+os.read(read, 1)
+"#;
+        let mut harness = sys::spawn_harness(
+            "python3",
+            &["-I".into(), "-c".into(), program.into(), split.into()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let leader = harness.id();
+        let birth = sys::start_time(leader).unwrap();
+        groups.record_fallback_process("review", leader, birth);
+        let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+        let mut read_pid = || lines.next().unwrap().unwrap().parse::<u32>().unwrap();
+        let mut input = harness.stdin.take().unwrap();
+        let worker = read_pid();
+        let worker_id = (worker, sys::start_time(worker).unwrap());
+        assert_eq!(sys::live_session(worker), Some((leader, worker_id.1)));
+        assert_eq!(groups.thread_id_for_pid(worker).as_deref(), Some("review"));
+        assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+        writeln!(input).unwrap();
+        let child = read_pid();
+        let child_id = (child, sys::start_time(child).unwrap());
+        let group = if split == "same" { leader } else { worker };
+        for (pid, started) in [worker_id, child_id] {
+            assert_eq!(sys::process_group(pid), Some(group));
+            assert_eq!(sys::live_session(pid), Some((leader, started)));
+        }
+        let observe = |groups: &CgroupManager, tracked: bool| {
+            let scan = Inspection {
+                groups: groups.clone(),
+                owners: if tracked {
+                    HashMap::from([("review".into(), worker_owner(worker))])
+                } else {
+                    HashMap::new()
+                },
+            };
+            let mut rows = [row("review", "trip")];
+            scan.measure(&mut rows);
+            let count = [worker, child].map(|pid| {
+                rows[0]
+                    .processes
+                    .iter()
+                    .filter(|p| p.pid == pid && p.project.as_deref() == Some("book"))
+                    .count()
+            });
+            let command = rows[0]
+                .processes
+                .iter()
+                .any(|p| p.pid == worker && p.role == ProcessRole::Command && p.turn == Some(1));
+            let listed = scan
+                .projects(&rows, None, Vec::new())
+                .iter()
+                .any(|p| p.project == "book");
+            let bytes = groups.resources("book", Some(budget())).memory_bytes;
+            (count, command, listed, bytes)
+        };
+        let before = observe(&groups, true);
+        groups.retire("review", Some(leader));
+        writeln!(input).unwrap();
+        assert!(harness.wait().unwrap().success());
+        let departed = observe(&groups, true);
+        groups.prune_fallback_groups("review", &[]);
+        groups.forget_reaped_groups();
+        let tracked = observe(&groups, true);
+        let retired = observe(&groups, false);
+        for (pid, started) in [worker_id, child_id] {
+            assert_eq!(sys::live_session(pid), Some((leader, started)));
+            assert_eq!(sys::process_group(pid), Some(group));
+        }
+        let original =
+            [worker_id, child_id].map(|id| groups.process_project("review", id, None).project() == Some("book"));
+        let members = [worker, child].map(|pid| groups.thread_id_for_pid(pid));
+        let copy = groups.copy_in_use("review", None, &[]);
+        assert_eq!(before, ([1, 1], true, true, None), "{split}");
+        assert_eq!(original, [true, true], "{split}");
+        assert_eq!(departed, before, "{split}");
+        assert_eq!(tracked, before, "{split}");
+        assert_eq!(retired, ([1, 1], false, true, None), "{split}");
+        assert_eq!(members, [Some("review".into()), Some("review".into())]);
+        assert!(copy);
+        assert_eq!(groups.retirement("review", None, &[]).unwrap().1, Some(2));
+        if split == "after" {
+            fs::rename(root.path().join("threads"), root.path().join("unreadable")).unwrap();
+            assert!(groups.copy_in_use("review", None, &[]));
+            assert_eq!(groups.retirement("review", None, &[]).unwrap().1, None);
+            assert!(groups.thread_child_pids("review", None, &[]).is_empty());
+            assert!(groups.needs_new_group("review", Some("notes"), ProcessOwners::default));
+            assert!(groups.kill_thread_group("review", &[]).is_empty());
+            fs::rename(root.path().join("unreadable"), root.path().join("threads")).unwrap();
+            assert_eq!(observe(&groups, true), before);
+            assert!(!groups.needs_new_group("review", Some("notes"), ProcessOwners::default));
+            assert_eq!(groups.placed_project("review"), Some("notes"));
+            assert_eq!(observe(&groups, true), before);
+            let leaf = groups.leaf_dir("planner").unwrap();
+            fs::write(leaf.join("cgroup.procs"), format!("{worker}\n{child}\n")).unwrap();
+            assert!(groups.thread_child_pids("review", None, &[]).is_empty());
+            assert_eq!(groups.thread_id_for_pid(worker).as_deref(), Some("planner"));
+            assert!(!groups.copy_in_use("review", None, &[]));
+            assert!(groups.kill_thread_group("review", &[]).is_empty());
+            for (pid, started) in [worker_id, child_id] {
+                assert_eq!(sys::live_session(pid), Some((leader, started)));
+            }
+        }
+        drop(input);
+        reap_workers(&[worker, child], &[]);
+        groups.prune_fallback_groups("review", &[]);
+        assert_eq!(groups.resources("book", Some(budget())).memory_bytes, Some(1048576));
+        assert!(!groups.retired("review"));
+    }
+}
+
+#[test]
+fn one_cleanup_pass_stops_only_the_verified_family_after_its_project_move() {
+    use std::io::{BufRead, BufReader};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let program = r#"import os, signal, subprocess
+read, write = os.pipe()
+worker = os.fork()
+if worker == 0:
+    signal.alarm(30)
+    os.setpgid(0, 0)
+    os.write(write, b"1")
+    input()
+    os.write(write, b"2")
+    input()
+    child = subprocess.Popen(["sleep", "30"])
+    print(child.pid, flush=True)
+    input()
+    os._exit(0)
+os.read(read, 1)
+peer = os.fork()
+if peer == 0:
+    os.setpgid(0, worker)
+    os.write(write, b"3")
+    os.execlp("sleep", "sleep", "30")
+os.read(read, 1)
+print(worker, peer, flush=True)
+os.read(read, 1)
+"#;
+    for adopted in [false, true] {
+        let mut groups = CgroupManager::disabled();
+        groups.prepare_work("review", Some("book"), None).unwrap();
+        let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+        let mut output = BufReader::new(harness.stdout.take().unwrap()).lines();
+        let mut input = harness.stdin.take().unwrap();
+        let line = output.next().unwrap().unwrap();
+        let (worker, peer) = line.split_once(' ').unwrap();
+        let worker = worker.parse::<u32>().unwrap();
+        let peer = peer.parse::<u32>().unwrap();
+        let peer_fd = sys::PidFd::open(peer).unwrap();
+        let leader = harness.id();
+        groups.record_fallback_process("review", leader, sys::start_time(leader).unwrap());
+        assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+        let worker_id = (worker, sys::start_time(worker).unwrap());
+        groups.retire("review", Some(leader));
+        writeln!(input).unwrap();
+        assert!(harness.wait().unwrap().success());
+        groups.prune_fallback_groups("review", &[]);
+        writeln!(input).unwrap();
+        let child = output.next().unwrap().unwrap().parse::<u32>().unwrap();
+        let child_fd = sys::PidFd::open(child).unwrap();
+        let worker_fd = sys::PidFd::open(worker).unwrap();
+        assert_eq!(sys::process_group(peer), Some(worker));
+        assert_eq!(sys::process_group(child), Some(worker));
+        assert_eq!(groups.thread_id_for_pid(child).as_deref(), Some("review"));
+        let snapshot = inspect_workers(&groups, "trip");
+        if adopted {
+            writeln!(input).unwrap();
+            reap_workers(&[worker], &[]);
+        }
+        let stale = (peer, sys::start_time(peer).unwrap() - 1);
+        groups
+            .command_history("review")
+            .unwrap()
+            .commands()
+            .insert(stale, worker_id);
+        assert_eq!(groups.thread_id_for_pid(peer), None);
+        let foreign = groups.pid_belongs_to_thread("review", peer, None, &[]);
+        let visible = inspect_workers(&groups, "trip");
+        let owner = groups.thread_id_for_pid(child);
+        if adopted {
+            sys::disable_child_lists_for_test();
+        } else {
+            sys::REFUSE_SIGNALS_TO.set(Some(worker));
+        }
+        let mut pending = {
+            let _pass = sys::cleanup_pass();
+            groups.kill_thread_group("review", &[])
+        };
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].root, if adopted { child } else { worker });
+        while let Some(tree) = pending.pop() {
+            std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
+            let _pass = sys::cleanup_pass();
+            pending.extend(groups.kill_fallback_tree(tree, &[]));
+        }
+        if !adopted {
+            sys::REFUSE_SIGNALS_TO.set(None);
+            assert!(!worker_fd.has_exited());
+            groups.forget_reaped_groups();
+            let next = groups.next_fallback_check().unwrap();
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            groups.retry_fallback_kills(|_| Vec::new());
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (!child_fd.has_exited() || !worker_fd.has_exited()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = [worker_fd.has_exited(), child_fd.has_exited(), peer_fd.has_exited()];
+        drop(input);
+        for fd in [worker_fd, child_fd] {
+            let _ = fd.terminate(true);
+        }
+        reap_workers(&[worker, child], &[peer]);
+        groups.forget_reaped_groups();
+        let released = !groups.copy_in_use("review", None, &[]) && !groups.retired("review");
+        let _ = peer_fd.terminate(true);
+        reap_workers(&[peer], &[]);
+        assert_eq!(stopped, [true, true, false], "adopted={adopted}");
+        assert!(released);
+        assert!(groups.next_fallback_check().is_none());
+        assert_eq!(owner.as_deref(), Some("review"));
+        assert!(!foreign);
+        assert_eq!(snapshot.len(), 2, "{snapshot:?}");
+        assert_eq!(visible.len(), if adopted { 1 } else { 2 }, "{visible:?}");
+        for process in snapshot.iter().chain(&visible) {
+            assert!([worker, child].contains(&process.pid));
+            assert_eq!(process.project.as_deref(), Some("book"));
+        }
+    }
+}

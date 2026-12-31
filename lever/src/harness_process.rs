@@ -83,6 +83,7 @@ pub(crate) struct HarnessProcess {
     /// When the harness started, so what it left behind is told from what
     /// an earlier one did.
     started: u64,
+    pub(crate) group: Option<Arc<sys::GroupHandle>>,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
     write_buf: Vec<u8>,
@@ -174,6 +175,7 @@ impl HarnessProcess {
         let stop_reading = StopReading(Arc::clone(&said));
         let started = sys::start_time(child.id()).unwrap_or(0);
         Ok(Self {
+            group: sys::GroupHandle::capture(child.id(), started),
             child,
             started,
             stdin: Some(stdin),
@@ -356,7 +358,7 @@ impl HarnessProcess {
             keep_said(&self.said, &self.read_buf);
         }
         let pid = self.child.id();
-        sys::kill_all_of_harness(pid, self.started, keep_pids);
+        sys::kill_captured_harness(pid, self.started, keep_pids, self.group.as_deref());
         self.stdin.take();
         if self.exited_at.is_none() {
             let _ = self.child.kill();
@@ -371,7 +373,7 @@ impl HarnessProcess {
             if sys::live_of_harness(pid, self.started, keep_pids).is_empty() || Instant::now() >= deadline {
                 break;
             }
-            sys::kill_all_of_harness(pid, self.started, keep_pids);
+            sys::kill_captured_harness(pid, self.started, keep_pids, self.group.as_deref());
             std::thread::sleep(Duration::from_millis(5));
         }
     }

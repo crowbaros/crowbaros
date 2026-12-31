@@ -271,11 +271,11 @@ fn one_cleanup_pass_a_held_tree_cannot_hide_or_follow_a_reused_group() {
     let group = leader.id();
     let birth = sys::start_time(group).unwrap();
     let mut held = group_child(group);
-    let session = sys::live_session(group).unwrap().0;
+    let handle = sys::GroupHandle::capture(group, birth).unwrap();
     assert!(leader.wait().unwrap().success());
     service
         .cgroups
-        .record_fallback_group("earlier", (group, birth - 1), session);
+        .record_fallback_group("earlier", (group, birth - 1), Some(handle.clone()));
     {
         let _pass = sys::cleanup_pass();
         service.kill_thread_group("earlier", &[]);
@@ -283,7 +283,7 @@ fn one_cleanup_pass_a_held_tree_cannot_hide_or_follow_a_reused_group() {
     assert_eq!(service.harnesses.held_kills.len(), 1);
     service
         .cgroups
-        .record_fallback_group("current", (group, birth), session);
+        .record_fallback_group("current", (group, birth), Some(handle));
     let mut worker = group_child(group);
     let current = HarnessKey::Thread("current".into());
     let keep = service.active_harness_pids(Some(&current));
@@ -2135,4 +2135,46 @@ fn one_cleanup_pass_a_live_harness_keeps_project_usage_unknown_without_a_start_t
         assert_eq!(before, (true, None), "known start time: {known}");
         assert_eq!(after, before, "known start time: {known}");
     }
+}
+
+#[test]
+fn one_cleanup_pass_a_reaped_session_number_cannot_identify_a_private_group() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("private-group");
+    let [worker] = detached_commands(
+        &mut service,
+        "current",
+        r#"while [ ! -e "$WORK/finish" ]; do sleep 0.01; done; exit 17"#,
+        &dir,
+    );
+    let process = sys::LiveProcess::read(worker).unwrap();
+    assert_eq!(process.group, process.session);
+    assert!(sys::pid_is_dead(process.group));
+    let old = (process.group, process.started - 1);
+    let mut prior = crate::cgroup::CgroupManager::disabled();
+    prior.prepare_work("earlier", Some("book"), None).unwrap();
+    prior.record_fallback_process("earlier", old.0, old.1);
+    let owner = prior.thread_id_for_pid(worker);
+    let listed = prior.thread_child_pids("earlier", None, &[]);
+    let watching = prior.pid_belongs_to_thread("earlier", worker, None, &[]);
+    let selected = prior.claim_fallback(worker, old);
+    prior.retire("earlier", None);
+    let protected = prior.copy_in_use("earlier", None, &[]);
+    let blocked = prior.needs_new_group("earlier", Some("trip"), Default::default);
+    let current = service.cgroups.thread_id_for_pid(worker);
+    prior.kill_thread_group("earlier", &[]);
+    sys::kill_process_group(old.0, old.1, &[]);
+    sys::kill_all_of_harness(old.0, old.1, &[]);
+    fs::write(dir.join("finish"), "").unwrap();
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(worker)
+    });
+    assert_eq!(current.as_deref(), Some("current"));
+    assert_eq!((owner, listed, watching, selected), (None, vec![], false, false));
+    assert!(protected && blocked);
+    check_exit(&mut service, "current", worker);
+    fs::remove_dir_all(dir).unwrap();
 }
