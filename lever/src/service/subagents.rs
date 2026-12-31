@@ -152,12 +152,16 @@ impl Service {
             Some(sub) => sub.stop_saved,
             None => stop_asked.map(|_| true),
         };
+        let cancelled_run = previous.and_then(|sub| sub.cancelled_run);
+        let stop_target = self
+            .thread_harness(thread_id)
+            .and_then(|h| h.subagent_controls(harness_subagent_id))
+            .filter(|controls| controls.stop)
+            .map(|controls| controls.run);
         let first_turn = launch.is_some()
             && previous.is_some_and(|sub| sub.controls.is_none())
-            && self
-                .thread_harness(thread_id)
-                .and_then(|h| h.subagent_controls(harness_subagent_id))
-                .is_some_and(|controls| controls.stop);
+            && stop_target.is_some()
+            && stop_target != cancelled_run;
         let starting = previous.is_none() || first_turn;
         let stop_asked = stop_asked.or_else(|| {
             if !starting {
@@ -192,6 +196,11 @@ impl Service {
         self.record().subagent_works(WorkingSubagent {
             parent: record.parent.clone(),
             controls: record.controls.clone(),
+            cancelled_run: if starting && stop_asked.is_some() {
+                stop_target
+            } else {
+                cancelled_run
+            },
             thread_id: thread_id.to_string(),
             turn: recorded_turn,
             subagent_id: record.id.clone(),
@@ -292,17 +301,24 @@ impl Service {
                     .broadcasts,
             );
         }
-        for (session, helper) in helpers {
-            let update = SubagentUpdate {
-                title: helper.title.as_deref(),
-                state: Some(helper.state),
-                error: None,
-                launch: helper.launch.map(|launch| SubagentLaunch {
-                    turn: Some(turn),
-                    ..launch
-                }),
-            };
-            broadcasts.extend(self.handle_subagent_updated(thread, &session, update, log).broadcasts);
+        let mut helpers = helpers;
+        while let Some(first) = helpers.pop_first() {
+            let chain = std::iter::successors(Some(first), |(session, _)| {
+                helpers.remove_entry(self.launcher_session(thread, session)?)
+            })
+            .collect::<Vec<_>>();
+            for (session, helper) in chain.into_iter().rev() {
+                let update = SubagentUpdate {
+                    title: helper.title.as_deref(),
+                    state: Some(helper.state),
+                    error: helper.error.as_deref(),
+                    launch: helper.launch.map(|launch| SubagentLaunch {
+                        turn: Some(turn),
+                        ..launch
+                    }),
+                };
+                broadcasts.extend(self.handle_subagent_updated(thread, &session, update, log).broadcasts);
+            }
         }
         self.restore_report_commands(thread, turn, broadcasts, log);
         Some(turn)

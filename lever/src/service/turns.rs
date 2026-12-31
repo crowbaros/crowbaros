@@ -449,6 +449,7 @@ pub(super) struct ReportHelper {
     pub(super) source: Source,
     pub(super) state: SubagentState,
     pub(super) title: Option<String>,
+    pub(super) error: Option<String>,
     pub(super) launch: Option<SubagentLaunch>,
 }
 
@@ -473,6 +474,7 @@ impl SessionTurn {
 pub(super) struct WorkingSubagent {
     pub(super) parent: Option<String>,
     pub(super) controls: Option<crowbar_protocol::lever::SubagentControls>,
+    pub(super) cancelled_run: Option<u64>,
     pub(super) thread_id: String,
     pub(super) turn: u64,
     pub(super) subagent_id: String,
@@ -2198,6 +2200,14 @@ impl TurnTracker {
             .title
             .map(str::to_owned)
             .or_else(|| prior.and_then(|old| old.title.clone()));
+        let error = if state == SubagentState::Working {
+            None
+        } else {
+            update
+                .error
+                .map(str::to_owned)
+                .or_else(|| prior.and_then(|old| old.error.clone()))
+        };
         let launch = update.launch.or_else(|| prior.and_then(|old| old.launch));
         helpers.insert(
             session.into(),
@@ -2205,6 +2215,7 @@ impl TurnTracker {
                 source,
                 state,
                 title,
+                error,
                 launch,
             },
         );
@@ -5895,6 +5906,7 @@ mod tests {
         let subagent = || WorkingSubagent {
             parent: None,
             controls: None,
+            cancelled_run: None,
             thread_id: "thread".into(),
             turn: 4,
             subagent_id: "subagent".into(),
@@ -6043,6 +6055,7 @@ mod tests {
         WorkingSubagent {
             parent: None,
             controls: None,
+            cancelled_run: None,
             thread_id: "thread".into(),
             turn,
             subagent_id: id.into(),
@@ -7506,6 +7519,7 @@ mod tests {
             WorkingSubagent {
                 parent: None,
                 controls: None,
+                cancelled_run: None,
                 thread_id: "thread".into(),
                 turn: 1,
                 subagent_id: "sub".into(),

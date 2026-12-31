@@ -9,7 +9,7 @@ use crowbar_lever::harness::{
     HarnessEvent, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError, Switches,
 };
 use crowbar_lever::mcp::McpServerSpec;
-use crowbar_protocol::lever::WaitWire;
+use crowbar_protocol::lever::{SubagentControls, WaitWire};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex};
@@ -132,6 +132,7 @@ struct Inner {
     thread_to_session: HashMap<String, String>,
     session_to_thread: HashMap<String, String>,
     subagent_sessions: HashSet<String>,
+    subagent_controls: HashMap<String, SubagentControls>,
     launchers: HashMap<String, String>,
     retired_turns: HashMap<String, u64>,
     session_models: HashMap<String, String>,
@@ -367,6 +368,14 @@ impl FakeHarnessHandle {
         if let Some(l) = launcher {
             g.launchers.insert(child_session_id.to_string(), l.to_string());
         }
+    }
+
+    pub(crate) fn set_subagent_controls(&self, session: &str, controls: SubagentControls) {
+        self.inner
+            .lock()
+            .unwrap()
+            .subagent_controls
+            .insert(session.into(), controls);
     }
 
     pub(crate) fn push_event(&self, event: HarnessEvent) {
@@ -1101,6 +1110,16 @@ impl Harness for FakeHarness {
             .cancelled_prompts
             .push((session_id.into(), turn));
         self.cancel_session(session_id);
+    }
+
+    fn subagent_controls(&self, session: &str) -> Option<SubagentControls> {
+        self.handle
+            .inner
+            .lock()
+            .unwrap()
+            .subagent_controls
+            .get(session)
+            .cloned()
     }
 
     fn cancel_session(&mut self, session_id: &str) {

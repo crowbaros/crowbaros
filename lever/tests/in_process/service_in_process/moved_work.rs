@@ -1,4 +1,5 @@
 mod quiet;
+mod recovery;
 
 use super::*;
 use crowbar_lever::harness::ContextUsage;
