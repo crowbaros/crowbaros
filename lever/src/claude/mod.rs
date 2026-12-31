@@ -352,7 +352,7 @@ struct PendingSteer {
 struct LateSteers {
     prior: TurnOutcome,
     commands: HashSet<String>,
-    reset_command: Option<String>,
+    joined_callback: bool,
 }
 
 #[derive(Default)]

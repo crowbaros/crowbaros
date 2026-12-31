@@ -81,17 +81,25 @@ pub(super) fn main_event(value: &Value) -> bool {
 }
 
 pub(super) fn main_steer(value: &Value) -> bool {
-    main_source(value)
-        && ["isReplay", "is_replay"]
-            .iter()
-            .all(|key| value.get(*key).is_none_or(|flag| flag == false))
+    main_source(value) && live(value)
+}
+
+pub(super) fn callback_result(value: &Value) -> bool {
+    value["type"] == "result" && value["origin"]["kind"] == "task-notification" && main_reply(value) && live(value)
+}
+
+fn live(value: &Value) -> bool {
+    ["isReplay", "is_replay"]
+        .iter()
+        .all(|key| value.get(*key).is_none_or(|flag| flag == false))
 }
 
 fn main_source(value: &Value) -> bool {
-    main_sender(value)
-        && value["parent_tool_use_id"].is_null()
-        && value.get("origin").is_none()
-        && value.get("wakeup_source").is_none()
+    value.get("origin").is_none() && main_reply(value)
+}
+
+fn main_reply(value: &Value) -> bool {
+    main_sender(value) && value["parent_tool_use_id"].is_null() && value.get("wakeup_source").is_none()
 }
 
 fn unowned(value: &Value) -> bool {

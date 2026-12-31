@@ -984,16 +984,21 @@ fn another_message_can_join_a_late_steers_result() {
     }
 }
 
-#[test]
-fn a_late_clear_can_change_sessions_when_claude_reports_the_reset() {
+fn late_clear() -> (ClaudeHarness, String, String, Value) {
     let (mut h, command) = person();
     h.session_to_thread.insert("s".into(), "t".into());
     h.steer("t", 1, "s", None, Default::default(), "/clear");
     let uuid = h.pending_steers[0].uuid.clone();
     assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
-    start_steer(&mut h, &uuid);
     let reset = json!({"type":"conversation_reset", "session_id":"s", "user_message_uuid":uuid,
         "new_conversation_id":"after-clear"});
+    (h, command, uuid, reset)
+}
+
+#[test]
+fn a_late_clear_can_change_sessions_when_claude_reports_the_reset() {
+    let (mut h, command, uuid, reset) = late_clear();
+    start_steer(&mut h, &uuid);
     let mut begin = cleared(init());
     begin["user_message_uuids"] = json!([uuid]);
     let result = finish(&uuid, json!([]))[1].clone();
@@ -1202,4 +1207,113 @@ fn a_combined_init_can_acknowledge_only_messages_queued_for_this_turn() {
     result["user_message_uuids"] = json!([first, second]);
     end_steer(&mut h, result, TurnOutcome::Done);
     next_prompt(&mut h);
+}
+
+#[test]
+fn only_the_reported_session_can_finish_a_late_clear_even_after_an_intervening_init() {
+    for started in [false, true] {
+        for stop in [false, true] {
+            let (mut h, command, uuid, reset) = late_clear();
+            if started {
+                start_steer(&mut h, &uuid);
+            }
+            if stop {
+                h.cancel_prompt("s", Some(7));
+            }
+            for (key, value) in [
+                ("session_id", json!("other")),
+                ("user_message_uuid", json!(command)),
+                ("user_message_uuids", json!([uuid, command])),
+                ("parent_tool_use_id", json!("child")),
+                ("is_replay", json!(true)),
+                ("new_conversation_id", json!(" ")),
+            ] {
+                let mut unrelated = reset.clone();
+                unrelated[key] = value;
+                assert!(heard(&mut h, unrelated).is_empty());
+            }
+            if started {
+                assert!(heard(&mut h, reset).is_empty());
+            } else {
+                accept_steer(&mut h, reset);
+            }
+            assert_eq!(h.stop_requested, stop);
+            assert!(cancel_steer_reply(&mut h, &uuid, "success", false).is_empty());
+            assert!(heard(&mut h, init()).is_empty());
+            let mut begin = init();
+            begin["user_message_uuids"] = json!([uuid]);
+            let mut result = finish(&uuid, json!([]))[1].clone();
+            for session in ["other", "s"] {
+                begin["session_id"] = json!(session);
+                result["session_id"] = json!(session);
+                assert!(heard(&mut h, begin.clone()).is_empty());
+                assert!(heard(&mut h, result.clone()).is_empty());
+            }
+            assert!(heard(&mut h, cleared(begin)).is_empty());
+            assert!(heard(&mut h, cleared(lifecycle(&uuid, "started"))).is_empty());
+            let expected = if stop { TurnOutcome::Stopped } else { TurnOutcome::Done };
+            end_steer(&mut h, cleared(result), expected);
+            next_prompt(&mut h);
+        }
+    }
+}
+
+#[test]
+fn a_steer_joining_an_unattributed_callback_can_finish_with_the_callback_result() {
+    for named in [false, true] {
+        for stop in [false, true] {
+            let (mut h, command, uuid) = steering();
+            assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+            assert!(heard(&mut h, init()).is_empty());
+            start_steer(&mut h, &uuid);
+            assert!(cancel_steer_reply(&mut h, &uuid, "success", false).is_empty());
+            if stop {
+                h.cancel_prompt("s", Some(7));
+            }
+            let mut result = crate::claude::tests::reported("success");
+            result["session_id"] = json!("s");
+            if named {
+                result["user_message_uuid"] = json!(uuid);
+                result["user_message_uuids"] = json!([uuid]);
+            }
+            for (key, value) in [
+                ("session_id", json!("other")),
+                ("user_message_uuid", json!(command)),
+                ("user_message_uuids", json!([uuid, command])),
+                ("parent_tool_use_id", json!("child")),
+                ("agent_id", json!("other")),
+                ("isReplay", json!(true)),
+                ("wakeup_source", json!("timer")),
+                ("origin", json!({"kind":"other"})),
+            ] {
+                let mut unrelated = result.clone();
+                unrelated[key] = value;
+                assert!(heard(&mut h, unrelated).is_empty(), "{key}");
+            }
+            let expected = if stop { TurnOutcome::Stopped } else { TurnOutcome::Done };
+            end_steer(&mut h, result, expected);
+            next_prompt(&mut h);
+        }
+    }
+}
+
+#[test]
+fn a_named_steer_init_rules_out_a_result_from_an_unattributed_callback() {
+    for bare in [false, true] {
+        let (mut h, command, uuid) = steering();
+        assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+        if bare {
+            assert!(heard(&mut h, init()).is_empty());
+        }
+        start_steer(&mut h, &uuid);
+        let mut begin = init();
+        begin["user_message_uuids"] = json!([uuid]);
+        assert!(heard(&mut h, begin).is_empty());
+        let mut callback = crate::claude::tests::reported("success");
+        callback["session_id"] = json!("s");
+        assert!(heard(&mut h, callback.clone()).is_empty());
+        callback["user_message_uuid"] = json!(uuid);
+        assert!(heard(&mut h, callback).is_empty());
+        steering_result(&mut h, &uuid, TurnOutcome::Done);
+    }
 }
