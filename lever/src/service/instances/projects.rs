@@ -12,7 +12,6 @@ pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
 use super::super::proposed::Proposed;
-use super::super::record::AssignedTurn;
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, mcp_result};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
@@ -21,7 +20,7 @@ use crate::project::{
     CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
     StartFolders, open_unfollowed,
 };
-use crate::store::{CheckedFolder, DelegateGroup, TaskResultPage};
+use crate::store::{AssignedTurn, CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
     ClientRequest, CopyFolder, DirectoryIdentity, ErrorCode, PendingWork, ProjectCapabilityPolicy, ProjectCopy,
     ProjectDelegation, RequestLink, SendDelegate, TaskChild,

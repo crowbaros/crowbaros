@@ -60,6 +60,12 @@ pub(crate) struct StoppedGroupInputs {
     pub waits: Vec<super::WaitRecord>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AssignedTurn {
+    pub task: String,
+    pub child: TaskChild,
+}
+
 pub(crate) struct InputOwner {
     pub task: String,
     pub group: String,
