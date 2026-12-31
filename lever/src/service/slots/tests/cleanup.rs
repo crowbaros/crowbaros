@@ -2402,6 +2402,16 @@ fn one_cleanup_pass_stops_a_late_fork_only_if_it_stays_in_the_registered_group()
     }
 }
 
+#[test]
+fn one_cleanup_pass_keeps_a_late_fork_in_another_group_after_its_wrappers_exit() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for mode in ["wrapped-session", "wrapped-group"] {
+        unseen_fork(mode, ReplacementTiming::None);
+    }
+}
+
 fn unseen_fork(mode: &str, timing: ReplacementTiming) {
     let (mut service, dir) = test_service("unseen-fork");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
@@ -2410,10 +2420,11 @@ fn unseen_fork(mode: &str, timing: ReplacementTiming) {
 mode = sys.argv[1]
 adopt = mode in ("adopted", "stop", "adopted-exit")
 r, w = os.pipe()
+peer_fork, request = os.pipe()
 worker = os.fork()
 if worker == 0:
     signal.alarm(30)
-    if mode in ("group", "child-group", "split-group"):
+    if mode in ("group", "child-group", "split-group", "wrapped-group"):
         os.setpgid(0, 0)
     elif mode not in ("original-stay", "original-split"):
         os.setsid()
@@ -2426,7 +2437,7 @@ if worker == 0:
         os.setpgid(0, 0)
         print(os.getpid(), flush=True)
         input()
-    if mode in ("child-group", "child-session", "split-group", "split-session"):
+    if mode in ("child-group", "child-session", "split-group", "split-session", "wrapped-session"):
         released, hold = os.pipe()
         middle = os.fork()
         if middle:
@@ -2437,6 +2448,18 @@ if worker == 0:
         os.close(hold)
         os.read(released, 1)
         input()
+    if mode == "wrapped-group":
+        os.write(request, b"1")
+        os.read(r, 1)
+    wrappers = {"wrapped-group": 1, "wrapped-session": 2}.get(mode, 0)
+    for depth in range(wrappers):
+        if os.fork():
+            if depth == 0:
+                os.read(r, 1)
+                os._exit(0)
+            signal.pause()
+        signal.alarm(30)
+        print(os.getpid(), flush=True)
     child = os.fork()
     if child == 0:
         if adopt and os.fork():
@@ -2445,31 +2468,45 @@ if worker == 0:
             os.setpgid(0, 0)
         signal.alarm(30)
         print(os.getpid(), flush=True)
+        if wrappers:
+            os.write(w, b"4")
         if mode == "adopted-exit":
             os._exit(17)
+        signal.pause()
+    if wrappers:
         signal.pause()
     if adopt:
         os.waitpid(child, 0)
         input()
     os._exit(0)
 os.read(r, 1)
-if mode in ("original-stay", "original-split", "split-group"):
+if mode in ("original-stay", "original-split", "split-group", "wrapped-group"):
     peer = os.fork()
     if peer == 0:
         signal.alarm(30)
         os.setpgid(0, 0)
         os.write(w, b"2")
+        if mode == "wrapped-group":
+            os.read(peer_fork, 1)
+            if os.fork() == 0:
+                signal.alarm(30)
+                os.setpgid(0, 0)
+                print(os.getpid(), flush=True)
+                os.write(w, b"3")
         signal.pause()
     os.read(r, 1)
 print(worker, flush=True)
-if mode in ("original-stay", "original-split", "split-group"):
+if mode in ("original-stay", "original-split", "split-group", "wrapped-group"):
     print(peer, flush=True)
 os.close(w)
 os.read(r, 1)
 "#;
     let (worker, mut input, mut read_pid) = moved_fork_worker(&mut service, &mut log, mode, program);
-    let peer = matches!(mode, "original-stay" | "original-split" | "split-group")
-        .then(|| sys::PidFd::open(read_pid()).unwrap());
+    let peer = matches!(
+        mode,
+        "original-stay" | "original-split" | "split-group" | "wrapped-group"
+    )
+    .then(|| sys::PidFd::open(read_pid()).unwrap());
     let replace = |service: &mut Service| {
         service.cgroups.prepare_work("thread", Some("trip"), None).unwrap();
         assert!(service.cgroups.retired("thread"));
@@ -2490,7 +2527,10 @@ os.read(r, 1)
         pass
     });
     std::io::Write::write_all(&mut input, b"\n").unwrap();
-    let worker = if matches!(mode, "child-group" | "child-session" | "split-group" | "split-session") {
+    let worker = if matches!(
+        mode,
+        "child-group" | "child-session" | "split-group" | "split-session" | "wrapped-session"
+    ) {
         let middle = read_pid();
         assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread"));
         std::io::Write::write_all(&mut input, b"\n").unwrap();
@@ -2503,6 +2543,13 @@ os.read(r, 1)
     } else {
         worker
     };
+    let peer_child = (mode == "wrapped-group").then(|| sys::PidFd::open(read_pid()).unwrap());
+    let depth = match mode {
+        "wrapped-group" => 1,
+        "wrapped-session" => 2,
+        _ => 0,
+    };
+    let wrappers: Vec<_> = (0..depth).map(|_| sys::PidFd::open(read_pid()).unwrap()).collect();
     let child = read_pid();
     if let Some(middle) = intermediary {
         until(|| sys::process_state(middle) == Some('Z'));
@@ -2537,6 +2584,11 @@ os.read(r, 1)
         }
         service.frames_on_wake(&mut log);
         assert!(sys::pid_is_dead(worker));
+    }
+    for wrapper in wrappers {
+        assert_eq!(service.cgroups.thread_id_for_pid(wrapper.pid()), None);
+        wrapper.terminate(true).unwrap();
+        assert!(reap_stopped_command(&mut service, wrapper));
     }
     drop(stale);
     if matches!(timing, ReplacementTiming::AfterExit) {
@@ -2589,7 +2641,8 @@ os.read(r, 1)
         sys::pid_is_dead(worker)
     });
     let expected = match mode {
-        "group" | "child-group" | "child-session" | "original-split" | "split-group" | "split-session" => None,
+        "group" | "child-group" | "child-session" | "original-split" | "split-group" | "split-session"
+        | "wrapped-group" | "wrapped-session" => None,
         "foreign" => Some("trip"),
         _ => Some("thread"),
     };
@@ -2622,7 +2675,7 @@ os.read(r, 1)
     assert_eq!(stopped, proven, "{mode}");
     assert!(!service.processes_using_copy("thread"), "{mode}");
     assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
-    if let Some(peer) = peer {
+    for peer in peer.into_iter().chain(peer_child) {
         assert_eq!(service.cgroups.thread_id_for_pid(peer.pid()), None);
         assert!(!peer.has_exited());
         peer.terminate(true).unwrap();

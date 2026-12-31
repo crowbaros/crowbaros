@@ -124,6 +124,12 @@ enum EarlierRole {
     Unverified,
 }
 
+enum CommandBranch {
+    Recorded,
+    EarlierPeer,
+    Unresolved,
+}
+
 impl History {
     fn observed(&self) -> MutexGuard<'_, HashMap<Identity, Origin>> {
         self.observed.lock().unwrap_or_else(PoisonError::into_inner)
@@ -795,6 +801,7 @@ impl CgroupManager {
             return Ok(false);
         }
         self.record_command_branch(thread, history, process, Some(root))
+            .map(|branch| matches!(branch, CommandBranch::Recorded))
     }
 
     fn record_command_branch(
@@ -803,8 +810,9 @@ impl CgroupManager {
         history: &History,
         mut process: sys::LiveProcess,
         root: Option<Identity>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<CommandBranch> {
         let id = (process.pid, process.started);
+        let mut branch = CommandBranch::Unresolved;
         let mut seen = std::collections::HashSet::new();
         loop {
             if !seen.insert(process.pid)
@@ -816,21 +824,24 @@ impl CgroupManager {
                     .registered_owner(process.member(), Some(thread))?
                     .is_some_and(|owner| owner != thread)
             {
-                return Ok(false);
+                return Ok(branch);
             }
             let current = (process.pid, process.started);
             if root.is_none_or(|root| root == current) {
                 let mut commands = history.commands();
                 if let Some(&source) = commands.get(&current) {
                     commands.entry(id).or_insert(source);
-                    return Ok(true);
+                    return Ok(CommandBranch::Recorded);
+                }
+                if history.earlier.contains_key(&current) {
+                    branch = CommandBranch::EarlierPeer;
                 }
             }
             if process.parent <= 1 || root.is_some_and(|root| process.started < root.1) {
-                return Ok(false);
+                return Ok(branch);
             }
             let Some(parent) = process.command_parent(|id| history.worker(id)) else {
-                return Ok(false);
+                return Ok(branch);
             };
             process = parent;
         }
@@ -870,7 +881,7 @@ impl CgroupManager {
                 history.commands().entry(id).or_insert(source);
             } else if !self
                 .record_command_branch(thread, history, process, None)
-                .is_ok_and(|recorded| recorded || history.earlier.contains_key(&id))
+                .is_ok_and(|branch| matches!(branch, CommandBranch::Recorded | CommandBranch::EarlierPeer))
             {
                 unresolved.insert(process.group);
             }

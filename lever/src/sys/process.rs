@@ -1204,11 +1204,7 @@ impl GroupMember {
                 incomplete |= !pid_is_dead(pid);
                 continue;
             };
-            if live
-                && process.started == birth
-                && process.session == self.session
-                && (self.session == self.pid || process.group == self.group || process.parent == std::process::id())
-            {
+            if live && process.started == birth && process.session == self.session {
                 found.push(process);
             }
         }
