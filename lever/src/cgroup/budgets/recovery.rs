@@ -44,6 +44,14 @@ impl SavedIdentity {
         matches!(self, Self::Drained | Self::InterruptedDrain | Self::InterruptedVacancy)
     }
 
+    fn interrupted(self) -> Self {
+        match self {
+            Self::Vacant => Self::InterruptedVacancy,
+            Self::Drained => Self::InterruptedDrain,
+            other => other,
+        }
+    }
+
     fn after(self, observation: Unresolved) -> Self {
         if self == Self::Vacant || self == Self::InterruptedVacancy && observation != Unresolved::Unreadable {
             return Self::Vacant;
@@ -556,15 +564,11 @@ impl CgroupManager {
                 continue;
             }
             if !identity.vacant() || group.identity.vacant() || group.interrupted_drain() {
-                let interrupted = group.interrupted_drain() && identity.vacant();
+                let interrupted = group.interrupted_drain();
                 group.identity = identity;
                 group.pending_observation = !save(id, group);
                 if group.pending_observation && interrupted {
-                    group.identity = if group.vacancy_observed() {
-                        SavedIdentity::InterruptedVacancy
-                    } else {
-                        SavedIdentity::InterruptedDrain
-                    };
+                    group.identity = identity.interrupted();
                 }
                 self.groups.placements.invalidate();
                 continue;
@@ -610,12 +614,11 @@ impl CgroupManager {
             let vacancy_cleared = update
                 .as_ref()
                 .is_some_and(|next| !prior.identity.vacant() && next.identity.vacant());
-            if prior.interrupted_drain() && vacancy_cleared {
-                let mut interrupted = prior.clone();
-                if update.as_ref().is_some_and(SavedGroup::vacancy_observed) {
-                    interrupted.identity = SavedIdentity::InterruptedVacancy;
-                }
-                self.remember_unverified_group(&id, &interrupted);
+            if prior.interrupted_drain()
+                && vacancy_cleared
+                && let Some(observed) = self.groups.unverified.get_mut(&id)
+            {
+                observed.identity = observed.identity.interrupted();
                 continue;
             }
             if self

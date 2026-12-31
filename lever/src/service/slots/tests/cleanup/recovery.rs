@@ -1155,7 +1155,7 @@ fn machine_activity_a_refused_start_can_retire_a_drain_when_the_group_is_replace
     fs::remove_dir_all(dir).unwrap();
 }
 
-fn interrupted_vacancy(batch: bool, replaced: bool) {
+fn interrupted_drain(batch: bool) -> (Service, PathBuf, Log, PathBuf, rusqlite::Connection) {
     let (mut service, dir, mut log, group) = drained_project_leaf();
     let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
     refuse_group_writes(&db);
@@ -1167,6 +1167,11 @@ fn interrupted_vacancy(batch: bool, replaced: bool) {
         check_unknown(&mut service, &mut log);
         refuse_group_writes(&db);
     }
+    (service, dir, log, group, db)
+}
+
+fn interrupted_vacancy(batch: bool, replaced: bool) {
+    let (mut service, dir, mut log, group, db) = interrupted_drain(batch);
     if replaced {
         replace(&dir, &group, false);
     } else {
@@ -1343,4 +1348,35 @@ fn machine_activity_a_failed_batch_marks_every_late_worker_before_restart() {
         assert!(service.prepare_work_group(id).is_err(), "{id}");
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_an_unreadable_retry_saves_a_replacement_after_both_writes_failed() {
+    for batch in [false, true] {
+        let (mut service, dir, mut log, group, db) = interrupted_drain(batch);
+        db.execute_batch(
+            "CREATE TRIGGER refuse_observation BEFORE UPDATE ON meta
+             WHEN NEW.key='process_group:thread' AND json_extract(NEW.value,'$.recovering')=2
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        replace(&dir, &group, true);
+        if batch {
+            fail_recovery(&mut service, &dir, &mut log);
+        } else {
+            service.release_drained_copies();
+        }
+        db.execute_batch("DROP TRIGGER refuse_observation; DROP TRIGGER refuse_save")
+            .unwrap();
+        fs::rename(&group, dir.join("replacement")).unwrap();
+        fs::rename(dir.join("prior"), &group).unwrap();
+        fs::write(group.join("cgroup.events"), "unavailable\n").unwrap();
+        service.release_drained_copies();
+        fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+        recover(&mut service, dir.join("groups"), &mut log);
+        check_finished(&mut service, &mut log);
+        assert!(service.prepare_work_group(THREAD).is_err());
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
