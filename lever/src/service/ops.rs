@@ -4911,15 +4911,12 @@ impl Service {
             if rules.revision != self.project_revision() {
                 return Ok(AssignmentAccess::Retry);
             }
+            if checked.assignment_folder_unavailable() {
+                return Err("Lever couldn’t check the task folder. Check that it’s available, then try again.".into());
+            }
             match self.verify_assignment_parent(&owner.child, rules, checked)? {
                 AssignmentAccess::Current => {}
-                AssignmentAccess::Withdrawn => return Ok(AssignmentAccess::Withdrawn),
-                AssignmentAccess::Retry if checked.assignment_folder_unavailable() => {
-                    return Err(
-                        "Lever couldn’t check the task folder. Check that it’s available, then try again.".into(),
-                    );
-                }
-                AssignmentAccess::Retry => return Err(super::delegate_access::UNCONFIRMED.into()),
+                access => return Ok(access),
             }
         }
         Ok(AssignmentAccess::Current)
@@ -5140,11 +5137,11 @@ impl Service {
         let goal = active.wait_spec.is_some() || report && self.returning_to_goal(child, active);
         let session = match self.verified_delegate_session(child, active.into(), folders, result) {
             Ok(session) => session,
-            Err(_) if goal => {
+            Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
+            Err(outcome) if goal && !outcome.storage_failure() => {
                 let reason = self.record().hold_goal_dispatch(child, turn, "goal-access");
                 return self.fail_turn(child, turn, reason, log);
             }
-            Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
                 let why = refusal(outcome.reply.as_ref(), "The session for this work is unavailable.");
                 return self.fail_turn(child, turn, why, log);

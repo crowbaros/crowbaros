@@ -28,14 +28,10 @@ impl Giving<'_> {
     }
 }
 
-fn storage_failure(outcome: &RequestOutcome) -> bool {
-    outcome.reply.as_ref().and_then(|reply| reply.refusal_code()) == Some(&super::ErrorCode::StorageError)
-}
-
 fn assignment_access<T>(checked: Result<T, RequestOutcome>) -> Result<AssignmentAccess, String> {
     match checked {
         Ok(_) => Ok(AssignmentAccess::Current),
-        Err(outcome) if storage_failure(&outcome) => Err("The assignment could not be read.".into()),
+        Err(outcome) if outcome.storage_failure() => Err("The assignment could not be read.".into()),
         Err(_) => Ok(AssignmentAccess::Withdrawn),
     }
 }
@@ -158,14 +154,11 @@ impl Service {
         let child = &assignment.thread;
         let record = self.recorded();
         let Some((link, instance)) = record.read_only_thread(child)? else {
-            return self.verify_input_assignment(assignment, folders, result);
+            return self.verify_ordinary_assignment(assignment, folders, result);
         };
         let Some(parent) = record.meta(&link.thread)? else {
             return Ok(AssignmentAccess::Withdrawn);
         };
-        if self.input_check_pending(&link.thread, &parent, folders, result) {
-            return Ok(AssignmentAccess::Retry);
-        }
         let (Some(meta), Some(session), Some(target), Some(folder)) = (
             record.meta(child)?,
             record.limited_session(child, &instance)?,
@@ -216,9 +209,6 @@ impl Service {
     ) -> Result<AssignmentAccess, String> {
         let child = &assignment.thread;
         let record = self.recorded();
-        let Some(meta) = record.meta(child)? else {
-            return Ok(AssignmentAccess::Withdrawn);
-        };
         let Some(link) = record.delegate_link(child)? else {
             return Ok(AssignmentAccess::Withdrawn);
         };
@@ -228,6 +218,19 @@ impl Service {
         if self.input_check_pending(&link.parent, &parent, folders, result) {
             return Ok(AssignmentAccess::Retry);
         }
+        self.verify_ordinary_assignment(assignment, folders, result)
+    }
+
+    fn verify_ordinary_assignment(
+        &self,
+        assignment: &TaskChild,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<AssignmentAccess, String> {
+        let child = &assignment.thread;
+        let Some(meta) = self.recorded().meta(child)? else {
+            return Ok(AssignmentAccess::Withdrawn);
+        };
         let active = DelegateSession::saved(&meta, assignment.turn, assignment.turn);
         assignment_access(self.verify_delegate_access(child, active, &meta.harness_instance, folders, result))
     }
@@ -277,7 +280,7 @@ impl Service {
         self.delegate_permission(&link.instance, Some(&limits))
             .map_err(|status| refused(status.label()))?;
         self.delegate_directory(Some(child), active.cwd, result)
-            .map_err(|outcome| if storage_failure(&outcome) { outcome } else { changed() })?;
+            .map_err(|outcome| if outcome.storage_failure() { outcome } else { changed() })?;
         let folder = result.folder().ok_or_else(changed)?;
         if folder.cwd != active.cwd
             || !record

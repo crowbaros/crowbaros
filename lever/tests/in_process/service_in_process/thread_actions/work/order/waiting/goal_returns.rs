@@ -1380,14 +1380,65 @@ fn a_nested_goal_reminder_rechecks_the_same_assignment_when_a_report_advances_it
     }
 }
 
+fn move_goal_parent(work: &mut Working, parent: &str) {
+    work.finishes(parent, 2);
+    let stage = json!({"op":"set-model","thread":parent,"instance":"opencode","model":"opencode/sample-free"});
+    let reply = person(&mut work.pair, &stage);
+    assert_eq!(reply["reply"], "model-set", "{reply}");
+}
+
 #[test]
-fn a_nested_goal_reminder_reports_an_unconfirmed_session_without_claiming_a_timeout() {
+fn a_nested_goal_reminder_records_the_outer_parents_pending_move() {
+    let (mut work, parent, _, child) = nested_goal_reminder();
+    move_goal_parent(&mut work, &parent);
+    wake_nested_reminder(&work, &child);
+    check_access_hold(&mut work, &child);
+}
+
+#[test]
+fn a_nested_goal_report_records_the_outer_parents_pending_move() {
+    let (mut work, parent, _, child) = nested_goal_reminder();
+    wake_nested_reminder(&work, &child);
+    assert!(work.prompt_in(&child, 2).is_some());
+    let (leaf, _) = work.child_of(&child, "leaf", &assign("fake"));
+    work.finishes(&child, 2);
+    move_goal_parent(&mut work, &parent);
+    work.finishes(&leaf, 1);
+    assert!(work.prompt_in(&child, 3).is_none());
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold='goal-access' AND NOT dispatch_attempted"),
+        1
+    );
+}
+
+#[test]
+fn a_nested_goal_reminder_keeps_a_storage_failure_checking_the_childs_session() {
+    let (mut work, _, _, child) = nested_goal_reminder();
+    wake_nested_reminder(&work, &child);
+    let release = hold_reminder_check(&mut work, &child);
+    assert_eq!(
+        work.pair
+            .db
+            .execute(
+                "UPDATE tasks SET chosen=CAST('full-access' AS BLOB) WHERE child_thread=?1",
+                [&child]
+            )
+            .unwrap(),
+        1
+    );
+    release(&mut work.pair.service);
+    check_reminder_failure(&mut work, &child, "children at work");
+}
+
+#[test]
+fn a_nested_goal_reminder_records_an_unconfirmed_parent_session() {
     let (mut work, parent, _, child) = nested_goal_reminder();
     wake_nested_reminder(&work, &child);
     let release = hold_reminder_check(&mut work, &child);
     work.pair.harness.set_session_mode(&parent, "ask-first");
     release(&mut work.pair.service);
-    check_reminder_failure(&mut work, &child, "parent’s access");
+    check_access_hold(&mut work, &child);
 }
 
 #[test]
@@ -1404,6 +1455,36 @@ fn a_nested_goal_reminder_reports_a_missing_folder_without_claiming_a_timeout() 
         turn: 2,
     });
     check_reminder_failure(&mut work, &child, "task folder");
+}
+
+#[test]
+fn a_nested_goal_report_preserves_a_folder_timeout_after_resume() {
+    let (mut work, parent) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+    let (middle, _) = work.child_of(&parent, "middle", &assign("fake"));
+    let (child, _) = work.child_of(&middle, "index", &assign("fake"));
+    work.finishes(&middle, 1);
+    let group = work.row_of(&parent, &middle)["group"].clone();
+    let control = |op: &str| json!({"op":op,"thread":parent,"group":group});
+    assert_eq!(by_person(&mut work.pair, &control("pause-group"))["reply"], "ok");
+    work.pair.harness.hold_next_prompt_check();
+    work.finishes(&child, 1);
+    assert_eq!(by_person(&mut work.pair, &control("resume-group"))["reply"], "ok");
+    work.rows_until(|w| w.pair.count("goal_turns WHERE turn=2 AND wake_turn=1") == 1);
+    work.pair.harness.push_event(HarnessEvent::PromptAccessReady {
+        thread_id: middle.clone(),
+        session_id: middle.clone(),
+        turn: 2,
+    });
+    wait_for_reminder_check(&mut work, &middle);
+    work.pair.service.expire_project_checks_for_test();
+    assert!(work.prompt_in(&middle, 2).is_none());
+    let error = work.text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &middle);
+    assert!(error.contains("in time"), "{error}");
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE turn=2 AND wake_turn=1 AND wake_hold IS NULL AND NOT dispatch_attempted"),
+        1
+    );
 }
 
 #[test]
