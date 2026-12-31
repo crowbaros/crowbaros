@@ -4643,6 +4643,17 @@ impl Service {
         events
     }
 
+    fn handoff_requires_goal_conversation(&self, thread: &str, active: &WorkingTurn) -> Result<bool, String> {
+        if active.task_context != Some(TaskContext::Handoff(None)) {
+            return Ok(false);
+        }
+        let record = self.recorded();
+        let released_wait = active.wait_spec.is_some()
+            && matches!(record.goal_turn(thread, active.turn)?, GoalTurn::Unscoped)
+            && record.task_parent(thread)?.is_some_and(|parent| parent.independent);
+        Ok(!released_wait)
+    }
+
     pub(super) fn checked_goal_prompt(
         &mut self,
         thread: &str,
@@ -4671,12 +4682,11 @@ impl Service {
             self.checked_thread_folder(thread, &active.cwd, checked.projects(), result.checked_copy.as_ref())
                 .ok()
         });
-        let handoff = active.task_context == Some(TaskContext::Handoff(None));
-        let released_wait = handoff
-            && active.wait_spec.is_some()
-            && matches!(self.recorded().goal_turn(thread, turn), Ok(GoalTurn::Unscoped))
-            && matches!(self.recorded().task_parent(thread), Ok(Some(parent)) if parent.independent);
-        if handoff && !released_wait {
+        let needs_conversation = match self.handoff_requires_goal_conversation(thread, active) {
+            Ok(required) => required,
+            Err(error) => return self.fail_turn(thread, turn, error, log),
+        };
+        if needs_conversation {
             if let Some(meta) = checked
                 && self.recorded().is_goal_conversation(thread)
             {

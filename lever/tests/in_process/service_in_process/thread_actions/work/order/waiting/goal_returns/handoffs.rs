@@ -113,6 +113,55 @@ fn a_promoted_goal_reminder_rechecks_the_folder_and_file_before_sending_its_hand
 }
 
 #[test]
+fn a_promoted_reminder_reports_a_failed_read_of_its_goal() {
+    let error = failed_handoff(|work, _| {
+        work.pair
+            .db
+            .execute_batch("ALTER TABLE goal_revisions RENAME COLUMN action TO unavailable")
+            .unwrap();
+    });
+    assert!(error.contains("Could not check which goal owns this work"), "{error}");
+}
+
+#[test]
+fn a_promoted_reminder_reports_a_failed_read_of_its_parent() {
+    let error = failed_handoff(|work, middle| {
+        assert_eq!(
+            work.pair
+                .db
+                .execute(
+                    "UPDATE promotions SET group_id=CAST(group_id AS BLOB) WHERE child_thread=?1",
+                    [middle]
+                )
+                .unwrap(),
+            1
+        );
+    });
+    assert!(error.contains("could not read the task's parent"), "{error}");
+}
+
+fn failed_handoff(change: impl FnOnce(&Working, &str)) -> String {
+    let (mut work, _, middle) = reminder_handoff(true, false);
+    wake_nested_reminder(&work, &middle);
+    work.rows_until(|w| w.pair.count("turns WHERE turn_number=3") == 1);
+    open_on(&mut work, &middle, "fresh", FULL, MODEL);
+    wait_for_reminder_check(&mut work, &middle);
+    promote_recipient(&mut work, &middle);
+    change(&work, &middle);
+    assert!(work.prompt_in(&middle, 3).is_none());
+    assert_eq!(work.turn_state(&middle, 3), "failed");
+    assert!(
+        !work
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, turn: 3, .. } if thread_id == &middle))
+    );
+    work.text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=3", &middle)
+}
+
+#[test]
 fn a_reminder_keeps_its_handoff_across_promotion_and_restart_during_an_access_choice() {
     check_access_choice(false);
 }
