@@ -568,6 +568,47 @@ fn stopping_one_thread_leaves_another_running() {
 }
 
 #[test]
+fn killing_lever_before_codex_confirms_stop_preserves_only_the_selected_stop() {
+    let dir = TempDir::new();
+    let hold = dir.0.join("hold-interrupt");
+    let interrupts = dir.0.join("interrupts");
+    std::fs::write(&hold, "").unwrap();
+    let mut lever = start(&dir.0);
+    let mut person = handshake(&lever.person);
+    let mut other = handshake(&lever.person);
+    let (selected, turn) = send(&mut person, None, "wait");
+    let (untouched, peer_turn) = send(&mut other, None, "wait");
+    for peer in [&mut person, &mut other] {
+        let event = read_until(peer, |v| v["event"] == "text" || v["event"] == "failed");
+        assert_eq!(event["text"], "waiting", "{event}");
+    }
+    let reply = call(&mut person, json!({"op":"stop","thread":selected,"turn":turn}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    crate::common::wait_until("Codex to receive Stop", || {
+        std::fs::read_to_string(&interrupts).is_ok_and(|log| !log.is_empty())
+    });
+    for thread in [&selected, &untouched] {
+        let live = resume(&mut person, thread);
+        assert_eq!(live["turns"][0]["state"], "working", "{live}");
+    }
+    lever.kill_and_wait();
+    std::fs::remove_file(hold).unwrap();
+
+    for _ in 0..2 {
+        let restarted = start(&dir.0);
+        let mut reader = handshake(&restarted.surface);
+        for (thread, number, state) in [(&selected, turn, "stopped"), (&untouched, peer_turn, "interrupted")] {
+            let saved = resume(&mut reader, thread);
+            let turns = saved["turns"].as_array().unwrap();
+            assert_eq!(turns.len(), 1, "{saved}");
+            assert_eq!(turns[0]["turn"], number, "{saved}");
+            assert_eq!(turns[0]["state"], state, "{saved}");
+        }
+        assert_eq!(std::fs::read_to_string(&interrupts).unwrap(), "parent\n");
+    }
+}
+
+#[test]
 fn resume_busy_and_missing_sessions_never_silently_fork() {
     let dir = TempDir::new();
     let mut lever = start(&dir.0);
