@@ -14,6 +14,7 @@ mod links;
 mod order;
 mod ownership;
 mod paired;
+mod pause;
 mod project_queue;
 mod projects;
 mod recovery;
@@ -24,9 +25,9 @@ mod sides;
 mod timing;
 mod usage;
 
-pub(super) use branches::waiting_for_delegates;
 pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
+pub(super) use branches::{assignment_continuations, paused_groups};
 pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
 pub(crate) use fleet::{IncomingAssignment, IncomingResult, OutgoingTask};
@@ -225,23 +226,33 @@ const ACCESS_THREADS: &str = "WITH saved AS (
 
 const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
 
-pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
+pub(super) const ATTACHED_BRANCH: &str = "turn_groups(id) AS (
+    SELECT g.id FROM roots r JOIN task_groups g ON g.parent_thread=r.id
+     WHERE r.turn IS NOT NULL AND (g.parent_turn=r.turn OR g.within_task IN (
+         SELECT id FROM tasks WHERE child_thread=r.id AND ended_at IS NULL AND child_turn<=r.turn))
+    UNION
+    SELECT g.id FROM turn_groups a CROSS JOIN tasks t ON t.group_id=a.id
+      CROSS JOIN task_groups g ON g.within_task=t.id
+     WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+), turn_tasks(id) AS (
+    SELECT t.id FROM turn_groups g JOIN tasks t ON t.group_id=g.id
+     WHERE (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread))
+       AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+    UNION
+    SELECT p.id FROM turn_tasks w CROSS JOIN tasks t ON t.id=w.id
+      CROSS JOIN task_groups g ON g.id=t.group_id CROSS JOIN tasks p ON p.id=g.within_task
+     WHERE p.group_id IN (SELECT id FROM turn_groups)
+       AND p.child_turn=(SELECT turn_number FROM thread_activity WHERE thread_id=p.child_thread)
+), branch(child) AS (
     SELECT s.child FROM roots r JOIN thread_sides s ON s.parent=r.id
      WHERE NOT s.independent AND (r.turn IS NULL OR r.turn=(SELECT turn_number FROM thread_activity WHERE thread_id=r.id))
     UNION
     SELECT t.child_thread FROM roots r JOIN task_groups g ON g.parent_thread=r.id
       JOIN tasks t ON t.group_id=g.id
-     WHERE t.child_thread IS NOT NULL
-       AND (r.turn IS NULL OR (g.parent_turn=r.turn AND EXISTS (
-              WITH RECURSIVE below(id) AS (
-                SELECT t.id
-                UNION
-                SELECT b.id FROM below w CROSS JOIN task_groups o ON o.within_task=w.id CROSS JOIN tasks b ON b.group_id=o.id
-                 WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=b.child_thread)
-              ) SELECT 1 FROM below w CROSS JOIN tasks b ON b.id=w.id WHERE b.ended_at IS NULL))
-         OR g.within_task IN (SELECT o.id FROM tasks o
-              WHERE o.child_thread=r.id AND o.ended_at IS NULL AND o.child_turn<=r.turn))
+     WHERE r.turn IS NULL AND t.child_thread IS NOT NULL
        AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
+    UNION
+    SELECT t.child_thread FROM turn_tasks w JOIN tasks t ON t.id=w.id WHERE t.child_thread IS NOT NULL
     UNION
     SELECT s.child FROM branch b JOIN thread_sides s ON s.parent=b.child WHERE NOT s.independent
     UNION
@@ -315,7 +326,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                               CROSS JOIN tasks b ON b.id=w.id CROSS JOIN task_groups o ON o.id=b.group_id
                              WHERE NOT (f.summary->>'$.independent')
                                AND (b.stop_scope IS NOT NULL OR f.summary->>'$.state'='stopping'
-                                 OR (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed'
+                                 OR (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed' AND NOT g.report_only_stop
                                      OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id AND p.member=b.id))
                                     AND f.summary->>'$.state'='outcome-unknown')
                         )
@@ -326,7 +337,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             'stop_unconfirmed',EXISTS (SELECT 1 FROM paired_stops WHERE state='outcome-unknown')
                                OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id
                                    AND (p.lost='stop-unconfirmed' OR p.lost='closed' AND
-                                       (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed'))),
+                                       (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed' AND NOT g.report_only_stop))),
                             'working',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
                                        WHERE t.ended_at IS NULL AND b.id<>t.id AND b.state='working'),
                             'starting',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
@@ -380,9 +391,39 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit,
                     coalesce((SELECT summary FROM fleet_outbox WHERE task=t.id),
                              (SELECT summary FROM fleet_inbox WHERE task=t.id)) AS fleet,
-                    t.stop_scope IS NOT NULL AS stopping,t.used_goal_notes,t.system_copy,
+                    t.stop_scope IS NOT NULL AS stopping,t.used_goal_notes,g.report_only_stop,t.system_copy,
+                    CASE WHEN t.ended_at IS NOT NULL THEN t.state END AS copy_end,
                     (SELECT value FROM meta WHERE key='task_role:'||t.id) AS task_role,
-                    CASE WHEN t.ended_at IS NOT NULL THEN t.state END AS copy_end";
+                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_revision:'||g.id) AS pause_revision,
+                    (SELECT inherited FROM paused_groups WHERE id=g.id) AS inherited_pause,
+                    EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id AND f.contact>0) AS external_work,
+                    EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND asking) AS desktop_ask,
+                    EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND running) AS desktop_running,
+                    EXISTS (SELECT 1 FROM live_assignment_inputs WHERE task=t.id) AS input_work,
+                    EXISTS (SELECT 1 FROM acts a JOIN turns c ON c.thread_id=a.thread_id AND c.turn_number=a.turn_number
+                        WHERE a.thread_id=t.child_thread AND a.turn_number>=t.child_turn
+                            AND (t.ended_at IS NULL OR c.id IN (SELECT turn FROM task_input_turns WHERE task=t.id))
+                            AND (a.state='background' OR c.state='working' AND a.state='working')
+                            AND NOT EXISTS (SELECT 1 FROM pending_requests q WHERE q.thread_id=t.child_thread AND q.act_id=a.id)
+                        UNION ALL
+                        SELECT 1 FROM subagents s JOIN subagent_acts a ON a.subagent_id=s.id
+                        WHERE s.thread_id=t.child_thread AND s.turn_number>=t.child_turn
+                            AND (t.ended_at IS NULL OR EXISTS (SELECT 1 FROM assignment_inputs i
+                                 WHERE i.task=t.id AND i.turn_number=s.turn_number))
+                            AND (a.state='background' OR s.state='working' AND a.state='working')
+                            AND NOT EXISTS (SELECT 1 FROM pending_requests q WHERE q.thread_id=t.child_thread AND q.act_id=a.id)
+                    ) AS finishing,
+                    EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number>=t.child_turn
+                            AND (t.ended_at IS NULL OR c.id IN (SELECT turn FROM task_input_turns WHERE task=t.id))
+                            AND c.state='working' AND (c.prompted OR c.started_from IS NOT NULL OR c.origin='harness')
+                            AND NOT EXISTS (SELECT 1 FROM waiting_decisions q WHERE q.blocking AND q.thread_id=c.thread_id
+                                AND q.turn_number=c.turn_number AND q.subagent_id IS NULL))
+                        OR EXISTS (SELECT 1 FROM subagents s WHERE s.thread_id=t.child_thread
+                            AND s.turn_number>=t.child_turn AND s.state='working'
+                            AND (t.ended_at IS NULL OR EXISTS (SELECT 1 FROM assignment_inputs i
+                                 WHERE i.task=t.id AND i.turn_number=s.turn_number))
+                            AND NOT EXISTS (SELECT 1 FROM waiting_decisions q WHERE q.blocking AND q.thread_id=s.thread_id
+                                AND q.subagent_id=s.id)) AS in_flight";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -528,11 +569,12 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => r.get("work_folder")?,
     };
     let waiting = r.get::<_, bool>("waiting_for_person")? || ended.is_none() && below.waiting();
+    let stopping = ended.is_none() && r.get::<_, bool>("stopping")?;
     let mut group_stopped = r.get::<_, bool>("stopped")?;
     if let Some(crowbar_protocol::lever::FleetTaskView::Outgoing { state, independent, .. }) = fleet.as_deref_mut() {
         use crowbar_protocol::lever::FleetTaskState;
-        group_stopped |= r.get::<_, String>("delivery")? == "suppressed";
-        if ended.is_none() && r.get::<_, bool>("stopping")? && !*independent {
+        group_stopped |= r.get::<_, String>("delivery")? == "suppressed" && !r.get::<_, bool>("report_only_stop")?;
+        if stopping && !*independent {
             *state = FleetTaskState::Stopping;
         }
     }
@@ -596,6 +638,12 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         at: Some(r.get::<_, i64>(20)? as u64),
         seq: Some(r.get::<_, i64>(21)? as u64),
         group_stopped,
+        stopping,
+        pause: pause::summary(
+            r,
+            !independent && (ended.is_none() || r.get("input_work")?),
+            r.get("waiting_for_person")?,
+        )?,
         return_pending,
         report: r.get::<_, String>("report")?.into(),
         overlaps: overlaps(r.get("overlaps")?, &folder).map_err(|error| {
@@ -818,7 +866,9 @@ impl Store {
             }
             self.release_goal_branch(thread)?;
             self.forget_these_waiting_modes(thread, over)?;
-            self.assignments_for_child(thread)
+            let mut assignments = self.assignments_for_child(thread, false)?;
+            assignments.extend(self.release_inherited_pause(task)?);
+            Ok(assignments)
         })
     }
 
@@ -834,7 +884,11 @@ impl Store {
     }
 
     pub(crate) fn cancel_task(&self, child: &TaskChild) -> Result<(), String> {
-        self.all_or_none("cancel the assignment", || {
+        let roots = "SELECT g.id FROM task_groups g JOIN tasks t ON t.id=g.within_task
+                     WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)";
+        let scope = params![child.thread, child.turn as i64];
+        self.save_task_stop(roots, scope, false, || {
             let stopped: Option<(String, String)> = self
                 .conn
                 .query_row(
@@ -849,20 +903,50 @@ impl Store {
             let Some((group, task)) = stopped else {
                 return Ok(());
             };
+            self.conn
+                .execute(
+                    "INSERT INTO stopped_group_inputs
+                     SELECT thread_id,turn_number,NULL FROM assigned_desktop_work
+                     WHERE task=?1 AND EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||group_id)",
+                    [&task],
+                )
+                .map_err(|e| format!("could not withdraw the assignment’s desktop questions: {e}"))?;
             self.stopped_by_parent(&group)?;
             self.stop_work_below(&[task], false)
         })
     }
 
-    pub(crate) fn stop_tasks(
+    pub(crate) fn stop_tasks_and_inputs(
         &self,
         thread: Option<&str>,
         turn: Option<u64>,
         returns_from: Option<u64>,
+        input_turns: &[TaskChild],
     ) -> Result<Vec<(String, String)>, String> {
-        self.all_or_none("save the task Stop", || {
-            self.mark_tasks_stopped(thread, turn, returns_from)
-        })
+        self.save_task_stop(
+            &format!(
+                "{THREAD_ROOT} {ATTACHED_BRANCH}
+                 SELECT id FROM task_groups WHERE ?1 IS NULL OR parent_thread IN (SELECT child FROM branch)
+                    OR parent_thread=?1 AND ?2 IS NULL OR id IN (SELECT id FROM turn_groups)"
+            ),
+            params![thread, turn.map(|n| n as i64)],
+            true,
+            || {
+                for input in input_turns {
+                    self.conn
+                        .execute(
+                            "UPDATE tasks SET stop_scope='task'
+                             WHERE ended_at IS NOT NULL AND stop_scope IS NULL AND id IN (
+                                 SELECT i.task FROM assignment_inputs i JOIN task_groups g ON g.id=i.group_id
+                                 WHERE i.thread_id=?1 AND i.turn_number=?2
+                                   AND (i.thread_id=?3 OR g.delivery IN ('manual','delivered')))",
+                            params![input.thread, input.turn as i64, thread],
+                        )
+                        .map_err(|e| format!("could not stop the assignment's input: {e}"))?;
+                }
+                self.mark_tasks_stopped(thread, turn, returns_from)
+            },
+        )
     }
 
     fn mark_tasks_stopped(
@@ -891,10 +975,10 @@ impl Store {
                 &format!(
                     "{THREAD_ROOT} {ATTACHED_BRANCH}
                  UPDATE tasks SET stop_scope='thread' WHERE
-                   (ended_at IS NULL OR (state='interrupted' AND child_thread=?1
-                    AND group_id IN (SELECT id FROM task_groups WHERE delivery='held')))
-                   AND (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
-                    OR child_thread IN (SELECT child FROM branch))"
+                   (ended_at IS NULL AND (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
+                    OR child_thread IN (SELECT child FROM branch)))
+                   OR (state='interrupted' AND child_thread=?1 AND (?2 IS NULL OR child_turn=?2)
+                    AND group_id IN (SELECT id FROM task_groups WHERE delivery='held'))"
                 ),
                 params![thread, turn],
             )
@@ -904,11 +988,20 @@ impl Store {
             .conn
             .prepare(&format!(
                 "{THREAD_ROOT} {ATTACHED_BRANCH}
-                 UPDATE task_groups SET delivery='suppressed'
-                 WHERE delivery IN ('collecting','ready','held') AND
-                   (?1 IS NULL OR (parent_thread=?1 AND (?3 IS NULL OR parent_turn=?3 OR within_task IN (
-                        SELECT o.id FROM tasks o WHERE o.child_thread=?1 AND o.ended_at IS NULL AND o.child_turn<=?2)))
-                    OR parent_thread IN (SELECT child FROM branch))
+                 UPDATE task_groups SET delivery='suppressed',
+                   report_only_stop=CASE WHEN parent_thread=?1 AND parent_turn<>?2 AND ?3 IS NULL
+                       AND (report_only_stop OR delivery<>'suppressed' AND (
+                            EXISTS (SELECT 1 FROM tasks t WHERE t.group_id=task_groups.id AND t.child_thread IS NOT NULL)
+                            OR id IN (SELECT id FROM paused_groups)
+                            OR EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||task_groups.id)))
+                       AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=task_groups.within_task
+                           AND t.child_thread=?1 AND t.ended_at IS NULL AND t.child_turn<=?2)
+                     THEN 1 ELSE 0 END
+                 WHERE ((delivery IN ('collecting','ready','held') OR report_only_stop
+                        OR delivery='suppressed' AND id IN (SELECT id FROM paused_groups))
+                   AND (?1 IS NULL OR (parent_thread=?1 AND ?3 IS NULL) OR id IN (SELECT id FROM turn_groups)
+                    OR parent_thread IN (SELECT child FROM branch)))
+                   OR id IN (SELECT id FROM stopping_groups)
                  RETURNING parent_thread,id,EXISTS (
                      SELECT 1 FROM tasks t JOIN promotions p ON p.child_thread=t.child_thread
                      WHERE t.group_id=task_groups.id AND t.ended_at IS NULL) OR EXISTS (
@@ -948,7 +1041,7 @@ impl Store {
 
     pub(crate) fn finish_task(&self, thread: &str, turn: u64, now: i64) -> Result<TaskEnding, String> {
         self.all_or_none("save the task outcome", || {
-            if self.waits_for_delegates(thread, turn)? {
+            if self.assignment_waits(thread, turn)? {
                 return Ok(TaskEnding::Awaits);
             }
             let count = self
@@ -999,16 +1092,24 @@ impl Store {
         self.child_assignment(thread, None)
     }
 
-    fn assignments_for_child(&self, thread: &str) -> Result<Vec<(String, TaskSummary)>, String> {
+    pub(crate) fn assignments_for_child(
+        &self,
+        thread: &str,
+        input_changed: bool,
+    ) -> Result<Vec<(String, TaskSummary)>, String> {
         let failed = |e| format!("could not read the child's assignments: {e}");
         self.conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS}
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                 WHERE t.child_thread=?1 ORDER BY t.child_turn"
+                 WHERE t.child_thread=?1 AND (NOT ?2 OR t.ended_at IS NULL OR
+                   (t.group_id IN (SELECT id FROM paused_groups) AND t.id IN
+                      (SELECT task FROM assignment_inputs WHERE thread_id=?1))) ORDER BY t.child_turn"
             ))
             .map_err(failed)?
-            .query_map([thread], |row| Ok((row.get(0)?, task_summary(row)?)))
+            .query_map(params![thread, input_changed], |row| {
+                Ok((row.get(0)?, task_summary(row)?))
+            })
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)
@@ -1049,6 +1150,7 @@ impl Store {
                 "SELECT g.seq,{TASK_COLUMNS}
                  FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
                        UNION SELECT ?3 WHERE ?3 IS NOT NULL
+                       UNION SELECT id FROM paused_groups
                        UNION SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery='ready'
                        UNION SELECT id FROM (SELECT id FROM task_groups
                          WHERE parent_thread=?1 AND parent_turn<?2 AND delivery='held'
@@ -1112,7 +1214,7 @@ impl Store {
             .conn
             .prepare_cached(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,stopped,delivery,recovery_version,report FROM task_groups
+             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,stopped,delivery,report_only_stop,recovery_version,report FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g

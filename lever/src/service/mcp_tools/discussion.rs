@@ -144,15 +144,16 @@ impl Service {
                 .is_ok();
         }
         let (instance, session) = match self.limited_slot(thread) {
-            Some((instance, session, false)) if session.collaborate => {
-                (instance, self.verified_limited_session(thread, active, folders, result))
-            }
+            Some((instance, session, false)) if session.collaborate => (
+                instance,
+                self.verified_limited_session(thread, active.into(), folders, result),
+            ),
             Some(_) => return false,
             None => {
                 let Some(instance) = self.ordinary_slot(thread) else {
                     return false;
                 };
-                let session = self.verified_delegate_session(thread, active, folders, result);
+                let session = self.verified_delegate_session(thread, active.into(), folders, result);
                 (instance, session.map(Some))
             }
         };

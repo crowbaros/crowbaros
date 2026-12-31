@@ -286,6 +286,40 @@ impl RecoveryState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPause {
+    pub revision: u64,
+    pub state: PauseState,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inherited: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PauseState {
+    Paused,
+    Waiting,
+    Finishing,
+    Desktop,
+    Unsupported,
+    Released,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupAction {
+    Pause,
+    Resume,
+}
+
+impl GroupAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pause => "Pause group",
+            Self::Resume => "Resume group",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -331,6 +365,10 @@ pub struct TaskSummary {
     pub group: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub group_stopped: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stopping: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<TaskPause>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub return_pending: bool,
     #[serde(default, skip_serializing_if = "TaskReport::is_group")]
@@ -884,6 +922,7 @@ impl DecisionLink {
                 task.id == *key
                     && task.turn == self.turn
                     && !task.group_stopped
+                    && !task.group_paused()
                     && task.state == TaskState::Starting
                     && task.needs.as_ref() == Some(need)
             }),
@@ -892,7 +931,11 @@ impl DecisionLink {
                 let mut interrupted = false;
                 for task in group {
                     let Some(recovery) = task.recovery else { return false };
-                    if task.turn != self.turn || task.group_stopped || recovery.revision != *revision || *revision == 0
+                    if task.turn != self.turn
+                        || task.group_stopped
+                        || task.group_paused()
+                        || recovery.revision != *revision
+                        || *revision == 0
                     {
                         return false;
                     }
@@ -1094,9 +1137,81 @@ impl TaskSummary {
         self.return_pending && !self.state.is_active()
     }
 
+    pub fn can_pause(&self) -> bool {
+        self.active_and_attached() && !self.stopping
+    }
+
+    pub fn group_paused(&self) -> bool {
+        self.pause.is_some_and(|pause| pause.state != PauseState::Released) && !self.group_stopped
+    }
+
+    pub fn pause_status(&self) -> Option<&'static str> {
+        let pause = self.pause?;
+        if self.independent || self.group_stopped {
+            return None;
+        }
+        if !self.state.is_active() && !self.waiting && pause.state != PauseState::Waiting {
+            return match (&self.state, pause.state) {
+                (TaskState::Done, PauseState::Desktop) => Some("Done · Answer on the desktop"),
+                (TaskState::Done, PauseState::Finishing) => Some("Done · Finishing an operation"),
+                (TaskState::Done, PauseState::Unsupported) => Some("Done · This turn can’t pause"),
+                (TaskState::Failed, PauseState::Desktop) => Some("Failed · Answer on the desktop"),
+                (TaskState::Failed, PauseState::Finishing) => Some("Failed · Finishing an operation"),
+                (TaskState::Failed, PauseState::Unsupported) => Some("Failed · This turn can’t pause"),
+                (TaskState::Interrupted, PauseState::Desktop) => Some("Interrupted · Answer on the desktop"),
+                (TaskState::Interrupted, PauseState::Finishing) => Some("Interrupted · Finishing an operation"),
+                (TaskState::Interrupted, PauseState::Unsupported) => Some("Interrupted · This turn can’t pause"),
+                _ => None,
+            };
+        }
+        match pause.state {
+            PauseState::Paused => Some("Paused"),
+            PauseState::Waiting if pause.inherited => Some("Paused · Resume the parent group to answer"),
+            PauseState::Waiting => Some("Paused · Resume the group to answer"),
+            PauseState::Finishing if self.waiting && pause.inherited => {
+                Some("Finishing an operation · Resume the parent group to answer")
+            }
+            PauseState::Finishing if self.waiting => Some("Finishing an operation · Resume the group to answer"),
+            PauseState::Finishing => Some("Finishing an operation · Can’t pause mid-turn"),
+            PauseState::Desktop => Some("This turn can’t pause · Answer on the desktop"),
+            PauseState::Unsupported if self.waiting && pause.inherited => {
+                Some("This turn can’t pause · Resume the parent group to answer")
+            }
+            PauseState::Unsupported if self.waiting => Some("This turn can’t pause · Resume the group to answer"),
+            PauseState::Unsupported => Some("This turn can’t pause"),
+            PauseState::Released => None,
+        }
+    }
+
+    pub fn group_action<'a>(tasks: impl IntoIterator<Item = &'a Self>) -> Option<GroupAction> {
+        let mut members = tasks.into_iter();
+        let first = members.next()?;
+        let mut pausable = false;
+        for task in std::iter::once(first).chain(members) {
+            if task.group != first.group
+                || matches!(task.fleet.as_deref(), Some(super::FleetTaskView::Incoming { .. }))
+                || task.group_stopped
+                || task.pause.is_some_and(|pause| pause.inherited)
+                || task.group_paused() != first.group_paused()
+                || task.pause.map(|p| p.revision) != first.pause.map(|p| p.revision)
+            {
+                return None;
+            }
+            pausable |= task.can_pause();
+        }
+        if first.group_paused() {
+            Some(GroupAction::Resume)
+        } else {
+            pausable.then_some(GroupAction::Pause)
+        }
+    }
+
     pub fn can_stop_group(&self) -> bool {
         !self.group_stopped
-            && (self.active_and_attached() || self.return_pending || self.recovery.is_some_and(|r| r.state.held()))
+            && (self.active_and_attached()
+                || self.group_paused()
+                || self.return_pending
+                || self.recovery.is_some_and(|r| r.state.held()))
     }
 
     /// The local threads where a person can send or confirm this branch's Stops.
@@ -1123,7 +1238,7 @@ impl TaskSummary {
 
     pub fn group_status(tasks: &[Self]) -> Option<&'static str> {
         let attached = tasks.iter().any(Self::active_and_attached);
-        if tasks.iter().any(|task| task.group_stopped) {
+        if tasks.iter().any(|task| task.group_stopped) || attached && !tasks.iter().any(Self::can_pause) {
             if tasks.iter().any(|task| {
                 task.fleet.as_deref().and_then(super::FleetTaskView::status)
                     == Some(super::FleetTaskState::OutcomeUnknown)
@@ -1138,6 +1253,25 @@ impl TaskSummary {
                 Some("Stopping group")
             } else {
                 Some("Group stopped")
+            }
+        } else if tasks.iter().any(Self::group_paused) {
+            if tasks.iter().any(|task| task.pause.is_some_and(|p| p.inherited)) {
+                Some("Paused by a parent group")
+            } else if tasks.iter().any(|task| {
+                if !task.active_and_attached() {
+                    return task.pause_status().is_some() && task.pause.is_some_and(|p| p.state != PauseState::Waiting);
+                }
+                task.delegates.as_ref().is_some_and(|delegates| delegates.working > 0)
+                    || task.pause.is_some_and(|p| {
+                        matches!(
+                            p.state,
+                            PauseState::Finishing | PauseState::Desktop | PauseState::Unsupported
+                        )
+                    })
+            }) {
+                Some("New starts paused")
+            } else {
+                Some("Group paused")
             }
         } else {
             tasks
@@ -1172,7 +1306,11 @@ impl TaskSummary {
     /// still matters.
     pub fn report_choice(tasks: &[Self]) -> Option<&'static str> {
         let first = tasks.first()?;
-        if tasks.len() < 2 || first.group_stopped || !tasks.iter().any(|task| task.state.is_active()) {
+        if tasks.len() < 2
+            || first.group_stopped
+            || first.group_paused()
+            || !tasks.iter().any(|task| task.state.is_active())
+        {
             return None;
         }
         match first.report {
@@ -1248,7 +1386,10 @@ impl TaskSummary {
                 .is_some_and(|r| matches!(r.state, RecoveryState::Unsent | RecoveryState::Uncertain))
             && !previous.independent
             && next_turn;
+        let pause = self.pause.map(|p| p.revision);
+        let prior_pause = previous.pause.map(|p| p.revision);
         self.id == previous.id
+            && pause >= prior_pause
             && stop_revision(self) >= stop_revision(previous)
             && self.system_copy.as_ref().map(|copy| copy.revision)
                 >= previous.system_copy.as_ref().map(|copy| copy.revision)
@@ -1268,6 +1409,7 @@ impl TaskSummary {
                         .zip(previous.made_copy())
                         .is_none_or(|(now, old)| now.copy_id == old.copy_id))
             && (!previous.group_stopped || self.group_stopped)
+            && (!previous.stopping || self.stopping || !self.state.is_active())
             && !(self.group_stopped && self.return_pending)
             && (self.child.is_none() || self.child == previous.child || resumed || went_on || previous.waits_to_start())
             && (!previous.independent || self.independent || self.child.is_none())
@@ -1280,6 +1422,8 @@ impl TaskSummary {
                     || self.state == previous.state
                         && (revision > before
                             || changed_result
+                            || pause > prior_pause
+                            || self.pause_status() != previous.pause_status()
                             || stop_changed
                             || removed != was_removed
                             || decision > prior_decision
@@ -2906,6 +3050,8 @@ mod proofs {
             id: String::new(),
             group: String::new(),
             group_stopped: stopped,
+            stopping: false,
+            pause: None,
             return_pending: false,
             report: TaskReport::Group,
             group_purpose: None,
@@ -2995,11 +3141,21 @@ mod proofs {
                 stop_unconfirmed: kani::any(),
                 ..TaskDelegates::default()
             });
-            (task, if present { revision } else { 0 })
+            let pause = kani::any::<Option<u64>>();
+            task.pause = pause.map(|revision| TaskPause {
+                revision,
+                state: if kani::any() {
+                    PauseState::Paused
+                } else {
+                    PauseState::Released
+                },
+                inherited: kani::any(),
+            });
+            (task, if present { revision } else { 0 }, pause)
         };
-        let (before, old) = update();
-        let (after, new) = update();
-        assert!(!after.supersedes(&before) || new >= old);
+        let (before, old, prior_pause) = update();
+        let (after, new, pause) = update();
+        assert!(!after.supersedes(&before) || new >= old && pause >= prior_pause);
     }
 
     /// For every task state and one unknown state, a copy-only removal

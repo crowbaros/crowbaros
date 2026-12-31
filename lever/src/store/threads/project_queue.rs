@@ -51,14 +51,13 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
+    pub(crate) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
         let binding: Option<(String, String)> = self
             .conn
             .prepare_cached(
                 "SELECT g.parent_thread,b.value FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  JOIN meta b ON b.key='task_project:'||g.id
-                 JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                 WHERE t.child_thread=?1 AND t.child_turn=?2 AND c.assignment_start='initial'
+                 WHERE t.child_thread=?1 AND t.child_turn=?2
                  AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)",
             )
             .and_then(|mut query| {

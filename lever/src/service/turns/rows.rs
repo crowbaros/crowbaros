@@ -1,11 +1,14 @@
 use super::TurnTracker;
-use crowbar_protocol::lever::{StartNeed, TaskChanges, TaskDelegates, TaskOverlap, TaskRecovery, TaskSummary};
+use crowbar_protocol::lever::{
+    StartNeed, TaskChanges, TaskDelegates, TaskOverlap, TaskPause, TaskRecovery, TaskSummary,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(PartialEq, Eq)]
 struct ToldRow {
     turn: Option<u64>,
     waiting: bool,
+    pause: Option<TaskPause>,
     delegates: Option<TaskDelegates>,
     paired_stop: bool,
     independent: bool,
@@ -19,6 +22,7 @@ impl ToldRow {
         Self {
             turn: task.child.as_ref().map(|child| child.turn),
             waiting: task.waiting,
+            pause: task.pause,
             delegates: task.delegates.clone(),
             paired_stop: task
                 .fleet
@@ -34,14 +38,21 @@ impl ToldRow {
 }
 
 type ToldFiles = (Option<Box<TaskChanges>>, Vec<TaskOverlap>);
+type WaitingShares = BTreeSet<(String, u64, Option<String>)>;
+
+#[derive(Default)]
+pub(in crate::service) struct RowCheck {
+    pub(in crate::service) include_inputs: bool,
+    pub(in crate::service) ask_changed: bool,
+}
 
 #[derive(Default)]
 pub(super) struct RowsTold {
     open: HashMap<String, ToldRow>,
     files: HashMap<String, ToldFiles>,
-    to_check: BTreeMap<String, bool>,
+    to_check: BTreeMap<String, RowCheck>,
     goal_work: BTreeSet<(String, Option<u64>)>,
-    shares: BTreeSet<(String, u64)>,
+    shares: WaitingShares,
 }
 
 impl TurnTracker {
@@ -61,26 +72,34 @@ impl TurnTracker {
         self.rows.to_check.entry(child.to_owned()).or_default();
     }
 
-    pub(in crate::service) fn desktop_ask_changed(&mut self, thread: &str, turn: u64) {
-        self.goal_work_changed(thread, turn);
-        self.rows.to_check.insert(thread.to_owned(), true);
+    pub(in crate::service) fn check_input_rows(&mut self, child: &str) {
+        self.rows.to_check.entry(child.to_owned()).or_default().include_inputs = true;
     }
 
-    pub(in crate::service) fn changed_shares(&self) -> Option<BTreeSet<(String, u64)>> {
+    pub(in crate::service) fn desktop_activity_changed(&mut self, thread: &str, turn: u64, ask_changed: bool) {
+        self.goal_work_changed(thread, turn);
+        let check = self.rows.to_check.entry(thread.to_owned()).or_default();
+        check.include_inputs = true;
+        check.ask_changed |= ask_changed;
+    }
+
+    pub(in crate::service) fn changed_shares(&self) -> Option<WaitingShares> {
         let waiting = self.shares.waiting_shares().filter(|share| !share.resolving);
-        let now = waiting.map(|share| (share.thread_id.clone(), share.turn)).collect();
+        let now = waiting
+            .map(|share| (share.thread_id.clone(), share.turn, share.subagent_id.clone()))
+            .collect();
         (now != self.rows.shares).then_some(now)
     }
 
-    pub(in crate::service) fn shares_told(&mut self, now: BTreeSet<(String, u64)>) {
+    pub(in crate::service) fn shares_told(&mut self, now: WaitingShares) {
         let changed = now.symmetric_difference(&self.rows.shares);
-        for (thread, _) in changed {
-            self.rows.to_check.entry(thread.clone()).or_default();
+        for (thread, ..) in changed {
+            self.rows.to_check.entry(thread.clone()).or_default().include_inputs = true;
         }
         self.rows.shares = now;
     }
 
-    pub(in crate::service) fn next_row_to_check(&mut self) -> Option<(String, bool)> {
+    pub(in crate::service) fn next_row_to_check(&mut self) -> Option<(String, RowCheck)> {
         self.rows.to_check.pop_first()
     }
 

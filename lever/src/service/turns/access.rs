@@ -65,7 +65,7 @@ impl Service {
             || active.delivery.is_some()
             || matches!(
                 active.task_context,
-                Some(super::TaskContext::Delegate | super::TaskContext::Report)
+                Some(super::TaskContext::Delegate | super::TaskContext::Report(_))
             )
             || active.recovery.is_some()
             || !active.from_person && !reminder

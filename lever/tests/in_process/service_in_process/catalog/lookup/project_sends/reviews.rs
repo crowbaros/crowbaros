@@ -528,8 +528,38 @@ fn a_question_on_a_harness_continuation_waits_for_the_person_on_the_original_ass
             .any(|b| b.thread_id == parent && b.message["task"] == *waiting)
     );
     let answer = json!({"op":"answer","thread":child,"request":request.message["request"],"answer":"first"});
+    let control = |op: &str| json!({"op":op,"thread":parent,"group":recover["group"]});
+    assert_eq!(send_reply(&mut svc, &mut log, &control("pause-group"))["reply"], "ok");
+    assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "refused");
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    let saved: Option<String> = db
+        .query_row(
+            "SELECT session_continuation_key FROM threads WHERE id=?1",
+            [&child],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let bind = "UPDATE threads SET session_continuation_key=?2 WHERE id=?1";
+    db.execute(bind, [&child, "different-account"]).unwrap();
+    let denied = send_reply(&mut svc, &mut log, &control("resume-group"));
+    assert_eq!(denied["code"], "refused", "{denied}");
+    assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "refused");
+    db.execute(bind, rusqlite::params![child, saved]).unwrap();
+    let resumed = send_reply(&mut svc, &mut log, &control("resume-group"));
+    assert_eq!(resumed["reply"], "ok", "{resumed}");
     let answered = svc.handle_request(1, false, false, &answer, &mut log);
     assert_eq!(answered.reply.unwrap()["reply"], "ok");
+    assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "no-request");
+    assert_eq!(
+        handle
+            .calls()
+            .iter()
+            .filter(|c| {
+                matches!(c, RecordedCall::AnswerPermission { handle: 77, answer: Some(id) } if id == "first")
+            })
+            .count(),
+        1
+    );
     let working = &send_reply(&mut svc, &mut log, &history)["tasks"][0];
     assert!(working["waiting"].is_null(), "{working}");
     assert_eq!(working["state"], "working");
@@ -541,6 +571,91 @@ fn a_question_on_a_harness_continuation_waits_for_the_person_on_the_original_ass
             .any(|b| b.thread_id == parent && b.message["task"] == *working)
     );
     finish_turn(&mut svc, &handle, &mut log, &child, 3);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn group_pause_preserves_a_helpers_request_during_a_later_turn() {
+    pause_with_helper(false);
+}
+
+#[test]
+fn group_pause_preserves_a_helpers_request_after_a_later_turn() {
+    pause_with_helper(true);
+}
+
+fn pause_with_helper(ended: bool) {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, child) = delegate(&dir, &book, &book);
+    ready(&mut svc, &handle, &mut log, &child, neon());
+    let reporter = |state: &str| HarnessEvent::SubagentUpdated {
+        thread_id: child.clone(),
+        harness_subagent_id: "reporter".into(),
+        title: Some("Reporter".into()),
+        state: Some(state.into()),
+        error: None,
+        launch: (state == "working").then(Default::default),
+    };
+    handle.push_event(reporter("working"));
+    let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    svc.on_wake(&mut log);
+    handle.push_events([
+        reporter("done"),
+        HarnessEvent::TextChunk {
+            thread_id: child.clone(),
+            text: "Continuation".into(),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    svc.on_wake(&mut log);
+    if ended {
+        finish_turn(&mut svc, &handle, &mut log, &child, 2);
+        svc.on_wake(&mut log);
+    }
+    let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":child}));
+    assert_eq!(record["turns"][1]["origin"], "harness", "{record}");
+    assert_eq!(
+        record["turns"][1]["state"],
+        if ended { "done" } else { "working" },
+        "{record}"
+    );
+    let parent = &record["parent"];
+    let control = |op: &str| json!({"op":op,"thread":parent["thread"],"group":parent["group"]});
+    let paused = send_reply(&mut svc, &mut log, &control("pause-group"));
+    assert_eq!(paused["reply"], "ok", "{paused}");
+    let listing = send_reply(&mut svc, &mut log, &json!({"op":"tasks","thread":parent["thread"]}));
+    let row: crowbar_protocol::lever::TaskSummary = serde_json::from_value(listing["tasks"][0].clone()).unwrap();
+    assert!(row.waiting);
+    assert_eq!(
+        row.pause_status(),
+        Some(if ended {
+            "Paused · Resume the group to answer"
+        } else {
+            "This turn can’t pause · Resume the group to answer"
+        })
+    );
+    assert_eq!(
+        crowbar_protocol::lever::TaskSummary::group_status(&[row]),
+        Some(if ended { "Group paused" } else { "New starts paused" })
+    );
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
+    assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "refused");
+    let resumed = send_reply(&mut svc, &mut log, &control("resume-group"));
+    assert_eq!(resumed["reply"], "ok", "{resumed}");
+    assert_eq!(send_reply(&mut svc, &mut log, &answer)["reply"], "ok");
+    assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "no-request");
+    assert_eq!(
+        handle
+            .calls()
+            .iter()
+            .filter(|c| {
+                matches!(c, RecordedCall::AnswerPermission { handle: 77, answer: Some(id) } if id == "once")
+            })
+            .count(),
+        1
+    );
     svc.shutdown(&mut log).unwrap();
 }
 

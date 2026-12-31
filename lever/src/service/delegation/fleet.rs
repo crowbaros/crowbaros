@@ -178,6 +178,9 @@ impl Service {
         folders: &FolderRules,
         result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
+        if self.recorded().group_paused(&task.id.group).map_err(super::storage)? {
+            return Err(refused("Resume the group before sending the assignment."));
+        }
         let thread = &task.id.parent;
         let parent = self.delegate_parent(thread)?;
         if result.folder() != Some(&task.folder) || task.stopped || task.ended {

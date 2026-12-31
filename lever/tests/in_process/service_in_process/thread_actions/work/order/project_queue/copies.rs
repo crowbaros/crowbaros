@@ -12,6 +12,14 @@ fn copy() -> Value {
     copying(&json!({}))
 }
 
+pub(super) fn running_copy() -> (Plan, String) {
+    let mut plan = Plan::on(writer(), "group", &[copy()]);
+    let child = plan.child(0).unwrap();
+    plan.working.opens(&child, 1, MODEL);
+    assert_eq!(plan.working.pair.copies().len(), 1);
+    (plan, child)
+}
+
 fn waiting_copy() -> Plan {
     let mut working = writer();
     settings(&mut working, json!({"per_project":1}));

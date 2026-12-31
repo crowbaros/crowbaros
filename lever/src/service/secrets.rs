@@ -800,6 +800,17 @@ impl Secrets {
         self.active.retain(|entry| entry.destination.queue_id() != Some(id));
     }
 
+    pub(super) fn hold_inputs_until_next_turn(&mut self, thread: &str) {
+        for entry in &mut self.active {
+            if entry.origin.thread == thread
+                && let Some(input) = &mut entry.follow_up
+                && input.route == Route::Ready
+            {
+                input.route = Route::AfterTurn;
+            }
+        }
+    }
+
     pub(super) fn pending_inputs(&self) -> Vec<PendingInput> {
         self.active
             .iter()

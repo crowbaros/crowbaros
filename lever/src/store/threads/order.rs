@@ -15,7 +15,8 @@ const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
            SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.ended_at IS NULL)) THEN 'pending'
     ELSE 'lost' END";
 
-pub(super) const HELD_BACK: &str = "CASE WHEN parent.waits_stopped THEN 'stopped'
+pub(super) const HELD_BACK: &str = "CASE WHEN g.id IN (SELECT id FROM paused_groups) THEN 'paused'
+    WHEN parent.waits_stopped AND NOT g.report_only_stop THEN 'stopped'
     WHEN g.delivery='held' AND g.needs_decision
          AND EXISTS (SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.state IN ('interrupted','stopped')) THEN 'broken-off'
     WHEN EXISTS (
@@ -32,7 +33,7 @@ const WAITING: &str = "t.ended_at IS NULL AND t.state='starting' AND t.id IN (SE
 
 pub(super) fn ready_to_start() -> String {
     format!(
-        "{WAITING} AND g.delivery IN ('collecting','held') AND NOT parent.archived
+        "{WAITING} AND (g.delivery IN ('collecting','held') OR g.report_only_stop) AND NOT parent.archived
          AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
                          WHERE d.task=t.id AND {STANDING}<>'met')"
     )
@@ -236,7 +237,8 @@ impl Store {
                     p.id IN (SELECT task FROM resumable_tasks)
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  JOIN task_prerequisites d ON d.task=t.id JOIN tasks p ON p.id=d.prerequisite
-                 WHERE {WAITING} AND {STANDING}='lost' ORDER BY g.seq,t.position,p.position"
+                 WHERE {WAITING} AND g.id NOT IN (SELECT id FROM paused_groups)
+                   AND {STANDING}='lost' ORDER BY g.seq,t.position,p.position"
             ))
             .map_err(failed)?
             .query_map([], |row| {
@@ -365,7 +367,9 @@ impl Store {
             .execute(
                 &format!(
                     "UPDATE tasks AS t SET state='stopped',stop_scope=COALESCE(stop_scope,'thread'),ended_at=unixepoch()
-                     WHERE {WAITING} AND group_id IN (SELECT id FROM task_groups WHERE delivery='suppressed')"
+                     WHERE {WAITING} AND group_id IN (
+                        SELECT id FROM task_groups WHERE delivery='suppressed' AND (NOT report_only_stop
+                           OR NOT EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||task_groups.id)))"
                 ),
                 [],
             )

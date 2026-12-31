@@ -369,6 +369,7 @@ struct PreparedTurn<'a> {
     message: PrivateMessage<'a>,
     launch: Option<Box<LaunchStart>>,
     origin: SendOrigin<'a>,
+    parked_assignment: Option<u64>,
     request: &'a SendRequest,
     target: SendTarget,
     attached: AttachedSharePayload,
@@ -407,6 +408,7 @@ impl<'a> RecordedTurn<'a> {
                 message: PrivateMessage::plain(&request.text),
                 launch: None,
                 origin,
+                parked_assignment: None,
                 request,
                 access: Some(target.mode.clone()),
                 begun: None,
@@ -610,6 +612,7 @@ impl Service {
             .filter_map(|(tid, delay)| {
                 if self.turns.is_drain_stuck(tid)
                     || self.checking_automatic_start(tid)
+                    || self.recorded().queue_paused(tid) == Ok(true)
                     || self.turns.capturing_changes(tid)
                     || self.turns.has_working_turn(tid)
                     || self.session_change_pending(tid)
@@ -930,7 +933,8 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         }
-        if self.turns.capturing_changes(thread_id)
+        if self.recorded().queue_paused(thread_id) != Ok(false)
+            || self.turns.capturing_changes(thread_id)
             || self.ending_process_group(thread_id)
             || self.starting_own_turn(thread_id)
             || self.session_change_pending(thread_id)
@@ -1295,6 +1299,18 @@ impl Service {
         let mut waits = BTreeMap::new();
         for mut target in ready {
             let parent = &target.parent;
+            match self.recorded().group_paused(&target.group) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.record().keep_return(target, false);
+                    continue;
+                }
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.record().keep_return(target, true);
+                    continue;
+                }
+            }
             if started.contains(parent)
                 || self.recorded().return_waits_for_work(parent)
                 || self.recorded().waits_for_retry(parent)
@@ -1403,9 +1419,13 @@ impl Service {
         waits
     }
 
-    pub(super) fn run_machine_turns(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
-        let (mut broadcasts, due) = self.look_at_later_waits(log);
-        broadcasts.extend(self.deliver_private_inputs(checked, log));
+    pub(super) fn run_machine_turns(
+        &mut self,
+        checked: &CheckedStarts,
+        due: Vec<String>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let mut broadcasts = self.deliver_private_inputs(checked, log);
         let mut started_threads = HashSet::new();
         let (after, before) = self.record().take_returns().into_iter().partition(|target| {
             !due.is_empty()
@@ -1477,6 +1497,20 @@ impl Service {
                     .map(|_| "goal-access");
                 if self.hold_goal_wait(&start.record.id, hold.or(reason), &mut broadcasts, log) {
                     broadcasts.extend(outcome.broadcasts);
+                    continue;
+                }
+                if hold.is_some()
+                    && (self.recheck_after_pause(&start.record.thread_id)
+                        || self
+                            .recorded()
+                            .parked_assignment(&start.record.thread_id, None, Some(&start.record.id))
+                            .is_ok_and(|turn| turn.is_some()))
+                {
+                    match self.record().wait_held(&start.record.id, "moved", unix_now()) {
+                        Ok(Some(wait)) => broadcasts.extend(self.moved_waits(&[wait])),
+                        Ok(None) => {}
+                        Err(err) => store_failed(log, &err),
+                    }
                     continue;
                 }
             }
@@ -4076,6 +4110,20 @@ impl Service {
             ));
         }
 
+        if let Some(thread) = parsed.requested_thread {
+            self.require_unpaused(thread, None)?;
+        }
+        let parked_assignment = match (parsed.requested_thread, origin) {
+            (Some(_), SendOrigin::TaskResult(target, _)) => self.recorded().report_assignment(&target.group),
+            (Some(thread), SendOrigin::PrivateInput { source, .. }) => self.recorded().input_assignment(thread, source),
+            (Some(thread), SendOrigin::Wait(wait)) => self.recorded().parked_assignment(thread, None, Some(&wait.id)),
+            (Some(thread), SendOrigin::Queued { .. }) => {
+                self.recorded()
+                    .parked_assignment(thread, request.queued_id.as_deref(), None)
+            }
+            _ => Ok(None),
+        }
+        .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
         let plan = self.plan_send_target(origin, request, &parsed, queued_share.clone(), pre_thread_id, log)?;
         if self.any_free_models_stale_for(plan.instance_id()) {
             return Err(error_outcome(
@@ -4236,6 +4284,7 @@ impl Service {
             message,
             launch,
             origin,
+            parked_assignment,
             request,
             target,
             attached,
@@ -4423,7 +4472,7 @@ impl Service {
                 let TurnDispatch::WaitingForAuthorization { session, tasks } = &active.dispatch else {
                     return None;
                 };
-                if self.starting_own_turn(thread) {
+                if self.starting_own_turn(thread) || self.recorded().assignment_paused(thread) != Ok(false) {
                     return None;
                 }
                 Some((thread.clone(), active.turn, session.clone(), tasks.clone()))
@@ -4489,14 +4538,17 @@ impl Service {
 
     pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
         self.turns.working_turns().filter(|(thread, active)| {
-            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck) && !self.parent_starting(thread, active)
+            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck)
+                && (active.system_copy.is_none() || !self.has_pending_act(thread, active.turn))
+                && !self.parent_starting(thread, active)
+                && self.recorded().assignment_paused(thread) == Ok(false)
         })
     }
 
     fn returning_to_goal(&self, thread: &str, active: &WorkingTurn) -> bool {
         active.wait_spec.is_some()
             || active.private_input.is_some()
-            || active.task_context == Some(TaskContext::Report)
+            || matches!(active.task_context, Some(TaskContext::Report(_)))
                 && !matches!(
                     self.recorded().goal_turn(thread, active.turn),
                     Ok(crate::store::GoalTurn::Unscoped)
@@ -4538,7 +4590,10 @@ impl Service {
                     session: session.to_owned(),
                     folders: self.folder_rules(cwd),
                 }
-            } else if continuation || context.is_some_and(|context| context != TaskContext::Delegate) {
+            } else if context == Some(TaskContext::Handoff)
+                || context == Some(TaskContext::Report(None)) && !self.recheck_after_pause(&child)
+                || continuation && context.is_none()
+            {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(&child, turn, "The parent session ended before the handoff.", log));
                     continue;
@@ -4559,6 +4614,7 @@ impl Service {
                     child: child.clone(),
                     turn,
                     folders: self.folder_rules(cwd),
+                    needs_checked_folder: continuation,
                 }
             };
             let check = self.start_project_check(None, project);
@@ -4668,7 +4724,7 @@ impl Service {
                             && !h.is_subagent_session(&session)
                     }) =>
             {
-                if active.task_context.is_some() {
+                if matches!(active.task_context, Some(TaskContext::Report(_))) {
                     return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
                 }
                 return self.send_ready_prompt(thread, session, None, log);
@@ -4706,9 +4762,9 @@ impl Service {
             return self.fail_turn(thread, turn, "The parent's folder could not be verified.", log);
         };
         let evidence = match active.task_context {
-            Some(TaskContext::Report) => TaskEvidence::Report(turn),
+            Some(TaskContext::Report(_)) => TaskEvidence::Report(turn),
             Some(TaskContext::Handoff) => TaskEvidence::Handoff(turn),
-            Some(TaskContext::Delegate) | None => return Vec::new(),
+            Some(TaskContext::Delegate | TaskContext::FollowUp(_)) | None => return Vec::new(),
         };
         if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
             if self.returning_to_goal(thread, active) {
@@ -4756,7 +4812,7 @@ impl Service {
         let TurnDispatch::PromptInFlight { session_id } = &active.dispatch else {
             return changed();
         };
-        match self.verified_limited_session(child, active, folders, result) {
+        match self.verified_limited_session(child, active.into(), folders, result) {
             Ok(Some(id)) if id == *session_id => self.send_client_message(client, request, None, None, log),
             Ok(_) => changed(),
             Err(outcome) => outcome,
@@ -4766,7 +4822,7 @@ impl Service {
     pub(super) fn verified_limited_session(
         &self,
         child: &str,
-        active: &WorkingTurn,
+        active: super::delegation::DelegateSession<'_>,
         folders: &FolderRules,
         result: &ProjectResult,
     ) -> Result<Option<String>, RequestOutcome> {
@@ -4780,11 +4836,13 @@ impl Service {
         else {
             return Err(refused("The read-only session ended before the message was sent."));
         };
-        if active.cwd != session.cwd
-            || active.mode != LIMITED_ACCESS.id()
-            || active.desired_model.as_ref() != Some(&session.model)
-            || active.desired_effort.as_ref() != Some(&session.effort)
-            || harness.session_current_mode(sid) != Some(&active.mode)
+        if harness.thread_for_session(sid) != Some(child)
+            || harness.is_subagent_session(sid)
+            || active.cwd != session.cwd
+            || *active.mode != LIMITED_ACCESS.id()
+            || active.model != Some(session.model.as_str())
+            || active.effort != Some(session.effort.as_str())
+            || harness.session_current_mode(sid) != Some(active.mode.as_str())
             || harness.session_current_model(sid) != Some(&session.model)
             || !harness
                 .session_effort(sid)
@@ -4798,9 +4856,9 @@ impl Service {
         let Some(folder) = result.folder() else {
             return Err(refused("The task folder could not be checked."));
         };
-        if !active.from_person
+        if (!active.from_person || active.paused_assignment.is_some())
             && !self
-                .given_folder_matches(child, active.turn, folder)
+                .given_folder_matches(child, active.paused_assignment.unwrap_or(active.turn), folder)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
         {
             return Err(refused("The task’s folder changed before the message was sent."));
@@ -4841,13 +4899,17 @@ impl Service {
             Ok(crate::store::GoalTurn::Unscoped) => false,
             _ => return self.stop_turn_work(child, Some(turn), false, false, log),
         };
-        if self.parent_starting(child, active) {
+        if self.parent_starting(child, active) || self.recorded().assignment_paused(child) != Ok(false) {
             if let Some(active) = self.turns.working_turn_mut(child) {
                 active.dispatch = TurnDispatch::ReadyForFolderCheck;
             }
             return Vec::new();
         }
-        if active.task_context == Some(TaskContext::Delegate) {
+        if matches!(
+            active.task_context,
+            Some(TaskContext::Delegate | TaskContext::Report(_))
+        ) || active.is_follow_up() && self.limited_slot(child).is_none()
+        {
             return self.checked_delegate_prompt(child, turn, folders, result, log);
         }
         let continuation = if scoped && !active.from_person {
@@ -4858,7 +4920,7 @@ impl Service {
         } else {
             None
         };
-        let session_id = match self.verified_limited_session(child, active, folders, result) {
+        let session_id = match self.verified_limited_prompt(child, active, folders, result) {
             Ok(Some(sid)) => sid,
             _ if continuation.is_some() => {
                 let hold = if result
@@ -4967,6 +5029,39 @@ impl Service {
         events
     }
 
+    fn verified_limited_prompt(
+        &self,
+        child: &str,
+        active: &WorkingTurn,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<Option<String>, RequestOutcome> {
+        let session = self.verified_limited_session(child, active.into(), folders, result)?;
+        if let Some(assigned) = active.parked_assignment() {
+            self.recorded()
+                .check_assignment_project(child, assigned)
+                .map_err(|err| error_outcome(ErrorCode::Refused, &err))?;
+        } else if self.turns.has_open_task(child) || active.is_follow_up() {
+            let record = self.recorded();
+            let storage = |err: String| error_outcome(ErrorCode::StorageError, &err);
+            let changed = || error_outcome(ErrorCode::Refused, "The assignment changed. Give the work again.");
+            let (_, task) = record.task_for_child(child).map_err(storage)?.ok_or_else(changed)?;
+            if !task.independent && task.pause.is_some() {
+                let assigned = task.child.ok_or_else(changed)?.turn;
+                record
+                    .check_assignment_project(child, assigned)
+                    .map_err(|err| error_outcome(ErrorCode::Refused, &err))?;
+                if !self
+                    .given_folder_matches(child, assigned, result.folder().ok_or_else(changed)?)
+                    .map_err(storage)?
+                {
+                    return Err(changed());
+                }
+            }
+        }
+        Ok(session)
+    }
+
     fn checked_delegate_prompt(
         &mut self,
         child: &str,
@@ -4978,14 +5073,29 @@ impl Service {
         let Some(active) = self.turns.working_turn(child) else {
             return Vec::new();
         };
-        let session = match self.verified_delegate_session(child, active, folders, result) {
+        let report = matches!(active.task_context, Some(TaskContext::Report(_)));
+        let goal = active.wait_spec.is_some() || report && self.returning_to_goal(child, active);
+        let session = match self.verified_delegate_session(child, active.into(), folders, result) {
             Ok(session) => session,
+            Err(_) if goal => {
+                let reason = self.record().hold_goal_dispatch(child, turn, "goal-access");
+                return self.fail_turn(child, turn, reason, log);
+            }
             Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
                 let why = refusal(outcome.reply.as_ref(), "The session for this work is unavailable.");
                 return self.fail_turn(child, turn, why, log);
             }
         };
+        if goal || active.is_follow_up() && active.needs_return_folder() {
+            return self.checked_goal_prompt(child, turn, session, result, log);
+        }
+        if report {
+            return self.checked_parent_prompt(child, turn, session, result.folder(), log);
+        }
+        if active.is_follow_up() {
+            return self.send_ready_prompt(child, session, None, log);
+        }
         match self.recorded().assigned_mode(child, turn) {
             Ok(Some(given)) if !super::thread_access::within(&given, &active.mode) => {
                 return self.fail_turn(child, turn, ALLOWS_LESS, log);
@@ -5360,12 +5470,21 @@ impl Service {
         }
     }
 
+    fn recheck_after_pause(&self, thread: &str) -> bool {
+        self.turns.has_open_task(thread)
+            && match self.recorded().task_for_child(thread) {
+                Ok(Some((_, task))) => task.pause.is_some() && !task.access.limited(),
+                Ok(None) | Err(_) => true,
+            }
+    }
+
     fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {
         let RecordedTurn { prepared, files, turn } = recorded;
         let PreparedTurn {
             mut message,
             launch,
             origin,
+            parked_assignment,
             request,
             mut target,
             attached,
@@ -5517,7 +5636,14 @@ impl Service {
         } else if matches!(origin, SendOrigin::TaskResult(..))
             && !matches!(self.recorded().read_only_thread(&target.thread_id), Ok(Some(_)))
         {
-            Some(TaskContext::Report)
+            Some(TaskContext::Report(parked_assignment))
+        } else if parked_assignment.is_some()
+            || matches!(
+                origin,
+                SendOrigin::PrivateInput { .. } | SendOrigin::Wait(_) | SendOrigin::Queued { .. }
+            ) && self.recheck_after_pause(&target.thread_id)
+        {
+            Some(TaskContext::FollowUp(parked_assignment))
         } else {
             None
         };

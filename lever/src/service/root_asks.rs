@@ -202,6 +202,12 @@ impl RootAskCoordinator {
         }
     }
 
+    pub(super) fn running_for_turn(&self, thread: &str, turn: u64) -> bool {
+        self.asks
+            .values()
+            .any(|ask| ask.running && ask.record.thread_id == thread && ask.record.turn == turn)
+    }
+
     pub(super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
         self.asks.values().any(|ask| ask.record.thread_id == thread_id)
     }
@@ -740,11 +746,7 @@ impl Service {
                     &format!("could not forget an answered act as root: {err}"),
                 );
             }
-            if ask.running && matches!(removal, Ok(false)) {
-                self.desktop_work_finished(&ask.record.thread_id, ask.record.turn);
-            } else {
-                self.desktop_ask_changed(&ask.record.thread_id, ask.record.turn);
-            }
+            self.desktop_activity_changed(&ask.record.thread_id, ask.record.turn, !ask.running);
             match ask.in_turn {
                 Some(in_turn) => {
                     let (ok, text) = match &outcome {

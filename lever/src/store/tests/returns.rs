@@ -559,6 +559,8 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
         group: group.clone(),
         children: vec![child.clone()],
         attached: Vec::new(),
+        input_owners: Vec::new(),
+        input_turns: Vec::new(),
         by_person,
     };
     let stopped = |done: bool| {

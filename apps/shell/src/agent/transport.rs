@@ -546,6 +546,10 @@ pub(super) fn start_with_stream_clone(
                 | AgentCommand::StopCommand { .. }
                 | AgentCommand::StopGroup { .. }
                 | AgentCommand::WithdrawTask { .. } => "stop",
+                AgentCommand::GroupActivity { action, .. } => match action {
+                    crowbar_protocol::lever::GroupAction::Pause => "pause-group",
+                    crowbar_protocol::lever::GroupAction::Resume => "resume-group",
+                },
                 AgentCommand::StopAll => "stop-all",
                 AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } => "answer",
                 AgentCommand::AnswerSecret { .. } => "answer-secret",
@@ -1141,6 +1145,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::StopCommand { thread, act } => ClientRequest::StopCommand { thread, act },
                 AgentCommand::WithdrawTask { thread, task } => ClientRequest::WithdrawTask { thread, task },
                 AgentCommand::StopGroup { thread, group } => ClientRequest::StopGroup { thread, group },
+                AgentCommand::GroupActivity { thread, group, action } => action.request(thread, group),
                 AgentCommand::StopAll => {
                     launch.stop();
                     ClientRequest::StopAll

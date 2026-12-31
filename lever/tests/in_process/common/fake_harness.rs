@@ -372,6 +372,14 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().events.push_back(event);
     }
 
+    pub(crate) fn allow_prompts_during_subagent_requests(&self) {
+        self.inner
+            .lock()
+            .unwrap()
+            .capabilities
+            .holds_prompt_during_subagent_request = false;
+    }
+
     pub(crate) fn report_own_turns(&self) {
         self.inner.lock().unwrap().capabilities.ends_its_own_turns = true;
     }

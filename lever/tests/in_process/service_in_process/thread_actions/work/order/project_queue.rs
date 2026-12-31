@@ -2,6 +2,7 @@ use super::*;
 
 mod copies;
 mod goals;
+mod pause;
 mod recovery;
 
 #[test]

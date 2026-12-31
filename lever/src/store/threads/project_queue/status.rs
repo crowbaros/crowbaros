@@ -1,8 +1,8 @@
 use super::{ATTACHED, HELD_BACK, PROJECT_TASKS, Store, YIELDED, failed, ready_for_place};
 use crate::store::AssignmentProgress;
 use crowbar_protocol::lever::{
-    DelegationSettings, FleetTaskState, PREPARING_COPY, ProjectAssignment, ProjectLimitSource, ProjectQueue, StartNeed,
-    project_wait,
+    DelegationSettings, FleetTaskState, PREPARING_COPY, PauseState, ProjectAssignment, ProjectLimitSource,
+    ProjectQueue, StartNeed, project_wait,
 };
 
 const PER_SECTION: usize = 32;
@@ -83,8 +83,15 @@ impl Store {
             }
             let has_place: bool = row.get("running").map_err(failed)?;
             let task = row.get::<_, String>(2).map_err(failed)?;
+            let held: String = row.get("held").map_err(failed)?;
             let held_place = if !has_place {
                 None
+            } else if held == "paused" {
+                let task = self.assigned_task(&task)?.1;
+                task.pause
+                    .filter(|pause| matches!(pause.state, PauseState::Paused | PauseState::Waiting))
+                    .and_then(|_| task.pause_status())
+                    .map(str::to_owned)
             } else if row.get::<_, bool>("asking").map_err(failed)? {
                 Some("Waiting for you".into())
             } else if let Some(thread) = row.get::<_, Option<String>>("child_thread").map_err(failed)? {
@@ -119,7 +126,6 @@ impl Store {
                 continue;
             }
             *count += 1;
-            let held: String = row.get("held").map_err(failed)?;
             let waiting_for = if has_place {
                 held_place.map(|why| format!("Holding a project place · {why}"))
             } else if held != "free" {
@@ -215,6 +221,9 @@ impl Store {
 
     fn held_work(&self, id: &str, held: &str, limit: Option<u8>) -> Result<String, String> {
         let (_, mut task) = self.assigned_task(id)?;
+        if let Some(status) = task.pause_status() {
+            return Ok(status.into());
+        }
         if task.child.is_some() {
             if let Some(below) = &mut task.delegates
                 && below.project_limit.is_some()

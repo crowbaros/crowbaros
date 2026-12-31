@@ -904,7 +904,7 @@ impl Service {
             service.turns.remember_delegate(delegate);
         }
         service.restore_access_choices();
-        service.rearm_queues_after_goal_stop();
+        service.restore_queued_work();
         service
     }
 
@@ -1060,15 +1060,17 @@ impl Service {
     }
 
     fn desktop_ask_changed(&mut self, thread: &str, turn: u64) {
-        self.turns.desktop_ask_changed(thread, turn);
+        self.desktop_activity_changed(thread, turn, true);
+    }
+
+    fn desktop_activity_changed(&mut self, thread: &str, turn: u64, ask_changed: bool) {
+        self.store
+            .set_desktop_running(thread, turn, self.root_asks.running_for_turn(thread, turn));
+        self.turns.desktop_activity_changed(thread, turn, ask_changed);
     }
 
     fn desktop_stop_changed(&mut self, thread: &str) {
         self.turns.desktop_stop_changed(thread);
-    }
-
-    fn desktop_work_finished(&mut self, thread: &str, turn: u64) {
-        self.turns.goal_work_changed(thread, turn);
     }
 
     fn withdraw_root_asks_for(&mut self, thread_id: &str, turn: Option<u64>, why: &str, log: &mut Log) {
@@ -1562,13 +1564,14 @@ impl Service {
             .release_drained_copies(|owner, copy, kind| record.release_group_copy(owner, copy, kind));
     }
 
-    fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
+    fn finish_tasks(&mut self, due: &HashSet<String>, log: &mut Log) -> (Vec<wire::Broadcast>, Vec<String>) {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns).finish_tasks(
             |thread| {
                 self.harnesses
                     .harness(&HarnessKey::Thread(thread.to_owned()))
                     .is_some_and(Harness::has_pending_events)
             },
+            due,
             log,
         )
     }
@@ -2055,6 +2058,10 @@ impl Service {
         Ok(())
     }
 
+    fn has_pending_act(&self, thread: &str, turn: u64) -> bool {
+        self.pending_actions.has_work_for_turn(thread, turn)
+    }
+
     fn pending_actions(&mut self) -> &mut PendingActions {
         &mut self.pending_actions
     }
@@ -2209,7 +2216,7 @@ impl Service {
             || self.captures.has_work_for_turn(tid, active.turn)
             || self.waits.has_work_for_turn(tid, active.turn)
             || self.root_asks.has_work_for_turn(tid, active.turn)
-            || self.pending_actions.has_work_for_turn(tid, active.turn)
+            || self.has_pending_act(tid, active.turn)
             || self.titles.has_image_work_for_turn(tid, active.turn)
             || self
                 .mcp
@@ -2253,7 +2260,7 @@ impl Service {
                     && !self.terminal_reads.has_work_for_turn(tid, t.turn)
                     && !self.captures.has_work_for_turn(tid, t.turn)
                     && !self.waits.has_work_for_turn(tid, t.turn)
-                    && !self.pending_actions.has_work_for_turn(tid, t.turn)
+                    && !self.has_pending_act(tid, t.turn)
                     && !self.titles.has_image_work_for_turn(tid, t.turn)
                     && !self
                         .mcp

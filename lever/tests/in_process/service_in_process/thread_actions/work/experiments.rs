@@ -644,3 +644,183 @@ fn an_expired_copy_retry_waiting_behind_another_creator_cannot_start() {
     assert_eq!(calls.matches(first).count(), 1, "{calls}");
     assert_eq!(calls.matches("\"create\"").count(), 2, "{calls}");
 }
+
+#[test]
+fn a_group_pause_holds_a_system_copy_brief_until_the_copy_is_checked_again() {
+    use std::fs;
+    for (at_folder, resume_early, discard) in [
+        (false, false, true),
+        (false, true, false),
+        (true, true, true),
+        (true, false, false),
+    ] {
+        let (mut work, children) = experiments(parent_on(HarnessKind::ClaudeCode, FULL), 1);
+        let parent = work.parent.clone();
+        let child = &children[0];
+        let dir = work.pair._dir.0.clone();
+        let mut folder = if at_folder {
+            after_probe(&mut work, &parent, child);
+            Some(work.pair.service.hold_prompt_folder_for_test(child).unwrap())
+        } else {
+            fs::write(dir.join("hold-probe"), "").unwrap();
+            open_on(&mut work, child, "first", READS, "gpt");
+            until(&mut work, "the isolation check to start", |_| {
+                dir.join("probing-copy").exists()
+            });
+            None
+        };
+        let group = work.row_of(&parent, child)["group"].clone();
+        let control = |op: &str| json!({"op":op,"thread":parent,"group":group});
+        let pause = by_person(&mut work.pair, &control("pause-group"));
+        if !at_folder {
+            fs::remove_file(dir.join("hold-probe")).unwrap();
+            assert!(work.pair.service.wait_for_copy_result_for_test(child));
+        }
+        assert_eq!(pause["reply"], "ok", "{pause}");
+        if !resume_early {
+            if let Some(release) = folder.take() {
+                release(&mut work.pair.service);
+            }
+            work.pair.service.on_wake(&mut work.pair.log);
+        }
+        if discard {
+            fs::write(dir.join("discarded"), "").unwrap();
+        }
+        let prompts = |work: &Working| {
+            work.pair
+                .harness
+                .calls()
+                .iter()
+                .filter(|call| {
+                    matches!(call,
+                        RecordedCall::SendPrompt { thread_id, .. } if thread_id == child
+                    )
+                })
+                .count()
+        };
+        assert_eq!(prompts(&work), 0);
+        let resume = by_person(&mut work.pair, &control("resume-group"));
+        assert_eq!(resume["reply"], "ok", "{resume}");
+        if let Some(release) = folder {
+            release(&mut work.pair.service);
+        }
+        assert_eq!(
+            work.prompt_in(child, 1).is_none(),
+            discard,
+            "folder={at_folder} early={resume_early}"
+        );
+        work.pair.service.on_wake(&mut work.pair.log);
+        assert_eq!(prompts(&work), usize::from(!discard));
+        let task = work.row_of(&parent, child);
+        assert_eq!(
+            task["system_copy"]["state"],
+            if discard { "missing" } else { "ready" },
+            "{task}"
+        );
+        let calls = fs::read_to_string(dir.join("calls")).unwrap();
+        assert_eq!(calls.matches("\"create\"").count(), 1, "{calls}");
+        assert_eq!(calls.matches("\"list\"").count(), 2, "{calls}");
+        assert_eq!(
+            calls.matches("/usr/bin/true").count(),
+            if discard { 1 } else { 2 },
+            "{calls}"
+        );
+    }
+}
+
+#[test]
+fn stopping_a_group_during_paused_system_copy_setup_cannot_start_a_new_check() {
+    use std::fs;
+    let (mut work, children) = experiments(parent_on(HarnessKind::ClaudeCode, FULL), 1);
+    let parent = work.parent.clone();
+    let child = &children[0];
+    let dir = work.pair._dir.0.clone();
+    fs::write(dir.join("hold-create"), "").unwrap();
+    open_on(&mut work, child, "first", READS, "gpt");
+    until(&mut work, "the copy creator to start", |_| {
+        dir.join("creating-copy").exists()
+    });
+    let group = work.row_of(&parent, child)["group"].clone();
+    let control = |op: &str| json!({"op":op,"thread":parent,"group":group});
+    let pause = by_person(&mut work.pair, &control("pause-group"));
+    fs::remove_file(dir.join("hold-create")).unwrap();
+    assert_eq!(pause["reply"], "ok", "{pause}");
+    assert!(work.pair.service.wait_for_copy_result_for_test(child));
+    work.pair.service.on_wake(&mut work.pair.log);
+    let stopped = by_person(&mut work.pair, &control("stop-group"));
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    let resume = by_person(&mut work.pair, &control("resume-group"));
+    assert_eq!(resume["code"], "refused", "{resume}");
+    assert!(work.prompt_in(child, 1).is_none());
+    let task = work.row_of(&parent, child);
+    assert_eq!(task["state"], "stopped", "{task}");
+    let calls = fs::read_to_string(dir.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+}
+
+fn pause_busy_copy(pause_before_answer: bool) {
+    use std::fs;
+    let (mut work, children) = experiments(parent_on(HarnessKind::ClaudeCode, FULL), 1);
+    let parent = work.parent.clone();
+    let child = &children[0];
+    let dir = work.pair._dir.0.clone();
+    for file in ["store-busy", "hold-busy"] {
+        fs::write(dir.join(file), "").unwrap();
+    }
+    open_on(&mut work, child, "first", READS, "gpt");
+    until(&mut work, "the external busy answer", |_| dir.join("busy-pid").exists());
+    let group = work.row_of(&parent, child)["group"].clone();
+    let control = |op: &str| json!({"op":op,"thread":parent,"group":group});
+    let deliver_busy = |work: &mut Working| {
+        fs::remove_file(dir.join("hold-busy")).unwrap();
+        assert!(work.pair.service.wait_for_copy_error_for_test(child));
+        work.pair.service.on_wake(&mut work.pair.log);
+    };
+    if pause_before_answer {
+        assert!(work.pair.service.expire_active_creation_for_test(child));
+    } else {
+        deliver_busy(&mut work);
+        assert!(work.pair.service.expire_copy_retry_for_test(child));
+    }
+    let pause = by_person(&mut work.pair, &control("pause-group"));
+    assert_eq!(pause["reply"], "ok", "{pause}");
+    if pause_before_answer {
+        deliver_busy(&mut work);
+    }
+    work.pair.service.on_wake(&mut work.pair.log);
+    let row = work.row_of(&parent, child);
+    assert_eq!(row["pause"]["state"], "paused", "{row}");
+    assert_eq!(row["state"], "working", "{row}");
+    let prompts = |work: &Working| {
+        work.pair
+            .harness
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == child))
+            .count()
+    };
+    let creates = || {
+        fs::read_to_string(dir.join("calls"))
+            .unwrap()
+            .matches("\"create\"")
+            .count()
+    };
+    assert_eq!(creates(), 1);
+    assert_eq!(prompts(&work), 0);
+    let resume = by_person(&mut work.pair, &control("resume-group"));
+    assert_eq!(resume["reply"], "ok", "{resume}");
+    assert!(work.prompt_in(child, 1).is_some(), "{}", work.row_of(&parent, child));
+    work.pair.service.on_wake(&mut work.pair.log);
+    assert_eq!(creates(), 2);
+    assert_eq!(prompts(&work), 1);
+}
+
+#[test]
+fn a_queued_busy_copy_retry_survives_a_group_pause() {
+    pause_busy_copy(false);
+}
+
+#[test]
+fn a_busy_copy_answer_received_during_pause_retries_once_on_resume() {
+    pause_busy_copy(true);
+}

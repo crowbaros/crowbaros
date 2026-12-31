@@ -47,6 +47,17 @@ use crate::harness::{STARTING_MODE, SessionHistory};
 use crowbar_protocol::lever::{ActState, RequestState, SubagentState, TurnOrigin, TurnState};
 use std::collections::BTreeMap;
 
+impl Store {
+    fn stop_tasks(
+        &self,
+        thread: Option<&str>,
+        turn: Option<u64>,
+        returns_from: Option<u64>,
+    ) -> Result<Vec<(String, String)>, String> {
+        self.stop_tasks_and_inputs(thread, turn, returns_from, &[])
+    }
+}
+
 #[test]
 fn a_cross_thread_sender_snapshot_survives_source_deletion() {
     let store = store_in_temp("sender-snapshot");
@@ -2928,6 +2939,11 @@ fn another_version_or_any_change_to_the_schema_names_another_file() {
             "a single-target reader cannot open team choices"
         );
     }
+    assert_ne!(
+        current,
+        schema::file_name(78, whole),
+        "A Lever that cannot enforce a saved group pause must never open its queue"
+    );
     assert_eq!(database_in(Path::new("/state")), Path::new("/state").join(&current));
     assert_eq!(database_in(Path::new("/state")), database_in(Path::new("/state")));
     let fingerprint = current
@@ -3491,6 +3507,71 @@ fn three_assignments_with_queued_questions() -> Store {
         )
         .unwrap();
     store
+}
+
+#[test]
+fn group_pause_agent_cancellation_keeps_the_queue_after_resume_and_a_repeated_person_stop() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.set_group_pause("parent", "group", true).unwrap().unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 12).unwrap();
+    store.set_group_pause("parent", "group", false).unwrap().unwrap();
+    assert_eq!(store.parked_assignment("one", Some("first"), None).unwrap(), Some(1));
+    for by_person in [false, true] {
+        let stop = store.group_to_stop("parent", "group", by_person).unwrap().unwrap();
+        store.stop_group(&stop, 13).unwrap();
+        assert_eq!(store.queued_of("one", true).unwrap()[0].1.state.as_str(), "queued");
+        assert!(store.take_stopped_group_inputs().unwrap().queued.is_empty());
+    }
+    store.close().unwrap();
+    let store = Store::open(&path, 14).unwrap();
+    assert_eq!(store.queued_of("one", true).unwrap()[0].1.state.as_str(), "queued");
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn group_pause_stop_survives_a_restart_before_the_child_is_notified() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.set_group_pause("parent", "group", true).unwrap().unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO waits (id,thread_id,kind,spec,what,pending,created_at)
+           VALUES ('later','two','time','{}','Check again','{}',11),
+                  ('personal','two','time','{}','Read the chapter','{}',11);
+         INSERT INTO meta(key,value) SELECT 'wait_source:later',task FROM open_assignment_turns
+           WHERE thread_id='two' AND turn_number=1;
+         INSERT INTO root_asks (id,thread_id,turn_number,request,title,created_at)
+           VALUES ('ask','three',1,'{}','Check',11);",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 12).unwrap();
+    assert!(store.assignment_paused("one").unwrap());
+    let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+    assert_eq!(stop.children.len(), 3);
+    store.stop_group(&stop, 13).unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 14).unwrap();
+    assert_eq!(store.queued_of("one", true).unwrap()[0].1.state.as_str(), "dropped");
+    assert_eq!(store.wait("later").unwrap().unwrap().held.as_deref(), Some("stop"));
+    assert!(store.wait("personal").unwrap().unwrap().held.is_none());
+    assert!(store.root_asks().unwrap().is_empty());
+    assert!(
+        store
+            .group_tasks("parent", "group")
+            .unwrap()
+            .iter()
+            .all(|task| task.group_stopped && task.state.as_str() == "interrupted")
+    );
+    assert_eq!(store.parked_assignment("one", Some("first"), None).unwrap(), None);
+    assert_eq!(store.parked_assignment("two", None, Some("later")).unwrap(), None);
+    assert!(!store.assignment_paused("one").unwrap());
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]

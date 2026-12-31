@@ -312,11 +312,23 @@ impl Service {
     }
 
     pub fn wait_for_copy_result_for_test(&mut self, child: &str) -> bool {
-        self.pending_actions().wait_for_copy_result_for_test(child)
+        self.pending_actions().wait_for_copy_result_for_test(child, true)
+    }
+
+    pub fn wait_for_copy_error_for_test(&mut self, child: &str) -> bool {
+        self.pending_actions().wait_for_copy_result_for_test(child, false)
+    }
+
+    pub fn expire_active_creation_for_test(&mut self, child: &str) -> bool {
+        self.pending_actions().expire_active_creation_for_test(child)
     }
 
     pub fn expire_copy_retry_for_test(&mut self, child: &str) -> bool {
         self.pending_actions().expire_copy_retry_for_test(child)
+    }
+
+    pub fn start_prompt_checks_for_test(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        self.check_prompt_folders(log).into_iter().map(Into::into).collect()
     }
 
     pub fn expire_project_checks_for_test(&mut self) {

@@ -28,6 +28,7 @@ mod live_rows;
 mod nested;
 mod notes;
 mod order;
+mod pause;
 mod placement;
 mod secrets;
 mod side;

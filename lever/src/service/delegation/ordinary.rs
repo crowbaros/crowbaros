@@ -1,9 +1,8 @@
 use super::super::delegate_access::{Giver, UNCONFIRMED, Unreviewed};
 use super::super::instances::{FolderRules, ProjectResult};
-use super::super::turns::WorkingTurn;
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
-use super::{Service, ThreadMeta, refused, storage};
+use super::{DelegateSession, Service, ThreadMeta, refused, storage};
 use crate::store::TaskEvidence;
 use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig};
 use std::borrow::Cow;
@@ -95,55 +94,76 @@ impl Service {
     pub(in crate::service) fn verified_delegate_session(
         &self,
         child: &str,
-        active: &WorkingTurn,
+        active: DelegateSession<'_>,
         folders: &FolderRules,
         result: &ProjectResult,
     ) -> Result<String, RequestOutcome> {
         let changed = || refused(CHANGED);
-        let record = self.recorded();
-        let link = record.delegate_link(child).map_err(storage)?.ok_or_else(changed)?;
-        let assigned = record
-            .task_for_child(child)
-            .map_err(storage)?
-            .and_then(|(_, task)| task.child)
-            .ok_or_else(changed)?
-            .turn;
-        let parent = record.meta(&link.parent).map_err(storage)?.ok_or_else(changed)?;
-        if record.stop_pending(Some(child))
-            || record.being_deleted(child)
-            || link.archived
-            || link.instance
-                != self
-                    .slot_instance_id(&crate::service::HarnessKey::Thread(child.into()))
-                    .unwrap_or_default()
-        {
-            return Err(changed());
-        }
-        self.giving(&link.parent, &parent)?;
+        let instance = self
+            .slot_instance_id(&crate::service::HarnessKey::Thread(child.into()))
+            .ok_or_else(changed)?;
+        let assigned = self.verify_delegate_access(child, active, &instance, folders, result)?;
         let harness = self.thread_harness(child).ok_or_else(changed)?;
         let session = harness.session_for_thread(child).ok_or_else(changed)?;
         if harness.thread_for_session(session) != Some(child)
             || harness.is_subagent_session(session)
             || harness.session_current_mode(session) != Some(active.mode.as_str())
             || active
-                .desired_effort
-                .as_deref()
+                .effort
                 .is_some_and(|effort| harness.session_effort(session).is_none_or(|now| now.current != effort))
             || assigned == active.turn && harness.planning() == Some(true)
-            || self.over_parent(&link, std::slice::from_ref(&active.mode), &self.troubles_above(&link))
             || active
-                .desired_model
-                .as_deref()
+                .model
                 .is_some_and(|model| harness.session_current_model(session) != Some(model))
         {
             return Err(refused(
                 "The harness did not confirm the access and Model this work was given. Nothing was sent.",
             ));
         }
-        let limits = self.delegate_project_limits(&active.cwd, folders, result.matches())?;
+        Ok(session.to_owned())
+    }
+
+    pub(super) fn verify_delegate_access(
+        &self,
+        child: &str,
+        active: DelegateSession<'_>,
+        instance: &str,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<u64, RequestOutcome> {
+        let changed = || refused(CHANGED);
+        let record = self.recorded();
+        let link = record.delegate_link(child).map_err(storage)?.ok_or_else(changed)?;
+        let assigned = match active.paused_assignment {
+            Some(turn) => turn,
+            None => {
+                record
+                    .task_for_child(child)
+                    .map_err(storage)?
+                    .and_then(|(_, task)| task.child)
+                    .ok_or_else(changed)?
+                    .turn
+            }
+        };
+        let parent = record.meta(&link.parent).map_err(storage)?.ok_or_else(changed)?;
+        if record.stop_pending(Some(child))
+            || record.being_deleted(child)
+            || link.archived
+            || link.instance != instance
+            || record.check_assignment_project(child, assigned).is_err()
+        {
+            return Err(changed());
+        }
+        self.giving(&link.parent, &parent)?;
+        if self.over_parent(&link, std::slice::from_ref(active.mode), &self.troubles_above(&link)) {
+            return Err(refused(
+                "The harness did not confirm the access and Model this work was given. Nothing was sent.",
+            ));
+        }
+        let limits = self.delegate_project_limits(active.cwd, folders, result.matches())?;
         self.delegate_permission(&link.instance, Some(&limits))
             .map_err(|status| refused(status.label()))?;
-        self.delegate_directory(Some(child), &active.cwd, result)
+        self.delegate_directory(Some(child), active.cwd, result)
             .map_err(|_| changed())?;
         let folder = result.folder().ok_or_else(changed)?;
         if folder.cwd != active.cwd
@@ -153,6 +173,6 @@ impl Service {
         {
             return Err(changed());
         }
-        Ok(session.to_owned())
+        Ok(assigned)
     }
 }

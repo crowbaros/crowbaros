@@ -1159,3 +1159,137 @@ fn goal_continuation_changed_harness_settings_hold_the_claimed_report_for_access
         );
     }
 }
+
+#[test]
+fn group_pause_checks_the_assignment_again_before_a_goal_wait_dispatches() {
+    resume_goal_wait(true, WaitTiming::Claimed);
+}
+
+#[test]
+fn group_pause_rechecks_a_goal_wait_that_fires_while_paused() {
+    resume_goal_wait(true, WaitTiming::WhilePaused);
+}
+
+#[test]
+fn group_pause_releases_a_valid_goal_wait_once() {
+    resume_goal_wait(false, WaitTiming::Claimed);
+}
+
+#[test]
+fn group_pause_keeps_a_due_goal_wait_attached_when_its_prompt_ends() {
+    resume_goal_wait(false, WaitTiming::BeforeTurnEnds);
+}
+
+#[test]
+fn group_pause_checks_a_due_goal_wait_when_its_prompt_ends() {
+    resume_goal_wait(true, WaitTiming::BeforeTurnEnds);
+}
+
+#[test]
+fn group_pause_holds_a_deadline_reached_in_the_wake_that_finishes_the_assignment() {
+    for revoke in [false, true] {
+        resume_goal_wait(revoke, WaitTiming::SameWake);
+    }
+}
+
+enum WaitTiming {
+    Claimed,
+    WhilePaused,
+    BeforeTurnEnds,
+    SameWake,
+}
+
+fn resume_goal_wait(revoke: bool, timing: WaitTiming) {
+    let claimed = matches!(timing, WaitTiming::Claimed);
+    let clock = matches!(timing, WaitTiming::SameWake);
+    let finishes_paused = clock || matches!(timing, WaitTiming::BeforeTurnEnds);
+    let (mut work, parent) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+    let (middle, _) = work.child_of(&parent, "middle", &assign("fake"));
+    let group = work.row_of(&parent, &middle)["group"].clone();
+    if !finishes_paused {
+        work.child_of(&middle, "index", &assign("fake"));
+    }
+    let reply = work.calls_tool(
+        &middle,
+        "set_wait",
+        if clock {
+            json!({"on":"time","in_minutes":60,"note":"Check this chapter."})
+        } else {
+            json!({"on":"file_changed","path":"chapter.txt","note":"Check this chapter."})
+        },
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    if !finishes_paused {
+        work.finishes(&middle, 1);
+    }
+    let wake = |w: &Working| std::fs::write(w.pair.project.join("chapter.txt"), "Ready.").unwrap();
+    if claimed {
+        work.pair.harness.hold_next_prompt_check();
+        wake(&work);
+        work.rows_until(|w| {
+            w.pair
+                .harness
+                .calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::PromptCheck { turn: 2 }))
+        });
+        assert_eq!(work.pair.count("goal_turns WHERE wake_wait IS NOT NULL"), 1);
+    }
+    let control = |op: &str| json!({"op":op,"thread":parent,"group":group});
+    let pause = by_person(&mut work.pair, &control("pause-group"));
+    assert_eq!(pause["reply"], "ok", "{pause}");
+    if !claimed {
+        if clock {
+            assert_eq!(
+                work.pair
+                    .db
+                    .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
+                    .unwrap(),
+                1
+            );
+        } else {
+            wake(&work);
+            work.rows_until(|w| w.pair.count("waits WHERE pending IS NOT NULL") == 1);
+        }
+        if finishes_paused {
+            work.finishes(&middle, 1);
+            work.rows_until(|_| true);
+            assert_eq!(work.row_of(&parent, &middle)["state"], "working");
+        }
+        assert_eq!(work.pair.count("goal_turns WHERE wake_wait IS NOT NULL"), 0);
+    }
+    let pair = &mut work.pair;
+    if revoke {
+        let rules = json!({"op":"set-project-delegation","expected":[],
+            "projects":[{"folder":pair.project,"allowed":["codex"]}]});
+        assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    }
+    if claimed {
+        pair.harness.push_event(HarnessEvent::PromptAccessReady {
+            thread_id: middle.clone(),
+            session_id: middle.clone(),
+            turn: 2,
+        });
+        pair.service.on_harness_readable(&mut pair.log);
+    }
+    let resumed = by_person(pair, &control("resume-group"));
+    assert_eq!(resumed["reply"], "ok", "{resumed}");
+    assert_eq!(work.prompt_in(&middle, 2).is_some(), !revoke);
+    assert_eq!(work.turn_state(&middle, 2), if revoke { "failed" } else { "working" });
+    if revoke {
+        assert_eq!(
+            work.pair
+                .count("goal_turns WHERE wake_wait IS NOT NULL AND wake_hold='goal-access' AND NOT dispatch_attempted"),
+            1
+        );
+    }
+    assert_eq!(
+        work.pair
+            .harness
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, RecordedCall::SendPrompt { thread_id, turn: 2, .. } if thread_id == &middle))
+            .count(),
+        usize::from(!revoke)
+    );
+}

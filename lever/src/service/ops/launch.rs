@@ -1,7 +1,7 @@
 use super::{
     Broadcast, ErrorCode, FolderRules, LaunchStart, Log, ProjectResult, RecordedTurn, RequestOutcome, SendOrigin,
-    SendRequest, SendTarget, Service, ThreadChange, TurnDispatch, TurnFiles, WireReply, error_outcome, store_failed,
-    thread_updated,
+    SendRequest, SendTarget, Service, TaskContext, ThreadChange, TurnDispatch, TurnFiles, WireReply, error_outcome,
+    store_failed, thread_updated,
 };
 use crate::project::copies::CopyLimits;
 use crate::project::{FolderFingerprint, ProjectError};
@@ -361,9 +361,14 @@ impl Service {
                 log,
             );
         }
-        if active.task_context.is_some() {
+        if let Some(context) = active.task_context {
             if let Some(folder) = checked {
                 self.confirm_session_folder(thread, folder);
+            }
+            if matches!(context, TaskContext::FollowUp(_) | TaskContext::Report(Some(_)))
+                || context == TaskContext::Report(None) && self.recheck_after_pause(thread)
+            {
+                return self.checked_task_prompt(thread, turn, folders, result, log);
             }
             return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
         }

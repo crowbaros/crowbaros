@@ -154,7 +154,6 @@ impl Service {
             )
             .into();
         }
-        self.share_cards().turn_reached_fulcrum(thread_id);
         let Some((waiting_peer_id, tool, kind, target, turn, subagent_id, input_op, resolving)) = self
             .share_cards()
             .waiting_share(request_id)
@@ -175,6 +174,10 @@ impl Service {
             return error_outcome_for_request(ErrorCode::NoRequest, "That share request no longer waits.", request_id)
                 .into();
         };
+        if let Err(outcome) = self.require_unpaused(thread_id, Some(turn)) {
+            return outcome.into();
+        }
+        self.share_cards().turn_reached_fulcrum(thread_id);
         if resolving {
             return error_outcome_for_request(
                 ErrorCode::Working,

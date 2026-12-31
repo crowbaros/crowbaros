@@ -1,9 +1,10 @@
 use crate::commands::{AddHarnessArgs, GenerateImageArgs, SetHarnessArgs};
 use crate::talk::retry::{RetryChoice, retry_choice};
 use crowbar_protocol::lever::{
-    Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
-    LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint, RecoveryAction,
-    RecoveryScope, RecoveryStart, RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport, VersionsRequest,
+    Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, GroupAction, HarnessKind, LaunchCopy,
+    LaunchThread, LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint,
+    RecoveryAction, RecoveryScope, RecoveryStart, RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport,
+    VersionsRequest,
 };
 use std::collections::BTreeMap;
 
@@ -117,6 +118,9 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent steer-subagent THREAD ID RUN MESSAGE  write to one working subagent
        crowbar-agent stop-command THREAD ACT  stop one background command or server
        crowbar-agent withdraw-task THREAD TASK  stop one task before it starts
+       crowbar-agent pause-group THREAD GROUP pause new starts and hold requests and results
+       crowbar-agent resume-group THREAD GROUP
+                                              let the group continue after access checks
        crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
        crowbar-agent recover THREAD --task TASK
                                               resume one unsent assignment
@@ -282,6 +286,11 @@ pub(crate) enum Command {
     StopGroup {
         thread: String,
         group: String,
+    },
+    GroupActivity {
+        thread: String,
+        group: String,
+        action: GroupAction,
     },
     Modes {
         instance: Option<String>,
@@ -1347,7 +1356,10 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 text,
             });
         }
-        if matches!(first, "stop-command" | "stop-group" | "withdraw-task") {
+        if matches!(
+            first,
+            "stop-command" | "stop-group" | "pause-group" | "resume-group" | "withdraw-task"
+        ) {
             let id = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.contains(char::is_whitespace);
             return match &args[1..] {
                 [thread, act] if first == "stop-command" && id(thread) && id(act) => Ok(Command::StopRunning {
@@ -1364,11 +1376,20 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 _ if first == "withdraw-task" => {
                     Err("Use withdraw-task THREAD TASK with a waiting task from tasks THREAD.".into())
                 }
+                [thread, group] if first != "stop-group" && id(thread) && id(group) => Ok(Command::GroupActivity {
+                    thread: thread.clone(),
+                    group: group.clone(),
+                    action: if first == "pause-group" {
+                        GroupAction::Pause
+                    } else {
+                        GroupAction::Resume
+                    },
+                }),
                 [thread, group] if id(thread) && id(group) => Ok(Command::StopGroup {
                     thread: thread.clone(),
                     group: group.clone(),
                 }),
-                _ => Err("Use stop-group THREAD GROUP with the group ID from tasks THREAD.".into()),
+                _ => Err(format!("Use {first} THREAD GROUP with the group ID from tasks THREAD.")),
             };
         }
         if matches!(first, "tasks" | "promote") {
@@ -3015,6 +3036,28 @@ mod tests {
                 task: "task-1".into(),
             })
         );
+        for (op, action) in [
+            ("pause-group", GroupAction::Pause),
+            ("resume-group", GroupAction::Resume),
+        ] {
+            assert_eq!(
+                read(&[op, "parent", "g-1"]),
+                Ok(Command::GroupActivity {
+                    thread: "parent".into(),
+                    group: "g-1".into(),
+                    action,
+                })
+            );
+            for args in [
+                &[op][..],
+                &[op, "parent"],
+                &[op, "parent", ""],
+                &[op, "parent", "--stop"],
+                &[op, "parent", "two", "groups"],
+            ] {
+                assert!(read(args).is_err(), "{args:?}");
+            }
+        }
         assert_eq!(
             read(&["stop-group", "parent", "g-1"]),
             Ok(Command::StopGroup {

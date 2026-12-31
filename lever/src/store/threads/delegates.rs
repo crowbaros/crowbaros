@@ -175,13 +175,14 @@ pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
 }
 
 fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite::Result<TaskResult> {
-    let bytes = if withhold {
+    let mut task = super::task_for_agent(row)?;
+    let hide_result = withhold || task.group_paused();
+    let bytes = if hide_result {
         None
     } else {
         row.get::<_, Option<Vec<u8>>>("excerpt")?
     };
     let truncated = bytes.as_ref().is_some_and(|b| b.len() > RESULT_EXCERPT_BYTES);
-    let mut task = super::task_for_agent(row)?;
     let mut answer = bytes.map(|mut bytes| {
         if task.ended.is_none() {
             let text = String::from_utf8_lossy(&bytes);
@@ -191,7 +192,7 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite
             bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
-    let activity = if withhold {
+    let activity = if hide_result {
         None
     } else {
         task.activity.take().or(first_line_preview(row.get("failed_act")?))
@@ -297,12 +298,15 @@ impl Store {
         let mut query = self
             .conn
             .prepare(
-                "SELECT t.child_thread,t.child_turn
+                "SELECT CASE WHEN t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread)
+                             THEN t.child_thread END,t.child_turn
              FROM task_groups g JOIN threads p ON p.id=g.parent_thread
-             LEFT JOIN tasks t ON t.group_id=g.id AND t.ended_at IS NULL AND NOT g.stopped
+             LEFT JOIN tasks t ON t.group_id=g.id AND NOT g.stopped
+               AND (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop))
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
-             WHERE g.parent_thread=?1 AND g.id=?2
-               AND (g.stopped OR g.delivery IN ('collecting','ready','held') OR t.id IS NOT NULL)
+             WHERE g.parent_thread=?1 AND g.id=?2 AND g.delivery<>'delivered'
+               AND (g.stopped OR g.delivery IN ('collecting','ready','held') OR t.id IS NOT NULL
+                    OR g.id IN (SELECT id FROM paused_groups))
                AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
              ORDER BY t.position",
             )
@@ -332,11 +336,24 @@ impl Store {
             let below = self.work_below(&self.attached_tasks(group)?)?;
             children.extend(below.into_iter().filter_map(|task| task.child));
         }
+        let mut input_turns = self.group_input_turns(group)?;
+        input_turns.retain(|input| {
+            !attached.contains(&input.thread)
+                && !children
+                    .iter()
+                    .any(|child| child.thread == input.thread && (by_person || child.turn == input.turn))
+        });
         Ok(Some(GroupStop {
             parent: parent.into(),
             group: group.into(),
             children,
             attached,
+            input_turns,
+            input_owners: if by_person {
+                self.group_input_owners(group)?
+            } else {
+                Vec::new()
+            },
             by_person,
         }))
     }
@@ -386,11 +403,21 @@ impl Store {
     }
 
     pub(crate) fn stop_group(&self, stop: &GroupStop, now: i64) -> Result<Vec<TaskSummary>, String> {
-        self.all_or_none("stop the task group", || {
+        let threads = stop.by_person.then(|| {
+            let reached: Vec<_> = stop.whole_threads().collect();
+            serde_json::json!(reached).to_string()
+        });
+        let roots = "SELECT id FROM task_groups WHERE parent_thread=?1 AND id=?2
+                     OR parent_thread IN (SELECT value FROM json_each(?3))";
+        let scope = params![stop.parent, stop.group, threads];
+        self.save_task_stop(roots, scope, stop.by_person, || {
+            for (task, thread) in &stop.input_owners {
+                self.stage_group_inputs(task, thread, stop.whole_threads().any(|id| id == thread))?;
+            }
             let giver: Option<Option<String>> = self
                 .conn
                 .query_row(
-                    "UPDATE task_groups SET delivery='suppressed',stopped=1
+                    "UPDATE task_groups SET delivery='suppressed',report_only_stop=0,stopped=1
                  WHERE parent_thread=?1 AND id=?2 AND delivery<>'delivered' AND NOT stopped RETURNING within_task",
                     params![stop.parent, stop.group],
                     |row| row.get(0),
@@ -407,6 +434,9 @@ impl Store {
             self.stop_work_below(&self.attached_tasks(&stop.group)?, stop.by_person)?;
             if stop.by_person {
                 self.stop_attached_work(&self.threads_working_on(&stop.group, &stop.children)?)?;
+                for (task, _) in &stop.input_owners {
+                    self.finish_group_input_stop(task)?;
+                }
             }
             self.stop_unanswered(giver.as_slice())?;
             self.group_tasks(&stop.parent, &stop.group)
@@ -807,6 +837,9 @@ impl Store {
     ) -> Result<(), String> {
         self.all_or_none("record what the task started from", || {
             self.check_goal_turn(thread, turn)?;
+            if self.assignment_paused(thread)? {
+                return Err("This group is paused.".into());
+            }
             self.check_assignment_project(thread, turn)?;
             self.save_delegate_source(thread, turn, source)?;
             self.bind_note_inputs(thread, turn, inputs.iter().copied())
@@ -1120,7 +1153,7 @@ impl Store {
                     return Err("Read-only delegates cannot receive work based on project notes.".into());
                 }
             }
-            let within = self.open_task(&request.thread, request.turn)?;
+            let within = self.giving_task(&request.thread, request.turn)?;
             let taken = self.places_taken(&request.thread)?;
             let below_last_level = taken.level + 1 < limits.levels;
             if count == 0
@@ -1128,6 +1161,7 @@ impl Store {
                 || !request.matching_alternatives(plans)
                 || !limits.room(taken).is_ok_and(|room| count <= room)
                 || within.as_ref().is_some_and(|task| task.stopped)
+                || self.assignment_paused(&request.thread)?
             {
                 return Err("This parent cannot take the requested tasks.".into());
             }
@@ -1682,6 +1716,11 @@ impl Store {
                 |row| {
                     let used_goal_notes = row.get("used_goal_notes")?;
                     let mut result = read_result(row, 0, used_goal_notes)?;
+                    let activity = if used_goal_notes || result.task.group_paused() {
+                        None
+                    } else {
+                        row.get("activity")?
+                    };
                     let progress = if result.task.ended.is_none() {
                         result.answer.take()
                     } else {
@@ -1692,7 +1731,7 @@ impl Store {
                         TaskProgress {
                             result,
                             progress,
-                            activity: if used_goal_notes { None } else { row.get("activity")? },
+                            activity,
                             used_goal_notes,
                             report_suppressed: matches!(row.get("arrival")?, Arrival::OnHold | Arrival::Never),
                         },
@@ -1764,6 +1803,7 @@ impl Store {
                 &format!(
                     "UPDATE tasks AS t SET return_turn=?3 FROM task_groups g JOIN threads p ON p.id=g.parent_thread
                      WHERE g.id=?1 AND p.id=?2 AND t.group_id=g.id AND g.return_turn IS NULL AND {TO_REPORT}
+                       AND g.id NOT IN (SELECT id FROM paused_groups)
                        AND t.id IN (SELECT value FROM json_each(?5)) AND t.cwd=p.cwd
                        AND NOT p.archived AND NOT p.waits_stopped AND p.harness_instance IS ?4
                        AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=?2 AND state IN ('queued','steering','confirming'))

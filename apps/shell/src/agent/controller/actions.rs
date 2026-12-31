@@ -2671,6 +2671,31 @@ impl AgentController {
         }
     }
 
+    pub(super) fn group_activity(
+        &self,
+        thread: String,
+        group: String,
+        action: crowbar_protocol::lever::GroupAction,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let beside = self.in_hand.child.parent(&self.state);
+        let Some(record) = [Some(&self.state), beside.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|record| record.thread() == Some(thread.as_str()))
+        else {
+            return;
+        };
+        let members = record.tasks().filter(|task| task.group == group);
+        if TaskSummary::group_action(members) == Some(action) {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::GroupActivity {
+                thread,
+                group,
+                action,
+            }));
+        }
+    }
+
     pub(super) fn stop_group(&mut self, thread: String, group: String, effects: &mut Vec<AgentEffect>) {
         let beside = self.in_hand.child.parent(&self.state);
         let Some(record) = [Some(&self.state), beside.as_deref()]

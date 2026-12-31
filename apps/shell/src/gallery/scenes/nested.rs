@@ -80,6 +80,8 @@ impl Given {
             waiting: matches!(self.thread, "limits" | "disk"),
             delegates: self.delegates.clone(),
             group_stopped: false,
+            stopping: false,
+            pause: None,
             return_pending: false,
             report: Default::default(),
             independent: false,

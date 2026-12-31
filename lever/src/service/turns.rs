@@ -44,8 +44,9 @@ pub(super) use system_copy::COPY_SAVE_FAILED;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TaskContext {
+    FollowUp(Option<u64>),
     Handoff,
-    Report,
+    Report(Option<u64>),
     Delegate,
 }
 
@@ -258,18 +259,77 @@ impl WorkingTurn {
         self.from_person || self.scheduled_retry
     }
 
-    fn needs_folder_check(&self) -> bool {
-        self.task_context.is_some()
-            || self.launch.is_some()
-            || self.wait_spec.is_some()
-            || (self.private_input.is_some() && self.folder.is_some())
+    pub(super) fn needs_return_folder(&self) -> bool {
+        self.wait_spec.is_some() || self.private_input.is_some() && self.folder.is_some()
     }
 
-    fn waiting_prompt(&self) -> Option<&WorkingTurn> {
+    fn needs_folder_check(&self) -> bool {
+        self.task_context.is_some() || self.launch.is_some() || self.needs_return_folder()
+    }
+
+    pub(super) fn is_follow_up(&self) -> bool {
+        matches!(self.task_context, Some(TaskContext::FollowUp(_)))
+    }
+
+    pub(super) fn parked_assignment(&self) -> Option<u64> {
+        match self.task_context {
+            Some(TaskContext::FollowUp(turn) | TaskContext::Report(turn)) => turn,
+            _ => None,
+        }
+    }
+
+    pub(super) fn pause_prompt(&mut self, limited: bool) {
+        match &mut self.dispatch {
+            TurnDispatch::PromptInFlight { .. } => return,
+            TurnDispatch::HarnessStarted { waiting, .. } => {
+                if let Some(prompt) = waiting {
+                    prompt.pause_prompt(limited);
+                }
+                return;
+            }
+            TurnDispatch::CheckingFolder => self.dispatch = TurnDispatch::ReadyForFolderCheck,
+            _ => {}
+        }
+        if let Some(session) = self.system_copy.as_mut() {
+            session.invalidate();
+        }
+        if !limited && self.task_context.is_none() && self.delivery.is_none() {
+            self.task_context = Some(TaskContext::FollowUp(None));
+        }
+    }
+
+    fn release_follow_up(&mut self) -> Option<u64> {
+        if let TurnDispatch::HarnessStarted { waiting, .. } = &mut self.dispatch {
+            return waiting.as_mut()?.release_follow_up();
+        }
+        let checking = matches!(self.dispatch, TurnDispatch::CheckingFolder);
+        match self.task_context {
+            Some(TaskContext::FollowUp(_)) => {
+                self.task_context = None;
+                if checking || matches!(self.dispatch, TurnDispatch::ReadyForFolderCheck) {
+                    self.dispatch = TurnDispatch::WaitingForReport;
+                }
+            }
+            Some(TaskContext::Report(_)) => {
+                self.task_context = Some(TaskContext::Report(None));
+                if checking {
+                    self.dispatch = TurnDispatch::ReadyForFolderCheck;
+                }
+            }
+            _ => return None,
+        }
+        checking.then_some(self.turn)
+    }
+
+    pub(super) fn waiting_prompt(&self) -> Option<&WorkingTurn> {
         match &self.dispatch {
             TurnDispatch::HarnessStarted { waiting, .. } => waiting.as_deref(),
             _ => None,
         }
+    }
+
+    fn covered_by_stop(&self, requested: Option<u64>) -> bool {
+        self.stop_asked.is_some() || requested.is_none_or(|turn| turn == self.turn)
     }
 
     fn take_waiting_prompt(&mut self, requested: Option<u64>) -> Option<Box<WorkingTurn>> {
@@ -1796,6 +1856,10 @@ impl TurnTracker {
         self.changes.has_turn(thread, turn)
     }
 
+    pub(super) fn drain_pending(&self, thread: &str) -> bool {
+        self.drain_wanted.contains_key(thread) && !self.is_drain_stuck(thread)
+    }
+
     pub(super) fn threads_wanting_drain(&self) -> hash_map::Iter<'_, String, Duration> {
         self.drain_wanted.iter()
     }
@@ -2641,6 +2705,14 @@ impl Service {
         broadcasts
     }
 
+    pub(super) fn release_promoted_prompt(&mut self, child: &str) {
+        if let Some(active) = self.turns.working_turn_mut(child)
+            && let Some(turn) = active.release_follow_up()
+        {
+            self.cancel_prompt_check(child, turn);
+        }
+    }
+
     pub(super) fn interrupt_recovery_prompt(&mut self, child: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
         self.turns.take_working_turn(child);
         let mut broadcasts = self.end_turn(child, turn, TurnState::Interrupted, None, log);
@@ -2763,6 +2835,9 @@ impl Service {
                     }
                 }
             }
+            if state == TurnState::Interrupted && self.turns.has_open_task(tid) {
+                broadcasts.extend(self.close_private_requests(tid, Some(active.turn), "interrupted", log));
+            }
             broadcasts.extend(self.end_turn(tid, active.turn, state.clone(), None, log));
             broadcasts.push(self.recorded().turn_lost(tid, active.turn, state));
         }
@@ -2874,11 +2949,13 @@ impl Service {
         ));
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
-        if current {
+        if current || requested_turn.is_none() {
             self.turns.retire_secret_files(thread_id, "stopped");
-            self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
         } else {
             self.secret_files().stop_turn(Some(thread_id), requested_turn);
+        }
+        if current {
+            self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
         }
         let cancelled_actions =
             self.pending_actions
@@ -2980,15 +3057,18 @@ impl Service {
         let of_turn = requested_turn.filter(|_| !current);
         let commands_to_stop = self.turns.ask_moved_commands_to_stop(thread_id, of_turn, now);
         // Hold against post-Stop harness turns (e.g. OpenCode replying to stopped subagents) until user sends next message.
-        let leaves_nothing =
-            self.turns
-                .working_subagents()
-                .all(|s| s.thread_id != thread_id || s.stop_asked.is_some())
-                && self.turns.moved_commands_were_asked_to_stop(thread_id)
-                && (current || !self.has_private_work(thread_id))
-                && self.turns.working_turn(thread_id).is_none_or(|active| {
-                    active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
-                });
+        let leaves_nothing = self
+            .turns
+            .working_subagents()
+            .all(|s| s.thread_id != thread_id || s.stop_asked.is_some())
+            && self.turns.moved_commands_were_asked_to_stop(thread_id)
+            && (current || !self.has_private_work(thread_id))
+            && self.turns.working_turn(thread_id).is_none_or(|active| {
+                active.covered_by_stop(requested_turn)
+                    && active
+                        .waiting_prompt()
+                        .is_none_or(|prompt| prompt.covered_by_stop(of_turn))
+            });
         let stops_beside = !child_sessions_to_cancel.is_empty() || !commands_to_stop.is_empty();
         if hold && leaves_nothing && (current || stops_beside) {
             self.turns.hold_stop(thread_id.to_string());
@@ -3970,8 +4050,12 @@ impl Service {
         self.turns
             .working_turns()
             .filter_map(|(thread, active)| match active.dispatch {
-                TurnDispatch::WaitingForReport => self.own_turn_wait(thread),
-                TurnDispatch::WaitingForAuthorization { .. } => {
+                TurnDispatch::WaitingForReport if self.recorded().assignment_paused(thread) == Ok(false) => {
+                    self.own_turn_wait(thread)
+                }
+                TurnDispatch::WaitingForAuthorization { .. }
+                    if self.recorded().assignment_paused(thread) == Ok(false) =>
+                {
                     let wait = self.own_turn_wait(thread)?;
                     if wait.is_zero() {
                         active.delivery.as_ref()?.check.wait(self)
@@ -4040,7 +4124,7 @@ impl Service {
         tasks: Option<String>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        if self.starting_own_turn(thread_id) {
+        if self.starting_own_turn(thread_id) || self.recorded().assignment_paused(thread_id) != Ok(false) {
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForReport;
             }
@@ -4531,6 +4615,7 @@ impl Service {
                 }
                 _ => false,
             })
+            .filter(|(tid, _)| self.recorded().assignment_paused(tid) == Ok(false))
             .map(|(tid, _)| tid.clone())
             .collect();
         let mut broadcasts = Vec::new();
@@ -4737,7 +4822,14 @@ impl Service {
             OwnTurnSource::Callback | OwnTurnSource::Report { .. } => (self.turns.session_turn(thread_id), None),
         };
         let thread_stopped = self.turns.stop_held(thread_id);
-        let held = thread_stopped || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
+        let held = thread_stopped || origin.is_some_and(|turn| self.recorded().harness_source_stopped(thread_id, turn));
+        let report_mode = if self.choosing_access(thread_id) {
+            self.thread_harness(thread_id)
+                .and_then(|harness| harness.session_current_mode(&session_id))
+                .map(str::to_owned)
+        } else {
+            None
+        };
         self.cancel_chosen_integrations(thread_id);
         let start = if held {
             HarnessStart::Stopping
@@ -4746,9 +4838,9 @@ impl Service {
         } else {
             HarnessStart::Continue
         };
-        let Ok(turn) = self
-            .record()
-            .harness_turn_opened(thread_id, start, message, origin, unix_now(), log)
+        let Ok(turn) =
+            self.record()
+                .harness_turn_opened(thread_id, start, message, origin, report_mode.as_deref(), log)
         else {
             // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
             if held || separate_prompt {
@@ -5950,13 +6042,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn goal_shutdown_stopping_a_report_keeps_the_waiting_prompts_deadline() {
-        let dir = TempDir::new();
-        let (mut service, _db) = stopped_launcher(&dir);
-        let mut log = Log::open(dir.0.join("test.log")).unwrap();
-        service.stop_timeout = Duration::ZERO;
-        service.turns.hold_working_subagent("old".into(), worker("old", 1));
+    fn report_over_prompt(service: &mut Service) {
         let meta = service.recorded().meta("thread").unwrap().unwrap();
         let prompt = WorkingTurn::harness(
             2,
@@ -5977,6 +6063,35 @@ mod tests {
             },
         );
         service.turns.begin_working_turn("thread".into(), report);
+    }
+
+    #[test]
+    fn group_pause_a_report_stop_holds_the_thread_only_if_it_covers_the_prompt() {
+        for (current, stopped) in [(false, false), (true, false), (false, true)] {
+            let dir = TempDir::new();
+            let (mut service, _db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            report_over_prompt(&mut service);
+            if stopped {
+                service.stop_turn("thread", Some(2), false, &mut log);
+            }
+            assert!(service.track_command("thread", 3, None, "check", &ActState::Background));
+            service.stop_turn("thread", Some(3), current, &mut log);
+            assert!(service.recorded().stop_caught("thread", 3));
+            assert_eq!(service.turns.stop_held("thread"), current || stopped);
+            service.turns.take_working_turn("thread");
+            assert_eq!(service.recorded().stop_caught("thread", 2), current || stopped);
+        }
+    }
+
+    #[test]
+    fn goal_shutdown_stopping_a_report_keeps_the_waiting_prompts_deadline() {
+        let dir = TempDir::new();
+        let (mut service, _db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        service.stop_timeout = Duration::ZERO;
+        service.turns.hold_working_subagent("old".into(), worker("old", 1));
+        report_over_prompt(&mut service);
         service.stop_turn("thread", Some(3), true, &mut log);
         assert_eq!(service.turns_overdue_to_stop(), [("thread".into(), 3)]);
         service.turns.take_working_turn("thread");

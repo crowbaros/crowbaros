@@ -23,7 +23,7 @@ use crate::project::{
 use crate::store::{CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
     ClientRequest, CopyFolder, DirectoryIdentity, ErrorCode, PendingWork, ProjectCapabilityPolicy, ProjectCopy,
-    ProjectDelegation, SendDelegate,
+    ProjectDelegation, RequestLink, SendDelegate, TaskChild,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, RawFd};
@@ -295,6 +295,37 @@ pub(in super::super) struct StartCheck {
     pub(in super::super) copy: Option<Box<ProjectCopy>>,
 }
 
+struct ResumeFolder {
+    folder: CheckedFolder,
+    process: Option<PathBuf>,
+    copy: Option<CheckedCopy>,
+    rules: Vec<PathBuf>,
+    matches: Vec<bool>,
+}
+
+impl ResumeFolder {
+    fn current(self, home: &Path, roots: &[Folder]) -> bool {
+        let path = &self.folder.cwd;
+        let Some(mut found) = resolve(Some(path.into()), &self.rules, true, self.process) else {
+            return false;
+        };
+        found.folder.as_ref() == Some(&self.folder)
+            && (self.copy.is_none()
+                || destination_folders(path, home, roots, self.copy.as_ref(), &self.rules, Some(&mut found)).is_ok())
+            && found.matches == self.matches
+    }
+}
+
+pub(in super::super) struct GroupResume {
+    pub(in super::super) parent: String,
+    pub(in super::super) group: String,
+    pub(in super::super) revision: u64,
+    pub(in super::super) waiting: Vec<(TaskChild, String)>,
+    pub(in super::super) requests: BTreeSet<RequestLink>,
+    pub(in super::super) checked: Vec<(FolderRules, ProjectResult)>,
+    pub(in super::super) cancelled: bool,
+}
+
 pub(in super::super) struct RecoveryCheck {
     pub(in super::super) client: SendClient,
     pub(in super::super) request: Box<crowbar_protocol::lever::RecoverTasks>,
@@ -427,6 +458,14 @@ pub(in super::super) enum ProjectCheck {
         child: String,
         turn: u64,
         folders: FolderRules,
+        needs_checked_folder: bool,
+    },
+    ReleaseGroup(Box<GroupResume>),
+    ResumeGroup {
+        child: String,
+        turn: u64,
+        folders: FolderRules,
+        resume: Box<GroupResume>,
     },
     Targets {
         caller: Option<Box<MainCaller>>,
@@ -534,7 +573,7 @@ impl ProjectCheck {
             Self::Recover(check) => Some(&check.request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
-            Self::Prompt { child, .. } => Some(child),
+            Self::Prompt { child, .. } | Self::ResumeGroup { child, .. } => Some(child),
             Self::Discussion { call, .. } => Some(&call.scope.sender.thread),
             Self::Steer { request, .. } => request.thread.as_deref(),
             _ => None,
@@ -550,6 +589,7 @@ impl ProjectCheck {
             | Self::Destination { .. }
             | Self::Automatic { .. }
             | Self::ReportFolder { .. }
+            | Self::ReleaseGroup(_)
             | Self::Capture { .. }
             | Self::Catalog { .. }
             | Self::Probe { .. }
@@ -569,6 +609,7 @@ impl ProjectCheck {
             | Self::Assign(AssignmentCheck { folders, .. })
             | Self::StartTask(StartCheck { folders, .. })
             | Self::Prompt { folders, .. }
+            | Self::ResumeGroup { folders, .. }
             | Self::Discussion { folders, .. }
             | Self::Steer { folders, .. }
             | Self::SendDelegate { folders, .. }
@@ -846,6 +887,7 @@ pub(in super::super) struct ProjectResult {
     pub(in super::super) roster: Option<Result<crate::agent_home::Roster, crate::agent_home::Error>>,
     /// The check did not finish in time, or its worker ended without a result.
     pub(in super::super) unanswered: bool,
+    pub(in super::super) resume_valid: bool,
     instances: Vec<CheckedInstance>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
@@ -1642,9 +1684,34 @@ impl Service {
     /// session.
     pub(in crate::service) fn cancel_prompt_check(&mut self, thread: &str, number: u64) {
         for pending in &mut self.instances.projects {
-            pending.request.take_if(
-                |(_, check)| matches!(check, ProjectCheck::Prompt { child, turn, .. } if child == thread && *turn == number),
-            );
+            pending.request.take_if(|(_, check)| {
+                matches!(check,
+                    ProjectCheck::Prompt { child, turn, .. } | ProjectCheck::Parent { thread: child, turn, .. }
+                    if child == thread && *turn == number)
+            });
+        }
+    }
+
+    pub(in crate::service) fn cancel_group_resume(&mut self, group: &str) {
+        for pending in &mut self.instances.projects {
+            if let Some((_, ProjectCheck::ResumeGroup { resume, .. } | ProjectCheck::ReleaseGroup(resume))) =
+                &mut pending.request
+            {
+                resume.cancelled |= resume.group == group;
+            }
+        }
+    }
+
+    pub(in crate::service) fn pause_start_checks(&mut self, task: &str, child_thread: Option<&str>) {
+        self.end_start_copies(|id| id == task);
+        for pending in &mut self.instances.projects {
+            pending.request.take_if(|(_, check)| match check {
+                ProjectCheck::StartTask(start) => start.task == task,
+                ProjectCheck::Prompt { child: thread, .. }
+                | ProjectCheck::Parent { thread, .. }
+                | ProjectCheck::LaunchPrompt { thread, .. } => Some(thread.as_str()) == child_thread,
+                _ => false,
+            });
         }
     }
 
@@ -1673,14 +1740,18 @@ impl Service {
             _ => {
                 let turn = match check {
                     ProjectCheck::Discussion { call, .. } => call.caller.turn,
-                    ProjectCheck::Prompt { turn, .. } | ProjectCheck::Steer { turn, .. } => *turn,
+                    ProjectCheck::Prompt { turn, .. }
+                    | ProjectCheck::ResumeGroup { turn, .. }
+                    | ProjectCheck::Steer { turn, .. } => *turn,
                     _ => return None,
                 };
                 let child = check.destination_thread()?;
                 let instance = self.limited_slot(child)?.0;
                 if let Some(parent) = self.recovery_parent_instance(child, turn) {
                     ids.insert(parent.into());
-                } else if self.limited_verification(instance) != Some(crate::factory::LimitedVerification::Store) {
+                } else if !matches!(check, ProjectCheck::ResumeGroup { .. })
+                    && self.limited_verification(instance) != Some(crate::factory::LimitedVerification::Store)
+                {
                     return None;
                 }
                 ids.insert(instance.into());
@@ -1787,6 +1858,7 @@ impl Service {
                 .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::LaunchPrompt { thread: child, .. }
             | ProjectCheck::Prompt { child, .. }
+            | ProjectCheck::ResumeGroup { child, .. }
             | ProjectCheck::Parent { thread: child, .. }
             | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
@@ -1892,6 +1964,11 @@ impl Service {
                 needs_checked_folder,
                 folders: FolderRules { cwd, .. },
                 ..
+            }
+            | ProjectCheck::Prompt {
+                needs_checked_folder,
+                folders: FolderRules { cwd, .. },
+                ..
             } => match self.recorded().reserved_project_folders() {
                 Ok(roots) => (*needs_checked_folder || self.catalog_needs_folder(&roots)).then(|| (cwd.clone(), roots)),
                 Err(_) => return failed(),
@@ -1936,7 +2013,7 @@ impl Service {
                 folders: FolderRules { cwd, .. },
                 ..
             })
-            | ProjectCheck::Prompt {
+            | ProjectCheck::ResumeGroup {
                 folders: FolderRules { cwd, .. },
                 ..
             }
@@ -1952,6 +2029,29 @@ impl Service {
                 Err(_) => return failed(),
             },
             _ => None,
+        };
+        let release = if let ProjectCheck::ReleaseGroup(resume) = &check {
+            let Ok(roots) = self.recorded().reserved_project_folders() else {
+                return failed();
+            };
+            let mut pending = Vec::new();
+            for ((child, _), (rules, checked)) in resume.waiting.iter().zip(&resume.checked) {
+                let Some(folder) = checked.folder() else {
+                    return failed();
+                };
+                pending.push(ResumeFolder {
+                    folder: folder.clone(),
+                    process: self
+                        .thread_harness(&child.thread)
+                        .and_then(crate::harness::Harness::session_process_cwd),
+                    copy: checked.checked_copy.clone(),
+                    rules: rules.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect(),
+                    matches: checked.matches().unwrap_or_default().to_vec(),
+                });
+            }
+            Some((pending, roots))
+        } else {
+            None
         };
         let scope = match &check {
             ProjectCheck::Scope { scope, processes, .. } => Some((scope.clone(), processes.clone())),
@@ -2049,6 +2149,7 @@ impl Service {
                 | ProjectCheck::Handoff { .. }
                 | ProjectCheck::StartTask(_)
                 | ProjectCheck::Prompt { .. }
+                | ProjectCheck::ResumeGroup { .. }
                 | ProjectCheck::Discussion { .. }
                 | ProjectCheck::Steer { .. }
                 | ProjectCheck::Parent { .. }
@@ -2192,6 +2293,8 @@ impl Service {
                     };
                     copies.into_iter().map(checked).collect()
                 });
+                let resume_valid = release
+                    .is_some_and(|(pending, roots)| pending.into_iter().all(|folder| folder.current(&home, &roots)));
                 let paired_source = checked_copy
                     .as_ref()
                     .filter(|_| paired)
@@ -2200,6 +2303,7 @@ impl Service {
                     roster: role_read
                         .map(|(home, reads)| crate::agent_home::Roster::read(home.as_deref(), reads.as_deref())),
                     unanswered: false,
+                    resume_valid,
                     instances,
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),

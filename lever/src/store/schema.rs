@@ -1,6 +1,6 @@
 //! SQLite schema definition and startup crash recovery.
 
-use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK, waiting_for_delegates};
+use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK, assignment_continuations, paused_groups};
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -144,6 +144,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              DELETE FROM meta WHERE key IN ('unreviewed_delegates:'||OLD.id, 'received_unreviewed:'||OLD.id);
          END;
+         CREATE TEMP TRIGGER task_private_turn AFTER INSERT ON main.requests
+         WHEN NEW.kind='{1}' BEGIN
+             INSERT OR IGNORE INTO task_input_turns(turn,task)
+             SELECT turn,task FROM open_assignment_turns WHERE thread_id=NEW.thread_id AND turn_number=NEW.turn_number;
+         END;
          CREATE TEMP TRIGGER closed_private_request AFTER UPDATE OF state ON main.requests
          WHEN OLD.kind='{1}' AND (OLD.state='waiting' OR OLD.answer IN ('submitted','delivering'))
            AND NEW.state<>'waiting' AND NEW.answer NOT IN ('submitted','delivering','provided')
@@ -166,10 +171,60 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         crate::mcp::TOOL_REQUEST_SECRET
     ))
     .map_err(failed)?;
-    recover_tasks(conn, now)?;
     conn.execute_batch(&format!(
-        "CREATE TEMP VIEW tasks_waiting_for_delegates AS {}",
-        waiting_for_delegates()
+        "CREATE TEMP VIEW pending_root_asks AS
+         SELECT rowid AS position, * FROM main.root_asks WHERE NOT desktop_ask_ended(id);
+         CREATE TEMP TABLE waiting_shares (thread_id TEXT, turn_number INTEGER, subagent_id TEXT, UNIQUE(thread_id,turn_number,subagent_id));
+         CREATE TEMP VIEW pending_requests AS
+         SELECT thread_id,turn_number,act_id,subagent_id,NOT request_deferred(id) AS blocking FROM main.requests
+         WHERE state='waiting' AND NOT request_ended(id);
+         CREATE TEMP VIEW waiting_decisions AS
+         SELECT thread_id,turn_number,subagent_id,blocking FROM pending_requests
+         UNION ALL SELECT thread_id,turn_number,subagent_id,1 FROM waiting_shares;
+         CREATE TEMP VIEW pending_private_inputs AS
+         SELECT thread_id,turn_number FROM main.requests
+         WHERE kind='{}' AND state='answered' AND answer IN ('submitted','delivering');
+         CREATE TEMP VIEW assignment_inputs AS
+         SELECT c.thread_id,c.turn_number,c.state,c.origin,t.id AS task,t.group_id,
+             desktop_running(c.thread_id||':'||c.turn_number) AS running,
+             EXISTS (SELECT 1 FROM pending_root_asks a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number) AS asking
+         FROM task_input_turns d JOIN turns c ON c.id=d.turn JOIN tasks t ON t.id=d.task
+         WHERE t.child_thread=c.thread_id AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.thread_id);
+         CREATE TEMP VIEW live_assignment_inputs AS
+         SELECT i.task,i.thread_id,i.turn_number,i.state,i.origin FROM assignment_inputs i
+         WHERE i.state='working' OR EXISTS (
+            SELECT 1 FROM waiting_decisions q WHERE q.thread_id=i.thread_id AND q.turn_number=i.turn_number
+            UNION ALL SELECT 1 FROM pending_private_inputs p WHERE p.thread_id=i.thread_id AND p.turn_number=i.turn_number
+            UNION ALL SELECT 1 FROM acts a WHERE a.thread_id=i.thread_id AND a.turn_number=i.turn_number AND a.state='background'
+            UNION ALL SELECT 1 FROM subagents s WHERE s.thread_id=i.thread_id AND s.turn_number=i.turn_number
+              AND (s.state='working' OR EXISTS (SELECT 1 FROM subagent_acts a WHERE a.subagent_id=s.id AND a.state='background')));
+         CREATE TEMP VIEW assignment_continuations AS {};
+         CREATE TEMP VIEW tasks_waiting_for_delegates AS SELECT task FROM assignment_continuations WHERE delegated;
+         CREATE TEMP VIEW tasks_with_pending_work AS SELECT task FROM assignment_continuations
+           WHERE delegated OR was_paused AND (saved_step OR live_step OR paused AND (queued OR due));
+         CREATE TEMP VIEW tasks_kept_at_restart AS SELECT task FROM assignment_continuations
+           WHERE delegated OR was_paused AND (saved_step OR saved_message OR due);
+         CREATE TEMP VIEW paused_groups AS {};
+         CREATE TEMP VIEW paused_assignments AS
+         SELECT t.id,t.group_id,t.child_thread,t.ended_at FROM tasks t
+         WHERE t.group_id IN (SELECT id FROM paused_groups)
+           AND (t.ended_at IS NULL OR EXISTS (SELECT 1 FROM live_assignment_inputs i WHERE i.task=t.id)
+                OR t.state='interrupted'
+                AND EXISTS (SELECT 1 FROM meta WHERE key='pause_interruption:'||t.id))
+           AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread);
+         CREATE TEMP VIEW assignment_inputs_to_stop AS
+         SELECT task AS id,state='working' AND origin IS NOT 'harness' AS whole_thread FROM live_assignment_inputs
+         UNION ALL SELECT id,1 FROM paused_assignments WHERE ended_at IS NOT NULL
+           AND EXISTS (SELECT 1 FROM meta WHERE key='pause_interruption:'||id);
+         CREATE TEMP VIEW group_input_owners AS
+         SELECT t.id,t.group_id,t.child_thread FROM tasks t
+         WHERE (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop))
+           AND EXISTS (SELECT 1 FROM tasks a JOIN meta p ON p.key='pause_revision:'||a.group_id
+                       WHERE a.child_thread=t.child_thread)
+           AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread);",
+        crate::mcp::TOOL_REQUEST_SECRET,
+        assignment_continuations(),
+        paused_groups()
     ))
     .map_err(|e| format!("could not follow the work of delegates: {e}"))?;
     conn.execute_batch(
@@ -187,8 +242,83 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         "CREATE TEMP TRIGGER turn_quotes_removed AFTER DELETE ON main.turns BEGIN
              DELETE FROM meta WHERE key IN ('turn_quotes:'||OLD.id,'stopping_turn:'||OLD.id);
          END;
-         CREATE TEMP TRIGGER queued_quotes_removed AFTER DELETE ON main.queued BEGIN
-             DELETE FROM meta WHERE key='queued_quotes:'||OLD.id;
+         CREATE TEMP TRIGGER parked_inputs AFTER UPDATE OF ended_at ON main.tasks
+         WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL AND NEW.stop_scope IS NULL
+           AND NEW.child_thread IS NOT NULL
+           AND EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||NEW.group_id)
+         BEGIN
+             INSERT OR IGNORE INTO meta(key,value)
+             SELECT 'pause_interruption:'||NEW.id, NEW.id
+             WHERE NEW.state='interrupted' AND NEW.group_id IN (SELECT id FROM paused_groups);
+             INSERT OR IGNORE INTO meta(key,value)
+             SELECT 'queued_assignment:'||id, NEW.id FROM queued
+             WHERE thread_id=NEW.child_thread AND state='queued' AND NOT requires_caller AND return_from IS NULL;
+             INSERT OR IGNORE INTO meta(key,value)
+             SELECT 'wait_assignment:'||w.id,s.value FROM waits w
+             JOIN meta s ON s.key='wait_source:'||w.id
+             WHERE w.thread_id=NEW.child_thread AND w.pending IS NOT NULL AND w.held IS NULL;
+         END;
+         CREATE TEMP VIEW assignment_waits AS
+         SELECT w.id,t.id AS task,t.group_id FROM waits w JOIN meta m ON m.key='wait_source:'||w.id
+             JOIN tasks t ON t.id=m.value AND t.child_thread=w.thread_id
+         WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=w.thread_id);
+         CREATE TEMP VIEW paused_waits AS
+         SELECT * FROM assignment_waits WHERE group_id IN (SELECT id FROM paused_groups);
+         CREATE TEMP VIEW assignment_messages AS
+         SELECT q.id,q.thread_id,q.turn_number,t.group_id,t.child_turn FROM queued q
+             JOIN meta m ON m.key='queued_assignment:'||q.id
+             JOIN tasks t ON t.id=m.value AND t.child_thread=q.thread_id
+         WHERE q.state='queued' AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=q.thread_id);
+         CREATE TEMP TABLE stopped_group_inputs (thread_id TEXT NOT NULL, turn_number INTEGER NOT NULL, queued_id TEXT);
+         CREATE TEMP TABLE stopped_group_waits (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE stopping_groups (
+             id TEXT PRIMARY KEY, paused INTEGER NOT NULL, by_person INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TEMP TRIGGER parked_reminder AFTER UPDATE OF pending ON main.waits
+         WHEN OLD.pending IS NULL AND NEW.pending IS NOT NULL AND NEW.held IS NULL
+         BEGIN
+             INSERT OR IGNORE INTO meta(key,value)
+             SELECT 'wait_assignment:'||NEW.id,task FROM assignment_waits
+             WHERE id=NEW.id AND (group_id IN (SELECT id FROM paused_groups) OR EXISTS (
+                 SELECT 1 FROM paused_assignments a WHERE a.child_thread=NEW.thread_id AND a.ended_at IS NOT NULL));
+         END;
+         CREATE TEMP TRIGGER forget_interruption AFTER DELETE ON main.tasks BEGIN
+             DELETE FROM meta WHERE key='pause_interruption:'||OLD.id;
+         END;
+         CREATE TEMP VIEW messages_held_by_pause AS
+         SELECT q.id,a.id AS task,a.group_id FROM queued q JOIN paused_assignments a ON a.child_thread=q.thread_id
+         WHERE q.state='queued' AND NOT q.requires_caller
+           AND NOT EXISTS (SELECT 1 FROM meta WHERE key='queued_assignment:'||q.id);
+         CREATE TEMP TRIGGER queued_input AFTER INSERT ON main.queued
+         WHEN NEW.state='queued' BEGIN
+             INSERT INTO meta(key,value) SELECT 'queued_assignment:'||NEW.id,task
+             FROM assignment_inputs WHERE thread_id=NEW.thread_id AND turn_number=NEW.return_from;
+             INSERT OR IGNORE INTO meta(key,value)
+             SELECT 'paused_reply:'||id,task FROM messages_held_by_pause WHERE id=NEW.id;
+         END;
+         CREATE TEMP TRIGGER steer_queued AFTER UPDATE OF state ON main.queued
+         WHEN NEW.state='queued' BEGIN
+             INSERT OR IGNORE INTO meta(key,value)
+             SELECT 'paused_reply:'||id,task FROM messages_held_by_pause WHERE id=NEW.id;
+         END;
+         CREATE TEMP TRIGGER queued_metadata_removed AFTER DELETE ON main.queued BEGIN
+             DELETE FROM meta WHERE key IN ('queued_quotes:'||OLD.id,'queued_assignment:'||OLD.id,'paused_reply:'||OLD.id);
+         END;
+         CREATE TEMP TRIGGER parked_message_dropped AFTER UPDATE OF state ON main.queued
+         WHEN NEW.state='dropped' BEGIN
+             DELETE FROM meta WHERE key IN ('queued_assignment:'||OLD.id,'paused_reply:'||OLD.id);
+         END;
+         CREATE TEMP TRIGGER wait_removed AFTER DELETE ON main.waits BEGIN
+             DELETE FROM meta WHERE key IN ('wait_assignment:'||OLD.id, 'wait_source:'||OLD.id);
+             DELETE FROM stopped_group_waits WHERE id=OLD.id;
+         END;
+         CREATE TEMP TRIGGER group_wait_released AFTER UPDATE OF held ON main.waits
+         WHEN OLD.held='stop' AND NEW.held IS NOT 'stop' BEGIN
+             DELETE FROM stopped_group_waits WHERE id=OLD.id;
+         END;
+         CREATE TEMP TRIGGER wait_consumed AFTER UPDATE OF pending ON main.waits
+         WHEN NEW.pending IS NULL BEGIN
+             DELETE FROM meta WHERE key='wait_assignment:'||OLD.id;
          END;
          CREATE TEMP TRIGGER stopping_subagent_ended AFTER UPDATE OF state ON main.subagents
          WHEN NEW.state<>'working' BEGIN
@@ -213,6 +343,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id)",
     )
     .map_err(failed)?;
+    recover_tasks(conn, now)?;
     conn.execute(
         "UPDATE turns SET state='failed',ended_at=?1,
             error='Lever restarted before sending. Attach your Share again and resend this message.'
@@ -314,7 +445,49 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END;
          CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
          BEGIN
-             DELETE FROM meta WHERE key='task_project:'||OLD.id;
+             DELETE FROM meta WHERE key IN ('task_project:'||OLD.id,'task_pause:'||OLD.id,'pause_revision:'||OLD.id);
+         END;
+         CREATE TEMP VIEW assigned_desktop_work AS
+         SELECT d.thread_id,d.turn_number,d.group_id,d.task FROM assignment_inputs d
+         WHERE d.running OR EXISTS (SELECT 1 FROM root_asks a
+                                    WHERE a.thread_id=d.thread_id AND a.turn_number=d.turn_number);
+         CREATE TEMP TRIGGER withdraw_stopped_question AFTER INSERT ON stopped_group_inputs
+         WHEN NEW.queued_id IS NULL
+         BEGIN
+             DELETE FROM root_asks WHERE thread_id=NEW.thread_id AND turn_number=NEW.turn_number;
+             SELECT RAISE(ABORT,'Could not withdraw the desktop question') WHERE EXISTS (
+                 SELECT 1 FROM root_asks WHERE thread_id=NEW.thread_id AND turn_number=NEW.turn_number);
+         END;
+         CREATE TEMP TRIGGER stop_group_inputs AFTER UPDATE OF delivery ON main.task_groups
+         WHEN NEW.delivery='suppressed' AND OLD.id IN (SELECT id FROM stopping_groups)
+         BEGIN
+             INSERT INTO stopped_group_inputs
+             SELECT thread_id,turn_number,NULL FROM assigned_desktop_work WHERE group_id=OLD.id;
+             INSERT INTO stopped_group_inputs
+             SELECT thread_id,turn_number,id FROM assignment_messages
+             WHERE group_id=OLD.id AND OLD.id IN (SELECT id FROM stopping_groups WHERE by_person);
+             UPDATE queued SET state='dropped' WHERE id IN (SELECT queued_id FROM stopped_group_inputs);
+             SELECT RAISE(ABORT,'Could not withdraw the group inputs') WHERE EXISTS (
+                 SELECT 1 FROM queued WHERE id IN (SELECT queued_id FROM stopped_group_inputs) AND state='queued');
+             INSERT OR IGNORE INTO stopped_group_waits SELECT id FROM waits
+             WHERE held IS NULL
+               AND id IN (SELECT id FROM assignment_waits WHERE group_id=OLD.id)
+               AND (OLD.id IN (SELECT id FROM stopping_groups WHERE paused)
+                    OR EXISTS (SELECT 1 FROM meta WHERE key='wait_assignment:'||waits.id));
+             UPDATE waits SET held='stop',held_at=unixepoch(),pending=NULL
+             WHERE held IS NULL AND id IN (SELECT id FROM stopped_group_waits);
+             SELECT RAISE(ABORT,'Could not stop the group reminders') WHERE EXISTS (
+                SELECT 1 FROM waits WHERE id IN (SELECT id FROM stopped_group_waits) AND held IS NOT 'stop');
+         END;
+         CREATE TEMP TRIGGER end_group_pause AFTER UPDATE OF delivery ON main.task_groups
+         WHEN OLD.delivery IN ('collecting','ready','held','suppressed') AND NEW.delivery NOT IN ('collecting','ready','held')
+           AND NOT NEW.report_only_stop
+           AND EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||OLD.id)
+         BEGIN
+             DELETE FROM meta WHERE key='task_pause:'||OLD.id;
+             DELETE FROM meta WHERE key IN (SELECT 'pause_interruption:'||id FROM tasks WHERE group_id=OLD.id);
+             UPDATE meta SET value=value+1 WHERE key='pause_revision:'||OLD.id;
+             INSERT INTO changed_waits SELECT id FROM tasks WHERE group_id=OLD.id ON CONFLICT(id) DO NOTHING;
          END;
          CREATE TEMP TRIGGER forget_task_deadline AFTER DELETE ON main.tasks
          BEGIN
@@ -357,29 +530,24 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
-         CREATE TEMP TABLE waiting_shares (thread_id TEXT, turn_number INTEGER, PRIMARY KEY(thread_id,turn_number)) WITHOUT ROWID;
-         CREATE TEMP VIEW pending_requests AS
-         SELECT thread_id,turn_number FROM main.requests
-         WHERE state='waiting' AND NOT request_ended(id);
-         CREATE TEMP VIEW pending_root_asks AS
-         SELECT rowid AS position, * FROM main.root_asks
-         WHERE NOT desktop_ask_ended(id);
          CREATE TEMP VIEW tasks_asking AS
          SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND (EXISTS (
              SELECT 1 FROM (
-                 SELECT turn_number FROM pending_requests WHERE thread_id=t.child_thread
+                 SELECT turn_number FROM waiting_decisions WHERE thread_id=t.child_thread
                  UNION ALL
-                 SELECT turn_number FROM waiting_shares WHERE thread_id=t.child_thread
-                 UNION ALL
-                 SELECT turn_number FROM pending_root_asks WHERE thread_id=t.child_thread
-             ) q WHERE q.turn_number>=t.child_turn AND NOT EXISTS (
+                 SELECT turn_number FROM assignment_inputs WHERE task=t.id AND asking
+             ) q WHERE t.group_id IN (SELECT id FROM paused_groups)
+                 OR q.turn_number>=t.child_turn AND NOT EXISTS (
                  SELECT 1 FROM main.turns later WHERE later.thread_id=t.child_thread
                    AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
                    AND later.origin IS NOT 'harness'))
              OR t.stop_scope IS NULL AND EXISTS (
                  SELECT 1 FROM main.fleet_outbox f WHERE f.task=t.id
                    AND NOT (f.summary->>'$.unconfirmed') AND NOT (f.summary->>'$.independent')
-                   AND f.summary->>'$.state' IN ('question','local-decision')));
+                   AND f.summary->>'$.state' IN ('question','local-decision')))
+         UNION ALL
+         SELECT i.task FROM assignment_inputs i JOIN waiting_decisions q USING(thread_id,turn_number)
+          WHERE i.group_id IN (SELECT id FROM paused_groups);
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.assignment_start,c.state FROM main.turns c
          WHERE c.state IN ('interrupted','failed','stopped') AND c.origin='assignment'
@@ -695,7 +863,8 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
                  thread_id IN (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_scope='thread'
                      UNION ALL SELECT b.child FROM branch b JOIN threads c ON c.id=b.child WHERE c.waits_stopped=1)
                  OR seq IN (SELECT q.seq FROM tasks t JOIN queued q ON q.thread_id=t.child_thread
-                     WHERE t.ended_at IS NULL AND t.stop_queue_through IS NOT NULL AND q.seq<=t.stop_queue_through))"
+                     WHERE (t.ended_at IS NULL OR t.state='interrupted')
+                       AND t.stop_queue_through IS NOT NULL AND q.seq<=t.stop_queue_through))"
         ),
         [],
     )
@@ -708,23 +877,21 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
         [now],
     )
     .map_err(failed)?;
-    let waiting = waiting_for_delegates();
     tx.execute(
         &format!(
             "UPDATE tasks AS t SET state=c.state, ended_at=c.ended_at
              FROM turns c
              WHERE t.ended_at IS NULL AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
                AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL
-               AND NOT {UNSETTLED_ASSIGNMENT_WORK} AND t.id NOT IN ({waiting})"
+               AND NOT {UNSETTLED_ASSIGNMENT_WORK} AND t.id NOT IN (SELECT task FROM tasks_kept_at_restart)"
         ),
         [],
     )
     .map_err(failed)?;
     tx.execute(
-        &format!(
-            "UPDATE tasks SET state='interrupted',ended_at=?1 WHERE ended_at IS NULL
-               AND id NOT IN (SELECT task FROM waiting_tasks) AND id NOT IN (SELECT task FROM fleet_outbox) AND id NOT IN ({waiting})"
-        ),
+        "UPDATE tasks SET state='interrupted',ended_at=?1 WHERE ended_at IS NULL
+           AND id NOT IN (SELECT task FROM waiting_tasks) AND id NOT IN (SELECT task FROM fleet_outbox)
+           AND id NOT IN (SELECT task FROM tasks_kept_at_restart)",
         [now],
     )
     .map_err(failed)?;
@@ -756,6 +923,8 @@ CREATE INDEX IF NOT EXISTS subagents_by_seq ON subagents(thread_id, seq) WHERE s
 CREATE INDEX IF NOT EXISTS steers_by_seq ON steers(thread_id, seq) WHERE seq > 0;
 CREATE INDEX IF NOT EXISTS notes_by_seq ON notes(thread_id, activity_seq) WHERE activity_seq > 0;
 CREATE INDEX IF NOT EXISTS threads_by_session ON threads(harness_session_id);
+CREATE INDEX IF NOT EXISTS pending_waits ON waits(thread_id) WHERE pending IS NOT NULL AND held IS NULL;
+CREATE INDEX IF NOT EXISTS input_turns_by_task ON task_input_turns(task);
 CREATE INDEX IF NOT EXISTS tasks_by_copy ON tasks(copy->>'$.copy_id') WHERE copy IS NOT NULL;
 ";
 
@@ -1082,6 +1251,7 @@ CREATE TABLE queued (
     state TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     requires_caller INTEGER NOT NULL DEFAULT 0,
+    return_from INTEGER,
     images TEXT,
     documents TEXT,
     delegate TEXT,
@@ -1170,6 +1340,7 @@ CREATE TABLE task_groups (
     purpose TEXT,
     folder_id TEXT NOT NULL,
     stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped=0 OR (stopped=1 AND delivery='suppressed')),
+    report_only_stop INTEGER NOT NULL DEFAULT 0 CHECK(report_only_stop=0 OR (report_only_stop=1 AND delivery='suppressed' AND NOT stopped)),
     report TEXT NOT NULL DEFAULT 'group',
     on_hold INTEGER NOT NULL DEFAULT 0,
     needs_decision INTEGER NOT NULL DEFAULT 0 CHECK(needs_decision=0 OR on_hold<>0),
@@ -1267,6 +1438,21 @@ CREATE TABLE tasks (
 CREATE INDEX active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
 CREATE INDEX task_child_history ON tasks(child_thread);
 CREATE INDEX tasks_with_parent_access ON tasks(group_id) WHERE limited_to='parent';
+CREATE TABLE task_input_turns (
+    turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
+);
+CREATE VIEW open_assignment_turns AS
+SELECT c.thread_id,c.turn_number,c.id AS turn,t.id AS task
+FROM turns c JOIN tasks t ON t.child_thread=c.thread_id
+WHERE t.ended_at IS NULL AND t.child_turn<=c.turn_number
+  AND NOT EXISTS (SELECT 1 FROM turns l WHERE l.thread_id=c.thread_id AND l.turn_number>t.child_turn
+                  AND l.turn_number<=c.turn_number AND l.origin IS NOT 'harness')
+  AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.thread_id);
+CREATE TRIGGER task_desktop_turn AFTER INSERT ON root_asks BEGIN
+    INSERT OR IGNORE INTO task_input_turns(turn,task)
+    SELECT turn,task FROM open_assignment_turns WHERE thread_id=NEW.thread_id AND turn_number=NEW.turn_number;
+END;
 CREATE UNIQUE INDEX active_child ON tasks(child_thread) WHERE ended_at IS NULL;
 CREATE TABLE fleet_outbox (
     task TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -1285,7 +1471,7 @@ CREATE TABLE fleet_stop_branches (
 );
 CREATE INDEX fleet_stop_member ON fleet_stop_branches(member);
 CREATE TRIGGER stop_fleet_group AFTER UPDATE OF delivery ON task_groups
-WHEN NEW.delivery='suppressed' AND OLD.delivery<>'suppressed' BEGIN
+WHEN NEW.delivery='suppressed' AND NOT NEW.report_only_stop AND (OLD.delivery<>'suppressed' OR OLD.report_only_stop) BEGIN
     UPDATE tasks SET stop_scope=coalesce(stop_scope,'thread')
     WHERE group_id=NEW.id AND ended_at IS NULL
       AND id IN (SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent'));

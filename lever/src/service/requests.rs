@@ -85,6 +85,9 @@ impl Service {
                 "Only the person can answer a request in a child.",
             );
         }
+        if let Err(outcome) = self.require_unpaused(thread_id, Some(waiting.turn)) {
+            return outcome;
+        }
         if waiting.record.secret.is_some() {
             return error_outcome(
                 ErrorCode::InvalidAnswer,
@@ -269,12 +272,17 @@ impl Service {
             }
             return effects;
         }
+        let record = self.recorded();
         let allowed = self.mode_allows_request(thread_id, handle)
-            && harness_subagent_id.is_none_or(|session| {
-                self.recorded()
+            && match harness_subagent_id {
+                Some(session) => record
                     .working_subagent_of_session(thread_id, session)
-                    .is_some_and(|sub| self.recorded().can_approve_helper(thread_id, &sub.subagent_id))
-            });
+                    .is_some_and(|sub| {
+                        record.can_approve_helper(thread_id, &sub.subagent_id)
+                            && record.request_paused(thread_id, sub.turn) == Ok(false)
+                    }),
+                None => record.request_paused(thread_id, turn) == Ok(false),
+            };
         let filtered;
         let image = kind == Some(crate::mcp::TOOL_GENERATE_IMAGE);
         let (harness_call_id, detail, path) = if image {

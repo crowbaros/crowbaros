@@ -173,8 +173,10 @@ impl Service {
         let now = Instant::now();
         self.turns
             .working_turns()
-            .filter_map(|(_, active)| match active.dispatch {
-                TurnDispatch::WaitingToStartAgain { due } => Some(due.saturating_duration_since(now)),
+            .filter_map(|(thread, active)| match active.dispatch {
+                TurnDispatch::WaitingToStartAgain { due } if self.recorded().assignment_paused(thread) == Ok(false) => {
+                    Some(due.saturating_duration_since(now))
+                }
                 _ => None,
             })
             .min()
@@ -292,7 +294,9 @@ impl Service {
     pub(in crate::service) fn start_again(&mut self, now: Instant, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for (thread, turn) in self.turns.starts_due(now) {
-            broadcasts.extend(self.start_turn_again(&thread, turn, log));
+            if self.recorded().assignment_paused(&thread) == Ok(false) {
+                broadcasts.extend(self.start_turn_again(&thread, turn, log));
+            }
         }
         broadcasts
     }

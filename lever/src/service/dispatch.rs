@@ -397,6 +397,8 @@ impl Service {
             | ClientRequest::Stop { .. }
             | ClientRequest::StopCommand { .. }
             | ClientRequest::WithdrawTask { .. }
+            | ClientRequest::PauseGroup { .. }
+            | ClientRequest::ResumeGroup { .. }
             | ClientRequest::StopGroup { .. }
             | ClientRequest::StopAll => Some(error_outcome(ErrorCode::Refused, crate::thread_read::UNAVAILABLE)),
             _ => None,
@@ -978,6 +980,8 @@ impl Service {
             } => self.steer_one_subagent(peer_id, &thread, &subagent, run, text),
             ClientRequest::StopCommand { thread, act } => self.handle_stop_command(&thread, &act),
             ClientRequest::WithdrawTask { thread, task } => self.withdraw_task(&thread, task),
+            ClientRequest::PauseGroup { thread, group } => self.pause_group(&thread, &group),
+            ClientRequest::ResumeGroup { thread, group } => self.resume_group(peer_id, thread, group),
             ClientRequest::StopGroup { thread, group } => {
                 match self.plan_group_stop(&thread, &group, super::delegation::DelegateRequester::Person) {
                     Ok(stop) => self.stop_group(stop, log),

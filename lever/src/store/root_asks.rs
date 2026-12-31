@@ -19,6 +19,10 @@ pub struct RootAskRecord {
 }
 
 impl Store {
+    pub(crate) fn set_desktop_running(&self, thread: &str, turn: u64, running: bool) {
+        self.conn.set_desktop_running(&format!("{thread}:{turn}"), running);
+    }
+
     /// Keeps an act as root that waits on an ask.
     pub fn insert_root_ask(&self, record: &RootAskRecord, now: i64) -> Result<(), String> {
         self.check_goal_turn(&record.thread_id, record.turn)?;

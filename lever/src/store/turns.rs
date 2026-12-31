@@ -332,6 +332,11 @@ impl Store {
             self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, attachments.origin.cloned(), now)?;
+        if let Some(id) = attachments.queued_id
+            && let Some(assignment) = self.parked_assignment(thread_id, Some(id), None)?
+        {
+            self.bind_input_turn(thread_id, turn, assignment)?;
+        }
         if attachments.private_activity {
             self.keep_turn_private(thread_id, turn)?;
         }
@@ -386,24 +391,30 @@ impl Store {
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, message: &str, now: i64) -> Result<u64, String> {
         let source = self.latest_turn(thread_id)?.map(|(turn, _, _)| turn);
-        self.begin_harness_turn_from(thread_id, message, source, None, false, now)
+        self.begin_harness_turn_from(
+            thread_id,
+            message,
+            HarnessTurnContext {
+                source,
+                ..Default::default()
+            },
+            now,
+        )
     }
 
     pub(crate) fn begin_harness_turn_from(
         &self,
         thread_id: &str,
         message: &str,
-        source: Option<u64>,
-        waiting: Option<u64>,
-        stopping: bool,
+        context: HarnessTurnContext<'_>,
         now: i64,
     ) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
-            let turn = self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)?;
-            if stopping {
+            let turn = self.create_turn_in_mode(thread_id, message, Some(TurnOrigin::Harness), context.mode, now)?;
+            if context.stopping {
                 self.mark_turn_stopping(thread_id, turn)?;
             }
-            if let Some(prompt) = waiting {
+            if let Some(prompt) = context.waiting {
                 let changed = self
                     .conn
                     .execute(
@@ -416,8 +427,8 @@ impl Store {
                     return Err("The waiting message is no longer active.".into());
                 }
             }
-            if let Some(source) = source {
-                self.inherit_goal(thread_id, turn, source)?;
+            if let Some(source) = context.source {
+                self.inherit_turn_context(thread_id, turn, source)?;
             }
             Ok(turn)
         })
@@ -553,6 +564,17 @@ impl Store {
         origin: Option<TurnOrigin>,
         now: i64,
     ) -> Result<u64, String> {
+        self.create_turn_in_mode(thread_id, message, origin, None, now)
+    }
+
+    fn create_turn_in_mode(
+        &self,
+        thread_id: &str,
+        message: &str,
+        origin: Option<TurnOrigin>,
+        mode: Option<&str>,
+        now: i64,
+    ) -> Result<u64, String> {
         let next: i64 = self
             .conn
             .query_row(
@@ -564,8 +586,15 @@ impl Store {
         self.conn
             .execute(
                 "INSERT INTO turns (thread_id, turn_number, message, answer, state, mode, created_at, origin) \
-                 VALUES (?1, ?2, ?3, '', 'working', (SELECT mode FROM threads WHERE id = ?1), ?4, ?5)",
-                params![thread_id, next, message, now, origin.as_ref().map(TurnOrigin::as_str)],
+                 VALUES (?1, ?2, ?3, '', 'working', coalesce(?6, (SELECT mode FROM threads WHERE id = ?1)), ?4, ?5)",
+                params![
+                    thread_id,
+                    next,
+                    message,
+                    now,
+                    origin.as_ref().map(TurnOrigin::as_str),
+                    mode
+                ],
             )
             .map_err(|e| format!("could not insert turn: {e}"))?;
         if origin.is_none() {
@@ -1651,10 +1680,10 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode, goal, goal_revision, goal_mode, goal_instance, sent_input)
+                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode, goal, goal_revision, goal_mode, goal_instance, sent_input, return_from)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
                         CASE WHEN ?17 IS NOT NULL THEN (SELECT mode FROM threads WHERE id=?2) END,
-                        CASE WHEN ?17 IS NOT NULL THEN (SELECT harness_instance FROM threads WHERE id=?2) END,?19)",
+                        CASE WHEN ?17 IS NOT NULL THEN (SELECT harness_instance FROM threads WHERE id=?2) END,?19,?20)",
                     params![
                         id,
                         thread_id,
@@ -1675,6 +1704,7 @@ impl Store {
                         conversation.and_then(|send| send.goal.as_ref()).map(|work| &work.goal),
                         conversation.and_then(|send| send.goal.as_ref()).map(|work| work.expected_revision as i64),
                         sent_by.and_then(|source| source.input).map(|input| input.0),
+                        return_from.map(|turn| turn as i64),
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
@@ -2433,8 +2463,15 @@ impl Store {
         self.all_or_none("begin a private input turn", || {
             self.check_goal_turn(thread, source)?;
             let turn = self.create_turn(thread, message, Some(TurnOrigin::PrivateInput), now)?;
-            self.inherit_goal(thread, turn, source)?;
+            self.inherit_turn_context(thread, turn, source)?;
             Ok(turn)
         })
+    }
+
+    fn inherit_turn_context(&self, thread: &str, turn: u64, source: u64) -> Result<(), String> {
+        if let Some(assignment) = self.input_assignment(thread, source)? {
+            self.bind_input_turn(thread, turn, assignment)?;
+        }
+        self.inherit_goal(thread, turn, source)
     }
 }
