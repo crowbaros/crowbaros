@@ -140,10 +140,7 @@ impl Service {
             DelegateRequester::Person => None,
             DelegateRequester::Agent { .. } => Some(self.assignment_selection(request)?),
         };
-        let targets = selection
-            .as_ref()
-            .map(|selection| selection.targets())
-            .unwrap_or_default();
+        let targets = selection.as_ref().map_or_default(super::selection::Selection::targets);
         self.propose_with_targets(requester, parent, request, shown, targets)
     }
 

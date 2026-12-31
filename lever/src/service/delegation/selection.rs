@@ -253,7 +253,7 @@ impl Selection {
         match self {
             Self::Current(turn, target) => request.message_choice = Some((*turn, target.clone())),
             Self::Earlier { standing: chosen, .. } if !refused.is_empty() => {
-                keep_refused(request, members, chosen, &starts, &refused)
+                keep_refused(request, members, chosen, &starts, &refused);
             }
             Self::Earlier { .. } => {}
         }
