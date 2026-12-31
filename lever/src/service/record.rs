@@ -961,7 +961,8 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn parent_stop_pending(&self, thread: &str, turn: Option<u64>) -> bool {
-        self.journal.stop_pending(Some(thread))
+        self.journal.work_stop_pending(thread)
+            || self.journal.stop_pending(Some(thread)) && self.store.has_deferred_steer(thread, None).unwrap_or(true)
             || self
                 .journal
                 .stopping_groups()

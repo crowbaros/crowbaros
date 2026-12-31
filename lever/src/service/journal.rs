@@ -404,7 +404,7 @@ impl WriteBehindJournal {
 
     pub(super) fn steer_stop_pending(&self, store: &Store, thread: &str, turn: u64) -> bool {
         self.stops.iter().any(|stop| stop.supersedes_steer(thread, turn))
-            && store.has_deferred_steer(thread, turn).unwrap_or(true)
+            && store.has_deferred_steer(thread, Some(turn)).unwrap_or(true)
     }
 
     pub(super) fn finding_desktop_asks(&self, thread: &str) -> bool {

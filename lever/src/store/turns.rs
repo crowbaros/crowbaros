@@ -895,10 +895,10 @@ impl Store {
         })
     }
 
-    pub(crate) fn has_deferred_steer(&self, thread: &str, turn: u64) -> Result<bool, String> {
+    pub(crate) fn has_deferred_steer(&self, thread: &str, turn: Option<u64>) -> Result<bool, String> {
         self.conn
-            .prepare_cached("SELECT 1 FROM deferred_steers WHERE thread_id=?1 AND turn_number=?2")
-            .and_then(|mut query| query.exists(params![thread, turn as i64]))
+            .prepare_cached("SELECT 1 FROM deferred_steers WHERE thread_id=?1 AND (?2 IS NULL OR turn_number=?2)")
+            .and_then(|mut query| query.exists(params![thread, turn.map(|n| n as i64)]))
             .map_err(|e| format!("could not check the pending message: {e}"))
     }
 
