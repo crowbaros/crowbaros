@@ -3692,6 +3692,13 @@ impl<'a> Recorder<'a> {
         self.store.set_side_mode(side, mode, own, unix_now())
     }
 
+    pub(super) fn hold_assignment_return(&mut self, thread: &str, turn: u64) -> Result<Option<String>, String> {
+        Ok(self
+            .store
+            .pending_goal_return(thread, turn)?
+            .then(|| self.hold_goal_dispatch(thread, turn, "goal-access")))
+    }
+
     pub(super) fn hold_goal_dispatch(&mut self, thread: &str, turn: u64, fallback: &str) -> String {
         let reason = self
             .store

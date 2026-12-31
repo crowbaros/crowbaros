@@ -1395,3 +1395,50 @@ fn a_nested_goal_reminder_keeps_the_hold_when_either_assignment_loses_access() {
         check_access_hold(&mut work, &child);
     }
 }
+
+#[test]
+fn a_nested_goal_report_records_lost_access_before_or_during_its_folder_check() {
+    for during in [false, true] {
+        let (mut work, parent, middle) = nested_goal_reminder();
+        wake_nested_reminder(&work, &middle);
+        assert!(work.prompt_in(&middle, 2).is_some());
+        let (leaf, _) = work.child_of(&middle, "leaf", &assign("fake"));
+        work.finishes(&middle, 2);
+        work.pair.harness.hold_next_prompt_check();
+        work.finishes(&leaf, 1);
+        work.rows_until(|w| {
+            w.pair
+                .harness
+                .calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::PromptCheck { turn: 3 }))
+        });
+        assert_eq!(
+            work.pair
+                .count("goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold IS NULL"),
+            1
+        );
+        work.pair.harness.push_event(HarnessEvent::PromptAccessReady {
+            thread_id: middle.clone(),
+            session_id: middle.clone(),
+            turn: 3,
+        });
+        if during {
+            wait_for_reminder_check(&mut work, &middle);
+        }
+        assert_eq!(
+            work.pair
+                .db
+                .execute("UPDATE threads SET project_state='unavailable' WHERE id=?1", [&parent])
+                .unwrap(),
+            1
+        );
+        assert!(work.prompt_in(&middle, 3).is_none());
+        assert_eq!(
+            work.pair.count(
+                "goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold='goal-access' AND NOT dispatch_attempted"
+            ),
+            1
+        );
+    }
+}

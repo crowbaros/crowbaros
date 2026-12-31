@@ -1651,11 +1651,6 @@ impl Service {
     fn project_revision(&self) -> u64 {
         self.instances.project_revision()
     }
-    pub(super) fn goal_wait_is_active(&self, thread: &str, turn: u64) -> bool {
-        self.turns
-            .working_turn(thread)
-            .is_some_and(|active| active.turn == turn && active.wait_spec.is_some())
-    }
 
     fn project_settings_current(&self, revision: u64) -> bool {
         self.instances.project_settings_current(revision)

@@ -2004,9 +2004,11 @@ impl Service {
             let record = self.recorded();
             let owners = match record.assignment_parents(child, *turn) {
                 Ok(owners) => owners,
-                Err(ProjectError::Refused(_)) if self.goal_wait_is_active(child, *turn) => {
-                    let reason = self.record().hold_goal_dispatch(child, *turn, "goal-access");
-                    return error_outcome(ErrorCode::Refused, &reason);
+                Err(ProjectError::Refused(message)) => {
+                    return match self.record().hold_assignment_return(child, *turn) {
+                        Ok(reason) => error_outcome(ErrorCode::Refused, reason.as_deref().unwrap_or(message)),
+                        Err(error) => error_outcome(ErrorCode::StorageError, &error),
+                    };
                 }
                 Err(error) => return error_outcome(error.code(), error.message()),
             };

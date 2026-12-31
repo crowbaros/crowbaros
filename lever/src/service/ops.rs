@@ -4951,15 +4951,11 @@ impl Service {
                 }
                 return Vec::new();
             }
-            Ok(AssignmentAccess::Withdrawn)
-                if active.wait_spec.is_some()
-                    || scoped && matches!(active.task_context, Some(TaskContext::Report(_))) =>
-            {
-                let reason = self.record().hold_goal_dispatch(child, turn, "goal-access");
-                return self.fail_turn(child, turn, reason, log);
-            }
             Ok(AssignmentAccess::Withdrawn) => {
-                return self.fail_turn(child, turn, "The assignment changed. Give the work again.", log);
+                return match self.record().hold_assignment_return(child, turn) {
+                    Ok(Some(reason)) | Err(reason) => self.fail_turn(child, turn, reason, log),
+                    Ok(None) => self.fail_turn(child, turn, "The assignment changed. Give the work again.", log),
+                };
             }
             Err(reason) => return self.fail_turn(child, turn, reason, log),
         }
