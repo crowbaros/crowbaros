@@ -13,6 +13,7 @@ pub(super) fn in_system_copy(choice: &Assignment, shown: Option<&Place>) -> bool
 #[derive(Default)]
 pub(super) struct ChosenTargets<'a> {
     limits: &'a [TurnDelegate],
+    ordinary_limits: &'a [TurnDelegate],
     standing: &'a [StandingChoice],
     available: Vec<&'a StandingChoice>,
 }
@@ -36,10 +37,11 @@ impl AssignmentChoices {
     pub(super) fn targets(&self) -> ChosenTargets<'_> {
         let limits = match &self.current {
             Some((_, target)) => std::slice::from_ref(target.as_ref()),
-            None => self.limits.as_slice(),
+            None => self.limits.report.as_slice(),
         };
         ChosenTargets {
             limits,
+            ordinary_limits: &self.limits.ordinary,
             standing: &self.saved,
             available: self
                 .saved
@@ -74,7 +76,8 @@ impl ChosenTargets<'_> {
             .standing
             .iter()
             .filter(|item| item.remote.is_none() && (!retry || item.system_copy));
-        let targets = self.limits.iter().chain(
+        let ordinary = self.ordinary_limits.iter().filter(|_| !retry);
+        let targets = self.limits.iter().chain(ordinary).chain(
             standing
                 .clone()
                 .filter(|item| {
@@ -258,7 +261,7 @@ fn keep_unassigned_choices(
                 .any(|item| item.retry_available() && matching(item, index) == Some(ChoiceMatch::Placement))
     });
     let ordinary_limit = |item: &StandingChoice| repeats_copy && !item.system_copy && item.target.access.limited();
-    let mut claim = |indices: &[usize]| {
+    let mut claim = |indices: &[usize], was_refused: bool| {
         let mut claimed = Vec::new();
         let mut taken = BTreeSet::new();
         let mut changed = Vec::new();
@@ -270,10 +273,13 @@ fn keep_unassigned_choices(
                 changed.push(index);
             }
         }
-        for by in [ChoiceMatch::Placement, ChoiceMatch::Role, ChoiceMatch::Target] {
+        let order = [ChoiceMatch::Placement, ChoiceMatch::Role, ChoiceMatch::Target];
+        for (spare, by) in [true, false].into_iter().flat_map(|spare| order.map(|by| (spare, by))) {
+            if changed.is_empty() || was_refused && !spare {
+                break;
+            }
             changed.retain(|&index| {
                 let assignment = &request.assignments[index];
-                let was_refused = refused.contains(&index);
                 let system_copy = in_system_copy(assignment, members[index].place());
                 if was_refused
                     && by == ChoiceMatch::Target
@@ -290,6 +296,9 @@ fn keep_unassigned_choices(
                     .filter(|(_, item)| {
                         (was_refused || by == ChoiceMatch::Placement || !ordinary_limit(item))
                             && matching(item, index) == Some(by)
+                            && (was_refused
+                                || !spare
+                                || reserved.get(item.task.as_str()).is_none_or(|kept| *kept <= by))
                     })
                     .min_by_key(|(_, item)| {
                         (
@@ -308,8 +317,8 @@ fn keep_unassigned_choices(
         }
         (claimed, taken)
     };
-    let (started, _) = claim(starts);
-    let (kept, mut protected) = claim(refused);
+    let (started, _) = claim(starts, false);
+    let (kept, mut protected) = claim(refused, true);
     protected.extend(
         remaining
             .iter()

@@ -29,15 +29,16 @@ use crate::project::copies::version::StartingPaths;
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentProgress, CheckedFolder,
-    CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage,
-    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop, IncomingAssignment,
-    IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
-    NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
-    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
-    StandingChoice, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary,
-    TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentLimits, AssignmentProgress,
+    CheckedFolder, CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread,
+    DiscussionPage, DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop,
+    IncomingAssignment, IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
+    NewThreadMove, NewVideo, NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult,
+    PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget,
+    SavedAccess, SideLink, Speaker, StandingChoice, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
@@ -60,7 +61,7 @@ use std::time::{Duration, Instant};
 
 pub(super) struct AssignmentChoices {
     pub(super) current: Option<(u64, Box<TurnDelegate>)>,
-    pub(super) limits: Vec<TurnDelegate>,
+    pub(super) limits: AssignmentLimits,
     pub(super) saved: Vec<StandingChoice>,
     pub(super) pending: PendingChoices,
 }
@@ -2515,11 +2516,11 @@ impl<'a> Recorded<'a> {
             .turn_delegate(thread, source)?
             .map(|choice| (source, Box::new(choice)));
         let (saved, limits) = if current.is_some() {
-            (Vec::new(), Vec::new())
+            (Vec::new(), AssignmentLimits::default())
         } else {
             (
                 self.store.standing_choices(thread, turn)?,
-                self.store.report_limits(thread, turn)?,
+                self.store.assignment_limits(thread, turn)?,
             )
         };
         Ok(AssignmentChoices {

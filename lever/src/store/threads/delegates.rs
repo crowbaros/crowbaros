@@ -3,9 +3,10 @@ mod members;
 
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
-    AT_WORK, Admission, CHILD_FOLDER_ID, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop,
-    IN_OWN_COPY, NewThread, StandingChoice, Store, TASK_COLUMNS, TakenCopy, TaskConditions, TaskEvidence, TaskProgress,
-    TaskResult, TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, from_json, limited_to, task_summary,
+    AT_WORK, Admission, AssignmentLimits, CHILD_FOLDER_ID, CheckedFolder, DELEGATE_THREADS, DelegateGroup,
+    DelegatePlan, GroupStop, IN_OWN_COPY, NewThread, StandingChoice, Store, TASK_COLUMNS, TakenCopy, TaskConditions,
+    TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, from_json,
+    limited_to, task_summary,
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
@@ -698,19 +699,32 @@ impl Store {
                 limits.push(target);
             }
         }
+        Ok(limits)
+    }
+
+    pub(crate) fn assignment_limits(&self, thread: &str, turn: u64) -> Result<AssignmentLimits, String> {
+        let failed = |e| format!("could not read the access limits for refused assignments: {e}");
+        let mut limits = AssignmentLimits {
+            report: self.report_limits(thread, turn)?,
+            ordinary: Vec::new(),
+        };
         let mut held = self
             .conn
             .prepare_cached(&chosen_tasks(
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
-             m.value->>'$.saved' AS choice,NULL AS task_role",
+             m.value->>'$.saved' AS choice,NULL AS task_role,
+             m.value->>'$.turn' IS NULL AND m.value->>'$.member' IS NULL AS displaced",
                 "m.value->>'$.claim'='limit'",
             ))
             .map_err(failed)?;
-        for row in held
-            .query_map(params![thread, turn as i64], chosen_target)
-            .map_err(failed)?
-        {
-            limits.push(row.map_err(failed)?);
+        let mut rows = held.query(params![thread, turn as i64]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let target = chosen_target(row).map_err(failed)?;
+            if row.get::<_, bool>("displaced").map_err(failed)? {
+                limits.ordinary.push(target);
+            } else {
+                limits.report.push(target);
+            }
         }
         Ok(limits)
     }

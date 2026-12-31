@@ -209,6 +209,12 @@ pub(crate) enum TaskEvidence<'a> {
     Discussion(&'a str),
 }
 
+#[derive(Default)]
+pub(crate) struct AssignmentLimits {
+    pub report: Vec<TurnDelegate>,
+    pub ordinary: Vec<TurnDelegate>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
