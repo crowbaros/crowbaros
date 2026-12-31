@@ -4326,7 +4326,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_held_reports_late_opening_event_keeps_the_process_that_started_during_the_report() {
+        held_report_stops_process(ProcessArrival::LateOpening, libc::SIGTERM);
+    }
+
     enum ProcessArrival {
+        LateOpening,
         Deferred,
         Recovered,
         Overdue,
@@ -4398,7 +4404,8 @@ mod tests {
             detail: None,
         };
         let pending = matches!(arrival, ProcessArrival::PendingShell);
-        if pending {
+        let late_opening = matches!(arrival, ProcessArrival::LateOpening);
+        if pending || late_opening {
             assert_eq!(
                 service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
                 None
@@ -4407,11 +4414,22 @@ mod tests {
                 .thread_processes(thread)
                 .unwrap()
                 .command(1, Some("independent"));
+        }
+        let group = pid.try_into().unwrap();
+        let earlier = late_opening.then(|| cat(group));
+        if let Some(child) = &earlier {
+            let started = crate::sys::start_time(child.id()).unwrap();
+            service.apply_harness_event(&key, shell("working", true), &mut log);
+            service
+                .thread_processes(thread)
+                .unwrap()
+                .start_last_prompt_at_for_test(started + 1);
+        } else if pending {
             service.apply_harness_event(&key, shell("pending", true), &mut log);
         }
-        service.apply_harness_event(&key, shell("background", !pending), &mut log);
+        service.apply_harness_event(&key, shell("background", !pending && !late_opening), &mut log);
         assert!(service.turns.has_unrecorded_report(thread));
-        let mut child = cat(pid.try_into().unwrap());
+        let mut child = earlier.unwrap_or_else(|| cat(group));
         let event = HarnessEvent::CommandProcess {
             thread_id: thread.into(),
             harness_subagent_id: None,
