@@ -29,6 +29,7 @@ impl LaunchStop {
 pub(super) struct ParentStop {
     pub(super) session: String,
     pub(super) whole_thread: bool,
+    pub(super) unrecorded: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]

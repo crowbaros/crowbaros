@@ -2283,7 +2283,7 @@ impl Service {
     fn stop_wait(
         &self,
         thread: &str,
-        turn: u64,
+        turn: Option<u64>,
         helper: Option<&str>,
         asked: Option<Instant>,
         latest: &HashMap<String, Instant>,
@@ -2291,10 +2291,11 @@ impl Service {
         let asked = asked?;
         let last = latest.get(thread).copied().map_or(asked, |last| last.max(asked));
         let remaining = self.stop_timeout.saturating_sub(last.elapsed());
-        if !remaining.is_zero() || self.turns.stop_deadline_ends_harness(thread, turn, helper) {
+        if !remaining.is_zero() || turn.is_some_and(|turn| self.turns.stop_deadline_ends_harness(thread, turn, helper))
+        {
             return Some(remaining);
         }
-        if self.turns.has_unstopped_work(thread)
+        if self.turns.has_unstopped_work(thread, turn.filter(|_| helper.is_none()))
             || self
                 .harnesses
                 .harness(&HarnessKey::Thread(thread.to_owned()))
@@ -2305,10 +2306,17 @@ impl Service {
         self.own_turn_wait(thread)
     }
 
+    fn unrecorded_report_waits(&self, latest: &HashMap<String, Instant>) -> impl Iterator<Item = (&String, Duration)> {
+        self.turns.unrecorded_report_stops().filter_map(|(thread, asked)| {
+            let wait = self.stop_wait(thread, None, None, Some(asked), latest)?;
+            Some((thread, wait))
+        })
+    }
+
     fn helper_stop_wait(&self, helper: &turns::WorkingSubagent, latest: &HashMap<String, Instant>) -> Option<Duration> {
         self.stop_wait(
             &helper.thread_id,
-            self.recorded().helper_turn(helper),
+            Some(self.recorded().helper_turn(helper)),
             Some(&helper.subagent_id),
             helper.thread_stop(),
             latest,
@@ -2322,7 +2330,9 @@ impl Service {
         let mut overdue: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time(), &latest) == Some(Duration::ZERO))
+            .filter(|(thread, t)| {
+                self.stop_wait(thread, Some(t.turn), None, t.stop_time(), &latest) == Some(Duration::ZERO)
+            })
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
@@ -2348,10 +2358,16 @@ impl Service {
     /// The harnesses that have not ended a turn of their own that Lever
     /// abandoned, within the time a harness has to stop.
     fn harnesses_overdue_to_stop_their_own_turn(&self) -> Vec<HarnessKey> {
+        let latest = self.turns.latest_stops();
         self.harnesses
             .abandoned_turn_waits(self.stop_timeout)
             .filter(|(_, left)| left.is_zero())
             .map(|(key, _)| key.clone())
+            .chain(
+                self.unrecorded_report_waits(&latest)
+                    .filter(|(_, left)| left.is_zero())
+                    .map(|(thread, _)| HarnessKey::Thread(thread.clone())),
+            )
             .collect()
     }
 
@@ -2391,7 +2407,7 @@ impl Service {
         let stop = self
             .turns
             .working_turns()
-            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time(), &latest))
+            .filter_map(|(thread, t)| self.stop_wait(thread, Some(t.turn), None, t.stop_time(), &latest))
             .chain(
                 self.turns
                     .working_subagents()
@@ -2402,6 +2418,7 @@ impl Service {
                     .moved_command_stops(&latest)
                     .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed())),
             )
+            .chain(self.unrecorded_report_waits(&latest).map(|(_, left)| left))
             .chain(self.catalog.min_change_wait(self.stop_timeout))
             .chain(
                 self.harnesses

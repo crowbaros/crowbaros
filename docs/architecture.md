@@ -3592,7 +3592,16 @@ Apply these rules at each step of a
   the hold still applies to earlier work and automatic reports. Its
   main-session permission requests are declined until the person sends
   an accepted message. Helpers and commands inherit the new turn's narrowed
-  scope.
+  scope. Wait for independent helpers, commands and scheduled jobs
+  before ending a shared harness. A prompt waiting for a held report
+  to finish cannot delay the report’s Stop. If the report ignores
+  Stop and the harness must end, record the report as stopped and the
+  waiting prompt as interrupted unless the person stopped it too.
+
+  When the store cannot open a held report, keep its cancellation and
+  deadline with the session until the harness confirms the end or
+  Lever can record the report. Keep the thread visible in Activity
+  and leave the previous answer intact.
   Retry a failed write without cancelling the same work twice. A Stop
   for the whole session can follow one for a prompt, helper or command
   without extending an existing deadline. Before ending a harness,

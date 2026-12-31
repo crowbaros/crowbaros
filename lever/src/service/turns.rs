@@ -1506,9 +1506,11 @@ impl TurnTracker {
         commands.all(|(_, command)| command.stop_asked.is_some())
     }
 
-    pub(super) fn has_unstopped_work(&self, thread: &str) -> bool {
+    pub(super) fn has_unstopped_work(&self, thread: &str, stopping_turn: Option<u64>) -> bool {
         self.working_turn(thread).is_some_and(|turn| {
-            turn.stop_asked.is_none() || turn.waiting_prompt().is_some_and(|prompt| prompt.stop_asked.is_none())
+            let blocks_prompt = stopping_turn == Some(turn.turn) && self.stop_held(thread);
+            turn.stop_asked.is_none()
+                || !blocks_prompt && turn.waiting_prompt().is_some_and(|prompt| prompt.stop_asked.is_none())
         }) || self
             .working_subagents()
             .any(|sub| sub.thread_id == thread && sub.stop_asked.is_none())
@@ -1588,7 +1590,9 @@ impl TurnTracker {
     }
 
     pub(super) fn has_work_beside_a_turn(&self, thread_id: &str) -> bool {
-        self.has_working_subagent(thread_id) || self.has_moved_command(thread_id)
+        self.has_working_subagent(thread_id)
+            || self.has_moved_command(thread_id)
+            || self.has_unrecorded_report(thread_id)
     }
 
     pub(super) fn threads_at_work(&self) -> impl Iterator<Item = &String> {
@@ -1596,6 +1600,7 @@ impl TurnTracker {
             .keys()
             .chain(self.working_subagents.values().map(|subagent| &subagent.thread_id))
             .chain(self.moved_commands.keys())
+            .chain(self.unrecorded_report_stops().map(|(thread, _)| thread))
     }
 
     fn confirmed_owners<'a>(&'a self, thread: &'a str) -> impl Iterator<Item = u64> + 'a {
@@ -2076,6 +2081,40 @@ impl TurnTracker {
 
     pub(super) fn call_owner(&self, thread: &str, call: u64) -> Option<Source> {
         self.launches.get(thread)?.source(call)
+    }
+
+    fn has_unrecorded_report(&self, thread: &str) -> bool {
+        self.launches
+            .get(thread)
+            .and_then(|launches| launches.parent_stop.as_ref())
+            .is_some_and(|stop| stop.unrecorded.is_some())
+    }
+
+    pub(super) fn unrecorded_report_stops(&self) -> impl Iterator<Item = (&String, Instant)> {
+        self.launches
+            .iter()
+            .filter_map(|(thread, launches)| Some((thread, launches.parent_stop.as_ref()?.unrecorded?)))
+    }
+
+    pub(super) fn unrecorded_report_ended(&mut self, thread: &str) {
+        if let Some(launches) = self.launches.get_mut(thread) {
+            launches.parent_stop.take_if(|stop| stop.unrecorded.is_some());
+        }
+    }
+
+    fn record_held_report(&mut self, thread: &str, session: &str, turn: u64) {
+        let launches = self.session_launches(thread);
+        if let Some(asked) = launches
+            .parent_stop
+            .as_mut()
+            .filter(|stop| stop.session == session)
+            .and_then(|stop| stop.unrecorded.take())
+        {
+            launches.root = Some(turn);
+            launches.stop_held_report(turn, asked);
+        } else {
+            self.session_ran(thread, turn);
+        }
     }
 
     pub(super) fn session_ran(&mut self, thread: &str, turn: u64) {
@@ -3289,7 +3328,7 @@ impl Service {
                 harness.cancel_session(child_sid);
             }
         }
-        if stopped_helpers
+        if (stopped_helpers || self.turns.has_unrecorded_report(thread_id))
             && (current || hold && leaves_nothing)
             && !self.turns.has_working_turn(thread_id)
             && let Some(parent_sid) = self
@@ -3453,15 +3492,16 @@ impl Service {
     }
 
     fn cancel_parent(&mut self, thread: &str, session: &str, whole_thread: bool, prompt: Option<u64>) {
-        if self
+        let previous = self
             .turns
             .launches
             .get(thread)
             .and_then(|launches| launches.parent_stop.as_ref())
-            .is_some_and(|sent| sent.session == session && (sent.whole_thread || !whole_thread))
-        {
+            .filter(|sent| sent.session == session);
+        if previous.is_some_and(|sent| sent.whole_thread || !whole_thread) {
             return;
         }
+        let unrecorded = previous.and_then(|sent| sent.unrecorded);
         if let Some(harness) = self.thread_harness_mut(thread) {
             if whole_thread {
                 harness.cancel_session(session);
@@ -3471,6 +3511,7 @@ impl Service {
             self.turns.session_launches(thread).parent_stop = Some(ParentStop {
                 session: session.to_owned(),
                 whole_thread,
+                unrecorded,
             });
         }
     }
@@ -4953,16 +4994,27 @@ impl Service {
         }
     }
 
-    fn cancel_failed_held_report(&mut self, thread_id: &str, session_id: Option<&str>) -> bool {
-        let Some(session_id) = session_id else {
-            return false;
-        };
-        let asked = Instant::now();
-        if let Some(turn) = self.turns.session_turn(thread_id).map(|turn| turn + 1) {
-            self.turns.session_launches(thread_id).stop_held_report(turn, asked);
+    fn stop_unrecorded_report(&mut self, thread: &str, session: Option<&str>, reason: &'static str) {
+        if self
+            .turns
+            .launches
+            .get(thread)
+            .and_then(|launches| launches.parent_stop.as_ref())
+            .is_some_and(|stop| Some(stop.session.as_str()) == session && stop.unrecorded.is_some())
+        {
+            return;
         }
-        self.cancel_parent(thread_id, session_id, false, None);
-        true
+        let Some(session) =
+            session.filter(|_| self.turns.stop_held(thread) && self.turns.harness_stop_time(thread).is_none())
+        else {
+            self.request_kill_for_thread(thread, reason);
+            return;
+        };
+        self.turns.session_launches(thread).parent_stop = None;
+        self.cancel_parent(thread, session, false, None);
+        if let Some(stop) = &mut self.turns.session_launches(thread).parent_stop {
+            stop.unrecorded = Some(Instant::now());
+        }
     }
 
     pub(super) fn turn_for_session_message(
@@ -5024,14 +5076,11 @@ impl Service {
             .map(str::to_string);
         let settled = !self.turns.deleting(thread_id) && !self.recorded().turn_end_unsaved(thread_id);
         if opens && self.turns.stop_held(thread_id) && self.recorded().turn_end_unsaved(thread_id) {
-            if self.turns.harness_stop_time(thread_id).is_some()
-                || !self.cancel_failed_held_report(thread_id, session_id.as_deref())
-            {
-                self.request_kill_for_thread(
-                    thread_id,
-                    "it went on under a Stop while Lever could not record a turn for it",
-                );
-            }
+            self.stop_unrecorded_report(
+                thread_id,
+                session_id.as_deref().filter(|_| !separate_prompt),
+                "it went on under a Stop while Lever could not record a turn for it",
+            );
             return None;
         }
         let ends_its_own_turns = self.harness_ends_its_own_turns(thread_id);
@@ -5048,16 +5097,12 @@ impl Service {
             Ok(None) => return None,
             Err(err) => {
                 store_failed(log, &err);
-                if separate_prompt {
-                    self.request_kill_for_thread(thread_id, "could not read the thread for a new harness turn");
-                    return None;
-                }
-                if self.turns.stop_held(thread_id) {
-                    if self.turns.harness_stop_time(thread_id).is_some()
-                        || !self.cancel_failed_held_report(thread_id, Some(session_id.as_str()))
-                    {
-                        self.request_kill_for_thread(thread_id, "could not read the thread for a new harness turn");
-                    }
+                if separate_prompt || self.turns.stop_held(thread_id) {
+                    self.stop_unrecorded_report(
+                        thread_id,
+                        (!separate_prompt).then_some(session_id.as_str()),
+                        "could not read the thread for a new harness turn",
+                    );
                     return None;
                 }
                 return self.turn_for_update(thread_id);
@@ -5101,17 +5146,12 @@ impl Service {
             self.record()
                 .harness_turn_opened(thread_id, start, message, origin, report_mode.as_deref(), log)
         else {
-            if separate_prompt {
-                self.request_kill_for_thread(thread_id, "could not record a separate harness turn");
-                return None;
-            }
-            if held {
-                if !self.turns.stop_held(thread_id)
-                    || self.turns.harness_stop_time(thread_id).is_some()
-                    || !self.cancel_failed_held_report(thread_id, Some(session_id.as_str()))
-                {
-                    self.request_kill_for_thread(thread_id, "could not record a separate harness turn");
-                }
+            if separate_prompt || held {
+                self.stop_unrecorded_report(
+                    thread_id,
+                    (!separate_prompt).then_some(session_id.as_str()),
+                    "could not record a separate harness turn",
+                );
                 return None;
             }
             return self.turn_for_update(thread_id);
@@ -5125,7 +5165,7 @@ impl Service {
             harness.own_turn_recorded(turn);
         }
         if held {
-            self.turns.session_ran(thread_id, turn);
+            self.turns.record_held_report(thread_id, &session_id, turn);
             self.cancel_parent(thread_id, &session_id, whole_thread, None);
         }
         let report_from = if let Some((source, reference)) = report

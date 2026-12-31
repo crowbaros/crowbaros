@@ -711,7 +711,12 @@ impl Service {
                     let outcome = if stopped { TurnOutcome::Stopped } else { outcome };
                     self.on_prompt_finished(&thread_id, turn, outcome, log)
                 }
-                None => Effects::default(),
+                None => {
+                    if key.thread_id() == Some(&thread_id) {
+                        self.turns.unrecorded_report_ended(&thread_id);
+                    }
+                    Effects::default()
+                }
             },
             HarnessEvent::HistoryLoaded {
                 thread_id,
