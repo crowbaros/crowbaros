@@ -985,11 +985,35 @@ class Playing(unittest.TestCase):
             self.play('new\n', side_effect=[[], SystemExit('shell stopped')])
 
     def test_a_file_with_a_wrong_line_starts_nothing(self):
-        for text in ('up\nnew\nloook\n', 'up --session other\nnew\n', 'up --limit 1\nnew\n', 'up --colour\nnew\n'):
+        for text in ('up\nnew\nloook\n', 'up --session other\nnew\n', 'up --limit 1\nnew\n', 'up --colour\nnew\n',
+                     'up --mode "ask-first\nnew\n'):
             with self.subTest(text), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.play(text)
             for call in self.calls:
                 call.assert_not_called()
+
+    def test_a_line_break_is_written_only_where_text_is_typed(self):
+        steps = [step for step, _ in live_session.read_steps(['type "a\\nb"', "run 'printf \"a\\nb\"'"])]
+        self.assertEqual(steps, [['type', 'a\nb'], ['run', 'printf "a\\nb"']])
+
+    def test_down_waits_for_a_session_that_no_longer_answers(self):
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()) as said:
+            folder = Path(root) / 'one'
+            folder.mkdir()
+            live_session.down(folder)
+        self.assertIn('Stopped', said.getvalue())
+
+    def test_compare_exits_as_diff_does(self):
+        for lines, expected in ((['2 of 2 pictures are the same'], None), (['1 of 2 pictures are the same', 'x'], 1)):
+            with tempfile.TemporaryDirectory() as root, patch.object(live_session, 'SESSIONS', Path(root)), \
+                    patch.object(live_compare, 'compare', return_value=lines), contextlib.redirect_stdout(io.StringIO()):
+                for name in ('one', 'two'):
+                    (Path(root) / name).mkdir()
+                try:
+                    code = live_session.main(['compare', 'one', 'two'])
+                except SystemExit as stopped:
+                    code = stopped.code
+            self.assertEqual(code, expected)
 
     def test_the_saved_steps_can_be_read(self):
         starts, _, steps = live_session.read_play(live_session.SCRIPT.with_name('live_drawer.txt'))
@@ -1052,6 +1076,9 @@ class Clock(unittest.TestCase):
             said = session.do_logs('2')
             self.assertIn('1 earlier lines', said[0])
             self.assertEqual(said[1:], ['lever: four', 'lever: five'])
+            for wrong in ('0', '-2', 'all'):
+                with self.subTest(wrong), self.assertRaises(ValueError):
+                    session.do_logs(wrong)
 
 
 class Script(unittest.TestCase):

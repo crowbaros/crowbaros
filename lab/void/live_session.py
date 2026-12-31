@@ -66,6 +66,8 @@ STEP_LIMIT = 20
 START_LIMIT = 60
 APPEAR_LIMIT = 3
 STILL = 0.25
+BAR = 12
+TICK = 1.1
 DRAFT_LIMIT = 3
 SUMMON_LIMIT = 0.5
 APP_STARTS = 0.5
@@ -90,7 +92,7 @@ STEPS = (
     ('move', 'x y', 'move the pointer to a point of the display'),
     ('scroll', 'x y notches', 'turn the wheel at a point; positive is down'),
     ('key', '+chords', 'press keys, such as super+l, ctrl+shift+l or escape'),
-    ('type', 'text', 'type on the keyboard; a line break is Shift+Enter'),
+    ('type', 'text', 'type on the keyboard; \\n is a line break, typed as Shift+Enter'),
     ('new', '', 'open the drawer at an empty new thread'),
     ('send', 'text', 'type a message, press Enter and wait until Lever has it'),
     ('wait', 'what *value', 'wait for the last turn: idle, request or text <words>; or for control <id>, gone <id> or state <field> <value>'),
@@ -622,13 +624,17 @@ class Session:
                 f"{path} shows {', '.join(map(str, shown))} ms"]
 
     def redraw(self):
-        """Has the pointer cross a control and come back, since the drawer writes ages anew only as it draws."""
-        for control in self.view()['controls'][:1]:
-            back = self.input.at
+        """Has the pointer cross the bar and a control and come back, since each writes the time anew only as it draws."""
+        view, back = self.view(), self.input.at
+        self.input.move(self.input.size[0] - 20, BAR)
+        time.sleep(0.1)
+        for control in view['controls'][:1]:
             self.do_hover(control['id'])
             time.sleep(0.1)
-            self.input.move(*back)
-            self.settled()
+        self.input.move(*back)
+        if view['state'].get('mark') == 'working':
+            time.sleep(TICK)
+        self.settled()
 
     def do_clock(self, ahead):
         if not self.clock:
@@ -686,6 +692,8 @@ class Session:
             time.sleep(0.02)
 
     def do_logs(self, lines='40'):
+        if not lines.isdecimal() or not int(lines):
+            raise ValueError('Give how many lines of each log to print, from 1')
         said = []
         for path in sorted(INSIDE.glob('*.log')):
             with path.open('rb') as log:
@@ -1145,7 +1153,7 @@ def up(folder, options):
 
 
 def down(folder):
-    with connect(folder) as link:
+    with suppress(OSError), connect(folder) as link:
         link.sendall(json.dumps([STEP_LIMIT, ['down']]).encode() + b'\n')
     until = time.monotonic() + STEP_LIMIT
     while time.monotonic() < until:
@@ -1173,9 +1181,9 @@ def reload(folder, limit):
 
 def read_play(path):
     """The options of `up` and the steps in a file of one step a line, all read before anything starts."""
-    lines = [line.strip().replace('\\n', '\n') for line in path.read_text().splitlines()]
+    lines = [line.strip() for line in path.read_text().splitlines()]
     lines = [line for line in lines if line and not line.startswith('#')]
-    starts = shlex.split(lines.pop(0))[1:] if lines and lines[0].split()[0] == 'up' else []
+    starts = split(lines.pop(0))[1:] if lines and lines[0].split()[0] == 'up' else []
     return starts, lines, read_steps(lines)
 
 
@@ -1187,7 +1195,7 @@ def play(folder, options):
     up(folder, start)
     try:
         for line, (step, limit) in zip(lines, steps):
-            print(f'> {line}'.replace('\n', '\\n'), flush=True)
+            print(f'> {line}', flush=True)
             show(drive(folder, step, limit or options.limit))
         drive(folder, ['state', 'connected'], options.limit)
     finally:
@@ -1198,7 +1206,10 @@ def compare(before, after):
     for folder in (before, after):
         if not folder.is_dir():
             raise SystemExit(f'No session named {folder.name} has run')
-    show(live_compare.compare(before, after, unused(after / f'against-{before.name}')))
+    lines = live_compare.compare(before, after, unused(after / f'against-{before.name}'))
+    show(lines)
+    if len(lines) > 1:
+        raise SystemExit(1)
 
 
 def accounts():
@@ -1259,7 +1270,7 @@ def command_line():
     saved = add('play', 'start a session, take the steps in a file, one a line, and stop')
     saved.add_argument('file', type=Path)
     saved.add_argument('--no-build', action='store_true')
-    pair = add('compare', 'say where the pictures of two sessions that took the same steps differ')
+    pair = add('compare', 'say where the pictures of two sessions that took the same steps differ, and exit 1 if any do')
     pair.add_argument('before', type=session_folder)
     pair.add_argument('after', type=session_folder)
     add('do', 'take several steps in one call').add_argument(
@@ -1279,8 +1290,9 @@ def command_line():
 def step_words(options):
     names = next(words for name, words, _ in STEPS if name == options.step)
     values = [getattr(options, word.lstrip('?*+')) for word in names.split()]
-    return [options.step, *(word for value in values if value is not None
-                            for word in (value if isinstance(value, list) else [value]))]
+    words = [options.step, *(word for value in values if value is not None
+                             for word in (value if isinstance(value, list) else [value]))]
+    return [word.replace('\\n', '\n') for word in words] if options.step in ('type', 'send') else words
 
 
 def session_folder(name):
@@ -1295,14 +1307,18 @@ def limit_above_zero(limit):
     return limit
 
 
+def split(line):
+    try:
+        return shlex.split(line)
+    except ValueError as error:
+        raise SystemExit(f'{line!r} cannot be read: {error}. Nothing was done') from None
+
+
 def read_steps(lines):
     """The steps of `do`, each with its own limit or None, all read before the first is taken."""
     steps = []
     for line in lines:
-        try:
-            words = shlex.split(line)
-        except ValueError as error:
-            raise SystemExit(f'{line!r} cannot be read: {error}. Nothing was done') from None
+        words = split(line)
         if not words or words[0] not in {name for name, *_ in STEPS}:
             raise SystemExit(f'{line!r} is no step. Nothing was done')
         step = command_line().parse_args(words)

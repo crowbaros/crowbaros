@@ -161,14 +161,15 @@ lab/void/live_session.py play lab/void/live_drawer.txt --session after
 lab/void/live_session.py compare before after
 ```
 
-`compare` pairs pictures by the name `look` gave them, says where each differs
-and puts the pairs that do side by side with the difference outlined. A scripted session has a clock of its own
-that starts at 9:41 on 5 January 2026, so times of day do not differ. `play`
-stops at the first step that fails. `wait` fails when what it names does not
-come, and `run` when its command does, so a file of steps is also a check. Two plays of one build should
-give the same pictures: play a new file twice before you trust it, and end on
-states that stand still. A permission card takes no keys for a moment after it
-appears, so `look` before you answer it with one.
+`compare` pairs pictures by the name `look` gave them, says where each differs,
+puts the pairs that do side by side with the difference outlined, and exits 1
+if any do. A scripted session has a clock of its own that starts at 9:41 on
+5 January 2026, in UTC, so times of day do not differ. `play` stops at the
+first step that fails. `wait` fails when what it names does not come, and `run`
+when its command does, so a file of steps is also a check. Two plays of one
+build should give the same pictures: play a new file twice before you trust it,
+and end on states that stand still. A permission card takes no keys for a
+moment after it appears, so `look` before you answer it with one.
 
 `clock 1h` moves that clock ahead, for ages in the list, long turns and
 reminders, as in `do new 'send "remind me"' 'wait idle' 'clock 31m' 'wait text

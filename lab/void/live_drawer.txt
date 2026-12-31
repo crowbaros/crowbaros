@@ -1,6 +1,8 @@
 # The drawer in the states most changes touch. Play it before and after a change, then compare.
 up --mode ask-first --held turn
-look threads
+key super+l
+wait control new-thread
+look no-threads
 new
 look new
 type "A draft of two lines\nthat has not been sent"
