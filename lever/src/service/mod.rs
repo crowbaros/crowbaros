@@ -2411,7 +2411,12 @@ impl Service {
     /// Share card, a terminal read, an in-turn wait, an act as root, the next
     /// try at Fulcrum, and a title's run.
     fn own_next_wait(&self) -> Option<Duration> {
-        let retry = self.recorded().retry_wait();
+        let retry = self.recorded().retry_wait().or_else(|| {
+            self.turns
+                .threads_with_deferred_background()
+                .next()
+                .map(|_| journal::UNSAVED_RETRY)
+        });
         let latest = self.turns.latest_stops();
         let stop = self
             .turns

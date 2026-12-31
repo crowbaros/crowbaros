@@ -1477,7 +1477,36 @@ impl TurnTracker {
     }
 
     pub(super) fn has_moved_command(&self, thread_id: &str) -> bool {
-        self.moved_commands.contains_key(thread_id)
+        self.moved_commands.contains_key(thread_id) || self.has_unresolved_command(thread_id)
+    }
+
+    fn has_unresolved_command(&self, thread: &str) -> bool {
+        self.launches
+            .get(thread)
+            .is_some_and(|session| !session.unresolved.is_empty())
+    }
+
+    pub(super) fn threads_with_deferred_background(&self) -> impl Iterator<Item = &String> {
+        self.launches
+            .iter()
+            .filter(|(_, session)| !session.unresolved.is_empty())
+            .map(|(thread, _)| thread)
+    }
+
+    pub(super) fn defer_background(&mut self, thread: &str, call: &str) {
+        let owner = self
+            .unrecorded_report(thread)
+            .or_else(|| self.working_turn_number(thread).map(Source::Known));
+        self.session_launches(thread)
+            .unresolved
+            .entry(call.into())
+            .or_insert(owner);
+    }
+
+    pub(super) fn clear_deferred_background(&mut self, thread: &str, call: &str) {
+        if let Some(session) = self.launches.get_mut(thread) {
+            session.unresolved.remove(call);
+        }
     }
 
     pub(super) fn first_command_turn(&self, thread: &str) -> Option<u64> {
@@ -1535,7 +1564,7 @@ impl TurnTracker {
 
     fn moved_commands_were_asked_to_stop(&self, thread_id: &str) -> bool {
         let mut commands = self.moved_commands.get(thread_id).into_iter().flatten();
-        commands.all(|(_, command)| command.stop_asked.is_some())
+        !self.has_unresolved_command(thread_id) && commands.all(|(_, command)| command.stop_asked.is_some())
     }
 
     pub(super) fn has_unstopped_work(&self, thread: &str, stopping_turn: Option<u64>) -> bool {
@@ -1635,6 +1664,7 @@ impl TurnTracker {
             .keys()
             .chain(self.working_subagents.values().map(|subagent| &subagent.thread_id))
             .chain(self.moved_commands.keys())
+            .chain(self.threads_with_deferred_background())
             .chain(self.unrecorded_report_stops().map(|(thread, _)| thread))
     }
 
@@ -2162,7 +2192,8 @@ impl TurnTracker {
             .clone()
             .or_else(|| prior.map(|old| old.state.clone()))
             .unwrap_or(SubagentState::Working);
-        let cancel = state == SubagentState::Working && prior.is_none_or(|old| old.state != SubagentState::Working);
+        let finished = state != SubagentState::Working;
+        let cancel = !finished && prior.is_none_or(|old| old.state != SubagentState::Working);
         let title = update
             .title
             .map(str::to_owned)
@@ -2177,6 +2208,9 @@ impl TurnTracker {
                 launch,
             },
         );
+        if finished {
+            self.session_launches(thread).finish_helper_commands(session, source);
+        }
         cancel
     }
 
@@ -3418,7 +3452,7 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         self.record().save_text(thread_id, log);
-        let mut broadcasts = Vec::new();
+        let mut broadcasts = self.retry_background_commands(thread_id, log);
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.revoke_background_request(requested_turn.filter(|_| !current));
         }
@@ -3495,6 +3529,81 @@ impl Service {
             self.stop_command(thread_id, &call_id, CommandScope::Related);
         }
         broadcasts
+    }
+
+    pub(super) fn retry_background_commands(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
+        let Some(session) = self.turns.launches.get_mut(thread) else {
+            return Vec::new();
+        };
+        let pending = std::mem::take(&mut session.unresolved);
+        let mut broadcasts = Vec::new();
+        for (call, fallback) in pending {
+            let Ok(place) = self.recorded().act_of_call(thread, None, &call) else {
+                self.turns.session_launches(thread).unresolved.insert(call, fallback);
+                continue;
+            };
+            let Some(owner) = place.map(|act| Source::Known(act.turn)).or(fallback) else {
+                continue;
+            };
+            if let Some(turn) = owner.turn() {
+                self.restore_background_command(thread, turn, None, &call, &mut broadcasts, log);
+            } else {
+                self.hold_report_command(thread, None, &call, Some(&ActState::Background), owner);
+            }
+        }
+        broadcasts
+    }
+
+    pub(super) fn restore_report_commands(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) {
+        let Some(launches) = self.turns.launches.get(thread) else {
+            return;
+        };
+        for (session, call) in launches.background_commands(turn) {
+            self.restore_background_command(thread, turn, session.as_deref(), &call, broadcasts, log);
+        }
+    }
+
+    fn restore_background_command(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        session: Option<&str>,
+        call: &str,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) {
+        let id = if let Some(session) = session {
+            let Some((_, id)) = self.recorded().launched_subagent(thread, session, turn, None) else {
+                return;
+            };
+            Some(id)
+        } else {
+            None
+        };
+        let helper = id.as_deref().zip(session);
+        let state = ActState::Background;
+        let moved = self.track_harness_command(thread, turn, helper, call, &state);
+        let patch = crate::store::ActPatch {
+            thread_id: thread,
+            turn_number: turn,
+            harness_call_id: call,
+            is_new: true,
+            kind: Some("command"),
+            title: None,
+            state: Some(&state),
+            detail: None,
+            replace_detail: false,
+        };
+        broadcasts.extend(self.record().command_state(&patch, id.as_deref(), log));
+        if moved {
+            broadcasts.push(thread_updated(thread, ThreadChange::default()));
+        }
     }
 
     pub(super) fn hold_report_command(

@@ -84,7 +84,10 @@ fn a_report_does_not_claim_an_earlier_command_during_a_failed_read() {
     db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
     restore_held_report_db(&db, HeldReportFailure::Insert);
     assert!(rig.harness.take_stopped_commands().is_empty());
-    rig.act("background");
+    rig.harness.push_event(reader(&rig.thread, "fresh", "done"));
+    rig.heard();
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
     assert!(rig.harness.take_stopped_commands().is_empty());
     assert_eq!(rig.record()["turns"][1]["acts"][0]["state"], "background");
 }
@@ -202,4 +205,73 @@ fn a_finished_report_helper_can_resume_without_a_known_launch_after_the_person_w
         let latest = record["turns"].as_array().unwrap().last().unwrap();
         assert_eq!(latest["subagents"][0]["acts"][0]["state"], "background", "{record}");
     }
+}
+
+#[test]
+fn stop_finds_a_background_command_after_one_failed_read() {
+    let mut rig = Rig::new(DEFAULT_STOP_TIMEOUT);
+    let thread = rig.thread.clone();
+    rig.act("working");
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    db.execute_batch("ALTER TABLE acts RENAME TO offline_acts").unwrap();
+    rig.act("background");
+    db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
+    assert_eq!(rig.ask(&json!({"op":"watch"}))["working"], json!([thread]));
+    assert_eq!(rig.ask(&json!({"op":"stop","thread":thread}))["reply"], "ok");
+    assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
+}
+
+#[test]
+fn a_cancelled_report_helper_releases_only_its_foreground_commands() {
+    for background in [false, true] {
+        let mut rig = independent_message_with_helper(Duration::ZERO);
+        let db = begin_held_report(&mut rig, HeldReportFailure::Insert);
+        let thread = rig.thread.clone();
+        helper_command(&mut rig, "report-helper", "working");
+        if background {
+            helper_command(&mut rig, "report-helper", "background");
+        }
+        rig.harness.push_event(reader(&thread, "report-helper", "cancelled"));
+        rig.heard();
+        restore_held_report_db(&db, HeldReportFailure::Insert);
+        rig.svc.on_wake(&mut rig.log);
+        let next = rig.ask(&json!({"op":"send","thread":thread,"text":"Next message."}));
+        assert_eq!(next["reply"] == "sent", !background, "{next}");
+    }
+}
+
+#[test]
+fn restarting_a_helper_keeps_the_previous_runs_background_command_with_its_report() {
+    let mut rig = independent_message_with_helper(Duration::ZERO);
+    let thread = rig.thread.clone();
+    let db = begin_held_report(&mut rig, HeldReportFailure::Insert);
+    helper_command(&mut rig, "report-helper", "working");
+    helper_command(&mut rig, "report-helper", "background");
+    assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
+    restore_held_report_db(&db, HeldReportFailure::Insert);
+    rig.harness.push_events([
+        reader(&thread, "report-helper", "cancelled"),
+        HarnessEvent::OwnTurnFinished {
+            thread_id: thread.clone(),
+            outcome: TurnOutcome::Stopped,
+        },
+    ]);
+    rig.heard();
+    send_independent_message(&mut rig);
+    rig.harness
+        .push_event(reader_with_turn(&thread, "report-helper", "working", Some(3)));
+    rig.heard();
+    helper_command(&mut rig, "report-helper", "background");
+    assert_eq!(rig.record()["turns"][2]["subagents"][0]["acts"], json!([]));
+    assert!(rig.harness.take_stopped_commands().is_empty());
+    rig.harness.push_events([
+        reader(&thread, "report-helper", "done"),
+        reader(&thread, "fresh", "done"),
+    ]);
+    rig.heard();
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 3);
+    assert!(rig.works());
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], false);
 }

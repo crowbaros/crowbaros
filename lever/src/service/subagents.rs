@@ -304,6 +304,7 @@ impl Service {
             };
             broadcasts.extend(self.handle_subagent_updated(thread, &session, update, log).broadcasts);
         }
+        self.restore_report_commands(thread, turn, broadcasts, log);
         Some(turn)
     }
 

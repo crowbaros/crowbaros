@@ -13,6 +13,7 @@ pub(super) struct SessionLaunches {
     stopped: HashMap<u64, LaunchStop>,
     pub(super) helpers: HashMap<String, ReportHelper>,
     commands: HashMap<ReportCall, (Source, ReportCommandState)>,
+    pub(super) unresolved: HashMap<String, Option<Source>>,
     pub(super) parent_stop: Option<ParentStop>,
 }
 
@@ -167,6 +168,14 @@ impl SessionLaunches {
             .map(|(source, _)| *source)
     }
 
+    pub(super) fn background_commands(&self, turn: u64) -> Vec<(Option<String>, String)> {
+        self.commands
+            .iter()
+            .filter(|(_, (source, state))| source.turn() == Some(turn) && *state != ReportCommandState::Foreground)
+            .map(|(key, _)| (key.helper.clone(), key.call.clone()))
+            .collect()
+    }
+
     pub(super) fn stop_report_command(
         &mut self,
         helper: Option<&str>,
@@ -232,13 +241,18 @@ impl SessionLaunches {
         }
     }
 
+    pub(super) fn finish_helper_commands(&mut self, session: &str, owner: Source) {
+        self.commands.retain(|key, (source, status)| {
+            key.helper.as_deref() != Some(session) || *source != owner || *status != ReportCommandState::Foreground
+        });
+    }
+
     pub(super) fn release_report_helper(&mut self, session: &str, turn: u64) -> bool {
         let Some(helper) = self.helpers.remove(session) else {
             return false;
         };
         if helper.source.turn() != Some(turn) {
-            self.commands
-                .retain(|key, (source, _)| key.helper.as_deref() != Some(session) || *source != helper.source);
+            self.finish_helper_commands(session, helper.source);
             return false;
         }
         helper.state == SubagentState::Working
@@ -253,6 +267,7 @@ impl SessionLaunches {
             .values_mut()
             .map(|helper| &mut helper.source)
             .chain(self.commands.values_mut().map(|(source, _)| source))
+            .chain(self.unresolved.values_mut().flatten())
         {
             if *source == Source::Unrecorded(asked) {
                 *source = Source::Stopped { turn, asked };

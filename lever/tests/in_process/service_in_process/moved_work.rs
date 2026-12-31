@@ -972,8 +972,6 @@ fn an_unrecorded_reports_children_are_distinct_from_an_independent_helper() {
                 text: "More.".into(),
             });
             rig.heard();
-            rig.harness.push_event(reader(&thread, "report-helper", "working"));
-            rig.act("background");
             let record = rig.record();
             assert_eq!(record["turns"][2]["subagents"][0]["state"], "working", "{record}");
             assert_eq!(record["turns"][2]["acts"][0]["state"], "background", "{record}");
@@ -1021,13 +1019,10 @@ fn an_unrecorded_report_applies_its_stop_to_a_helpers_command_once() {
     assert_eq!(task_cancellations(&rig.harness), ["report-helper"]);
     assert_eq!(rig.harness.take_stopped_commands(), ["child-call"]);
     restore_held_report_db(&db, HeldReportFailure::Insert);
-    rig.harness.push_events([
-        HarnessEvent::TextChunk {
-            thread_id: thread.clone(),
-            text: "More.".into(),
-        },
-        command("background"),
-    ]);
+    rig.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "More.".into(),
+    });
     rig.heard();
     let record = rig.record();
     assert_eq!(

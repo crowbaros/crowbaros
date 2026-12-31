@@ -2056,6 +2056,11 @@ impl Service {
                     .turns
                     .report_command(thread_id, Some(harness_subagent_id), harness_call_id)
                     && owner.turn().is_none()
+                    && !(state == Some(&ActState::Working)
+                        && self
+                            .recorded()
+                            .working_subagent_of_session(thread_id, harness_subagent_id)
+                            .is_some())
                 {
                     self.hold_report_command(thread_id, Some(harness_subagent_id), harness_call_id, state, owner);
                     return Effects::default();
@@ -2273,6 +2278,9 @@ impl Service {
         } = fields;
         // Only a new act (`is_new`) wakes an idle post-subagent thread; updates go to the existing turn.
         let mut broadcasts = Vec::new();
+        if is_new || matches!(state, Some(ActState::Done | ActState::Failed | ActState::Stopped)) {
+            self.turns.clear_deferred_background(thread_id, harness_call_id);
+        }
         let background = if launch_turn.is_some() {
             launch_turn
         } else if is_new {
@@ -2287,8 +2295,14 @@ impl Service {
             Some(turn)
         } else if state == Some(&ActState::Background) || self.turns.has_unrecorded_report(thread_id) {
             match self.recorded().act_of_call(thread_id, None, harness_call_id) {
-                Ok(place) => place.map(|act| act.turn),
+                Ok(place) => {
+                    self.turns.clear_deferred_background(thread_id, harness_call_id);
+                    place.map(|act| act.turn)
+                }
                 Err(error) => {
+                    if state == Some(&ActState::Background) {
+                        self.turns.defer_background(thread_id, harness_call_id);
+                    }
                     store_failed(log, &error);
                     return Effects::default();
                 }
