@@ -1348,30 +1348,42 @@ mod tests {
 
     #[test]
     fn recovery_commit_failure_keeps_a_thread_copy_reserved_until_release() {
-        let state = tempfile::tempdir().unwrap();
-        let mut log = Log::open(state.path().join("lever.log")).unwrap();
-        let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
-        std::fs::remove_dir_all(leaf.join("project-action")).unwrap();
-        std::fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
-        let db = rusqlite::Connection::open(database_in(state.path())).unwrap();
-        db.execute_batch(
-            "UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:writer';
+        for (interrupted, sibling) in [(false, false), (false, true), (true, false), (true, true)] {
+            let state = tempfile::tempdir().unwrap();
+            let mut log = Log::open(state.path().join("lever.log")).unwrap();
+            let (store, root, leaf) = saved_worker_after_move(state.path(), &mut log);
+            std::fs::remove_dir_all(leaf.join("project-action")).unwrap();
+            if !sibling {
+                std::fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+            }
+            let db = rusqlite::Connection::open(database_in(state.path())).unwrap();
+            if interrupted {
+                db.execute(
+                    "UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key='process_group:writer'",
+                    [],
+                )
+                .unwrap();
+            }
+            db.execute_batch(
+                "UPDATE meta SET value=json_set(value,'$.copy','draft') WHERE key='process_group:writer';
              CREATE TRIGGER refuse_save BEFORE INSERT ON meta
              WHEN NEW.key='process_group:writer' BEGIN SELECT RAISE(ABORT,'full'); END;",
-        )
-        .unwrap();
-        let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();
-        let immediate = groups.action_uses_copy("book", "draft");
-        db.execute_batch("DROP TRIGGER refuse_save").unwrap();
-        groups.confirm_vacancies(|owner, group| store.save_vacant_group(owner, group));
-        groups.release_drained_copies(|owner, copy, kind| store.release_group_copy(owner, copy, kind));
-        let saved_json = serde_json::to_value(&store.saved_groups().unwrap()["writer"]).unwrap();
-        let after_restart_no_access = recover_control_groups(&store, root.join("missing"), &mut log)
-            .unwrap()
-            .action_uses_copy("book", "draft");
-        assert!(immediate);
-        assert!(!saved_json["copy"].is_string(), "{saved_json}");
-        assert!(!after_restart_no_access);
+            )
+            .unwrap();
+            let mut groups = recover_control_groups(&store, root.clone(), &mut log).unwrap();
+            let immediate = groups.action_uses_copy("book", "draft");
+            db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+            groups.confirm_vacancies(|owner, group| store.save_vacant_group(owner, group));
+            groups.release_drained_copies(|owner, copy, kind| store.release_group_copy(owner, copy, kind));
+            assert!(!groups.action_uses_copy("book", "draft"));
+            let saved_json = serde_json::to_value(&store.saved_groups().unwrap()["writer"]).unwrap();
+            let after_restart_no_access = recover_control_groups(&store, root.join("missing"), &mut log)
+                .unwrap()
+                .action_uses_copy("book", "draft");
+            assert!(immediate, "interrupted={interrupted}, sibling={sibling}");
+            assert!(saved_json["copy"].is_null(), "{saved_json}");
+            assert!(!after_restart_no_access);
+        }
     }
 
     #[test]
