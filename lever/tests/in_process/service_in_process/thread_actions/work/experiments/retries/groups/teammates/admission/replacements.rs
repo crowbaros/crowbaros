@@ -614,7 +614,7 @@ fn approve_writers(work: &mut Working, card: &Value, writers: &[Value]) {
     }
 }
 
-fn check_reader_replaced(work: &mut Working, writer: Value) {
+fn check_reader_replaced(work: &mut Working, writer: Value, limits: i64) {
     finish_report(work, 3);
     assert_eq!(standing_limits(work), 0);
     assert_eq!(
@@ -623,7 +623,7 @@ fn check_reader_replaced(work: &mut Working, writer: Value) {
              JOIN tasks original ON original.id=m.value->>'$.kept'
              WHERE held.replaced_turn=3 AND original.replaced_turn=3"
         ),
-        1
+        limits
     );
     let reply = asking::reply(&mut work.pair, asking::request("after-approval", &[writer]));
     assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], "parent", "{reply}");
@@ -640,7 +640,7 @@ fn replacing_a_kept_reader_clears_its_limit_when_a_teammate_took_the_other_choic
                 choices.push(asking::assign("fake"));
             }
             approve_choices(&mut work, "replace", &choices, None);
-            check_reader_replaced(&mut work, writer);
+            check_reader_replaced(&mut work, writer, 1);
         }
     }
 }
@@ -682,7 +682,7 @@ fn replacing_a_kept_reader_after_a_teammate_starts_still_clears_the_limit() {
     work.opens(child, 1, MODEL);
     work.finishes(child, 1);
     approve_writers(&mut work, &card, &writers);
-    check_reader_replaced(&mut work, writer);
+    check_reader_replaced(&mut work, writer, 1);
 }
 
 #[test]
@@ -851,5 +851,47 @@ fn replacing_a_kept_reader_at_the_same_access_carries_the_limit_to_the_new_choic
         );
         let reply = asking::reply(&mut work.pair, asking::request("after-approval", &[writer]));
         assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], "parent", "{reply}");
+    }
+}
+
+#[test]
+fn replacing_one_kept_reader_clears_the_limits_of_both_refused_members() {
+    for has_role in [true, false] {
+        for dependent_copy in [false, true] {
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let copy = as_reviewer(experiment(), has_role);
+            let mut initial = vec![reader, copy.clone()];
+            let missing = as_reviewer(
+                with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}})),
+                has_role,
+            );
+            let second = if dependent_copy {
+                initial.push(copy.clone());
+                let mut dependent = copy;
+                dependent["after"] = json!([2]);
+                dependent
+            } else {
+                missing.clone()
+            };
+            let mut work = failed_group(&initial);
+            let other = named(asking::asks("opencode", "files-only"), "researcher");
+            let card = group_card(&mut work, "partial", &[other.clone(), missing, second]);
+            let given = allow_group(&mut work, &card);
+            assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
+            assert!(given["tasks"][2]["refusal"].is_string(), "{given}");
+            let child = given["tasks"][0]["child"].as_str().unwrap();
+            work.opens(child, 1, other["model"].as_str().unwrap());
+            work.finishes(child, 1);
+            finish_report(&mut work, 2);
+            assert_eq!(standing_limits(&work), 1);
+
+            let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+            let mut choices = vec![writer.clone()];
+            if !has_role {
+                choices.push(asking::assign("fake"));
+            }
+            approve_choices(&mut work, "replace", &choices, None);
+            check_reader_replaced(&mut work, writer, 2);
+        }
     }
 }

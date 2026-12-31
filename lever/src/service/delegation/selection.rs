@@ -401,12 +401,12 @@ fn keep_unassigned_choices(
             .filter(|(start, item)| same_role(item, index) && !same_role(item, *start))
             .peekable();
         if shared.peek().is_some()
-            && let Some((owner, limit)) = shared
+            && let Some((_, limit)) = shared
                 .chain(&kept)
                 .filter(|(_, item)| same_role(item, index) && item.target.access.limited())
                 .min_by_key(|(owner, _)| *owner != index)
         {
-            let kept = (*owner == index).then(|| limit.task.clone());
+            let kept = protected.contains(limit.task.as_str()).then(|| limit.task.clone());
             request.unapproved.insert(
                 index,
                 Some(RefusedLimit {
