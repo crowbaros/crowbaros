@@ -887,9 +887,9 @@ impl CgroupManager {
         if member.pid == member.group && self.ending_groups.contains_key(&(member.group, member.started)) {
             return None;
         }
-        let owner = self.fallback_owner(member, || member.exited()).ok()??;
-        self.observe_exiting_command(&owner, member);
-        Some((owner, Some(member)))
+        let owner = self.fallback_owner(member, || member.exited()).ok()?;
+        self.observe_exiting_command(owner.as_deref(), member);
+        Some((owner?, Some(member)))
     }
 
     /// The thread a running process belongs to: by its control group, or,

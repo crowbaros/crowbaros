@@ -108,6 +108,7 @@ struct History {
 }
 
 struct UnresolvedGroup {
+    member: sys::GroupMember,
     sources: std::collections::HashSet<Identity>,
     handle: Option<Arc<sys::GroupHandle>>,
 }
@@ -139,11 +140,28 @@ impl History {
         self.commands.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn unresolved_sources(&self) -> Vec<Identity> {
+    fn unresolved_exit(&self, member: sys::GroupMember) -> Vec<Identity> {
+        let groups = self.unresolved.lock().unwrap_or_else(PoisonError::into_inner);
+        groups
+            .iter()
+            .filter(|&(&id, group)| {
+                let observed = group.member;
+                observed.session == member.session
+                    && observed.group == member.group
+                    && ((observed.pid, observed.started) == (member.pid, member.started)
+                        || member.belongs_to(id).unwrap_or(false)
+                            && sys::GroupHandle::current(group.handle.as_deref(), id).unwrap_or(false))
+            })
+            .flat_map(|(_, group)| group.sources.iter().copied())
+            .collect()
+    }
+
+    fn unresolved_sources(&self, manager: &CgroupManager) -> Vec<Identity> {
         let mut groups = self.unresolved.lock().unwrap_or_else(PoisonError::into_inner);
         groups.retain(|&id, group| sys::GroupHandle::current(group.handle.as_deref(), id).unwrap_or(true));
         groups
             .values()
+            .filter(|group| !matches!(manager.registered_owner(group.member, None), Ok(Some(_))))
             .flat_map(|group| group.sources.iter().copied())
             .collect()
     }
@@ -850,48 +868,68 @@ impl CgroupManager {
         }
     }
 
-    pub(super) fn observe_exiting_command(&self, thread: &str, member: sys::GroupMember) {
+    pub(super) fn observe_exiting_command(&self, owner: Option<&str>, member: sys::GroupMember) {
         let root = (member.pid, member.started);
-        if self.command_owner(root) != Some(thread) {
-            return;
+        let recorded = self.command_owner(root);
+        for (thread, placement) in &self.groups.assigned {
+            if owner.is_some_and(|owner| owner != thread) {
+                continue;
+            }
+            let Some(history) = placement.history.as_deref() else {
+                continue;
+            };
+            let source = if recorded == Some(thread) {
+                history.commands().get(&root).copied()
+            } else {
+                None
+            };
+            let sources = source.map_or_else(|| history.unresolved_exit(member), |source| vec![source]);
+            if sources.is_empty() {
+                continue;
+            }
+            let private = source.filter(|_| member.session == member.pid);
+            self.observe_survivors(thread, history, member, private, &sources);
         }
-        let Some(history) = self.command_history(thread) else {
-            return;
-        };
-        let Some(source) = history.commands().get(&root).copied() else {
-            return;
-        };
+    }
+
+    fn observe_survivors(
+        &self,
+        thread: &str,
+        history: &History,
+        member: sys::GroupMember,
+        private: Option<Identity>,
+        sources: &[Identity],
+    ) {
         let Some((survivors, incomplete)) = member.survivors_before_reap() else {
             return;
         };
-        let mut unresolved = std::collections::HashSet::new();
+        let mut unresolved = HashMap::new();
         if incomplete {
-            unresolved.insert(member.group);
+            unresolved.insert(member.group, member);
         }
-        let private_session = member.session == member.pid;
         for process in survivors {
             let id = (process.pid, process.started);
             if self.command_owner(id).is_some()
                 || matches!(self.pid_cgroup_owner(id.0), Ok(Some(_)))
                 || matches!(
-                    self.registered_owner(process.member(), private_session.then_some(thread)),
-                    Ok(Some(owner)) if !private_session || owner != thread
+                    self.registered_owner(process.member(), Some(thread)),
+                    Ok(Some(owner)) if owner != thread
                 )
             {
                 continue;
             }
-            if private_session {
+            if let Some(source) = private {
                 history.commands().entry(id).or_insert(source);
             } else if !self
                 .record_command_branch(thread, history, process, None)
                 .is_ok_and(|branch| matches!(branch, CommandBranch::Recorded | CommandBranch::EarlierPeer))
             {
-                unresolved.insert(process.group);
+                unresolved.insert(process.group, process.member());
             }
         }
-        for pid in unresolved {
+        for (pid, observed) in unresolved {
             let group = if member.pid == pid {
-                root
+                (member.pid, member.started)
             } else {
                 (pid, sys::start_time(pid).unwrap_or_default())
             };
@@ -901,17 +939,18 @@ impl CgroupManager {
                 .unwrap_or_else(PoisonError::into_inner)
                 .entry(group)
                 .or_insert_with(|| UnresolvedGroup {
+                    member: observed,
                     sources: Default::default(),
                     handle: sys::GroupHandle::capture(group.0, group.1),
                 })
                 .sources
-                .insert(source);
+                .extend(sources);
         }
     }
 
     pub(super) fn unresolved_commands(&self, thread: &str) -> bool {
         self.command_history(thread)
-            .is_some_and(|history| !history.unresolved_sources().is_empty())
+            .is_some_and(|history| !history.unresolved_sources(self).is_empty())
     }
 
     fn surviving_commands(&self, thread: &str) -> impl Iterator<Item = &Origin> {
@@ -923,7 +962,7 @@ impl CgroupManager {
             history?.commands().get(&id).copied()
         });
         known
-            .chain(history.into_iter().flat_map(History::unresolved_sources))
+            .chain(history.into_iter().flat_map(|history| history.unresolved_sources(self)))
             .filter_map(move |source| Some(&history?.earlier.get(&source)?.origin))
     }
 
