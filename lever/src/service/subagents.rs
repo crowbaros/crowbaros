@@ -209,7 +209,12 @@ impl Service {
                     .then(|| HelperStop::Thread(Instant::now()));
             }
             if launch.turn.is_some() {
-                return self.stop_for_identified_launch(thread_id, harness_subagent_id, recorded_turn);
+                return self.stop_for_identified_launch(
+                    thread_id,
+                    harness_subagent_id,
+                    recorded_turn,
+                    self.launcher_session(thread_id, harness_subagent_id),
+                );
             }
         }
         if self
@@ -304,12 +309,18 @@ impl Service {
         Some((recorded_turn, record))
     }
 
-    fn stop_for_identified_launch(&self, thread: &str, session: &str, turn: u64) -> Option<HelperStop> {
+    fn stop_for_identified_launch(
+        &self,
+        thread: &str,
+        session: &str,
+        turn: u64,
+        launcher: Option<&str>,
+    ) -> Option<HelperStop> {
         let record = self.recorded();
         if let Some(when) = record.stop_for_launch(thread, turn) {
             return Some(HelperStop::Thread(when));
         }
-        let launcher = self.launcher_session(thread, session)?;
+        let launcher = launcher?;
         if let Some((owner, scope)) = record.unsaved_launch_stop(thread, launcher) {
             return (owner == turn).then_some(scope);
         }
@@ -322,7 +333,13 @@ impl Service {
         record.stop_over_launcher(thread, launcher, session, turn)
     }
 
-    fn stops_for_launch(&self, thread: &str, pending: u64, owner: Option<u64>) -> HashMap<String, HelperStop> {
+    fn stops_for_launch(
+        &self,
+        thread: &str,
+        pending: u64,
+        owner: Option<u64>,
+        launchers: &HashMap<String, String>,
+    ) -> HashMap<String, HelperStop> {
         let record = self.recorded();
         let helpers = record.awaiting_launch(thread, pending);
         let by_session: HashMap<_, _> = helpers.iter().filter_map(|h| Some((h.current_session?, h))).collect();
@@ -331,17 +348,19 @@ impl Service {
         let mut stopped = Vec::new();
         for helper in &helpers {
             let turn = owner.unwrap_or(helper.turn);
-            let launcher = helper
-                .current_session
-                .and_then(|session| self.launcher_session(thread, session))
-                .and_then(|session| by_session.get(session));
-            let stop = if let Some(parent) = launcher {
+            let launcher = helper.current_session.and_then(|session| {
+                launchers
+                    .get(session)
+                    .map(String::as_str)
+                    .or_else(|| self.launcher_session(thread, session))
+            });
+            let stop = if let Some(parent) = launcher.and_then(|session| by_session.get(session)) {
                 if owner.unwrap_or(parent.turn) == turn {
                     children.entry(parent.id).or_default().push(helper.id);
                 }
                 record.stop_for_launch(thread, turn).map(HelperStop::Thread)
             } else if let Some(session) = helper.current_session {
-                self.stop_for_identified_launch(thread, session, turn)
+                self.stop_for_identified_launch(thread, session, turn, launcher)
             } else {
                 record.stop_for_launch(thread, turn).map(HelperStop::Thread)
             };
@@ -367,10 +386,11 @@ impl Service {
         pending: u64,
         parent: Option<u64>,
         owner: Option<u64>,
+        launchers: HashMap<String, String>,
         log: &mut Log,
     ) -> Effects {
         let stops = if parent.is_none() {
-            self.stops_for_launch(thread, pending, owner)
+            self.stops_for_launch(thread, pending, owner, &launchers)
         } else {
             HashMap::new()
         };
@@ -405,6 +425,7 @@ impl Service {
                     pending,
                     owner,
                     helpers: stops.into_keys().collect(),
+                    launchers,
                     scope: HelperStop::Individual,
                 }));
                 updates
@@ -426,7 +447,7 @@ impl Service {
         launch: &StoppedLaunch,
         log: &mut Log,
     ) -> Result<Vec<Broadcast>, String> {
-        let stops = self.stops_for_launch(&launch.thread, launch.pending, launch.owner);
+        let stops = self.stops_for_launch(&launch.thread, launch.pending, launch.owner, &launch.launchers);
         let stop_for = |id: &str| {
             HelperStop::combine(
                 stops.get(id).copied(),

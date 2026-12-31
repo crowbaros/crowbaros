@@ -1001,6 +1001,7 @@ pub enum HarnessEvent {
         pending: u64,
         parent: Option<u64>,
         turn: Option<u64>,
+        launchers: HashMap<String, String>,
     },
     LaunchedPrompt {
         thread_id: String,

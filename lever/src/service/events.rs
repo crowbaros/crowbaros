@@ -437,7 +437,14 @@ impl Service {
                 }
                 let mut changes = Effects::default();
                 for (pending, owner) in self.turns.launch_event(&thread_id, event) {
-                    changes.extend(self.identify_launch(&thread_id, pending, owner.pending(), Some(owner.turn()), log));
+                    changes.extend(self.identify_launch(
+                        &thread_id,
+                        pending,
+                        owner.pending(),
+                        Some(owner.turn()),
+                        Default::default(),
+                        log,
+                    ));
                 }
                 changes
             }
@@ -446,11 +453,12 @@ impl Service {
                 pending,
                 parent,
                 turn,
+                launchers,
             } => {
                 if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
                     return Effects::default();
                 }
-                self.identify_launch(&thread_id, pending, parent, turn, log)
+                self.identify_launch(&thread_id, pending, parent, turn, launchers, log)
             }
             HarnessEvent::LaunchedPrompt {
                 thread_id,

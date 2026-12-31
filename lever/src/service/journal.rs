@@ -52,6 +52,7 @@ pub(super) struct StoppedLaunch {
     pub(super) pending: u64,
     pub(super) owner: Option<u64>,
     pub(super) helpers: BTreeSet<String>,
+    pub(super) launchers: HashMap<String, String>,
     pub(super) scope: HelperStop,
 }
 

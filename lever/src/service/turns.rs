@@ -5519,7 +5519,7 @@ mod tests {
             ))
             .unwrap();
         }
-        service.identify_launch("thread", run, None, Some(2), &mut log);
+        service.identify_launch("thread", run, None, Some(2), Default::default(), &mut log);
         assert_eq!(service.recorded().stop_pending(None), reject.is_some());
         assert!(!service.recorded().work_stop_pending("thread"));
         assert!(
@@ -5647,7 +5647,7 @@ mod tests {
             };
             let assign = |s: &mut Service, log: &mut Log| {
                 if pending {
-                    s.identify_launch("thread", run, None, Some(1), log);
+                    s.identify_launch("thread", run, None, Some(1), Default::default(), log);
                 } else {
                     start(s, log);
                 }
@@ -5766,7 +5766,7 @@ mod tests {
                     .and_then(WorkingSubagent::thread_stop)
             };
             let asked = stopped_at(&service);
-            service.identify_launch("thread", pending, None, Some(owner), &mut log);
+            service.identify_launch("thread", pending, None, Some(owner), Default::default(), &mut log);
             if whole_thread {
                 assert!(asked.is_some());
                 assert_eq!(stopped_at(&service), asked);
@@ -5838,7 +5838,7 @@ mod tests {
             assert!(!service.recorded().request_comes_too_late("thread", Some("reader")));
             assert!(service.track_command("thread", 1, Some(&record.id), "run", &ActState::Background));
             let parent = crate::harness::SubagentLaunch::next_id();
-            service.identify_launch("thread", pending, Some(parent), Some(2), &mut log);
+            service.identify_launch("thread", pending, Some(parent), Some(2), Default::default(), &mut log);
             assert_eq!(service.recorded().subagent_turn("thread", "reader").unwrap(), Some(2));
             assert!(service.recorded().launch_pending("thread", &record.id));
             assert!(
@@ -5853,7 +5853,7 @@ mod tests {
             let command = &service.turns.moved_commands["thread"]["run"];
             assert_eq!(command.turn, 2);
             assert!(command.stop_asked.is_none());
-            service.identify_launch("thread", parent, None, Some(owner), &mut log);
+            service.identify_launch("thread", parent, None, Some(owner), Default::default(), &mut log);
             assert!(!service.recorded().launch_pending("thread", &record.id));
             assert_eq!(service.recorded().subagent_stop_asked(&record.id), owner == stopped);
             assert_eq!(
