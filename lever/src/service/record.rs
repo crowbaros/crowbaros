@@ -1355,7 +1355,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn helper_stop_time(&self, thread: &str, turn: u64) -> Instant {
-        self.turns.launch_stop_time(thread, turn).unwrap_or_else(Instant::now)
+        self.turns.inherited_stop(thread, turn).unwrap_or_else(Instant::now)
     }
 
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
@@ -1377,8 +1377,8 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn stop_for_launch(&self, thread: &str, turn: u64) -> Option<Instant> {
         self.turns
-            .launch_stop_time(thread, turn)
-            .or_else(|| (self.stop_caught(thread, turn) || self.turn_stopped(thread, turn)).then(Instant::now))
+            .inherited_stop(thread, turn)
+            .or_else(|| (self.turn_stopping(thread, turn) || self.turn_stopped(thread, turn)).then(Instant::now))
     }
 
     pub(super) fn stopped_launch(&self, thread_id: &str, child: &str, turn: u64) -> bool {
@@ -2250,6 +2250,17 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, Option<TurnOrigin>)>, String> {
         self.store.latest_turn(thread_id)
+    }
+
+    pub(super) fn knows_turn(&self, thread: &str, turn: u64) -> bool {
+        self.turns.knows_turn(thread, turn)
+            || self.turns.working_subagents().any(|helper| {
+                helper.thread_id == thread
+                    && self
+                        .journal
+                        .stopped_launch(thread, &helper.subagent_id)
+                        .is_some_and(|(owner, _)| owner == turn)
+            })
     }
 
     pub(super) fn turn_state(&self, thread_id: &str, turn: u64) -> Result<Option<TurnState>, String> {

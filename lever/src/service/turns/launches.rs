@@ -5,7 +5,7 @@ use std::time::Instant;
 #[derive(Default)]
 pub(super) struct SessionLaunches {
     pub(super) root: Option<u64>,
-    calls: HashMap<u64, LaunchSender>,
+    calls: HashMap<u64, Option<Source>>,
     runs: HashMap<u64, Source>,
     candidates: HashMap<u64, Vec<Candidate>>,
     pub(super) stopped: HashMap<u64, Instant>,
@@ -20,62 +20,96 @@ pub(super) struct ParentStop {
 #[derive(Clone, Copy)]
 struct Candidate {
     call: Option<u64>,
-    sender: LaunchSender,
+    sender: Option<Source>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::service) enum Source {
     Known(u64),
+    Stopped { turn: u64, asked: Instant },
     Pending { display: u64, run: u64 },
 }
 
 impl Source {
     pub(in crate::service) fn turn(self) -> u64 {
         match self {
-            Self::Known(turn) | Self::Pending { display: turn, .. } => turn,
+            Self::Known(turn) | Self::Stopped { turn, .. } | Self::Pending { display: turn, .. } => turn,
         }
     }
 
     pub(in crate::service) fn pending(self) -> Option<u64> {
         match self {
-            Self::Known(_) => None,
+            Self::Known(_) | Self::Stopped { .. } => None,
             Self::Pending { run, .. } => Some(run),
+        }
+    }
+
+    pub(in crate::service) fn stopped(self) -> Option<Instant> {
+        match self {
+            Self::Stopped { asked, .. } => Some(asked),
+            _ => None,
         }
     }
 }
 
 impl SessionLaunches {
+    pub(super) fn reopen(&mut self, turn: u64) -> bool {
+        self.parent_stop = None;
+        let Some(asked) = self.stopped.remove(&turn) else {
+            return false;
+        };
+        for source in self
+            .calls
+            .values_mut()
+            .flatten()
+            .chain(
+                self.candidates
+                    .values_mut()
+                    .flatten()
+                    .filter_map(|candidate| candidate.sender.as_mut()),
+            )
+            .chain(self.runs.values_mut())
+        {
+            if *source == Source::Known(turn) {
+                *source = Source::Stopped { turn, asked };
+            }
+        }
+        true
+    }
+
     pub(super) fn stop(&mut self, turn: Option<u64>, now: Instant) {
         if let Some(turn) = turn {
             self.stopped.entry(turn).or_insert(now);
             return;
         }
-        let senders = self
+        let owners = self
             .calls
             .values()
-            .chain(self.candidates.values().flatten().map(|candidate| &candidate.sender))
-            .filter_map(|sender| match sender {
-                LaunchSender::Turn(turn) => Some(*turn),
+            .flatten()
+            .chain(
+                self.candidates
+                    .values()
+                    .flatten()
+                    .filter_map(|candidate| candidate.sender.as_ref()),
+            )
+            .chain(self.runs.values())
+            .filter_map(|source| match source {
+                Source::Known(turn) => Some(*turn),
                 _ => None,
             });
-        let owners = self.runs.values().filter_map(|source| match source {
-            Source::Known(turn) => Some(*turn),
-            Source::Pending { .. } => None,
-        });
-        for turn in self.root.into_iter().chain(senders).chain(owners) {
+        for turn in self.root.into_iter().chain(owners) {
             self.stopped.entry(turn).or_insert(now);
         }
     }
 
     pub(super) fn source(&self, call: u64) -> Option<Source> {
-        self.sender_source(self.calls.get(&call)?)
+        self.sender_source(*self.calls.get(&call)?)
     }
 
-    fn sender_source(&self, sender: &LaunchSender) -> Option<Source> {
-        match sender {
-            LaunchSender::Turn(turn) => Some(Source::Known(*turn)),
-            LaunchSender::Helper(parent) => self.owner(*parent),
-            LaunchSender::Unknown | LaunchSender::Session => None,
+    fn sender_source(&self, sender: Option<Source>) -> Option<Source> {
+        match sender? {
+            Source::Pending { run, .. } => self.owner(run),
+            source => Some(source),
         }
     }
 
@@ -104,7 +138,7 @@ impl SessionLaunches {
                 return false;
             };
             for candidate in calls {
-                match self.sender_source(&candidate.sender) {
+                match self.sender_source(candidate.sender) {
                     Some(Source::Known(turn)) if !self.stopped.contains_key(&turn) && allowed(turn) => {}
                     Some(Source::Pending { run, .. }) => todo.push(run),
                     _ => return false,
@@ -165,12 +199,13 @@ impl SessionLaunches {
             if candidates.len() < 2 {
                 continue;
             }
-            let Some(source @ Source::Known(_)) = self.sender_source(&candidates[0].sender) else {
+            let Some(source @ (Source::Known(_) | Source::Stopped { .. })) = self.sender_source(candidates[0].sender)
+            else {
                 continue;
             };
             if candidates[1..]
                 .iter()
-                .all(|candidate| self.sender_source(&candidate.sender) == Some(source))
+                .all(|candidate| self.sender_source(candidate.sender) == Some(source))
             {
                 self.candidates.remove(&run);
                 self.runs.insert(run, source);
@@ -184,11 +219,10 @@ impl SessionLaunches {
         match event {
             LaunchEvent::Sent { call, sender } => {
                 let source = match sender {
-                    LaunchSender::Session => self.root.map_or(LaunchSender::Unknown, LaunchSender::Turn),
-                    LaunchSender::Helper(parent) if parent >= call || !self.runs.contains_key(&parent) => {
-                        LaunchSender::Unknown
-                    }
-                    other => other,
+                    LaunchSender::Session => self.root.map(Source::Known),
+                    LaunchSender::Turn(turn) => Some(Source::Known(turn)),
+                    LaunchSender::Helper(parent) if parent < call => self.owner(parent),
+                    _ => None,
                 };
                 self.calls.entry(call).or_insert(source);
             }
@@ -234,6 +268,48 @@ impl SessionLaunches {
 mod tests {
     use super::*;
     use LaunchEvent::{Finished, Matched, Sent, Started};
+
+    #[test]
+    fn a_reopened_turn_preserves_the_prior_senders_deadline_through_an_uncertain_launch() {
+        for winner in [1, 2] {
+            let mut launches = SessionLaunches {
+                root: Some(7),
+                ..Default::default()
+            };
+            let first = Instant::now();
+            launches.observe(Sent {
+                call: 1,
+                sender: LaunchSender::Session,
+            });
+            launches.stop(None, first);
+            assert!(launches.reopen(7));
+            launches.observe(Sent {
+                call: 2,
+                sender: LaunchSender::Session,
+            });
+            launches.observe(Started {
+                run: 3,
+                calls: vec![1, 2],
+            });
+            launches.observe(Sent {
+                call: 4,
+                sender: LaunchSender::Helper(3),
+            });
+            launches.observe(Started { run: 5, calls: vec![4] });
+            assert!(!launches.all_senders(3, |_| true));
+            assert_eq!(launches.owner(5).unwrap().pending(), Some(3));
+            launches.observe(Matched { run: 3, call: winner });
+            let second = first + std::time::Duration::from_secs(1);
+            launches.stop(None, second);
+            assert!(launches.reopen(7));
+            let expected = if winner == 1 { first } else { second };
+            for run in [3, 5] {
+                let owner = launches.owner(run).unwrap();
+                assert_eq!(owner.turn(), 7);
+                assert_eq!(owner.stopped(), Some(expected));
+            }
+        }
+    }
 
     #[test]
     fn goal_shutdown_the_first_confirmed_candidate_owns_a_run_and_its_descendants() {

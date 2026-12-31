@@ -623,9 +623,9 @@ enum CommandStop {
 }
 
 impl CommandStop {
-    fn wait_from(self, parent: Option<Instant>) -> Option<Instant> {
-        match (self, parent) {
-            (Self::Thread(asked), Some(turn)) => Some(asked.max(turn)),
+    fn wait_from(self, latest: Option<Instant>) -> Option<Instant> {
+        match (self, latest) {
+            (Self::Thread(asked), Some(latest)) => Some(asked.max(latest)),
             _ => self.asked(),
         }
     }
@@ -639,8 +639,8 @@ impl CommandStop {
 }
 
 enum StopUntil {
-    PersonalMessage,
-    NextTurn,
+    PersonalMessage(Instant),
+    NextTurn(Instant),
 }
 
 #[derive(Default)]
@@ -1125,8 +1125,8 @@ impl TurnTracker {
             TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
         ) {
             self.session_ran(&thread_id, turn.turn);
-            if turn.stop_asked.is_none() {
-                self.session_launches(&thread_id).parent_stop = None;
+            if turn.stop_asked.is_none() && self.session_launches(&thread_id).reopen(turn.turn) {
+                self.lift_held_stop(&thread_id);
             }
         }
         if turn.from_person {
@@ -1496,22 +1496,50 @@ impl TurnTracker {
             || !self.moved_commands_were_asked_to_stop(thread)
     }
 
-    pub(super) fn moved_command_stops(&self) -> impl Iterator<Item = Instant> {
-        self.moved_commands.iter().flat_map(|(thread, commands)| {
-            let parent = self.working_turn(thread).and_then(WorkingTurn::stop_time);
+    pub(super) fn latest_stops(&self) -> HashMap<String, Instant> {
+        let mut latest = HashMap::new();
+        let mut record = |thread: &str, asked: Option<Instant>| {
+            if let Some(asked) = asked
+                && latest.get(thread).is_none_or(|&prior| asked > prior)
+            {
+                latest.insert(thread.to_owned(), asked);
+            }
+        };
+        for (thread, turn) in self.working_turns() {
+            record(thread, turn.stop_time());
+            record(thread, turn.waiting_prompt().and_then(WorkingTurn::stop_time));
+        }
+        for helper in self.working_subagents() {
+            record(&helper.thread_id, helper.thread_stop());
+        }
+        for (thread, commands) in &self.moved_commands {
+            for command in commands.values() {
+                record(thread, command.stop_asked.and_then(CommandStop::asked));
+            }
+        }
+        latest
+    }
+
+    pub(super) fn moved_command_stops(&self, latest: &HashMap<String, Instant>) -> impl Iterator<Item = Instant> {
+        self.moved_commands.iter().flat_map(move |(thread, commands)| {
+            let last = latest.get(thread).copied();
             commands
                 .values()
-                .filter_map(move |command| command.stop_asked?.wait_from(parent))
+                .filter_map(move |command| command.stop_asked?.wait_from(last))
         })
     }
 
     pub(super) fn overdue_commands(&mut self, timeout: Duration) -> Vec<(String, Option<String>)> {
         let mut overdue = Vec::new();
+        if self.moved_commands.is_empty() {
+            return overdue;
+        }
+        let latest = self.latest_stops();
         for (thread, commands) in &mut self.moved_commands {
-            let parent = self.working_turns.get(thread).and_then(WorkingTurn::stop_time);
+            let last = latest.get(thread).copied();
             for (call, command) in commands {
                 let Some(stop) = command.stop_asked else { continue };
-                if let Some(asked) = stop.wait_from(parent)
+                if let Some(asked) = stop.wait_from(last)
                     && asked.elapsed() >= timeout
                 {
                     let scoped = matches!(stop, CommandStop::Scoped(_));
@@ -1545,18 +1573,61 @@ impl TurnTracker {
             .chain(self.moved_commands.keys())
     }
 
+    fn confirmed_owners<'a>(&'a self, thread: &'a str) -> impl Iterator<Item = u64> + 'a {
+        let helpers = self
+            .working_subagents()
+            .filter(move |sub| sub.thread_id == thread)
+            .map(|sub| (Some(sub.subagent_id.as_str()), sub.turn));
+        let runs = self
+            .harness_children
+            .get(thread)
+            .into_iter()
+            .flat_map(|sessions| sessions.values().flatten())
+            .map(|run| (Some(run.subagent_id.as_str()), run.turn));
+        let commands = self
+            .moved_commands
+            .get(thread)
+            .into_iter()
+            .flat_map(|commands| commands.values())
+            .map(|command| (command.subagent.as_deref(), command.turn));
+        helpers.chain(runs).chain(commands).filter_map(move |(helper, turn)| {
+            (!helper.is_some_and(|id| self.launch_pending(thread, id))).then_some(turn)
+        })
+    }
+
+    pub(super) fn knows_turn(&self, thread: &str, turn: u64) -> bool {
+        self.working_prompt(thread, turn).is_some()
+            || self.session_turn(thread) == Some(turn)
+            || self.confirmed_owners(thread).any(|owner| owner == turn)
+            || self
+                .task_parents
+                .values()
+                .any(|(parent, owner)| parent == thread && *owner == Some(turn))
+            || self.waiting_requests().any(|wait| {
+                wait.thread_id == thread
+                    && wait.turn == turn
+                    && !wait
+                        .record
+                        .subagent
+                        .as_deref()
+                        .is_some_and(|id| self.launch_pending(thread, id))
+            })
+    }
+
     /// Notes when a thread's working subagents were asked to stop: those of
     /// `requested_turn`, or all of them when it names none.
     fn ask_subagents_to_stop(&mut self, thread_id: &str, requested_turn: Option<u64>, now: Instant) -> HelperStops {
-        let launches = self.launches.entry(thread_id.into()).or_default();
-        launches.stop(requested_turn, now);
-        let pending = self.pending_helpers.get(thread_id);
-        let mut includes = |id: &str, owner| {
-            let known = !pending.is_some_and(|ids| ids.contains_key(id));
-            if requested_turn.is_none() && known {
+        self.session_launches(thread_id).stop(requested_turn, now);
+        if requested_turn.is_none() {
+            let owners: HashSet<_> = self.confirmed_owners(thread_id).collect();
+            let launches = self.session_launches(thread_id);
+            for owner in owners {
                 launches.stop(Some(owner), now);
             }
-            requested_turn.is_none_or(|turn| known && turn == owner)
+        }
+        let pending = self.pending_helpers.get(thread_id);
+        let includes = |id: &str, owner| {
+            requested_turn.is_none_or(|turn| turn == owner && !pending.is_some_and(|ids| ids.contains_key(id)))
         };
         let mut stops = HelperStops::default();
         for sub in self.working_subagents.values_mut() {
@@ -1963,6 +2034,11 @@ impl TurnTracker {
         self.launches.get(thread)?.stopped.get(&turn).copied()
     }
 
+    pub(super) fn inherited_stop(&self, thread: &str, turn: u64) -> Option<Instant> {
+        self.launch_stop_time(thread, turn)
+            .or_else(|| self.held_stop_time(thread))
+    }
+
     pub(super) fn run_owner(&self, thread: &str, run: u64) -> Option<Source> {
         self.launches.get(thread)?.owner(run)
     }
@@ -2019,20 +2095,29 @@ impl TurnTracker {
             })
     }
 
-    fn hold_stop(&mut self, thread_id: String) {
-        self.held_stops.entry(thread_id).or_insert(StopUntil::PersonalMessage);
+    pub(super) fn held_stop_time(&self, thread_id: &str) -> Option<Instant> {
+        match self.held_stops.get(thread_id)? {
+            StopUntil::PersonalMessage(asked) | StopUntil::NextTurn(asked) => Some(*asked),
+        }
+    }
+
+    fn hold_stop(&mut self, thread_id: String, asked: Instant) {
+        self.held_stops
+            .entry(thread_id)
+            .or_insert(StopUntil::PersonalMessage(asked));
     }
 
     fn hold_assignment_stop(&mut self, thread_id: &str) {
-        self.held_stops.insert(thread_id.into(), StopUntil::NextTurn);
+        let asked = self.held_stop_time(thread_id).unwrap_or_else(Instant::now);
+        self.held_stops.insert(thread_id.into(), StopUntil::NextTurn(asked));
     }
 
     pub(super) fn stop_held_for_assignment(&self, thread_id: &str) -> bool {
-        matches!(self.held_stops.get(thread_id), Some(StopUntil::NextTurn))
+        matches!(self.held_stops.get(thread_id), Some(StopUntil::NextTurn(_)))
     }
 
     pub(super) fn personal_message_accepted(&mut self, thread_id: &str) {
-        if matches!(self.held_stops.get(thread_id), Some(StopUntil::PersonalMessage)) {
+        if matches!(self.held_stops.get(thread_id), Some(StopUntil::PersonalMessage(_))) {
             self.lift_held_stop(thread_id);
         }
     }
@@ -3109,7 +3194,7 @@ impl Service {
             self.discovery.mark_pending_sends_stopped(thread_id);
         }
 
-        let now = Instant::now();
+        let now = self.turns.held_stop_time(thread_id).unwrap_or_else(Instant::now);
         let mut helpers = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
         for (id, owner) in self.record().stop_launches(thread_id, requested_turn, now) {
             if let Some(turn) = owner {
@@ -3146,7 +3231,7 @@ impl Service {
         let stopped_helpers = !helpers.matched.is_empty();
         let stops_beside = stopped_helpers || !commands_to_stop.is_empty();
         if hold && leaves_nothing && (current || stops_beside) {
-            self.turns.hold_stop(thread_id.to_string());
+            self.turns.hold_stop(thread_id.to_string(), now);
         } else if current && stopped_helpers && requested_turn.is_some() {
             self.turns
                 .current_helper_stops
@@ -3194,10 +3279,12 @@ impl Service {
             return changed;
         }
         let ends_harness = self.turns.stop_deadline_ends_harness(thread, turn, helper);
-        let launch_stop = self.turns.launch_stop_time(thread, turn);
+        let launch_stop = helper
+            .and_then(|id| self.turns.working_subagent(id)?.thread_stop())
+            .or_else(|| self.turns.inherited_stop(thread, turn));
         let stopped = match helper {
             Some(id) => self.recorded().subagent_stop_asked(id) || self.turns.stopped_helper(thread, id),
-            None => self.recorded().turn_stopped(thread, turn),
+            None => launch_stop.is_some() || self.recorded().turn_stopped(thread, turn),
         };
         if (stopped
             || self.recorded().turn_stopping(thread, turn)
@@ -5016,7 +5103,7 @@ impl Service {
         };
         let mut active = WorkingTurn::harness(turn, meta, dispatch);
         if held {
-            let now = Instant::now();
+            let now = self.turns.held_stop_time(thread_id).unwrap_or_else(Instant::now);
             active.request_stop(thread_stopped, now);
             self.turns.session_launches(thread_id).stop(Some(turn), now);
         } else {
@@ -5296,10 +5383,13 @@ mod tests {
             turns.bind_command("thread", 1, None, call, call);
         }
         assert_eq!(turns.ask_command_to_stop("thread", "server").as_deref(), Some("server"));
-        let deadline = turns.moved_command_stops().next().unwrap();
+        let deadline = turns.moved_command_stops(&turns.latest_stops()).next().unwrap();
         turns.transfer_command_stop("thread", "server", "command");
         assert!(turns.note_moved_command("thread", 1, None, "server", &ActState::Done));
-        assert_eq!(turns.moved_command_stops().collect::<Vec<_>>(), [deadline]);
+        assert_eq!(
+            turns.moved_command_stops(&turns.latest_stops()).collect::<Vec<_>>(),
+            [deadline]
+        );
         assert_eq!(turns.ask_command_to_stop("thread", "command"), None);
         assert_eq!(
             turns.overdue_commands(Duration::ZERO),
@@ -5336,7 +5426,7 @@ mod tests {
             assert!(turns.note_moved_command("thread", 1, None, "command", &ActState::Background));
             turns.bind_command("thread", 1, None, "command", "act");
             assert_eq!(turns.ask_command_to_stop("thread", "act").as_deref(), Some("command"));
-            let first = turns.moved_command_stops().next().unwrap();
+            let first = turns.moved_command_stops(&turns.latest_stops()).next().unwrap();
             if expired {
                 assert_eq!(
                     turns.overdue_commands(Duration::ZERO),
@@ -5345,7 +5435,7 @@ mod tests {
             }
             let later = first + Duration::from_secs(1);
             assert!(turns.ask_moved_commands_to_stop("thread", None, later).is_empty());
-            assert_eq!(turns.moved_command_stops().next(), Some(first));
+            assert_eq!(turns.moved_command_stops(&turns.latest_stops()).next(), Some(first));
             assert_eq!(turns.overdue_commands(Duration::ZERO), [("thread".into(), None)]);
             assert!(turns.ask_moved_commands_to_stop("thread", None, later).is_empty());
             assert!(turns.overdue_commands(Duration::ZERO).is_empty());
@@ -6224,7 +6314,10 @@ mod tests {
         db.execute_batch("DROP TRIGGER full").unwrap();
         service.retry_stops(&mut log);
         assert!(service.track_command("thread", 2, Some(&id), "build", &ActState::Background));
-        assert_eq!(service.turns.moved_command_stops().next(), Some(asked));
+        assert_eq!(
+            service.turns.moved_command_stops(&service.turns.latest_stops()).next(),
+            Some(asked)
+        );
     }
 
     #[test]
@@ -6253,7 +6346,10 @@ mod tests {
             .working_subagent_of_session("thread", "late")
             .unwrap();
         assert_eq!((late.turn, late.thread_stop()), (1, Some(asked)));
-        assert_eq!(service.turns.moved_command_stops().next(), Some(asked));
+        assert_eq!(
+            service.turns.moved_command_stops(&service.turns.latest_stops()).next(),
+            Some(asked)
+        );
     }
 
     #[test]
@@ -6278,6 +6374,79 @@ mod tests {
         assert!(service.own_next_wait().is_some_and(|wait| !wait.is_zero()));
         service.end_turn_as_stopped("thread", 2, &mut log);
         assert_eq!(service.commands_overdue_to_stop(), [("thread".into(), None)]);
+    }
+
+    #[test]
+    fn an_expired_command_waits_for_other_work_first_asked_to_stop_with_the_thread() {
+        for helper in [false, true] {
+            let dir = TempDir::new();
+            let (mut service, db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            db.execute("UPDATE turns SET state='done'", []).unwrap();
+            assert!(service.track_command("thread", 1, None, "old", &ActState::Background));
+            service.turns.session_ran("thread", 2);
+            if helper {
+                launch_reader(&mut service, "reader", Some(2), &mut log);
+            } else {
+                assert!(service.track_command("thread", 2, None, "new", &ActState::Background));
+            }
+            let first = Instant::now().checked_sub(service.stop_timeout).unwrap();
+            assert_eq!(
+                service.turns.ask_moved_commands_to_stop("thread", Some(1), first),
+                ["old"]
+            );
+            assert_eq!(
+                service.commands_overdue_to_stop(),
+                [("thread".into(), Some("old".into()))]
+            );
+            for _ in 0..2 {
+                let reply = service.handle_stop("thread", None, &mut log).reply.unwrap();
+                assert!(reply.refusal_code().is_none());
+                assert!(service.commands_overdue_to_stop().is_empty());
+                assert!(service.own_next_wait().is_some_and(|wait| !wait.is_zero()));
+            }
+            if helper {
+                let id = service
+                    .recorded()
+                    .working_subagent_of_session("thread", "reader")
+                    .unwrap()
+                    .subagent_id
+                    .clone();
+                service.turns.take_working_subagent(&id);
+            } else {
+                assert!(service.track_command("thread", 2, None, "new", &ActState::Stopped));
+            }
+            assert_eq!(service.commands_overdue_to_stop(), [("thread".into(), None)]);
+        }
+    }
+
+    #[test]
+    fn an_expired_helper_waits_for_the_new_turns_first_stop_in_either_arrival_order() {
+        for before in [false, true] {
+            let dir = TempDir::new();
+            let (mut service, _db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            let first = Instant::now().checked_sub(service.stop_timeout).unwrap();
+            service.turns.ask_subagents_to_stop("thread", Some(1), first);
+            start_prompt(&mut service, 2);
+            if before {
+                launch_reader(&mut service, "late", Some(1), &mut log);
+            }
+            let reply = service.handle_stop("thread", None, &mut log).reply.unwrap();
+            assert!(reply.refusal_code().is_none());
+            if !before {
+                launch_reader(&mut service, "late", Some(1), &mut log);
+            }
+            let late = service
+                .recorded()
+                .working_subagent_of_session("thread", "late")
+                .unwrap();
+            assert_eq!(late.thread_stop(), Some(first));
+            assert!(service.threads_overdue_to_stop_a_subagent().is_empty());
+            assert!(service.own_next_wait().is_some_and(|wait| !wait.is_zero()));
+            service.end_turn_as_stopped("thread", 2, &mut log);
+            assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
+        }
     }
 
     #[test]
@@ -6326,6 +6495,142 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_cannot_target_a_future_turn_when_the_store_is_unavailable() {
+        let dir = TempDir::new();
+        let (mut service, db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        start_prompt(&mut service, 2);
+        db.execute_batch("ALTER TABLE turns RENAME TO offline_turns").unwrap();
+        let reply = service.handle_stop("thread", Some(3), &mut log).reply.unwrap();
+        assert_eq!(reply.refusal_code(), Some(&ErrorCode::StorageError));
+        assert_eq!(
+            reply.refusal_message(),
+            Some("Lever could not check that turn. Try Stop again.")
+        );
+        assert_eq!(service.turns.launch_stop_time("thread", 3), None);
+        db.execute_batch("ALTER TABLE offline_turns RENAME TO turns").unwrap();
+        service.retry_stops(&mut log);
+        start_next_prompt(&mut service, &db);
+        launch_reader(&mut service, "fresh", Some(3), &mut log);
+        let late = service
+            .recorded()
+            .working_subagent_of_session("thread", "fresh")
+            .unwrap();
+        assert_eq!(late.thread_stop(), None);
+    }
+
+    #[test]
+    fn a_stop_can_reach_a_known_older_turn_while_the_store_is_unavailable() {
+        for helper in [false, true] {
+            let dir = TempDir::new();
+            let (mut service, db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            db.execute("UPDATE turns SET state='done' WHERE turn_number=1", [])
+                .unwrap();
+            if helper {
+                launch_reader(&mut service, "reader", Some(1), &mut log);
+            } else {
+                assert!(service.track_command("thread", 1, None, "build", &ActState::Background));
+            }
+            start_prompt(&mut service, 2);
+            db.execute_batch("ALTER TABLE turns RENAME TO offline_turns").unwrap();
+            let reply = service.handle_stop("thread", Some(1), &mut log).reply.unwrap();
+            assert_eq!(reply.refusal_code(), Some(&ErrorCode::StorageError));
+            let deadline = service.turns.launch_stop_time("thread", 1).unwrap();
+            if helper {
+                let reader = service
+                    .recorded()
+                    .working_subagent_of_session("thread", "reader")
+                    .unwrap();
+                assert_eq!(reader.thread_stop(), Some(deadline));
+            } else {
+                assert_eq!(
+                    service.turns.moved_command_stops(&service.turns.latest_stops()).next(),
+                    Some(deadline)
+                );
+            }
+            db.execute_batch("ALTER TABLE offline_turns RENAME TO turns").unwrap();
+            service.retry_stops(&mut log);
+            assert_eq!(service.turns.working_turn("thread").unwrap().stop_time(), None);
+        }
+    }
+
+    #[test]
+    fn a_reopened_turns_helpers_inherit_only_its_current_deadline() {
+        let dir = TempDir::new();
+        let (mut service, _db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        service.turns.session_ran("thread", 2);
+        let first = Instant::now().checked_sub(service.stop_timeout).unwrap();
+        launch_reader(&mut service, "old", Some(2), &mut log);
+        service.turns.ask_subagents_to_stop("thread", Some(2), first);
+        start_prompt(&mut service, 2);
+        let id = service
+            .recorded()
+            .working_subagent_of_session("thread", "old")
+            .unwrap()
+            .subagent_id
+            .clone();
+        assert!(service.track_command("thread", 2, Some(&id), "old", &ActState::Background));
+        assert_eq!(
+            service.turns.moved_commands["thread"]["old"]
+                .stop_asked
+                .and_then(CommandStop::asked),
+            Some(first)
+        );
+        launch_reader(&mut service, "fresh", Some(2), &mut log);
+        let reader = service
+            .recorded()
+            .working_subagent_of_session("thread", "fresh")
+            .unwrap();
+        assert_eq!(reader.thread_stop(), None);
+        let reply = service.handle_stop("thread", None, &mut log).reply.unwrap();
+        assert!(reply.refusal_code().is_none());
+        let asked = service.turns.working_turn("thread").unwrap().stop_time().unwrap();
+        launch_reader(&mut service, "late", Some(2), &mut log);
+        let late = service
+            .recorded()
+            .working_subagent_of_session("thread", "late")
+            .unwrap();
+        assert_eq!(late.thread_stop(), Some(asked));
+        assert!(service.threads_overdue_to_stop_a_subagent().is_empty());
+    }
+
+    #[test]
+    fn a_thread_stop_keeps_the_deadline_of_a_turn_with_only_a_moved_command() {
+        let dir = TempDir::new();
+        let (mut service, db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        db.execute("UPDATE turns SET state='done' WHERE turn_number=1", [])
+            .unwrap();
+        service.turns.session_ran("thread", 1);
+        assert!(service.track_command("thread", 1, None, "build", &ActState::Background));
+        start_prompt(&mut service, 2);
+        let reply = service.handle_stop("thread", None, &mut log).reply.unwrap();
+        assert!(reply.refusal_code().is_none());
+        let asked = service.turns.working_turn("thread").unwrap().stop_time().unwrap();
+        assert_eq!(
+            service.turns.moved_command_stops(&service.turns.latest_stops()).next(),
+            Some(asked)
+        );
+        service.end_turn_as_stopped("thread", 2, &mut log);
+        assert!(service.track_command("thread", 1, None, "build", &ActState::Stopped));
+        assert!(service.track_command("thread", 1, None, "late", &ActState::Background));
+        assert_eq!(
+            service.turns.moved_commands["thread"]["late"]
+                .stop_asked
+                .and_then(CommandStop::asked),
+            Some(asked)
+        );
+        launch_reader(&mut service, "late", Some(1), &mut log);
+        let late = service
+            .recorded()
+            .working_subagent_of_session("thread", "late")
+            .unwrap();
+        assert_eq!(late.thread_stop(), Some(asked));
+    }
+
+    #[test]
     fn a_stop_for_a_future_turn_cannot_shorten_its_deadline_when_it_starts() {
         let dir = TempDir::new();
         let (mut service, db) = stopped_launcher(&dir);
@@ -6339,7 +6644,36 @@ mod tests {
         assert!(reply.refusal_code().is_none());
         let asked = service.turns.working_turn("thread").unwrap().stop_time().unwrap();
         assert!(service.track_command("thread", 3, None, "build", &ActState::Background));
-        assert_eq!(service.turns.moved_command_stops().next(), Some(asked));
+        assert_eq!(
+            service.turns.moved_command_stops(&service.turns.latest_stops()).next(),
+            Some(asked)
+        );
+    }
+
+    #[test]
+    fn a_held_stop_dates_work_reported_only_after_the_session_detaches() {
+        let dir = TempDir::new();
+        let (mut service, _db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        start_prompt(&mut service, 2);
+        let reply = service.handle_stop("thread", None, &mut log).reply.unwrap();
+        assert!(reply.refusal_code().is_none());
+        let asked = service.turns.working_turn("thread").unwrap().stop_time().unwrap();
+        service.end_turn_as_stopped("thread", 2, &mut log);
+        service.retire_session_for_move("thread", Some(2), true);
+        assert_eq!(service.turns.session_turn("thread"), None);
+        assert_eq!(service.turns.launch_stop_time("thread", 1), None);
+        launch_reader(&mut service, "late", Some(1), &mut log);
+        let late = service
+            .recorded()
+            .working_subagent_of_session("thread", "late")
+            .unwrap();
+        assert_eq!(late.thread_stop(), Some(asked));
+        assert!(service.track_command("thread", 1, None, "late", &ActState::Background));
+        assert_eq!(
+            service.turns.moved_command_stops(&service.turns.latest_stops()).next(),
+            Some(asked)
+        );
     }
 
     #[test]
@@ -6372,7 +6706,10 @@ mod tests {
                     "finished = {finished}, detached = {detached}"
                 );
                 assert!(service.track_command("thread", 2, None, "build", &ActState::Background));
-                assert_eq!(service.turns.moved_command_stops().next(), Some(asked));
+                assert_eq!(
+                    service.turns.moved_command_stops(&service.turns.latest_stops()).next(),
+                    Some(asked)
+                );
             }
         }
     }
@@ -6514,7 +6851,7 @@ mod tests {
                 stop_saved: None,
             },
         );
-        service.turns.hold_stop("thread".into());
+        service.turns.hold_stop("thread".into(), Instant::now());
         service.turns.ask_subagents_to_stop("thread", None, Instant::now());
         assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
         let meta = service.recorded().meta("thread").unwrap().unwrap();
@@ -6525,7 +6862,7 @@ mod tests {
         db.execute("UPDATE turns SET state='done' WHERE turn_number=1", [])
             .unwrap();
         assert!(service.threads_overdue_to_stop_a_subagent().is_empty());
-        service.turns.hold_stop("thread".into());
+        service.turns.hold_stop("thread".into(), Instant::now());
         assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
     }
 
@@ -6533,7 +6870,7 @@ mod tests {
     fn goal_shutdown_a_late_commands_stop_deadline_spares_the_new_message() {
         let dir = TempDir::new();
         let (mut service, _db) = stopped_launcher(&dir);
-        service.turns.hold_stop("thread".into());
+        service.turns.hold_stop("thread".into(), Instant::now());
         assert!(service.track_command("thread", 1, None, "late", &ActState::Background));
         assert!(service.track_command("thread", 2, None, "accepted", &ActState::Background));
         let meta = service.recorded().meta("thread").unwrap().unwrap();

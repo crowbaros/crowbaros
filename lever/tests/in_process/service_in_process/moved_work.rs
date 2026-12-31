@@ -248,7 +248,54 @@ fn a_stop_of_one_turn_leaves_a_command_of_another_running() {
 }
 
 #[test]
+fn output_under_a_held_stop_cannot_buy_a_background_command_more_time() {
+    let timeout = Duration::from_millis(150);
+    let mut rig = Rig::new(timeout);
+    let thread = rig.thread.clone();
+    rig.harness.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: thread.clone(),
+        harness_subagent_id: "reader".into(),
+        title: Some("Reader".into()),
+        state: Some("working".into()),
+        error: None,
+        launch: None,
+    });
+    rig.act("working");
+    rig.act("background");
+    assert_eq!(rig.ask(&json!({"op":"stop","thread":thread}))["reply"], "ok");
+    rig.harness.push_events([
+        HarnessEvent::SubagentUpdated {
+            thread_id: thread.clone(),
+            harness_subagent_id: "reader".into(),
+            title: None,
+            state: Some("cancelled".into()),
+            error: None,
+            launch: None,
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Stopped,
+        },
+    ]);
+    rig.heard();
+    assert_eq!(rig.record()["turns"][0]["state"], "stopped");
+    std::thread::sleep(timeout);
+    rig.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: thread,
+        text: "Report.".into(),
+    });
+    rig.heard();
+    let record = rig.record();
+    assert_eq!(record["turns"][1]["state"], "working", "{record}");
+    rig.svc.on_wake(&mut rig.log);
+    assert!(!rig.works());
+}
+
+#[test]
 fn a_reopened_harness_turn_receives_its_own_stop_when_the_older_helper_has_finished() {
+    use crowbar_lever::harness::{LaunchEvent, LaunchSender, SubagentLaunch};
+
     let dir = TempDir::new();
     let (svc, harness, log, db) = build_with_timeouts(
         &dir,
@@ -293,6 +340,30 @@ fn a_reopened_harness_turn_receives_its_own_stop_when_the_older_helper_has_finis
     rig.harness
         .push_events([helper("old", "working", 1), helper("new", "working", 2)]);
     rig.heard();
+    let launch = |event| HarnessEvent::Launch {
+        thread_id: thread.clone(),
+        event,
+    };
+    let sent = |call| {
+        launch(LaunchEvent::Sent {
+            call,
+            sender: LaunchSender::Session,
+        })
+    };
+    let started = |run, call| launch(LaunchEvent::Started { run, calls: vec![call] });
+    let reader = |session: &str, run| HarnessEvent::SubagentUpdated {
+        thread_id: thread.clone(),
+        harness_subagent_id: session.into(),
+        title: Some(session.into()),
+        state: Some("working".into()),
+        error: None,
+        launch: Some(SubagentLaunch {
+            run: Some(run),
+            ..Default::default()
+        }),
+    };
+    rig.harness.push_event(sent(101));
+    rig.heard();
     rig.harness.take_calls();
     assert_eq!(rig.ask(&json!({"op":"stop","thread":thread,"turn":2}))["reply"], "ok");
     assert_eq!(task_cancellations(&rig.harness), ["new", "s-1"]);
@@ -302,9 +373,18 @@ fn a_reopened_harness_turn_receives_its_own_stop_when_the_older_helper_has_finis
     let record = rig.record();
     assert_eq!(record["turns"].as_array().unwrap().len(), 2, "{record}");
     assert_eq!(record["turns"][1]["state"], "working", "{record}");
+    rig.harness.push_events([
+        sent(102),
+        started(103, 101),
+        reader("late", 103),
+        started(104, 102),
+        reader("fresh", 104),
+    ]);
+    rig.heard();
+    assert_eq!(task_cancellations(&rig.harness), ["late"]);
     let stop = json!({"op":"stop","thread":thread});
     assert_eq!(rig.ask(&stop)["reply"], "ok");
-    assert_eq!(task_cancellations(&rig.harness), ["s-1"]);
+    assert_eq!(task_cancellations(&rig.harness), ["fresh", "s-1"]);
     assert_eq!(rig.ask(&stop)["reply"], "ok");
     assert!(task_cancellations(&rig.harness).is_empty());
 }

@@ -351,12 +351,24 @@ impl Service {
         let scoped = requested_turn.is_some() && requested_turn != current;
         let returns_from = requested_turn.filter(|_| scoped);
         if let Some(turn) = returns_from
-            && matches!(self.recorded().turn_state(thread_id, turn), Ok(None))
+            && !self.recorded().knows_turn(thread_id, turn)
         {
-            return RequestOutcome {
-                reply: Some(ok_reply()),
-                ..Default::default()
-            };
+            match self.recorded().turn_state(thread_id, turn) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return RequestOutcome {
+                        reply: Some(ok_reply()),
+                        ..Default::default()
+                    };
+                }
+                Err(err) => {
+                    store_failed(log, &err);
+                    return error_outcome(
+                        ErrorCode::StorageError,
+                        "Lever could not check that turn. Try Stop again.",
+                    );
+                }
+            }
         }
         self.cancel_checks(Some(thread_id), returns_from);
         self.cancel_launches(Some(thread_id), returns_from);

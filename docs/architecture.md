@@ -3577,16 +3577,22 @@ Apply these rules at each step of a
   [working turn](../lever/src/service/turns.rs) keeps the first Stop
   deadline. The [session record](../lever/src/service/turns/launches.rs)
   keeps that deadline for late helpers and commands. Use the confirmed
-  owner even while the launch awaits a write. A turn that does not
-  exist gets no deadline. Track the cancellation sent to the parent
-  session separately from the hold on replies. A reopened turn can
-  receive its own Stop. Retry a failed write without cancelling the
-  same work twice. A Stop for the whole session can follow one for a
-  prompt, a helper or a command without extending an existing deadline.
-  If a command has timed out, give the parent its own time to stop
-  before ending the harness. Ask a late helper to stop even if its
-  turn’s deadline has passed. Once the turn ends, that late arrival
-  alone cannot end other work the person left running in the harness.
+  owner even while the launch awaits a write. When the store cannot
+  confirm a turn, act only on work Lever can identify. A Stop cannot
+  bind a future turn. A reopened turn can receive its own Stop. Calls
+  sent before it reopened and their descendants keep the earlier
+  deadline.
+
+  Track the cancellation sent to the parent session separately from
+  the hold on replies. Output received under the hold inherits its
+  deadline. Retry a failed write without cancelling the same work
+  twice. A Stop for the whole session can follow one for a prompt, a
+  helper or a command without extending an existing deadline. Before
+  ending a harness, let each remaining turn, waiting prompt, helper
+  and command reach its own first Stop deadline. Ask a late helper
+  to stop even if its turn’s deadline has passed. Once the turn ends,
+  that late arrival alone cannot end work the person left running.
+
   A subagent can outlive its turn. Keep each completed outcome. On
   harness loss, shutdown or restart, a saved Stop means `stopped` and
   an unexpected loss means `interrupted`. Reconcile surviving processes

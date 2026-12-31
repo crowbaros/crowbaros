@@ -208,6 +208,12 @@ impl Service {
                     .stop_held(thread_id)
                     .then(|| HelperStop::Thread(self.recorded().helper_stop_time(thread_id, recorded_turn)));
             }
+            if let Some(asked) = launch
+                .run
+                .and_then(|run| self.turns.run_owner(thread_id, run)?.stopped())
+            {
+                return Some(HelperStop::Thread(asked));
+            }
             if launch.turn.is_some() {
                 return self.stop_for_identified_launch(
                     thread_id,
@@ -344,6 +350,10 @@ impl Service {
     ) -> HashMap<String, HelperStop> {
         let record = self.recorded();
         let helpers = record.awaiting_launch(thread, pending);
+        let prior = self
+            .turns
+            .run_owner(thread, pending)
+            .and_then(|source| source.stopped());
         let by_session: HashMap<_, _> = helpers.iter().filter_map(|h| Some((h.current_session?, h))).collect();
         let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut stops = HashMap::new();
@@ -356,7 +366,9 @@ impl Service {
                     .map(String::as_str)
                     .or_else(|| self.launcher_session(thread, session))
             });
-            let stop = if let Some(parent) = launcher.and_then(|session| by_session.get(session)) {
+            let stop = if let Some(asked) = prior {
+                Some(HelperStop::Thread(asked))
+            } else if let Some(parent) = launcher.and_then(|session| by_session.get(session)) {
                 if owner.unwrap_or(parent.turn) == turn {
                     children.entry(parent.id).or_default().push(helper.id);
                 }

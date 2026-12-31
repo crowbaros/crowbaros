@@ -650,7 +650,7 @@ use crate::store::{ActPlace, Store};
 use crowbar_protocol::lever::{
     ActState, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::task::Poll;
@@ -2277,8 +2277,17 @@ impl Service {
         stopped_quiet
     }
 
-    fn stop_wait(&self, thread: &str, turn: u64, helper: Option<&str>, asked: Option<Instant>) -> Option<Duration> {
-        let remaining = self.stop_timeout.saturating_sub(asked?.elapsed());
+    fn stop_wait(
+        &self,
+        thread: &str,
+        turn: u64,
+        helper: Option<&str>,
+        asked: Option<Instant>,
+        latest: &HashMap<String, Instant>,
+    ) -> Option<Duration> {
+        let asked = asked?;
+        let last = latest.get(thread).copied().unwrap_or(asked);
+        let remaining = self.stop_timeout.saturating_sub(last.elapsed());
         if !remaining.is_zero() || self.turns.stop_deadline_ends_harness(thread, turn, helper) {
             return Some(remaining);
         }
@@ -2293,22 +2302,24 @@ impl Service {
         self.own_turn_wait(thread)
     }
 
-    fn helper_stop_wait(&self, helper: &turns::WorkingSubagent) -> Option<Duration> {
+    fn helper_stop_wait(&self, helper: &turns::WorkingSubagent, latest: &HashMap<String, Instant>) -> Option<Duration> {
         self.stop_wait(
             &helper.thread_id,
             self.recorded().helper_turn(helper),
             Some(&helper.subagent_id),
             helper.thread_stop(),
+            latest,
         )
     }
 
     /// The turns that were asked to stop and have not within the time a
     /// harness has to.
     fn turns_overdue_to_stop(&self) -> Vec<(String, u64)> {
+        let latest = self.turns.latest_stops();
         let mut overdue: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time()) == Some(Duration::ZERO))
+            .filter(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time(), &latest) == Some(Duration::ZERO))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
@@ -2344,10 +2355,11 @@ impl Service {
     /// The threads with a subagent that was asked to stop and has not within
     /// the time a harness has to.
     fn threads_overdue_to_stop_a_subagent(&self) -> Vec<String> {
+        let latest = self.turns.latest_stops();
         let mut overdue_subagent_threads: Vec<String> = self
             .turns
             .working_subagents()
-            .filter(|s| self.helper_stop_wait(s) == Some(Duration::ZERO))
+            .filter(|s| self.helper_stop_wait(s, &latest) == Some(Duration::ZERO))
             .map(|s| s.thread_id.clone())
             .collect();
         overdue_subagent_threads.sort();
@@ -2372,14 +2384,19 @@ impl Service {
     /// try at Fulcrum, and a title's run.
     fn own_next_wait(&self) -> Option<Duration> {
         let retry = self.recorded().retry_wait();
+        let latest = self.turns.latest_stops();
         let stop = self
             .turns
             .working_turns()
-            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time()))
-            .chain(self.turns.working_subagents().filter_map(|s| self.helper_stop_wait(s)))
+            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, None, t.stop_time(), &latest))
             .chain(
                 self.turns
-                    .moved_command_stops()
+                    .working_subagents()
+                    .filter_map(|s| self.helper_stop_wait(s, &latest)),
+            )
+            .chain(
+                self.turns
+                    .moved_command_stops(&latest)
                     .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed())),
             )
             .chain(self.catalog.min_change_wait(self.stop_timeout))
