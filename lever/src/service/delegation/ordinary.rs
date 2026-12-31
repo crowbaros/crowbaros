@@ -155,7 +155,7 @@ impl Service {
             || !thread_access::live_session(self, thread, parent)
     }
 
-    pub(in crate::service) fn verify_follow_up_parent(
+    pub(in crate::service) fn verify_assignment_parent(
         &self,
         assignment: &TaskChild,
         folders: &FolderRules,

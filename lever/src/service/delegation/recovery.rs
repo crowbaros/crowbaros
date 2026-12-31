@@ -67,11 +67,12 @@ impl Service {
         owner
             .or_else(|| self.turns.attached_task_parent(child))
             .is_some_and(|parent| {
-                if self
-                    .limited_slot(child)
-                    .is_some_and(|(_, session, _)| session.system_copy)
+                if active.parked_assignment().is_some()
+                    || self
+                        .limited_slot(child)
+                        .is_some_and(|(_, session, _)| session.system_copy)
                 {
-                    self.copy_parent_starting(parent)
+                    self.assignment_chain_starting(parent)
                 } else {
                     self.turn_starting(parent)
                 }

@@ -1293,3 +1293,37 @@ fn resume_goal_wait(revoke: bool, timing: WaitTiming) {
         usize::from(!revoke)
     );
 }
+
+#[test]
+fn a_nested_goal_reminder_keeps_the_hold_when_either_assignment_loses_access() {
+    for allowed in ["fake", "opencode"] {
+        let (mut work, parent) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+        let (middle, _) = work.child_of(&parent, "middle", &assign("opencode"));
+        let (child, _) = work.child_of(&middle, "index", &assign("fake"));
+        let reply = work.calls_tool(
+            &child,
+            "set_wait",
+            json!({"on":"time","in_minutes":60,"note":"Check this chapter."}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        work.finishes(&child, 1);
+        let pair = &mut work.pair;
+        let rules = json!({"op":"set-project-delegation","expected":[],
+            "projects":[{"folder":pair.project,"allowed":[allowed]}]});
+        assert_eq!(by_person(pair, &rules)["reply"], "ok");
+        assert_eq!(
+            pair.db
+                .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
+                .unwrap(),
+            1
+        );
+        work.rows_until(|w| w.pair.count("turns WHERE turn_number=2 AND origin='wait'") == 1);
+        assert!(work.prompt_in(&child, 2).is_none());
+        assert_eq!(
+            work.pair
+                .count("goal_turns WHERE wake_wait IS NOT NULL AND wake_hold='goal-access' AND NOT dispatch_attempted"),
+            1,
+            "{allowed}"
+        );
+    }
+}

@@ -3632,10 +3632,12 @@ Apply these rules at each step of a
   same task in `task_input_turns` in one transaction.
   Follow `task_groups.within_task` up to the first independent thread.
   Delivering an inner report ends that report’s wait. It leaves the
-  chain of permissions in place. Before sending a reply or reminder,
-  check the same assignments as for the question, even if the helper
-  has already answered. Check their folders together, then read the
-  chain again. Promotion ends the former parent’s authority.
+  chain of permissions in place. Before sending a reply, reminder or
+  report bound to an assignment, check each attached parent under
+  the access it was given. Wait for any parent session still opening.
+  Check the folders together, then read the chain again. Promotion
+  ends the former parent’s authority. Check the remaining assignments
+  afresh before sending an input that was waiting for the old check.
   Recover known unsent work only while it is still authorized.
   Retire stale claims and leave an uncertain delivery for the person
   to decide. Repeating Stop or recovery must never send a second prompt

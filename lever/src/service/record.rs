@@ -1918,11 +1918,11 @@ impl<'a> Recorded<'a> {
         Ok(InputSource::Assigned(assignments))
     }
 
-    pub(super) fn follow_up_parents(&self, thread: &str, turn: u64) -> Result<Vec<TaskChild>, String> {
+    pub(super) fn assignment_parents(&self, thread: &str, turn: u64) -> Result<Vec<TaskChild>, String> {
         let Some(assigned) = self
             .turns
             .working_turn(thread)
-            .filter(|active| active.turn == turn && active.is_follow_up())
+            .filter(|active| active.turn == turn)
             .and_then(super::turns::WorkingTurn::parked_assignment)
         else {
             return Ok(Vec::new());

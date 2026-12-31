@@ -14,8 +14,8 @@ use super::delegation::{
 };
 use super::instance_resolve::InstanceUse;
 use super::instances::{
-    AssignmentCheck, AutomaticCopy, AutomaticStart, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult,
-    RecoveryCheck, StartCheck, StartCopy,
+    AssignmentAccess, AssignmentCheck, AutomaticCopy, AutomaticStart, DirectoryRequest, FolderRules, ProjectCheck,
+    ProjectResult, RecoveryCheck, StartCheck, StartCopy,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -4879,6 +4879,39 @@ impl Service {
             || record.task_folder_matches(child, folder, TaskEvidence::Assignment(turn))?)
     }
 
+    fn checked_assignment_parents(
+        &self,
+        child: &str,
+        turn: u64,
+        result: &ProjectResult,
+    ) -> Result<AssignmentAccess, crate::harness::Failure> {
+        if result.unanswered {
+            return Err(folder_unchecked());
+        }
+        let current = self.recorded().assignment_parents(child, turn)?;
+        if current.len() < result.parents.len()
+            && current
+                .iter()
+                .all(|owner| result.parents.iter().any(|item| &item.0 == owner))
+        {
+            return Ok(AssignmentAccess::Retry);
+        }
+        if !current.iter().eq(result.parents.iter().map(|item| &item.0)) {
+            return Ok(AssignmentAccess::Withdrawn);
+        }
+        for (owner, rules, checked) in &result.parents {
+            if rules.revision != self.project_revision() {
+                return Ok(AssignmentAccess::Retry);
+            }
+            match self.verify_assignment_parent(owner, rules, checked)? {
+                AssignmentAccess::Current => {}
+                AssignmentAccess::Withdrawn => return Ok(AssignmentAccess::Withdrawn),
+                AssignmentAccess::Retry => return Err(folder_unchecked()),
+            }
+        }
+        Ok(AssignmentAccess::Current)
+    }
+
     pub(super) fn checked_task_prompt(
         &mut self,
         child: &str,
@@ -4899,27 +4932,31 @@ impl Service {
             Ok(crate::store::GoalTurn::Unscoped) => false,
             _ => return self.stop_turn_work(child, Some(turn), false, false, log),
         };
-        if self.parent_starting(child, active) || self.recorded().assignment_paused(child) != Ok(false) {
-            if let Some(active) = self.turns.working_turn_mut(child) {
-                active.dispatch = TurnDispatch::ReadyForFolderCheck;
+        let access = if self.parent_starting(child, active) || self.recorded().assignment_paused(child) != Ok(false) {
+            Ok(AssignmentAccess::Retry)
+        } else if active.parked_assignment().is_some() {
+            self.checked_assignment_parents(child, turn, result)
+        } else {
+            Ok(AssignmentAccess::Current)
+        };
+        match access {
+            Ok(AssignmentAccess::Current) => {}
+            Ok(AssignmentAccess::Retry) => {
+                if let Some(active) = self.turns.working_turn_mut(child) {
+                    active.dispatch = TurnDispatch::ReadyForFolderCheck;
+                }
+                return Vec::new();
             }
-            return Vec::new();
-        }
-        if active.is_follow_up() && active.parked_assignment().is_some() {
-            let current = match self.recorded().follow_up_parents(child, turn) {
-                Ok(owners) => owners,
-                Err(reason) => return self.fail_turn(child, turn, &reason, log),
-            };
-            if !current.iter().eq(result.parents.iter().map(|item| &item.0))
-                || !result.parents.iter().all(|(owner, rules, checked)| {
-                    matches!(
-                        self.verify_follow_up_parent(owner, rules, checked),
-                        Ok(super::instances::AssignmentAccess::Current)
-                    )
-                })
+            _ if active.wait_spec.is_some()
+                || scoped && matches!(active.task_context, Some(TaskContext::Report(_))) =>
             {
+                let reason = self.record().hold_goal_dispatch(child, turn, "goal-access");
+                return self.fail_turn(child, turn, reason, log);
+            }
+            Ok(AssignmentAccess::Withdrawn) => {
                 return self.fail_turn(child, turn, "The assignment changed. Give the work again.", log);
             }
+            Err(reason) => return self.fail_turn(child, turn, reason, log),
         }
         if matches!(
             active.task_context,
