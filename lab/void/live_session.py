@@ -15,6 +15,7 @@ import argparse
 from collections import Counter
 from contextlib import contextmanager, suppress
 import ctypes
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import itertools
@@ -42,6 +43,7 @@ import live_accounts
 import live_compare
 from live_input import Input
 import live_picture
+import live_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 SESSIONS = ROOT / '.lab/live'
@@ -99,10 +101,10 @@ HIDDEN_BUS = 'unix:path=/nonexistent'
 OUTER = {'PATH': '/usr/local/bin:/usr/bin:/bin'}
 HOLDS = ('models', 'turn')
 STEPS = (
-    ('look', '?name', 'say what the drawer shows, and capture it'),
+    ('look', '?name', 'say what the app in front, or else the drawer, shows, and capture it'),
     ('shot', '?name', 'capture the whole display once it is still'),
     ('state', '*names', "print fields of the drawer's state, or save all of it"),
-    ('press', 'control', 'click a control by the ID `look` lists'),
+    ('press', 'control', 'click a control by the ID or the name `look` lists'),
     ('hover', 'control', 'put the pointer on a control'),
     ('click', 'x y', 'click a point of the display'),
     ('move', 'x y', 'move the pointer to a point of the display'),
@@ -230,10 +232,7 @@ def reached(view, what, *value):
         return any(map(waiting_requests, turns))
     if what == 'text':
         return bool(turns) and value[0] in turns[-1]['answer']
-    if what == 'state':
-        return json.dumps({**state, **view}.get(value[0])).strip('"') == value[1]
-    present = any(control['id'] == value[0] for control in view['controls'])
-    return present if what == 'control' else not present
+    return json.dumps({**state, **view}.get(value[0])).strip('"') == value[1]
 
 
 def outcome(turn):
@@ -338,8 +337,9 @@ class Session:
                 '--layout', INSIDE / 'layout.json']
         for name in ('shell', 'shell-control', 'agent-wayland', 'person-actions'):
             args += [f'--{name}-socket', self.trusted / name]
-        args += ['--apps-socket', APPS_SOCKET]
+        args += ['--apps-socket', self.trusted / 'apps']
         self.spawn('fulcrum', args, dict(self.display, FULCRUM_LOG='info'), (self.trusted / 'person-actions').exists)
+        self.apps = live_tree.Relay(APPS_SOCKET, self.trusted / 'apps')
 
     def start_launcher(self):
         LAUNCHER_SOCKET.unlink(missing_ok=True)
@@ -449,19 +449,50 @@ class Session:
                 last, since = now, time.monotonic()
             time.sleep(0.02)
 
+    def in_front(self):
+        """The controls of the app that has the keyboard, from the root of its window down, if it tells of any."""
+        front = self.windows()[0]
+        return self.apps.controls(front) if front not in ('', AGENT_WINDOW) else []
+
+    def frame(self):
+        """Where the frame of the app that has the keyboard is."""
+        place, usable = live_tree.focused_window(self.trusted / 'person-actions')
+        if not place:
+            raise LookupError('Fulcrum does not say where the window in front is')
+        rows = live_picture.ppm_rows(self.grab('-t', 'ppm', '-'))
+        down = live_picture.lowered(rows, place.x, place.y, place.width, place.height, len(rows) - usable)
+        if down is None:
+            raise LookupError("The frame of the window in front is not in view. Use click with a point from a shot")
+        return replace(place, y=place.y + down)
+
+    def spot(self, control):
+        """The middle of a control: of the app in front by its name, or of the drawer by its ID. None if out of view."""
+        app = self.in_front()
+        if found := live_tree.named(app).get(control):
+            left, top = self.frame().inside(app[0])
+            return left + found.x + found.width / 2, top + found.y + found.height / 2
+        view = self.view()
+        found = next((entry for entry in view['controls'] if entry['id'] == control), None)
+        if not found:
+            return None
+        left, top = self.drawer(view)[:2] if view.get('popped_out') else (0, 0)
+        return left + found['x'] + found['w'] / 2, top + found['y'] + found['h'] / 2
+
     def find(self, control):
         """The middle of a control on the display, once it is in view and has stopped moving."""
         until = time.monotonic() + APPEAR_LIMIT
         last = None
         while time.monotonic() < until:
-            view = self.view()
-            found = next((entry for entry in view['controls'] if entry['id'] == control), None)
-            if found and found == last:
-                left, top = self.drawer(view)[:2] if view.get('popped_out') else (0, 0)
-                return left + found['x'] + found['w'] / 2, top + found['y'] + found['h'] / 2
-            last = found
+            spot = self.spot(control)
+            if spot and spot == last:
+                return spot
+            last = spot
             time.sleep(0.04)
-        raise LookupError(f"No control {control!r} in view. In view: {' '.join(entry['id'] for entry in view['controls'])}")
+        raise LookupError(f"No control {control!r} in view. In view: {' '.join(map(repr, self.controls()))}")
+
+    def controls(self):
+        """The names in the app in front, then the IDs in the drawer."""
+        return [*live_tree.named(self.in_front()), *(entry['id'] for entry in self.view()['controls'])]
 
     def picture(self, name, *options):
         self.settled()
@@ -478,18 +509,30 @@ class Session:
 
     def do_look(self, name=None):
         self.settled()
+        app = self.in_front()
         try:
-            place, whole = self.drawer(self.view()), []
+            place, whole = self.clipped(self.frame()) if app else self.drawer(self.view()), []
         except LookupError as error:
             place, whole = None, [f'The picture is the whole display: {error}']
         area = ('-g', '{},{} {}x{}'.format(*place)) if place else ()
         path = self.take(name, *area)
-        view = self.view()
-        controls = [control['id'] for control in view['controls']]
-        lines = [*summary(view), 'controls: ' + (
-            'as before' if controls and controls == self.listed else ' '.join(controls) or 'none'), *whole, path]
-        self.listed = controls
-        return lines
+        return [*self.shown(), *whole, path]
+
+    def shown(self):
+        """What is in front, in lines: an app with its controls, or the drawer. Controls it said last time are not repeated."""
+        view, app = self.view(), self.in_front()
+        controls = [live_tree.described(*entry) for entry in live_tree.named(app).items()] if app else [
+            control['id'] for control in view['controls']]
+        before, self.listed = self.listed, controls
+        if app:
+            return [f'{app[0].name} is in front, a window', *(['controls as before'] if controls == before else controls)]
+        return [*summary(view), 'controls: ' + (
+            'as before' if controls and controls == before else ' '.join(controls) or 'none')]
+
+    def clipped(self, place):
+        width, height = self.input.size
+        left, top = max(0, place.x), max(0, place.y)
+        return left, top, min(width, place.x + place.width) - left, min(height, place.y + place.height) - top
 
     def do_state(self, *names):
         view = self.view()
@@ -638,6 +681,13 @@ class Session:
         return [f'started turn {turn}' if turn != before[0] else f'joined turn {turn}' if steered != before[1] else
                 f'waits behind turn {turn}']
 
+    def reached(self, what, *value):
+        if what == 'window':
+            return value[0] in self.windows()[1]
+        if what in ('control', 'gone'):
+            return (value[0] in self.controls()) == (what == 'control')
+        return reached(self.view(), what, *value)
+
     def do_wait(self, what, *value):
         if what not in WAITS:
             raise ValueError(f"Wait for one of: {', '.join(WAITS)}")
@@ -646,7 +696,7 @@ class Session:
         if len(value) != WAITS[what]:
             raise ValueError(f'wait {what} takes {WAITS[what]} values')
         began = time.monotonic()
-        while not (value[0] in self.windows()[1] if what == 'window' else reached(self.view(), what, *value)):
+        while not self.reached(what, *value):
             time.sleep(0.02)
         if what == 'window':
             self.settled()
@@ -831,8 +881,8 @@ class Session:
             still = '. Nothing on the display changed meanwhile' if same else ''
             path = self.take('timeout')
             return TimeoutError('\n'.join([
-                f'{error}{still}', *summary(self.view()), path,
-                'If the picture does not show the drawer these lines describe, the shell stopped drawing: restart shell']))
+                f'{error}{still}', *self.shown(), path,
+                'If the picture does not show what these lines say, the shell stopped drawing: restart shell']))
         return error
 
     def act(self, step):

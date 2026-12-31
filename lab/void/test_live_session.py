@@ -24,6 +24,7 @@ import live_compare
 import live_input
 import live_picture
 import live_session
+import live_tree
 
 SECRET = 'a-secret-key'
 
@@ -753,6 +754,7 @@ class Driving(unittest.TestCase):
         session.input.chord.side_effect = chord
         session.view = lambda: waiting.pop(0) if len(waiting) > 1 else waiting[0]
         session.windows = lambda: ('', [])
+        session.apps = Mock(**{'controls.return_value': []})
         session.focus_drawer = Mock()
         session.times_shown = lambda: 0
         return session
@@ -939,6 +941,53 @@ class Driving(unittest.TestCase):
         session.do_wait('window', 'viewer')
         self.assertEqual(seen, [['foot', 'viewer']])
 
+    def app(self, *names):
+        """A session with an app in front that has these controls, 100 px apart, in a frame at 50, 30."""
+        def control(at, name, role='button'):
+            return live_tree.Control(1, at, role, name, '', frozenset(), True, 0, at * 100, 40, 20)
+
+        session = self.session(drawer(controls=['threads', 'close']))
+        session.windows = lambda: ('org.example.App', ['org.example.App'])
+        session.apps.controls.return_value = [
+            live_tree.Control(0, 0, 'window', 'Example', '', frozenset(), False, 0, 0, 400, 300),
+            *(control(at, name) for at, name in enumerate(names))]
+        session.frame = lambda: live_tree.Place(50, 30, 402, 332)
+        return session
+
+    def test_a_control_is_the_apps_in_front_by_name_or_else_the_drawers(self):
+        session = self.app('Open', 'close')
+        for name, place in (('Open', (71, 71)), ('close', (71, 171)), ('threads', (910, 20))):
+            with self.subTest(name):
+                self.assertEqual(session.find(name), place)
+        self.assertEqual(session.controls(), ['Open', 'close', 'threads', 'close'])
+        session.windows = lambda: ('', ['org.example.App'])
+        self.assertEqual(session.find('close'), (910, 20))
+        with patch.object(live_session, 'APPEAR_LIMIT', 0.1), self.assertRaisesRegex(LookupError, "In view: 'threads' 'close'"):
+            session.find('Open')
+
+    def test_wait_knows_controls_wherever_they_are(self):
+        session = self.app('Open')
+        for what, name, expected in (('control', 'Open', True), ('control', 'threads', True), ('control', 'Save', False),
+                                     ('gone', 'Save', True), ('gone', 'Open', False), ('gone', 'threads', False)):
+            with self.subTest(what=what, name=name):
+                self.assertIs(session.reached(what, name), expected)
+
+    def test_what_is_shown_is_the_app_in_front_and_controls_are_not_repeated(self):
+        session = self.app('Open', 'Save')
+        session.listed = None
+        self.assertEqual(session.shown(), ['Example is in front, a window', "button 'Open'", "button 'Save'"])
+        self.assertEqual(session.shown(), ['Example is in front, a window', 'controls as before'])
+        session.windows = lambda: ('', [])
+        self.assertIn('controls: threads close', session.shown())
+        self.assertIn('controls: as before', session.shown())
+
+    def test_a_window_past_the_edge_is_cut_where_the_display_ends(self):
+        session = self.session(drawer())
+        session.input.size = 900, 700
+        for place, expected in (((100, 50, 300, 200), (100, 50, 300, 200)), ((-20, -6, 300, 200), (0, 0, 280, 194)),
+                                ((800, 600, 300, 200), (800, 600, 100, 100))):
+            self.assertEqual(session.clipped(live_tree.Place(*place)), expected)
+
     def test_a_window_too_small_for_the_controls_is_not_the_drawers(self):
         session = self.session(drawer())
         session.grab = lambda *_: b''
@@ -999,8 +1048,6 @@ class Drawer(unittest.TestCase):
                 (drawer(), ['idle'], False), (working, ['idle'], False), (done, ['idle'], True),
                 (drawer([turn()], sending=True), ['idle'], False),
                 (working, ['text', 'answer'], False), (done, ['text', 'answer'], True), (done, ['text', 'Before'], False),
-                (working, ['control', 'stop'], True), (done, ['control', 'stop'], False),
-                (working, ['gone', 'stop'], False), (done, ['gone', 'stop'], True),
                 (done, ['request'], False), (asking, ['request'], True), (answered, ['request'], False),
                 (done, ['state', 'drawer_up', 'true'], True), (done, ['state', 'mark', 'idle'], True),
                 (done, ['state', 'mark', 'working'], False)):
