@@ -5535,9 +5535,13 @@ mod tests {
 
     #[test]
     fn goal_shutdown_a_pending_run_and_its_server_follow_only_the_confirmed_owner_or_whole_thread() {
-        for (owner, whole_thread, finished) in
-            [(1, false, false), (1, false, true), (2, false, false), (2, true, false)]
-        {
+        for (owner, whole_thread, finished) in [
+            (1, false, false),
+            (1, false, true),
+            (1, true, false),
+            (2, false, false),
+            (2, true, false),
+        ] {
             let dir = TempDir::new();
             let (mut service, db) = stopped_launcher(&dir);
             let mut log = Log::open(dir.0.join("test.log")).unwrap();
@@ -5603,7 +5607,17 @@ mod tests {
                 whole_thread
             );
             assert_eq!(service.recorded().subagent_stop_asked(&id), whole_thread);
+            let stopped_at = |s: &Service| {
+                s.recorded()
+                    .working_subagent(&id)
+                    .and_then(WorkingSubagent::thread_stop)
+            };
+            let asked = stopped_at(&service);
             service.identify_launch("thread", pending, None, Some(owner), &mut log);
+            if whole_thread {
+                assert!(asked.is_some());
+                assert_eq!(stopped_at(&service), asked);
+            }
             if whole_thread || owner == 1 || finished {
                 assert!(caller(&service).is_err());
             } else {
