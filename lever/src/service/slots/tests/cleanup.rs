@@ -2333,12 +2333,16 @@ enum ReplacementTiming {
     AfterExit,
 }
 
-fn moved_fork_worker(
+fn start_moved_fork(
     service: &mut Service,
-    log: &mut Log,
     mode: &str,
     program: &str,
-) -> (u32, std::process::ChildStdin, impl FnMut() -> u32 + use<>) {
+) -> (
+    std::process::Child,
+    u32,
+    std::process::ChildStdin,
+    impl FnMut() -> u32 + use<>,
+) {
     let mut harness = sys::spawn_harness(
         "python3",
         &["-I".into(), "-c".into(), program.into(), mode.into()],
@@ -2362,6 +2366,18 @@ fn moved_fork_worker(
                 ..Default::default()
             })
     );
+    (harness, worker, input, read_pid)
+}
+
+fn moved_fork_worker(
+    service: &mut Service,
+    log: &mut Log,
+    mode: &str,
+    program: &str,
+) -> (u32, std::process::ChildStdin, impl FnMut() -> u32 + use<>) {
+    let (mut harness, worker, input, read_pid) = start_moved_fork(service, mode, program);
+    let leader = harness.id();
+    let started = sys::start_time(leader).unwrap();
     service.cgroups.retire("thread", Some(leader));
     harness.kill().unwrap();
     harness.wait().unwrap();
@@ -2758,4 +2774,83 @@ os.read(r, 1)
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(both, (Some(Some(2)), false, 2));
     assert_eq!(alone, (Some(Some(1)), false, 1));
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_moved_commands_split_fork_after_the_harness_exits() {
+    if sys::in_reaper_test() {
+        surviving_generation(true);
+    }
+}
+
+#[test]
+fn one_cleanup_pass_keeps_the_next_generation_of_an_unresolved_group() {
+    if sys::in_reaper_test() {
+        surviving_generation(false);
+    }
+}
+
+fn surviving_generation(live_harness: bool) {
+    let (mut service, dir) = test_service("next-generation");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    let program = r#"import os, signal
+first = os.fork()
+if first:
+    signal.alarm(30)
+    os.waitpid(first, 0)
+    signal.pause()
+if os.fork():
+    os._exit(0)
+while True:
+    signal.alarm(30)
+    os.setpgid(0, 0)
+    print(os.getpid(), flush=True)
+    input()
+    if os.fork():
+        os._exit(0)
+"#;
+    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, "later", program);
+    until(|| sys::parent_group_session(worker).is_some_and(|(parent, _, _)| parent == std::process::id()));
+    service.cgroups.retire("thread", Some(harness.id()));
+    let mut retire = |service: &mut Service, log: &mut Log| {
+        harness.kill().unwrap();
+        harness.wait().unwrap();
+        service.frames_on_wake(log);
+    };
+    if !live_harness {
+        retire(&mut service, &mut log);
+    }
+    let mut parent = worker;
+    let mut protected = Vec::new();
+    for generation in 0..3 {
+        std::io::Write::write_all(&mut input, b"\n").unwrap();
+        let child = read_pid();
+        until(|| {
+            service.harvest_reaped_orphans();
+            sys::pid_is_dead(parent)
+        });
+        if generation == 0 && live_harness {
+            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
+            assert_eq!(service.retirement("thread").map(|(_, count)| count), Some(Some(1)));
+            retire(&mut service, &mut log);
+        }
+        let (row, _) = thread_activity(&service, Some("trip"));
+        protected.push((
+            service.processes_using_copy("thread"),
+            row.retired,
+            row.working,
+            service.cgroups.resources("book", None).cpu_ms,
+        ));
+        assert_eq!(service.cgroups.thread_id_for_pid(child), None);
+        assert!(!service.stop_process_group("thread"));
+        parent = child;
+    }
+    let exit = sys::PidFd::open(parent).unwrap();
+    service.kill_thread_group("thread", &[]);
+    assert!(!reap_stopped_command(&mut service, exit));
+    assert!(!service.processes_using_copy("thread"));
+    assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(protected, [(true, true, true, None); 3]);
 }
