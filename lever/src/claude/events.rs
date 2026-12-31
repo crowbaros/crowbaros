@@ -1911,6 +1911,13 @@ impl ClaudeHarness {
                     self.pending_steers[pos].initialized = true;
                     prompted = true;
                 }
+                if caller::main_steer(value)
+                    && let Some(session) = value["session_id"]
+                        .as_str()
+                        .filter(|session| !session.trim().is_empty())
+                {
+                    self.main_stream_session = Some(session.to_owned());
+                }
                 self.caller.init(value, prompt);
                 if !prompted && self.own_turn == OwnTurn::None && self.options.limited.is_none() && !self.is_probe_slot
                 {
@@ -2259,7 +2266,7 @@ impl ClaudeHarness {
     }
 
     fn matches_steer_session(&self, value: &Value) -> bool {
-        let Some(session) = self.main_session_id() else {
+        let Some(session) = self.main_stream_session.as_deref().or_else(|| self.main_session_id()) else {
             return false;
         };
         caller::main_steer(value)
@@ -2717,6 +2724,7 @@ impl ClaudeHarness {
         self.schedule = schedule::Schedule::default();
         self.deferred_turn_finish = None;
         self.stop_requested = false;
+        self.main_stream_session = None;
         self.reset_main_stream();
         self.pending_steers.clear();
         self.pending_controls.clear();

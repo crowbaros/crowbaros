@@ -687,3 +687,103 @@ fn stop_for_another_session_cannot_interrupt_a_late_steer() {
         steering_result(&mut h, &uuid, TurnOutcome::Done);
     }
 }
+
+fn cleared(mut event: Value) -> Value {
+    event["session_id"] = json!("after-clear");
+    event
+}
+
+fn after_clear() -> (ClaudeHarness, String, String) {
+    let mut h = idle_claude();
+    h.session_initialized = true;
+    h.send_prompt("t", 6, "s", None, Default::default(), "/clear");
+    let clear = h.prompt_uuid.clone().unwrap();
+    heard(&mut h, lifecycle(&clear, "started"));
+    let mut begin = cleared(init());
+    begin["user_message_uuids"] = json!([clear]);
+    heard(&mut h, begin);
+    heard(&mut h, cleared(finish(&clear, json!([]))[1].clone()));
+    let command = send(&mut h, 7);
+    heard(&mut h, cleared(lifecycle(&command, "started")));
+    let uuid = queue_steer(&mut h);
+    (h, command, uuid)
+}
+
+#[test]
+fn a_steer_after_clear_follows_only_the_main_session_until_the_process_is_reset() {
+    let (mut h, command, uuid) = after_clear();
+    for (key, value) in [
+        ("parent_tool_use_id", json!("child")),
+        ("isReplay", json!(true)),
+        ("session_id", json!("")),
+    ] {
+        let mut other = init();
+        other[key] = value;
+        assert!(heard(&mut h, other).is_empty());
+    }
+    assert!(heard(&mut h, lifecycle(&uuid, "started")).is_empty());
+    accept_steer(&mut h, cleared(lifecycle(&uuid, "started")));
+    end_steer(
+        &mut h,
+        cleared(finish(&command, json!([]))[1].clone()),
+        TurnOutcome::Done,
+    );
+    h.reset_thread_ephemeral();
+    h.session_initialized = true;
+    let next = send(&mut h, 8);
+    heard(&mut h, lifecycle(&next, "started"));
+    let steer = queue_steer(&mut h);
+    assert!(heard(&mut h, cleared(user_steer(&steer))).is_empty());
+    start_steer(&mut h, &steer);
+}
+
+#[test]
+fn stopping_after_clear_does_not_drop_a_steer_claude_took() {
+    let (mut h, command, uuid) = after_clear();
+    let mut events = heard(&mut h, cleared(lifecycle(&uuid, "started")));
+    h.cancel_prompt("s", Some(7));
+    events.extend(heard(&mut h, cleared(finish(&command, json!([]))[1].clone())));
+    h.pending_controls.insert(
+        "cancel".into(),
+        PendingControl::CancelAsyncMessage { steer_id: 1, uuid },
+    );
+    events.extend(heard(
+        &mut h,
+        json!({"type":"control_response","response":{"subtype":"success","request_id":"cancel",
+        "response":{"cancelled":false}}}),
+    ));
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                HarnessEvent::SteerAnswered {
+                    steer: 1,
+                    taken: Ok(())
+                },
+                HarnessEvent::PromptFinished {
+                    turn: 7,
+                    outcome: TurnOutcome::Stopped,
+                    ..
+                }
+            ]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_late_steer_after_clear_keeps_its_turn_and_stop() {
+    for stop in [false, true] {
+        let (mut h, command, uuid) = after_clear();
+        assert!(heard(&mut h, cleared(finish(&command, json!([]))[1].clone())).is_empty());
+        if stop {
+            h.cancel_prompt("s", Some(7));
+        }
+        assert!(heard(&mut h, user_steer(&uuid)).is_empty());
+        accept_steer(&mut h, cleared(user_steer(&uuid)));
+        let result = finish(&uuid, json!([]))[1].clone();
+        assert!(heard(&mut h, result.clone()).is_empty());
+        let expected = if stop { TurnOutcome::Stopped } else { TurnOutcome::Done };
+        end_steer(&mut h, cleared(result), expected);
+    }
+}
