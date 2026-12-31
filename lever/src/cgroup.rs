@@ -285,13 +285,15 @@ impl CgroupManager {
             .push(group);
     }
 
-    fn registered_groups(&self) -> impl Iterator<Item = ((u32, u64), &String)> {
-        let running = self
-            .fallback_groups
+    fn fallback_registrations(&self) -> impl Iterator<Item = ((u32, u64), &String)> {
+        self.fallback_groups
             .iter()
-            .flat_map(|(thread, groups)| groups.iter().map(move |&group| (group, thread)));
+            .flat_map(|(thread, groups)| groups.iter().map(move |&group| (group, thread)))
+    }
+
+    fn registered_groups(&self) -> impl Iterator<Item = ((u32, u64), &String)> {
         let ending = self.ending_groups.iter().map(|(&group, owner)| (group, &owner.thread));
-        running.chain(ending)
+        self.fallback_registrations().chain(ending)
     }
 
     pub(crate) fn superseded(&self, (pid, started): (u32, u64)) -> bool {
@@ -561,6 +563,15 @@ impl CgroupManager {
                 self.remove_fallback_group(&owner.thread, identity);
                 self.clear_empty_retirement(&owner.thread);
             }
+        }
+        let empty: Vec<_> = self
+            .fallback_registrations()
+            .filter(|&((pgid, _), _)| sys::group_gone(pgid))
+            .map(|(group, thread)| (group, thread.clone()))
+            .collect();
+        for (group, thread) in empty {
+            self.remove_fallback_group(&thread, group);
+            self.clear_empty_retirement(&thread);
         }
         let gone: Vec<_> = self
             .ending_children

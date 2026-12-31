@@ -38,7 +38,7 @@ use process::{
 };
 pub(crate) use process::{
     CleanupPass, GroupMember, HeldTree, LiveProcess, boot_ticks, cleanup_pass, cleanup_started, command_arguments,
-    group_needs_recheck, identity_ended, is_harness_helper, is_mcp_bridge_process, kill_fallback_group,
+    group_gone, group_needs_recheck, identity_ended, is_harness_helper, is_mcp_bridge_process, kill_fallback_group,
     limit_allocator_arenas, live_session, note_unreadable_process, original_group_remains, parent_group_session,
     pid_is_dead, process_resources, retired_worker, retry_process_group, working_folders_except,
 };

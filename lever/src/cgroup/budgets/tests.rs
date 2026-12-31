@@ -657,6 +657,7 @@ fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_gro
     let process = sys::LiveProcess::read(worker.id()).unwrap();
     let birth = sys::start_time(group).unwrap();
     groups.record_fallback_process("other", group, birth);
+    let mut running = groups.clone();
     groups.record_ending_group("other", (group, birth));
     assert!(worker.wait().unwrap().success());
     groups.root_dir = Some(PathBuf::from("/sys/fs/cgroup/example"));
@@ -682,7 +683,14 @@ fn project_budgets_never_assign_an_orphan_in_an_unrecognized_leaf_by_process_gro
     assert_eq!(owner("/example/threads/.projects/trip/editor"), None);
     assert_eq!(owner("/example/threads/editor"), None);
     assert_eq!(owner("/example/lever").as_deref(), Some("other"));
+    running.root_dir.clone_from(&groups.root_dir);
+    let moved = orphan("/example/threads/.projects/book/editor/task");
+    assert_eq!(running.thread_id_for_orphan(&moved).as_deref(), Some("editor"));
+    running.forget_reaped_groups();
+    assert!(running.tracks_fallback("other", (group, birth)));
     assert!(leader.wait().unwrap().success());
+    running.forget_reaped_groups();
+    assert!(!running.tracks_fallback("other", (group, birth)));
 }
 
 #[test]

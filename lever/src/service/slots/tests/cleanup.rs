@@ -195,7 +195,7 @@ fn one_cleanup_pass_forgets_a_replaced_harness_group_only_after_its_last_worker_
     if !sys::in_reaper_test() {
         return;
     }
-    for survivor in [false, true] {
+    for (reaped, survivor) in [(false, false), (false, true), (true, true), (true, false)] {
         let (mut service, dir) = test_service("replaced-groups");
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let key = HarnessKey::Thread("book".into());
@@ -212,16 +212,22 @@ fn one_cleanup_pass_forgets_a_replaced_harness_group_only_after_its_last_worker_
             .slots
             .insert(key.clone(), managed("instance", stub, false, false));
         service.cgroups.record_fallback_process("book", old.0, old.1);
-        service.cgroups.record_fallback_process("book", current.0, current.1);
-        let stdout = first.stdout.take().unwrap();
-        drop(first.stdin.take());
-        service
-            .harnesses
-            .depart(&key, "instance", vec![Departing::new(first, stdout)]);
-        until(|| {
-            service.advance_departures(&mut log);
-            service.harnesses.departures.is_empty()
-        });
+        if reaped {
+            assert!(first.wait().unwrap().success());
+            service.sync_fallback_pid(&key);
+            service.harvest_reaped_orphans();
+        } else {
+            service.sync_fallback_pid(&key);
+            let stdout = first.stdout.take().unwrap();
+            drop(first.stdin.take());
+            service
+                .harnesses
+                .depart(&key, "instance", vec![Departing::new(first, stdout)]);
+            until(|| {
+                service.advance_departures(&mut log);
+                service.harnesses.departures.is_empty()
+            });
+        }
         let kept = service.cgroups.tracks_fallback("book", old);
         if let Some(mut child) = worker {
             let pid = child.id();
