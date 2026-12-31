@@ -2295,7 +2295,10 @@ impl ClaudeHarness {
         let [command] = ids.as_slice() else {
             return;
         };
-        let Some(target) = value["new_conversation_id"].as_str().filter(|id| !id.trim().is_empty()) else {
+        if value["new_conversation_id"]
+            .as_str()
+            .is_none_or(|id| id.trim().is_empty())
+        {
             return;
         };
         if let Some(pos) = self.pending_steers.iter().position(|steer| steer.uuid == *command) {
@@ -2304,8 +2307,7 @@ impl ClaudeHarness {
         if let Some(late) = &mut self.pending_prompt.late_steers
             && late.commands.contains(*command)
         {
-            late.joined_callback = false;
-            self.main_stream_session = Some(target.to_owned());
+            late.stream = SteerStream::AwaitingInit((*command).to_owned());
         }
     }
 
@@ -2320,7 +2322,14 @@ impl ClaudeHarness {
         if !caller::main_steer(value) {
             return false;
         }
-        if !self.matches_steer_session(value) {
+        if let Some(SteerStream::AwaitingInit(command)) = late.map(|late| &late.stream) {
+            let Some(session) = value["session_id"].as_str().filter(|id| !id.trim().is_empty()) else {
+                return false;
+            };
+            if ids.as_slice() != [command.as_str()] || Some(session) == self.steer_session() {
+                return false;
+            }
+        } else if !self.matches_steer_session(value) {
             return ids.is_empty() && value.get("session_id").is_none();
         }
         if !ids.iter().all(|id| {
@@ -2337,21 +2346,24 @@ impl ClaudeHarness {
         if !ids.is_empty()
             && let Some(late) = &mut self.pending_prompt.late_steers
         {
-            late.joined_callback = false;
+            late.stream = SteerStream::Main;
         }
         true
     }
 
+    fn steer_session(&self) -> Option<&str> {
+        self.main_stream_session.as_deref().or_else(|| self.main_session_id())
+    }
+
     fn matches_steer_session(&self, value: &Value) -> bool {
-        let Some(session) = self.main_stream_session.as_deref().or_else(|| self.main_session_id()) else {
+        let Some(session) = self.steer_session() else {
             return false;
         };
-        let joined_result = self
-            .pending_prompt
-            .late_steers
-            .as_ref()
-            .is_some_and(|late| late.joined_callback)
-            && caller::callback_result(value);
+        let joined_result = match self.pending_prompt.late_steers.as_ref().map(|late| &late.stream) {
+            Some(SteerStream::AwaitingInit(_)) => return false,
+            Some(SteerStream::JoinedCallback) => caller::callback_result(value),
+            Some(SteerStream::Main) | None => false,
+        };
         (caller::main_steer(value) || joined_result)
             && match value.get("session_id") {
                 Some(id) => id == session,
@@ -2381,7 +2393,11 @@ impl ClaudeHarness {
             && let Some((turn, thread, outcome)) = self.deferred_turn_finish.take()
         {
             let stopped = outcome == TurnOutcome::Stopped;
-            let joined_callback = self.own_turn == OwnTurn::Unattributed;
+            let stream = if self.own_turn == OwnTurn::Unattributed {
+                SteerStream::JoinedCallback
+            } else {
+                SteerStream::Main
+            };
             self.own_turn = OwnTurn::None;
             self.active_turn = Some((turn, thread));
             self.prompt_uuid = Some(steer.uuid.clone());
@@ -2390,7 +2406,7 @@ impl ClaudeHarness {
                 late_steers: Some(LateSteers {
                     prior: outcome,
                     commands: HashSet::from([steer.uuid]),
-                    joined_callback,
+                    stream,
                 }),
                 ..Default::default()
             };
