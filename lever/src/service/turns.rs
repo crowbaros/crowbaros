@@ -7270,6 +7270,8 @@ mod tests {
         }
         turns.session_ran("thread", 5);
         let session = turns.session_launches("thread");
+        assert_eq!(session.command_stop_time(1), Some(first));
+        session.stop(Some(1), second);
         assert_eq!(
             [1, 2, 3, 4, 5].map(|turn| session.command_stop_time(turn)),
             [Some(first), Some(first), Some(second), Some(second), None]
