@@ -2056,7 +2056,7 @@ impl Service {
         self.record().save_group(owner, Some(&group))
     }
 
-    pub(super) fn retirement(&self, thread: &str) -> Option<(&str, Option<usize>)> {
+    pub(super) fn retirement(&self, thread: &str) -> crate::cgroup::EarlierWork<'_> {
         self.cgroups
             .retirement(thread, self.active_process(thread), &self.active_harness_pids(None))
     }
@@ -2115,7 +2115,7 @@ impl Service {
             return RetiredWork::None;
         }
         let _pass = crate::sys::cleanup_pass();
-        if self.retirement(thread).is_some() {
+        if self.retirement(thread).confirmed().is_some() {
             return RetiredWork::Commands;
         }
         let groups = self
@@ -3909,12 +3909,12 @@ mod tests {
         let mut running = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         std::fs::write(action.join("cgroup.procs"), running.id().to_string()).unwrap();
         service.cgroups.prune_fallback_groups("thread", &[]);
-        assert!(service.retirement("thread").is_none());
+        assert!(service.retirement("thread").confirmed().is_none());
         assert!(service.threads_with_processes().next().is_none());
         assert!(!service.stop_process_group("thread"));
         std::fs::write(group.join("cgroup.procs"), running.id().to_string()).unwrap();
         std::fs::write(action.join("cgroup.procs"), "").unwrap();
-        assert_eq!(service.retirement("thread").unwrap().1, Some(1));
+        assert_eq!(service.retirement("thread").confirmed().unwrap().1, Some(1));
         assert!(service.stop_process_group("thread"));
         running.wait().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
@@ -3958,7 +3958,7 @@ mod tests {
             .depart(&key, "instance", vec![Departing::new(harness, stdout)]);
         service.advance_departures(&mut log);
         let while_closing = service.threads_with_processes().count();
-        let preview = service.retirement("thread").is_some();
+        let preview = service.retirement("thread").confirmed().is_some();
         let mut replacement = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
         let mut slot = StubHarness::new(None).0;
         slot.pid = Some(replacement.id());
@@ -5040,7 +5040,10 @@ mod tests {
                 fs::write(session.join("cgroup.events"), "populated 1\n").unwrap();
                 fs::remove_file(group.join("cgroup.procs")).unwrap();
                 assert!(service.processes_using_copy(thread));
-                assert!(service.retirement(thread).is_none());
+                assert!(matches!(
+                    service.retirement(thread),
+                    crate::cgroup::EarlierWork::Unverified
+                ));
                 assert!(!service.stop_process_group(thread));
                 let all = service
                     .handle_request(1, true, false, &json!({"op":"stop-all"}), &mut log)
@@ -5069,7 +5072,7 @@ mod tests {
                 fs::create_dir(&job).unwrap();
                 fs::write(job.join("cgroup.events"), "populated 0\n").unwrap();
                 fs::remove_file(session.join("cgroup.procs")).unwrap();
-                assert!(service.retirement(thread).is_none());
+                assert!(service.retirement(thread).confirmed().is_none());
                 assert!(service.processes_using_copy(thread));
                 fs::write(session.join("cgroup.procs"), format!("{}\n", leader.id())).unwrap();
                 fs::write(job.join("cgroup.events"), "populated 1\n").unwrap();
@@ -5109,7 +5112,7 @@ mod tests {
                         .unwrap()
                 };
                 fs::remove_file(group.join("cgroup.procs")).unwrap();
-                assert!(service.retirement(thread).is_none());
+                assert!(service.retirement(thread).confirmed().is_none());
                 assert_eq!(end(&mut service, &mut log)["code"], "working");
                 fs::write(group.join("cgroup.procs"), format!("{}\n", server.id())).unwrap();
                 let preview = service
@@ -5132,7 +5135,7 @@ mod tests {
                 fs::write(group.join("cgroup.procs"), "").unwrap();
                 service.retired_child_exited(thread);
                 assert_eq!(service.helper_group(thread).unwrap().as_ref(), Some(session));
-                assert!(service.retirement(thread).is_none());
+                assert!(service.retirement(thread).confirmed().is_none());
                 let ended = end(&mut service, &mut log);
                 drop(leader.stdin.take());
                 leader.wait().unwrap();

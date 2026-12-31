@@ -91,6 +91,21 @@ pub struct CgroupManager {
     groups: budgets::Groups,
 }
 
+pub(crate) enum EarlierWork<'a> {
+    Empty,
+    Unverified,
+    Present(&'a str, Option<usize>),
+}
+
+impl<'a> EarlierWork<'a> {
+    pub(crate) fn confirmed(self) -> Option<(&'a str, Option<usize>)> {
+        match self {
+            Self::Present(id, count) => Some((id, count)),
+            Self::Empty | Self::Unverified => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Retirement {
     id: String,
@@ -306,7 +321,7 @@ impl CgroupManager {
     }
 
     pub(crate) fn copy_in_use(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> bool {
-        self.background(thread, active, keep).protects_copy()
+        self.background(thread, active, keep).may_remain()
             || self
                 .retired_groups
                 .get(thread)
@@ -314,15 +329,25 @@ impl CgroupManager {
                 .is_some_and(Membership::session_unresolved)
     }
 
-    pub(crate) fn retirement(
-        &self,
-        thread: &str,
-        active: Option<(u32, u64)>,
-        keep: &[u32],
-    ) -> Option<(&str, Option<usize>)> {
-        let group = self.retired_groups.get(thread)?;
-        let work = self.background(thread, active, keep);
-        work.present().then_some((&group.id, work.count()))
+    fn retired_background(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Background {
+        if self.retired(thread) || self.expected_dir(thread) == Some(None) {
+            self.background(thread, active, keep)
+        } else {
+            Background::default()
+        }
+    }
+
+    pub(crate) fn retirement(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> EarlierWork<'_> {
+        let work = self.retired_background(thread, active, keep);
+        if work.present()
+            && let Some(group) = self.retired_groups.get(thread)
+        {
+            EarlierWork::Present(&group.id, work.count())
+        } else if work.may_remain() {
+            EarlierWork::Unverified
+        } else {
+            EarlierWork::Empty
+        }
     }
 
     pub(crate) fn earlier_members(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Membership {

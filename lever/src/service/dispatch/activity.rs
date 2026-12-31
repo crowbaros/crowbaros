@@ -1,4 +1,5 @@
 use super::{PeerState, Service, wire};
+use crate::cgroup::EarlierWork;
 use crate::log::Log;
 use crowbar_protocol::lever::{ActivityAction, ActivityReport, ActivityThread, PendingWork, Reply, StopTarget};
 use sha2::{Digest, Sha256};
@@ -222,9 +223,11 @@ impl Service {
                 .cloned()
                 .collect();
             let generation = self.activity_generation(id);
-            let (retired, background_processes) = self
-                .retirement(id)
-                .map_or((None, Some(0)), |(token, count)| (Some(token), count));
+            let (retired, background_processes) = match self.retirement(id) {
+                EarlierWork::Empty => (None, Some(0)),
+                EarlierWork::Unverified => return Err(PreviewFailure::Changed(UNAVAILABLE)),
+                EarlierWork::Present(token, count) => (Some(token), count),
+            };
             row.retired = background_processes.is_none();
             row.session_processes = row.turn.is_none() && self.session_processes_to_stop(id);
             let running = retired.is_some() || !setups.is_empty() || row.can_stop() || self.has_work_to_stop(id);

@@ -1282,7 +1282,7 @@ fn machine_activity_keeps_a_late_worker_separate_when_a_new_session_starts_first
     let (mut desk, group, child) = recovered_command(desk_in_copy(), false);
     let next = desk.service.place_thread_for_test(PARENT).unwrap();
     assert_eq!(next.parent(), Some(group.as_path()));
-    assert_eq!(desk.service.retirement(PARENT).unwrap().1, Some(1));
+    assert_eq!(desk.service.retirement(PARENT).confirmed().unwrap().1, Some(1));
     finish_command(&group, child);
 }
 

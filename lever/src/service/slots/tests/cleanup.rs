@@ -1050,7 +1050,7 @@ fn one_cleanup_pass_keeps_the_sender_when_a_held_command_changes_group() {
     let connected = peer(pid);
     finish(&mut service, &mut log);
     let after = service.classify_sender(connected);
-    let count = service.retirement("thread").and_then(|(_, count)| count);
+    let count = service.retirement("thread").confirmed().and_then(|(_, count)| count);
     let earlier = service.cgroups.earlier_members("thread", None, &[]).pids;
     let (row, reports) = thread_activity(&service, Some("trip"));
     let listed = service.threads_with_processes().any(|id| id == "thread");
@@ -1546,7 +1546,7 @@ fn one_cleanup_pass_keeps_a_survivor_when_the_harness_was_already_stopped() {
     let immediate = service.harnesses.held_kills.is_empty();
     assert!(sys::take_process_scans_for_test() <= 1);
     finish(&mut service, &mut log);
-    let count = service.retirement("thread").and_then(|(_, count)| count);
+    let count = service.retirement("thread").confirmed().and_then(|(_, count)| count);
     let workers = service.cgroups.earlier_members("thread", None, &[]).pids;
     let stoppable = service.stop_process_group("thread");
     let (row, _) = thread_activity(&service, None);
@@ -1776,4 +1776,58 @@ fn check_exit(service: &mut Service, thread: &str, other: u32) {
     let event: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(event["process"]["pid"], other);
     assert_eq!(event["process"]["exit_code"], 17);
+}
+
+#[test]
+fn machine_activity_keeps_unverified_work_visible_after_repeated_recovery() {
+    let (mut service, dir) = test_service("unverified-work");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let thread = "thread";
+    service
+        .store
+        .create_discovered_thread(thread, "Draft", "/tmp", "inst", "Stub", "session", "ask-first", 1, 1)
+        .unwrap();
+    fs::write(dir.join("cgroup.procs"), "").unwrap();
+    service.set_cgroup_root_for_test(dir.clone(), &mut log);
+    let group = service.prepare_work_group(thread).unwrap().unwrap();
+    fs::write(group.join("cgroup.kill"), "").unwrap();
+    let owners = service.store.project_action_owners().unwrap();
+    let saved = service.store.saved_groups().unwrap();
+    assert_eq!(saved.len(), 1);
+    let preview = |service: &mut Service, log: &mut Log| {
+        let request =
+            serde_json::json!({"op":"inspect-activity","request":1,"query":{"action":"preview","thread":thread}});
+        service.handle_request(1, true, false, &request, log).reply.unwrap()["report"].clone()
+    };
+    for _ in 0..2 {
+        let mut restarted = crate::cgroup::CgroupManager::init(dir.clone(), &mut log);
+        assert!(restarted.recover_work(&owners, &saved).is_empty());
+        service.set_cgroups(restarted);
+        assert!(service.processes_using_copy(thread));
+        let (row, _) = thread_activity(&service, None);
+        let blocked = preview(&mut service, &mut log);
+        assert_eq!(blocked["view"], "unavailable", "{blocked}");
+        assert_eq!(blocked["reason"], "Could not check Activity. Try again.", "{blocked}");
+        assert!(row.retired && row.working && row.processes.is_empty());
+        assert!(!service.stop_process_group(thread));
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    }
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    let seen = preview(&mut service, &mut log);
+    assert_eq!(seen["view"], "preview", "{seen}");
+    assert!(seen["targets"][0]["background_processes"].is_null(), "{seen}");
+    fs::remove_file(group.join("cgroup.events")).unwrap();
+    let stop = serde_json::json!({
+        "op":"inspect-activity","request":2,"query":{"action":"stop","thread":thread,"preview":seen["preview"]}
+    });
+    let refused = service.handle_request(1, true, false, &stop, &mut log).reply.unwrap();
+    assert_eq!(refused["report"]["view"], "unavailable", "{refused}");
+    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    let (row, _) = thread_activity(&service, None);
+    assert!(!row.retired && !row.working);
+    assert!(!service.processes_using_copy(thread));
+    let finished = preview(&mut service, &mut log);
+    assert_eq!(finished["reason"], "This work has finished. Refresh Activity.");
+    fs::remove_dir_all(dir).unwrap();
 }

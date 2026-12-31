@@ -355,7 +355,7 @@ impl Background {
         !self.workers.is_empty() || self.enumeration == Enumeration::Uncounted
     }
 
-    pub(super) fn protects_copy(&self) -> bool {
+    pub(super) fn may_remain(&self) -> bool {
         !self.workers.is_empty() || self.enumeration != Enumeration::Complete
     }
 

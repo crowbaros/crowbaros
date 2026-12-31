@@ -3559,7 +3559,11 @@ Apply these rules at each step of a
   signalling. A process or group number alone proves neither.
   If a leader exits, a group changes or the list is incomplete, keep
   unresolved work visible and its copy reserved. Show an unknown
-  count when it cannot be measured. Signal only verified members.
+  count when it cannot be measured. A verified, populated group can
+  have an unknown count. If even membership is uncertain, keep the work
+  in Activity and refuse the Stop preview until Lever can check again.
+  Recheck the same evidence on confirmation and at every restart.
+  Signal only verified members.
   Stop the whole group only when every member falls within the scope
   the person chose.
 - **Pause before the next start.** A running operation can finish.
