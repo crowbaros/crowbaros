@@ -1600,7 +1600,7 @@ impl TurnTracker {
             }
         }
         for helper in self.working_subagents() {
-            record(&helper.thread_id, helper.turn, helper.thread_stop());
+            record(&helper.thread_id, helper.turn, helper.stop_asked.map(HelperStop::asked));
         }
         for (thread, commands) in &self.moved_commands {
             for command in commands.values() {
@@ -5391,8 +5391,18 @@ impl Service {
         let held_on_failure = |service: &Self| {
             service.turns.stop_held(thread_id)
                 || service.turns.has_unrecorded_report(thread_id)
-                || matches!(&source, OwnTurnSource::Report { turn, reference }
-                    if !reference.is_empty() && service.recorded().harness_source_stopped(thread_id, *turn))
+                || match &source {
+                    OwnTurnSource::Scheduled => false,
+                    OwnTurnSource::Report { turn, reference } if !reference.is_empty() => service
+                        .recorded()
+                        .harness_source_stopped(thread_id, *turn)
+                        .unwrap_or(true),
+                    OwnTurnSource::Callback | OwnTurnSource::Report { .. } => {
+                        service.turns.session_turn(thread_id).is_some_and(|turn| {
+                            matches!(service.recorded().harness_source_stopped(thread_id, turn), Ok(true))
+                        })
+                    }
+                }
         };
         if opens && self.recorded().turn_end_unsaved(thread_id) && held_on_failure(self) {
             self.stop_unrecorded_report(
@@ -5448,7 +5458,7 @@ impl Service {
         let whole_thread = self.turns.harness_stop_time(thread_id).is_some();
         let held = self.turns.stop_held(thread_id)
             || self.turns.has_unrecorded_report(thread_id)
-            || origin.is_some_and(|turn| self.recorded().harness_source_stopped(thread_id, turn));
+            || origin.is_some_and(|turn| self.recorded().harness_source_stopped(thread_id, turn).unwrap_or(true));
         let report_mode = if self.choosing_access(thread_id) {
             self.thread_harness(thread_id)
                 .and_then(|harness| harness.session_current_mode(&session_id))
@@ -6157,6 +6167,28 @@ mod tests {
                 .thread_stop()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn an_expired_helper_gives_an_individually_stopped_child_its_own_response_time() {
+        let dir = TempDir::new();
+        let (mut service, parent, _log) = stopping_reader(&dir);
+        service.stop_timeout = Duration::from_secs(60);
+        let mut nested = worker("nested", 2);
+        nested.stop_asked = service.recorded().stop_over_launcher("thread", "reader", "nested", 2);
+        assert!(matches!(nested.stop_asked, Some(HelperStop::Individual(_))));
+        service.turns.hold_working_subagent("nested".into(), nested);
+        service.turns.take_working_subagent(&parent);
+        let mut older = worker("older", 1);
+        older.stop_asked = Some(HelperStop::Thread(
+            Instant::now().checked_sub(service.stop_timeout).unwrap(),
+        ));
+        service.turns.hold_working_subagent("older".into(), older);
+        assert!(service.threads_overdue_to_stop_a_subagent().is_empty());
+        service.stop_timeout = Duration::ZERO;
+        assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
+        service.turns.take_working_subagent("older");
+        assert!(service.threads_overdue_to_stop_a_subagent().is_empty());
     }
 
     #[test]

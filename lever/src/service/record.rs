@@ -1896,14 +1896,13 @@ impl<'a> Recorded<'a> {
         self.store.input_assignment(thread, turn)
     }
 
-    pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> bool {
-        self.goal_closed(thread, turn)
-            || match self.store.input_owners(thread, turn) {
-                Ok(owners) => owners
-                    .iter()
-                    .any(|owner| owner.stopped || self.journal.input_stop_pending(self.store, owner)),
-                Err(_) => true,
-            }
+    pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        Ok(self.goal_closed(thread, turn)
+            || self
+                .store
+                .input_owners(thread, turn)?
+                .iter()
+                .any(|owner| owner.stopped || self.journal.input_stop_pending(self.store, owner)))
     }
 
     pub(super) fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
@@ -5245,6 +5244,15 @@ impl<'a> Recorder<'a> {
         update: &super::turns::SubagentUpdate<'_>,
     ) -> bool {
         self.turns.keep_report_helper(thread, session, source, update)
+    }
+
+    pub(super) fn release_finished_report_helper(&mut self, thread: &str, session: &str) {
+        if let Some(helper) = self.turns.report_helper(thread, session)
+            && helper.state != SubagentState::Working
+            && let Some(turn) = helper.source.turn()
+        {
+            self.turns.release_report_helper(thread, session, turn);
+        }
     }
 
     pub(super) fn release_report_helper(&mut self, thread: &str, session: &str, turn: u64) -> bool {

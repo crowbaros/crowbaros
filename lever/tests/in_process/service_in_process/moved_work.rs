@@ -1,5 +1,6 @@
 mod quiet;
 mod recovery;
+mod storage;
 
 use super::*;
 use crowbar_lever::harness::ContextUsage;
@@ -526,12 +527,25 @@ fn begin_held_report(rig: &mut Rig, failure: HeldReportFailure) -> rusqlite::Con
 fn begin_report(rig: &mut Rig, failure: HeldReportFailure, event: HarnessEvent) -> rusqlite::Connection {
     let thread = rig.thread.clone();
     let db = rusqlite::Connection::open(&rig.db).unwrap();
+    fail_turn_end(&db, failure);
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
+    assert_eq!(rig.record()["turns"][1]["state"], "done");
+    fail_report_start(&db, failure);
+    rig.harness.take_calls();
+    rig.harness.take_cancelled_prompts();
+    rig.harness.push_event(event);
+    rig.heard();
+    db
+}
+
+fn fail_turn_end(db: &rusqlite::Connection, failure: HeldReportFailure) {
     if matches!(failure, HeldReportFailure::End) {
         db.execute_batch("CREATE TRIGGER deny_end BEFORE UPDATE OF state ON turns WHEN NEW.state='done' BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
             .unwrap();
     }
-    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
-    assert_eq!(rig.record()["turns"][1]["state"], "done");
+}
+
+fn fail_report_start(db: &rusqlite::Connection, failure: HeldReportFailure) {
     match failure {
         HeldReportFailure::Read => db
             .execute_batch("ALTER TABLE threads RENAME TO offline_threads")
@@ -543,11 +557,6 @@ fn begin_report(rig: &mut Rig, failure: HeldReportFailure, event: HarnessEvent) 
             .unwrap(),
         HeldReportFailure::End | HeldReportFailure::None => {}
     }
-    rig.harness.take_calls();
-    rig.harness.take_cancelled_prompts();
-    rig.harness.push_event(event);
-    rig.heard();
-    db
 }
 
 fn restore_held_report_db(db: &rusqlite::Connection, failure: HeldReportFailure) {
@@ -708,6 +717,12 @@ fn a_held_report_waiting_for_confirmation_is_still_working() {
 fn follow_up_after_stopping_goal(rig: &mut Rig) {
     let db = rusqlite::Connection::open(&rig.db).unwrap();
     let thread = &rig.thread;
+    record_stopped_goal(&db, thread);
+    let sent = rig.ask(&json!({"op":"send","thread":thread,"text":"Person follow-up."}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+fn record_stopped_goal(db: &rusqlite::Connection, thread: &str) {
     db.execute_batch(&format!(
         "INSERT INTO projects (id, name) VALUES ('p-1', 'proj');
          INSERT INTO project_conversations (project, thread) VALUES ('p-1', '{thread}');
@@ -719,8 +734,6 @@ fn follow_up_after_stopping_goal(rig: &mut Rig) {
          INSERT INTO goal_turns (id, thread, turn, goal, revision) VALUES (1, '{thread}', 1, 'g-1', 1);"
     ))
     .unwrap();
-    let sent = rig.ask(&json!({"op":"send","thread":thread,"text":"Person follow-up."}));
-    assert_eq!(sent["reply"], "sent", "{sent}");
 }
 
 fn delayed_report(rig: &Rig) -> HarnessEvent {

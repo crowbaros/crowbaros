@@ -335,6 +335,10 @@ impl Service {
                 .is_some(),
         ) {
             Ok(Some(source @ Source::Unrecorded(_))) => source,
+            Ok(None) if update.state == Some(SubagentState::Working) => {
+                self.record().release_finished_report_helper(thread, session);
+                return false;
+            }
             Ok(_) => return false,
             Err(error) => {
                 store_failed(log, &error);
@@ -768,27 +772,39 @@ impl Service {
             Ok(saved) => saved,
             Err(err) => {
                 self.record().could_not_save(thread_id, &err, log);
-                if existing_id.is_none()
-                    && !matches!(
-                        effective_state,
-                        Some(
-                            SubagentState::Done
-                                | SubagentState::Stopped
-                                | SubagentState::Interrupted
-                                | SubagentState::Failed
-                        )
+                let terminal = effective_state.filter(|state| {
+                    matches!(
+                        state,
+                        SubagentState::Done
+                            | SubagentState::Stopped
+                            | SubagentState::Interrupted
+                            | SubagentState::Failed
                     )
-                {
-                    self.stop_untracked_subagent(thread_id, harness_subagent_id, turn, launch);
+                });
+                if existing_id.is_none() {
+                    if terminal.is_none() {
+                        self.stop_untracked_subagent(thread_id, harness_subagent_id, turn, launch);
+                    } else if let Some(source @ Source::Stopped { turn: owner, .. }) =
+                        self.recorded().report_helper(thread_id, harness_subagent_id)
+                        && owner == turn
+                    {
+                        self.record().keep_report_helper(
+                            thread_id,
+                            harness_subagent_id,
+                            source,
+                            &SubagentUpdate {
+                                title: title.as_deref(),
+                                state: terminal.clone(),
+                                error: error.as_deref(),
+                                launch,
+                            },
+                        );
+                        self.work_beside_a_turn_ended(thread_id);
+                    }
                 }
                 // Release terminal subagents and queue their ending in journal on store error so the thread never wedges.
-                if let Some(terminal) = match effective_state {
-                    Some(SubagentState::Done) => Some(SubagentState::Done),
-                    Some(SubagentState::Stopped) => Some(SubagentState::Stopped),
-                    Some(SubagentState::Interrupted) => Some(SubagentState::Interrupted),
-                    Some(SubagentState::Failed) => Some(SubagentState::Failed),
-                    _ => None,
-                } && let Some(sub_id) = existing_id
+                if let Some(terminal) = terminal
+                    && let Some(sub_id) = existing_id
                     && let Some(active) = self.record().subagent_let_go(&sub_id)
                 {
                     let err_owned = error.as_deref().map(str::to_string);
