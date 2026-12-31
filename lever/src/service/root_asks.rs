@@ -21,8 +21,8 @@ mod recovery;
 mod selection;
 
 use super::Service;
-use super::instances::{DesktopAccess, DesktopCheck, ProjectCheck, ProjectResult};
-use super::record::DesktopSource;
+use super::instances::{AssignmentAccess, DesktopCheck, ProjectCheck, ProjectResult};
+use super::record::InputSource;
 use super::wire::{Effects, PeerReply, RequestOutcome, default_cwd, mcp_result, unix_now};
 use crate::actions::IN_TURN_ROOT_WAIT;
 use crate::log::{Event, Log};
@@ -861,8 +861,8 @@ impl Service {
     ) -> Result<(), String> {
         let thread = &record.thread_id;
         let saved = self.recorded();
-        let source = saved.desktop_source(thread, record.turn)?;
-        if !matches!(source, DesktopSource::Withdrawn)
+        let source = saved.input_source(thread, record.turn)?;
+        if !matches!(source, InputSource::Withdrawn)
             && (saved.desktop_stop_pending(thread)?
                 || self.delegation_settings().is_none()
                     && saved.held_link(thread)?.is_some_and(|link| !link.independent))
@@ -870,14 +870,14 @@ impl Service {
             self.retry_desktop_questions();
             return Ok(());
         }
-        if matches!(source, DesktopSource::Withdrawn)
+        if matches!(source, InputSource::Withdrawn)
             || !self.stands_under_parents(thread)?
-            || matches!(source, DesktopSource::Personal) && !self.desktop_side_allowed(thread)?
+            || matches!(source, InputSource::Personal) && !self.desktop_side_allowed(thread)?
         {
             self.retire_desktop_question(&record);
             return Ok(());
         }
-        let DesktopSource::Assigned(assignments) = source else {
+        let InputSource::Assigned(assignments) = source else {
             if checked.is_some() {
                 self.retry_desktop_questions();
             } else {
@@ -915,10 +915,10 @@ impl Service {
         };
         if next.is_none() {
             for (assignment, folders, result) in &completed {
-                match self.verify_desktop_assignment(assignment, folders, result)? {
-                    DesktopAccess::Current => continue,
-                    DesktopAccess::Withdrawn => self.retire_desktop_question(&record),
-                    DesktopAccess::Retry => self.retry_desktop_questions(),
+                match self.verify_input_assignment(assignment, folders, result)? {
+                    AssignmentAccess::Current => continue,
+                    AssignmentAccess::Withdrawn => self.retire_desktop_question(&record),
+                    AssignmentAccess::Retry => self.retry_desktop_questions(),
                 }
                 return Ok(());
             }

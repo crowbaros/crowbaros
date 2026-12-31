@@ -2,6 +2,7 @@ use super::*;
 use crate::common::fake_root_helper::{Answer, FakeRootHelper};
 
 mod ownership;
+mod recovery;
 
 fn unavailable() -> Answer {
     Answer::Fail {
@@ -901,6 +902,31 @@ fn recovery_withdraws_the_childs_desktop_question_when_the_group_reading_its_rep
 }
 
 #[test]
+fn recovery_withdraws_the_childs_desktop_question_when_an_unread_report_is_suppressed() {
+    for cancel in [false, true] {
+        let (mut plan, middle, child, _answer) = nested_desktop_question(false);
+        plan.working.finishes(&child, 1);
+        assert_eq!(plan.working.pair.count("task_groups WHERE delivery='ready'"), 1);
+        if cancel {
+            let parent = plan.working.parent.clone();
+            plan.working.cancels(&parent, &middle);
+        } else {
+            let stop = json!({"op":"stop","thread":middle,"turn":1});
+            assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        }
+        plan.working.stops(&middle, 1);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("task_groups WHERE delivery='suppressed'"), 1);
+        assert_eq!(plan.working.pair.count("root_asks"), 0, "cancel={cancel}");
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        retry_desktop_question(&mut plan, &helper, true);
+    }
+}
+
+#[test]
 fn recovery_checks_the_project_rule_for_the_middle_assignment() {
     for (delivered, revoke) in [(false, false), (false, true), (true, true), (true, false)] {
         let (mut plan, _, child, _answer) = nested_desktop_question(delivered);
@@ -1747,7 +1773,12 @@ fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
         let mut plan = waiting::again(plan);
         plan.rest();
         assert_eq!(plan.working.pair.count("turns WHERE turn_number>=2"), waiting);
-        assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
+        let calls = plan.working.pair.harness.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child))
+        );
     }
 }
 

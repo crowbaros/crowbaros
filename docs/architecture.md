@@ -3624,10 +3624,18 @@ Apply these rules at each step of a
   a reminder in `wait_source:` when the wait is created. A pause controls
   delivery and never establishes ownership. The store resolves both links
   through `assignment_messages` and `assignment_waits` for Pause, Stop,
-  startup and delivery. At startup look for an assigned reply anywhere
-  in the queue and drain in order. Check each entry against its own
-  source. Claim the input and bind its turn to the same task in
-  `task_input_turns` in one transaction. Promotion ends that authority.
+  startup and delivery. When the person stops a group, save each
+  selected message ID in `stopping_queued:` in the same transaction.
+  A marked message cannot start. At startup finish dropping those
+  messages before draining the queue in order. Check each entry
+  against its own source. Claim the input and bind its turn to the
+  same task in `task_input_turns` in one transaction.
+  Follow `task_groups.within_task` up to the first independent thread.
+  Delivering an inner report ends that report’s wait. It leaves the
+  chain of permissions in place. Before sending a reply or reminder,
+  check the same assignments as for the question, even if the helper
+  has already answered. Check their folders together, then read the
+  chain again. Promotion ends the former parent’s authority.
   Recover known unsent work only while it is still authorized.
   Retire stale claims and leave an uncertain delivery for the person
   to decide. Repeating Stop or recovery must never send a second prompt

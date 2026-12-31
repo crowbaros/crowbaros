@@ -295,6 +295,35 @@ pub(in super::super) struct StartCheck {
     pub(in super::super) copy: Option<Box<ProjectCopy>>,
 }
 
+struct AssignmentFolder {
+    owner: TaskChild,
+    folders: FolderRules,
+    process: Option<PathBuf>,
+    copy: Option<CheckedCopy>,
+}
+
+impl AssignmentFolder {
+    fn check(self, home: &Path, roots: Option<&[Folder]>) -> (TaskChild, FolderRules, ProjectResult) {
+        let rules: Vec<_> = self
+            .folders
+            .rules
+            .iter()
+            .map(|rule| PathBuf::from(&rule.folder))
+            .collect();
+        let cwd = &self.folders.cwd;
+        let mut resolved = resolve(Some(cwd.into()), &rules, true, self.process);
+        let destination = roots
+            .map(|reserved| destination_folders(cwd, home, reserved, self.copy.as_ref(), &rules, resolved.as_mut()));
+        let result = ProjectResult {
+            resolved,
+            destination,
+            checked_copy: self.copy,
+            ..ProjectResult::default()
+        };
+        (self.owner, self.folders, result)
+    }
+}
+
 struct ResumeFolder {
     folder: CheckedFolder,
     process: Option<PathBuf>,
@@ -316,7 +345,7 @@ impl ResumeFolder {
     }
 }
 
-pub(in super::super) enum DesktopAccess {
+pub(in super::super) enum AssignmentAccess {
     Current,
     Withdrawn,
     Retry,
@@ -908,6 +937,7 @@ pub(in super::super) struct ProjectResult {
     /// The check did not finish in time, or its worker ended without a result.
     pub(in super::super) unanswered: bool,
     pub(in super::super) resume_valid: bool,
+    pub(in super::super) parents: Vec<(TaskChild, FolderRules, ProjectResult)>,
     instances: Vec<CheckedInstance>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
@@ -1965,6 +1995,43 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (mut cwd, mut folders) = check.folders();
+        let mut parents = Vec::new();
+        if let ProjectCheck::Prompt { child, turn, .. }
+        | ProjectCheck::LaunchPrompt {
+            thread: child, turn, ..
+        } = &check
+        {
+            let record = self.recorded();
+            let owners = match record.follow_up_parents(child, *turn) {
+                Ok(owners) => owners,
+                Err(reason) => return error_outcome(ErrorCode::Refused, &reason),
+            };
+            for owner in owners {
+                let Ok(Some(meta)) = record.meta(&owner.thread) else {
+                    return failed();
+                };
+                let copy = match record.copy_for_thread(&owner.thread) {
+                    Ok(copy) => copy,
+                    Err(error) => return error_outcome(error.code(), error.message()),
+                };
+                parents.push(AssignmentFolder {
+                    process: self
+                        .thread_harness(&owner.thread)
+                        .and_then(crate::harness::Harness::session_process_cwd),
+                    folders: self.folder_rules(meta.cwd),
+                    owner,
+                    copy,
+                });
+            }
+        }
+        let parent_roots = if parents.is_empty() {
+            None
+        } else {
+            let Ok(roots) = self.recorded().reserved_project_folders() else {
+                return failed();
+            };
+            self.catalog_needs_folder(&roots).then_some(roots)
+        };
         let image_folders = matches!(
             &check,
             ProjectCheck::Launch {
@@ -2366,6 +2433,10 @@ impl Service {
                         .map(|(home, reads)| crate::agent_home::Roster::read(home.as_deref(), reads.as_deref())),
                     unanswered: false,
                     resume_valid,
+                    parents: parents
+                        .into_iter()
+                        .map(|parent| parent.check(&home, parent_roots.as_deref()))
+                        .collect(),
                     instances,
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),

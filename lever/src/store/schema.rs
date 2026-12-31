@@ -191,8 +191,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          SELECT thread_id,turn_number FROM main.requests
          WHERE kind='{}' AND state='answered' AND answer IN ('submitted','delivering');
          CREATE TEMP VIEW stopped_assignments AS
-         SELECT t.id,t.ended_at FROM tasks t JOIN task_groups g ON g.id=t.group_id
-         WHERE t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop;
+         SELECT id,ended_at,by_group FROM (
+             SELECT t.id,t.ended_at,t.stop_scope,g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop AS by_group
+             FROM tasks t JOIN task_groups g ON g.id=t.group_id
+         ) WHERE stop_scope IS NOT NULL OR by_group;
          CREATE TEMP VIEW assignment_inputs AS
          SELECT c.thread_id,c.turn_number,c.state,c.origin,t.id AS task,t.group_id,
              desktop_running(c.thread_id||':'||c.turn_number) AS running,

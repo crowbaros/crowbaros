@@ -197,7 +197,7 @@ impl Store {
         self.assignment_owners(thread, turn, false)
     }
 
-    pub(crate) fn desktop_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
+    pub(crate) fn authority_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
         self.assignment_owners(thread, turn, true)
     }
 
@@ -219,8 +219,7 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)
                  )
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
-                        g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop
-                            OR o.stops_with_task AND t.stop_scope IS NOT NULL,
+                        EXISTS (SELECT 1 FROM stopped_assignments s WHERE s.id=t.id AND (o.stops_with_task OR s.by_group)),
                         t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held',o.stops_with_task,
                         g.stops_with_parent_turn
                  FROM owners o JOIN tasks t ON t.id=o.id JOIN reports g ON g.id=t.group_id",

@@ -87,7 +87,7 @@ pub(super) struct Recorder<'a> {
     turns: &'a mut TurnTracker,
 }
 
-pub(super) enum DesktopSource {
+pub(super) enum InputSource {
     Withdrawn,
     Personal,
     Assigned(Vec<TaskChild>),
@@ -1889,33 +1889,55 @@ impl<'a> Recorded<'a> {
                     .any(|parent| self.stop_pending(Some(parent))))
     }
 
-    pub(super) fn desktop_source(&self, thread: &str, turn: u64) -> Result<DesktopSource, String> {
+    pub(super) fn input_source(&self, thread: &str, turn: u64) -> Result<InputSource, String> {
         if self.archived(thread)?
             || self.being_deleted(thread)
             || matches!(self.turn_state(thread, turn)?, None | Some(TurnState::Stopped))
             || self.turn_stop_asked(thread, turn)
             || matches!(self.goal_turn(thread, turn)?, crate::store::GoalTurn::Closed)
         {
-            return Ok(DesktopSource::Withdrawn);
+            return Ok(InputSource::Withdrawn);
         }
-        let owners = self.store.desktop_owners(thread, turn)?;
+        let owners = self.store.authority_owners(thread, turn)?;
         if owners.is_empty() {
-            return Ok(DesktopSource::Personal);
+            return Ok(InputSource::Personal);
         }
         let mut assignments = Vec::with_capacity(owners.len());
         for owner in owners {
             if self.input_owner_stopped(&owner)
                 || !self.assignment_project_matches(&owner.child.thread, owner.child.turn)?
             {
-                return Ok(DesktopSource::Withdrawn);
+                return Ok(InputSource::Withdrawn);
             }
             assignments.push(owner.child);
         }
         assignments.sort_by(|a, b| a.thread.cmp(&b.thread));
         if !assignments.iter().any(|child| child.thread == thread) {
-            return Ok(DesktopSource::Withdrawn);
+            return Ok(InputSource::Withdrawn);
         }
-        Ok(DesktopSource::Assigned(assignments))
+        Ok(InputSource::Assigned(assignments))
+    }
+
+    pub(super) fn follow_up_parents(&self, thread: &str, turn: u64) -> Result<Vec<TaskChild>, String> {
+        let Some(assigned) = self
+            .turns
+            .working_turn(thread)
+            .filter(|active| active.turn == turn && active.is_follow_up())
+            .and_then(super::turns::WorkingTurn::parked_assignment)
+        else {
+            return Ok(Vec::new());
+        };
+        let changed = || "The assignment changed. Give the work again.".to_string();
+        let InputSource::Assigned(mut owners) = self.input_source(thread, turn)? else {
+            self.check_assignment_project(thread, assigned)?;
+            return Err(changed());
+        };
+        let leaf = owners
+            .iter()
+            .position(|owner| owner.thread == thread && owner.turn == assigned)
+            .ok_or_else(changed)?;
+        owners.remove(leaf);
+        Ok(owners)
     }
 
     pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> bool {

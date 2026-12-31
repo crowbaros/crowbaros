@@ -4905,6 +4905,22 @@ impl Service {
             }
             return Vec::new();
         }
+        if active.is_follow_up() && active.parked_assignment().is_some() {
+            let current = match self.recorded().follow_up_parents(child, turn) {
+                Ok(owners) => owners,
+                Err(reason) => return self.fail_turn(child, turn, &reason, log),
+            };
+            if !current.iter().eq(result.parents.iter().map(|item| &item.0))
+                || !result.parents.iter().all(|(owner, rules, checked)| {
+                    matches!(
+                        self.verify_input_assignment(owner, rules, checked),
+                        Ok(super::instances::AssignmentAccess::Current)
+                    )
+                })
+            {
+                return self.fail_turn(child, turn, "The assignment changed. Give the work again.", log);
+            }
+        }
         if matches!(
             active.task_context,
             Some(TaskContext::Delegate | TaskContext::Report(_))

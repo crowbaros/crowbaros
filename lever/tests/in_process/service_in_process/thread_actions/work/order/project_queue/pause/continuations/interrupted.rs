@@ -144,15 +144,6 @@ fn reminder_during_turn() -> (Plan, String) {
     due_reminder(plan, child)
 }
 
-fn set_reminder(plan: &mut Plan, child: &str) {
-    let reply = plan.working.calls_tool(
-        child,
-        "set_wait",
-        json!({"on":"time","in_minutes":60,"note":"Check the chapter."}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-}
-
 fn reminder_due(plan: &mut Plan, child: &str) {
     assert_eq!(
         plan.working

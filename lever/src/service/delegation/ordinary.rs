@@ -1,5 +1,5 @@
 use super::super::delegate_access::{Giver, UNCONFIRMED, Unreviewed};
-use super::super::instances::{DesktopAccess, FolderRules, ProjectResult};
+use super::super::instances::{AssignmentAccess, FolderRules, ProjectResult};
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{DelegateSession, Service, ThreadMeta, refused, storage};
@@ -127,22 +127,22 @@ impl Service {
         Ok(session.to_owned())
     }
 
-    pub(in crate::service) fn verify_desktop_assignment(
+    pub(in crate::service) fn verify_input_assignment(
         &self,
         assignment: &TaskChild,
         folders: &FolderRules,
         result: &ProjectResult,
-    ) -> Result<DesktopAccess, String> {
+    ) -> Result<AssignmentAccess, String> {
         let child = &assignment.thread;
         let record = self.recorded();
         let Some(meta) = record.meta(child)? else {
-            return Ok(DesktopAccess::Withdrawn);
+            return Ok(AssignmentAccess::Withdrawn);
         };
         let Some(link) = record.delegate_link(child)? else {
-            return Ok(DesktopAccess::Withdrawn);
+            return Ok(AssignmentAccess::Withdrawn);
         };
         let Some(parent) = record.meta(&link.parent)? else {
-            return Ok(DesktopAccess::Withdrawn);
+            return Ok(AssignmentAccess::Withdrawn);
         };
         if !self.project_settings_current(folders.revision)
             || result.matches().is_none()
@@ -156,13 +156,13 @@ impl Service {
             || self.giver_changes(&link.parent)
             || !thread_access::live_session(self, &link.parent, &parent)
         {
-            return Ok(DesktopAccess::Retry);
+            return Ok(AssignmentAccess::Retry);
         }
         let active = DelegateSession::saved(&meta, assignment.turn, assignment.turn);
         match self.verify_delegate_access(child, active, &meta.harness_instance, folders, result) {
-            Ok(_) => Ok(DesktopAccess::Current),
+            Ok(_) => Ok(AssignmentAccess::Current),
             Err(outcome) if storage_failure(&outcome) => Err("The assignment could not be read.".into()),
-            Err(_) => Ok(DesktopAccess::Withdrawn),
+            Err(_) => Ok(AssignmentAccess::Withdrawn),
         }
     }
 
