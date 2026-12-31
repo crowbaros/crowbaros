@@ -3204,6 +3204,12 @@ fn one_cleanup_pass_direct_stop_keeps_a_moved_commands_exits_and_rechecks_its_fo
     if !sys::in_reaper_test() {
         return;
     }
+    for expired in [false, true] {
+        direct_stop_rechecks_a_late_fork(expired);
+    }
+}
+
+fn direct_stop_rechecks_a_late_fork(expired: bool) {
     let (mut groups, mut harness, mut read_pid) = moved_worker(
         r#"import os, signal, subprocess
 r, w = os.pipe()
@@ -3249,6 +3255,16 @@ os.read(r, 1)
     assert!(groups.kill_thread_group("review", &[]).is_empty());
     let marked = groups.ending_member("review", member);
     let scheduled = groups.next_fallback_check().is_some();
+    if expired {
+        for _ in 0..8 {
+            let Some(next) = groups.next_fallback_check() else {
+                break;
+            };
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
+        }
+        assert!(groups.next_fallback_check().is_none());
+    }
     writeln!(input, "fork").unwrap();
     let late = read_pid();
     let late_fd = sys::PidFd::open(late).unwrap();
@@ -3273,6 +3289,9 @@ os.read(r, 1)
     groups.forget_reaped_groups();
     assert!(belongs);
     assert!(marked && scheduled);
-    assert!(retried && stopped);
+    assert!(
+        retried && stopped,
+        "expired={expired} retried={retried} stopped={stopped}"
+    );
     assert!(groups.next_fallback_check().is_none());
 }

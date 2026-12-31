@@ -57,6 +57,11 @@ struct StoppingGroup {
     delay: Duration,
 }
 
+enum RetryScope<'a> {
+    Thread(&'a str),
+    Group((u32, u64)),
+}
+
 #[derive(Clone)]
 struct EndingChild {
     thread: Option<String>,
@@ -484,7 +489,7 @@ impl CgroupManager {
     pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
         let commands = self.moved_commands(thread_id);
         let pass = (!commands.is_empty()).then(sys::cleanup_pass);
-        let mut pending = self.retry_children(keep_pids, |child| child.belongs_to(thread_id));
+        let mut pending = self.retry_children(keep_pids, RetryScope::Thread(thread_id));
         self.retired_groups.remove(thread_id);
         if let Some(leaf) = self.thread_leaf(thread_id) {
             leaf.with_verified_dir(|dir| {
@@ -766,13 +771,17 @@ impl CgroupManager {
         self.stop_target(pid, None)
     }
 
-    fn retry_children(&mut self, keep: &[u32], include: impl Fn(&EndingChild) -> bool) -> Vec<sys::HeldTree> {
+    fn retry_children(&mut self, keep: &[u32], scope: RetryScope<'_>) -> Vec<sys::HeldTree> {
         let mut pending = Vec::new();
         let mut children: Vec<_> = self
             .ending_children
             .iter()
             .filter_map(|(&id, child)| {
-                (child.signalled && include(child) && !kept_harness(keep, child.group)).then_some((id, child.group))
+                let include = match scope {
+                    RetryScope::Thread(thread) => child.belongs_to(thread),
+                    RetryScope::Group(group) => child.group == group,
+                };
+                (child.signalled && include && !kept_harness(keep, child.group)).then_some((id, child.group))
             })
             .collect();
         children.sort_unstable_by_key(|&(id, group)| (id != group, id.1, id.0));
@@ -792,6 +801,9 @@ impl CgroupManager {
                 held.extend(tree.held_children());
                 tree.retry = Some(group);
                 pending.extend(self.kill_fallback_tree(tree, keep));
+                if matches!(scope, RetryScope::Thread(_)) {
+                    self.check_after_kill(group.0, group.1, keep, true);
+                }
             }
         }
         sys::HeldTree::retry_children(exact.into_iter(), keep, |pid| self.fallback_target(pid));
@@ -810,7 +822,7 @@ impl CgroupManager {
             }
             let keep = &keep_for(group.pgid);
             let identity = (group.pgid, group.started);
-            let trees = self.retry_children(keep, |child| child.group == identity);
+            let trees = self.retry_children(keep, RetryScope::Group(identity));
             if !group.command && !self.superseded(identity) {
                 sys::retry_process_group(group.pgid, group.started, keep, |pid| {
                     sys::start_time(pid).is_some_and(|birth| !self.ending_children.contains_key(&(pid, birth)))
