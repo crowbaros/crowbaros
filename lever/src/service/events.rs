@@ -1212,7 +1212,7 @@ impl Service {
                     && active.task_context.is_none()
                     && !active.harness_command
                 {
-                    active.task_context = Some(super::turns::TaskContext::Handoff);
+                    active.task_context = Some(super::turns::TaskContext::Handoff(None));
                     active.handoff_pending = true;
                     active.handoff_prompt = None;
                 }
@@ -1250,9 +1250,10 @@ impl Service {
             .and_then(|active| active.desired_model.clone());
         let waiting_turn = self.turns.turn_waiting_for_session(thread_id);
         if let Some(turn) = waiting_turn
-            && self.turns.working_turn(thread_id).is_some_and(|active| {
-                active.carries_persons_goals() && active.task_context == Some(super::turns::TaskContext::Handoff)
-            })
+            && self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.carries_persons_goals() && active.is_handoff())
             && self.missing_goal_mode(thread_id, session_id)
             && self.recorded().needs_task_handoff(thread_id).unwrap_or(true)
         {

@@ -36,7 +36,9 @@ impl Service {
             return Err(gone());
         }
         let cwd = if task.access.limited() {
-            let session = record.limited_session(child, &task.instance).map_err(storage)?;
+            let session = record
+                .limited_session(child, &task.instance)
+                .map_err(super::session_error)?;
             session.ok_or_else(gone)?.cwd
         } else if task.independent {
             return Err(refused(INDEPENDENT));

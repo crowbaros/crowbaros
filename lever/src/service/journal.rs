@@ -813,6 +813,7 @@ mod tests {
             turn: 1,
         };
         let mut owner = InputOwner {
+            task: "assignment".into(),
             group: "group".into(),
             parent: assignment("parent"),
             child: assignment("middle"),

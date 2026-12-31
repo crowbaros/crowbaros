@@ -13,6 +13,8 @@ struct ToldRow {
     paired_stop: bool,
     independent: bool,
     return_pending: bool,
+    group_stopped: bool,
+    group_work_pending: bool,
     recovery: Option<TaskRecovery>,
     needs: Option<StartNeed>,
 }
@@ -31,6 +33,8 @@ impl ToldRow {
                 == Some(crowbar_protocol::lever::FleetTaskState::Stopping),
             independent: task.independent,
             return_pending: task.return_pending,
+            group_stopped: task.group_stopped,
+            group_work_pending: task.group_work_pending,
             recovery: task.recovery,
             needs: task.needs.clone(),
         }
@@ -119,7 +123,11 @@ impl TurnTracker {
             !same
         };
         if changed {
-            self.check_row_of(parent);
+            if (task.ended.is_some() || task.independent || task.group_stopped) && self.has_open_task(parent) {
+                self.check_input_rows(parent);
+            } else {
+                self.check_row_of(parent);
+            }
         }
     }
 

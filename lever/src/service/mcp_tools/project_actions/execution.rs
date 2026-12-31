@@ -438,6 +438,7 @@ impl Service {
                 "Another action is running in this thread. Wait for it to finish or stop it.",
             ));
         }
+        self.confirm_group_vacancies();
         let run_id = format!("a-{}", crate::sys::random_hex(12));
         let budget = self.project_budgets().map(|budgets| budgets.for_project(&project));
         let group = self

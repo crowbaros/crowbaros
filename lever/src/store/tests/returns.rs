@@ -110,7 +110,7 @@ fn end(store: &Store, child: &str, state: &TurnState) -> Option<TaskReturn> {
 }
 
 fn report(store: &Store, ready: &TaskReturn) -> u64 {
-    let turn = store.begin_result_turn(ready, "Results", 14, &[]).unwrap();
+    let (turn, _) = store.begin_result_turn(ready, "Results", 14, &[]).unwrap();
     store.finish_turn("parent", turn, &TurnState::Done, None, 15).unwrap();
     turn
 }

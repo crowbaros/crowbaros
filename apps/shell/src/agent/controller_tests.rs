@@ -9971,6 +9971,12 @@ fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
     assert!(stop(&mut ctrl, "child", "another").is_empty());
     let update =
         |task: &serde_json::Value| parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap();
+    task["group_work_pending"] = json!(true);
+    ctrl.handle_event(update(&task));
+    assert_eq!(stop(&mut ctrl, "parent", "check"), command("check"));
+    task["group_work_pending"] = json!(false);
+    ctrl.handle_event(update(&task));
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
     task["return_pending"] = json!(true);
     ctrl.handle_event(update(&task));
     assert_eq!(stop(&mut ctrl, "parent", "check"), command("check"));

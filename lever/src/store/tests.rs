@@ -44,7 +44,7 @@ fn prepared(path: &str) -> crate::project::PreparedProject {
 
 use super::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
-use crowbar_protocol::lever::{ActState, RequestState, SubagentState, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{ActState, RequestState, SubagentState, TaskSummary, TurnOrigin, TurnState};
 use std::collections::BTreeMap;
 
 impl Store {
@@ -3520,7 +3520,19 @@ fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
          UPDATE tasks SET state='done',ended_at=12;
          UPDATE tasks SET group_id='nested' WHERE id='second';",
     ).unwrap();
-    let can_stop = || store.group_to_stop("parent", "group", true).unwrap().is_some();
+    let can_stop = || {
+        let allowed = store.group_to_stop("parent", "group", true).unwrap().is_some();
+        let rows = store.group_tasks("parent", "group").unwrap();
+        let earlier = store.earlier_tasks("parent", 2, None).unwrap();
+        for input_changed in [false, true] {
+            let refreshed = store.assignments_for_child("one", input_changed).unwrap();
+            assert_eq!(refreshed.len(), rows.len());
+            assert!(refreshed.iter().all(|(_, row)| row.can_stop_group() == allowed));
+        }
+        assert_eq!(rows.iter().any(TaskSummary::can_stop_group), allowed);
+        assert_eq!(earlier.iter().any(TaskSummary::can_stop_group), allowed);
+        allowed
+    };
     for delivery in ["collecting", "ready", "held", "suppressed"] {
         store
             .conn
@@ -3693,9 +3705,18 @@ fn a_suppressed_outer_group_can_revoke_only_its_attached_deferred_hold() {
             )
             .unwrap();
         let turn = store.begin_turn("one", None, "Read", None, 13).unwrap();
+        let check_rows = |expected: bool| {
+            let rows = store.group_tasks("parent", "group").unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|task| task.can_stop_group() == expected));
+            let earlier = store.earlier_tasks("parent", 2, None).unwrap();
+            assert_eq!(earlier.iter().any(TaskSummary::can_stop_group), expected);
+        };
         assert!(store.group_to_stop("parent", "group", true).unwrap().is_none());
+        check_rows(false);
         defer_steer(&store, turn);
         assert!(store.group_to_stop("parent", "group", false).unwrap().is_none());
+        check_rows(true);
         if promoted {
             store.conn.execute_batch(
                 "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,
@@ -3708,6 +3729,7 @@ fn a_suppressed_outer_group_can_revoke_only_its_attached_deferred_hold() {
             let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
             store.stop_group(&stop, 14).unwrap();
         }
+        check_rows(false);
         store.finish_turn("one", turn, &TurnState::Done, None, 15).unwrap();
         let lifted = store.lift_selected_waits("one", 16, WaitLift::DeferredSteer).unwrap();
         assert!(lifted.iter().any(|w| w.id == "independent"));

@@ -60,6 +60,21 @@ pub(super) fn group_tree(roots: &str, include_finished: bool) -> String {
     )
 }
 
+pub(in crate::store) fn suppressed_groups_to_stop() -> String {
+    let groups = attached_groups("SELECT root.id");
+    format!(
+        "SELECT root.id,root.parent_thread,root.parent_turn,caller.by_person FROM task_groups root
+         CROSS JOIN (SELECT 1 AS by_person UNION ALL SELECT 0) caller
+         WHERE root.report_only_stop AND EXISTS (
+             {groups}
+             SELECT 1 FROM attached a CROSS JOIN task_groups g ON g.id=a.id
+             WHERE g.delivery IN ('collecting','ready','held') OR g.id IN (SELECT id FROM paused_groups)
+                OR EXISTS (SELECT 1 FROM assignments_to_stop t WHERE t.group_id=a.id)
+                OR EXISTS (SELECT 1 FROM group_inputs i WHERE i.group_id=a.id)
+                OR caller.by_person AND EXISTS (SELECT 1 FROM deferred_group_holds d WHERE d.group_id=a.id))"
+    )
+}
+
 pub(in crate::store) fn paused_groups() -> String {
     let groups = attached_groups(
         "SELECT g.id FROM meta m CROSS JOIN task_groups g ON g.id=m.value
@@ -489,7 +504,7 @@ impl Store {
                 &format!(
                     "SELECT t.id,t.stop_scope IS NOT NULL OR g.stopped
                      FROM assignment_inputs i JOIN tasks t ON t.id=i.task JOIN task_groups g ON g.id=i.group_id
-                     WHERE i.thread_id=?1 AND i.turn_number=?2 AND g.delivery<>'delivered'
+                     WHERE i.thread_id=?1 AND i.turn_number=?2
                      UNION ALL
                      SELECT t.id,t.stop_scope IS NOT NULL FROM tasks t WHERE {OPEN_TASK} LIMIT 1"
                 ),
@@ -804,13 +819,13 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
+    fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
         self.conn
             .prepare_cached(
                 "SELECT t.child_turn FROM task_groups g JOIN assignment_inputs i
                    ON i.task=g.within_task AND i.thread_id=g.parent_thread AND i.turn_number=g.parent_turn
                  JOIN tasks t ON t.id=i.task JOIN task_groups owner ON owner.id=t.group_id
-                 WHERE g.id=?1 AND t.ended_at IS NOT NULL AND NOT owner.stopped AND owner.delivery<>'delivered'",
+                 WHERE g.id=?1 AND t.ended_at IS NOT NULL AND NOT owner.stopped",
             )
             .and_then(|mut query| {
                 query

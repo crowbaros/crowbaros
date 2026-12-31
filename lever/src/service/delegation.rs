@@ -81,7 +81,7 @@ impl<'a> From<&'a super::turns::WorkingTurn> for DelegateSession<'a> {
             model: active.desired_model.as_deref(),
             effort: active.desired_effort.as_deref(),
             from_person: active.from_person,
-            paused_assignment: active.parked_assignment(),
+            paused_assignment: active.parked_assignment().filter(|&turn| turn != active.turn),
             recovery: active.recovery.as_deref(),
         }
     }
@@ -278,6 +278,10 @@ fn storage(err: String) -> RequestOutcome {
     error_outcome(ErrorCode::StorageError, &err)
 }
 
+fn session_error(error: ProjectError) -> RequestOutcome {
+    error_outcome(error.code(), error.message())
+}
+
 fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
 }
@@ -425,7 +429,7 @@ impl Service {
             };
             let saved = match record.limited_session(child, id) {
                 Ok(saved) => saved,
-                Err(err) => return storage(err),
+                Err(err) => return session_error(err),
             };
             if id != instance
                 || saved.as_ref() != Some(session)
@@ -973,7 +977,7 @@ impl Service {
             || record.being_deleted(child)
             || record.archived(child).map_err(storage)?
             || assigned_instance != instance
-            || record.limited_session(child, instance).map_err(storage)?.as_ref() != Some(session)
+            || record.limited_session(child, instance).map_err(session_error)?.as_ref() != Some(session)
         {
             return Err(refused(
                 "The thread or its harness changed before the message was sent.",
@@ -1085,7 +1089,7 @@ impl Service {
             return Err(invalid.into());
         }
         let pending = active.move_commit.as_ref().filter(|mc| !mc.committed);
-        if active.task_context == Some(super::turns::TaskContext::Handoff)
+        if active.is_handoff()
             && (pending.is_some() || active.carries_persons_goals() && active.handoff_pending)
             && record.has_open_goals(thread)?
         {

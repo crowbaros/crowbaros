@@ -1,11 +1,12 @@
 use super::*;
-use crate::cgroup::Inspection;
+use crate::cgroup::{EarlierWork, Inspection};
 use crate::log::Log;
 use crowbar_protocol::lever::{
     ActivityThread, ProcessRole,
     ResourceLimit::{Maximum, Unlimited},
 };
 use proptest::prelude::*;
+use std::collections::HashSet;
 use std::process::{Command, Stdio};
 
 fn manager(root: &Path) -> CgroupManager {
@@ -798,6 +799,108 @@ fn project_budgets_restart_stops_only_the_recorded_standalone_action() {
 }
 
 #[test]
+fn project_budgets_releases_an_unreadable_standalone_copy_after_its_leaf_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let mut before = manager(root.path());
+    let project = fixture(root.path(), "book");
+    let run = "a-run";
+    let action = before.action_dir("book", None, run, Some("draft"), None).unwrap();
+    let leaf = project.join(run);
+    mark_populated(&leaf);
+    let saved = HashMap::from([(run.into(), before.saved_group(run).unwrap())]);
+    drop(action);
+    let restore = fs::metadata(&project).unwrap().permissions();
+    fs::set_permissions(&project, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut groups = manager(root.path());
+    groups.recover_work(&HashSet::new(), &saved);
+    assert!(groups.action_uses_copy("book", "draft"));
+    fs::set_permissions(&project, restore).unwrap();
+    fs::remove_dir_all(&leaf).unwrap();
+    groups.confirm_vacancies(|_, _| true);
+    let mut released = false;
+    groups.release_drained_copies(|owner, id, _| {
+        released = owner == run && id == "draft";
+        released
+    });
+    assert!(!groups.action_uses_copy("book", "draft"));
+    assert!(released);
+}
+
+#[test]
+fn project_budgets_forget_a_standalone_action_that_drains_during_recovery() {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut before = manager(root.path());
+    let project = fixture(root.path(), "book");
+    let run = "a-run";
+    let action = before.action_dir("book", None, run, Some("draft"), None).unwrap();
+    let mut value = serde_json::to_value(before.saved_group(run).unwrap()).unwrap();
+    value["absent"] = true.into();
+    let saved = HashMap::from([(run.into(), serde_json::from_value(value).unwrap())]);
+    fs::write(project.join(run).join("cgroup.kill"), "").unwrap();
+    drop(action);
+    let events = project.join(run).join("cgroup.events");
+    mkfifoat(CWD, &events, Mode::RUSR | Mode::WUSR).unwrap();
+    let mut groups = manager(root.path());
+    let updates = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut first = OpenOptions::new().write(true).open(&events).unwrap();
+            fs::remove_file(&events).unwrap();
+            fs::write(&events, "populated 0\n").unwrap();
+            writeln!(first, "populated 1").unwrap();
+        });
+        groups.recover_work(&HashSet::new(), &saved)
+    });
+    assert!(!groups.action_uses_copy("book", "draft"));
+    assert!(matches!(updates.as_slice(), [(owner, None)] if owner == run));
+}
+
+#[test]
+fn project_budgets_release_an_interrupted_standalone_copy_only_after_its_own_group_drains() {
+    let root = tempfile::tempdir().unwrap();
+    let mut before = manager(root.path());
+    let project = fixture(root.path(), "book");
+    let run = "a-run";
+    let action = before.action_dir("book", None, run, Some("draft"), None).unwrap();
+    let leaf = project.join(run);
+    mark_populated(&leaf);
+    let mut value = serde_json::to_value(before.saved_group(run).unwrap()).unwrap();
+    value["absent"] = true.into();
+    let saved = HashMap::from([(run.into(), serde_json::from_value(value).unwrap())]);
+    drop(action);
+    let recover = || {
+        let mut groups = manager(root.path());
+        groups.recover_work(&HashSet::new(), &saved);
+        groups.release_drained_copies(|_, _, _| panic!("unverified action"));
+        assert!(groups.action_uses_copy("book", "draft"));
+        groups
+    };
+    let mut held = recover();
+    let old = root.path().join("old");
+    fs::rename(&leaf, &old).unwrap();
+    fs::create_dir(&leaf).unwrap();
+    fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+    recover();
+    held.release_drained_copies(|_, _, _| panic!("the replacement is empty"));
+    fs::rename(&project, root.path().join("prior")).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::rename(&old, &leaf).unwrap();
+    fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+    recover();
+    held.release_drained_copies(|_, _, _| false);
+    assert!(held.action_uses_copy("book", "draft"));
+    held.release_drained_copies(|owner, id, _| owner == run && id == "draft");
+    assert!(!held.action_uses_copy("book", "draft"));
+}
+
+#[test]
 fn project_budgets_restart_forgets_an_interrupted_standalone_action_without_touching_its_replacement() {
     interrupted_standalone(true);
 }
@@ -977,6 +1080,10 @@ fn reused_group_identities(replacement: Replacement) {
     store
         .recover_groups(|saved| displaced.recover_work(&known, saved))
         .unwrap();
+    assert!(matches!(
+        displaced.retirement("writer", None, &[]),
+        EarlierWork::Unverified
+    ));
     assert!(displaced.prepare_work("writer", Some("trip"), None).is_err());
     if matches!(replacement, Replacement::Populated) {
         assert_eq!(fs::read(project.join(run).join("cgroup.kill")).unwrap(), b"");
@@ -990,6 +1097,7 @@ fn reused_group_identities(replacement: Replacement) {
     assert_eq!(fs::read(nested.join("cgroup.kill")).unwrap(), b"");
     assert_eq!(fs::read(project.join(run).join("cgroup.kill")).unwrap(), b"");
     assert!(!store.saved_groups().unwrap().contains_key(run));
+    assert!(matches!(later.retirement("writer", None, &[]), EarlierWork::Unverified));
     assert!(later.thread_dir("writer").is_none());
     assert!(later.prepare_work("writer", Some("trip"), None).is_err());
 }
@@ -1307,6 +1415,12 @@ fn replacement_after_absence(reuse: bool, failure: Option<&str>) {
     let mut later = manager(root.path());
     assert!(store.recover_groups(|saved| later.recover_work(&known, saved)).is_err());
     assert!(later.leaf_dir("writer").is_none());
+    let earlier = later.retirement("writer", None, &[]);
+    if failure.is_some() {
+        assert!(matches!(earlier, EarlierWork::Unverified));
+    } else {
+        assert!(matches!(earlier, EarlierWork::Empty));
+    }
     assert!(later.thread_dir("writer").is_none());
     assert!(!later.project_action_idle("writer"));
     assert!(later.project_action_running("writer"));
@@ -2121,7 +2235,7 @@ fn project_budgets_a_failed_session_placement_still_distinguishes_the_new_fallba
     groups.note_spawn_placement_failed(thread, &io::Error::other("unavailable"), &mut log);
     groups.record_fallback_process(thread, new.id(), crate::sys::start_time(new.id()).unwrap());
     assert!(!session.exists());
-    assert_eq!(groups.retirement(thread, None, &[]).unwrap().1, Some(1));
+    assert_eq!(groups.retirement(thread, None, &[]).confirmed().unwrap().1, Some(1));
     let scanned = groups.session_child_pids(thread, new.id(), &[]);
     drop(old.stdin.take());
     old.wait().unwrap();
@@ -2131,7 +2245,7 @@ fn project_budgets_a_failed_session_placement_still_distinguishes_the_new_fallba
     groups.clear_unreserved_retirement(thread);
     let blocked = groups.session_has_other_work(thread);
     let helpers = groups.helper_dir(thread);
-    assert!(groups.retirement(thread, None, &[]).is_none());
+    assert!(groups.retirement(thread, None, &[]).confirmed().is_none());
     drop(new.stdin.take());
     new.wait().unwrap();
     assert!(!blocked, "the earlier group has emptied");
@@ -2174,7 +2288,7 @@ fn project_budgets_a_second_restart_preserves_older_workers_under_the_same_limit
     assert_ne!(session, earlier);
     assert_eq!(session.parent(), Some(leaf.as_path()));
     assert_eq!(recovered.thread_id_for_pid(worker.id()).as_deref(), Some(thread));
-    assert_eq!(recovered.retirement(thread, None, &[]).unwrap().1, Some(1));
+    assert_eq!(recovered.retirement(thread, None, &[]).confirmed().unwrap().1, Some(1));
     assert!(recovered.session_has_other_work(thread));
     assert_eq!(fs::read_to_string(project.join("cpu.max")).unwrap(), "50000 100000\n");
     drop(worker.stdin.take());
@@ -2402,11 +2516,11 @@ fn machine_activity_an_empty_session_cannot_explain_an_occupied_thread() {
     groups.retire("writer", None);
     let session = groups.separate_session("writer").unwrap().unwrap();
     fs::write(session.join("cgroup.events"), "populated 1\n").unwrap();
-    assert!(groups.retirement("writer", None, &[]).is_none());
+    assert!(matches!(groups.retirement("writer", None, &[]), EarlierWork::Empty));
     fs::write(session.join("cgroup.events"), "populated 0\n").unwrap();
-    assert_eq!(groups.retirement("writer", None, &[]).unwrap().1, None);
+    assert_eq!(groups.retirement("writer", None, &[]).confirmed().unwrap().1, None);
     fs::write(thread.join("cgroup.events"), "populated 0\n").unwrap();
-    assert!(groups.retirement("writer", None, &[]).is_none());
+    assert!(matches!(groups.retirement("writer", None, &[]), EarlierWork::Empty));
 }
 
 #[test]

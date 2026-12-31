@@ -1,4 +1,5 @@
 mod alternatives;
+mod handoffs;
 mod integration;
 
 use super::*;
@@ -652,6 +653,90 @@ fn claimed_reader() -> (Working, String, String) {
 }
 
 #[test]
+fn a_claimed_read_only_report_distinguishes_an_unreadable_assignment_from_a_changed_one() {
+    for (change, unreadable) in [
+        ("effort='other'", false),
+        ("effort=CAST(effort AS BLOB)", true),
+        ("access=CAST(access AS BLOB)", true),
+        ("access='full-access'", false),
+    ] {
+        let (mut work, _, reader) = claimed_reader();
+        open_on(&mut work, &reader, &reader, "read-only+never", "gpt");
+        let pair = &mut work.pair;
+        pair.service.start_prompt_checks_for_test(&mut pair.log);
+        let release = pair
+            .service
+            .hold_prompt_folder_for_test(&reader)
+            .expect("an assignment folder check");
+        let update = format!("UPDATE tasks SET {change} WHERE child_thread=?1 AND child_turn=2");
+        assert_eq!(pair.db.execute(&update, [&reader]).unwrap(), 1);
+        release(&mut pair.service);
+        assert!(work.prompt_in(&reader, 2).is_none());
+        assert_eq!(work.turn_state(&reader, 2), "failed");
+        let error = work.text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &reader);
+        if unreadable {
+            assert!(error.contains("could not check the assignment"), "{error}");
+        }
+        assert_eq!(
+            work.pair.count(
+                "goal_turns WHERE assignment IS NOT NULL AND wake_turn=1 AND NOT dispatch_attempted
+                             AND wake_hold IS NULL"
+            ),
+            i64::from(unreadable),
+            "{change} {error}"
+        );
+        assert_eq!(
+            work.pair.count(
+                "goal_turns WHERE assignment IS NOT NULL AND wake_turn=1 AND NOT dispatch_attempted
+                             AND wake_hold='goal-access'"
+            ),
+            i64::from(!unreadable),
+            "{change} {error}"
+        );
+    }
+}
+
+#[test]
+fn a_promoted_reader_rechecks_its_session_and_receives_its_claimed_report_once() {
+    for changed in [false, true] {
+        let (mut work, _, reader) = claimed_reader();
+        let task = work.task_id(&reader);
+        open_on(&mut work, &reader, &reader, "read-only+never", "gpt");
+        let pair = &mut work.pair;
+        pair.service.start_prompt_checks_for_test(&mut pair.log);
+        let old = pair
+            .service
+            .hold_prompt_folder_for_test(&reader)
+            .expect("an assignment folder check");
+        old(&mut pair.service);
+        pair.service.expire_project_checks_for_test();
+        let promoted = by_person(pair, &json!({"op":"promote","thread":reader,"task":task}));
+        assert_eq!(promoted["reply"], "ok", "{promoted}");
+        if changed {
+            pair.harness.set_session_mode(&reader, FULL);
+        }
+        let prompt = work.prompt_in(&reader, 2);
+        if changed {
+            assert!(prompt.is_none());
+            assert_eq!(work.turn_state(&reader, 2), "failed");
+        } else {
+            let prompt = prompt.expect("the independent reader receives the report");
+            assert!(prompt.contains("Answer 1 of"), "{prompt}");
+        }
+        work.rows_until(|_| true);
+        assert_eq!(
+            work.pair
+                .harness
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, RecordedCall::SendPrompt {thread_id,turn:2,..} if thread_id==&reader))
+                .count(),
+            usize::from(!changed)
+        );
+    }
+}
+
+#[test]
 fn project_capacity_a_delegate_reclaims_its_place_before_its_return_prompt_is_sent() {
     let (mut work, thread, reader) = claimed_reader();
     let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
@@ -1292,4 +1377,486 @@ fn resume_goal_wait(revoke: bool, timing: WaitTiming) {
             .count(),
         usize::from(!revoke)
     );
+}
+
+fn nested_reminder(goal: bool) -> (Working, String, String, String) {
+    let work = parent_on(HarnessKind::OpenCode, FULL);
+    let (mut work, parent) = if goal {
+        start_linked(work, "fake")
+    } else {
+        let parent = work.parent.clone();
+        (work, parent)
+    };
+    let (middle, _) = work.child_of(&parent, "middle", &assign("opencode"));
+    let (child, _) = work.child_of(&middle, "index", &assign("fake"));
+    let reply = work.calls_tool(
+        &child,
+        "set_wait",
+        json!({"on":"time","in_minutes":60,"note":"Check this chapter."}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    work.finishes(&child, 1);
+    (work, parent, middle, child)
+}
+
+fn wake_nested_reminder(work: &Working, child: &str) {
+    assert_eq!(
+        work.pair
+            .db
+            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [child])
+            .unwrap(),
+        1
+    );
+}
+
+fn wait_for_reminder_check(work: &mut Working, child: &str) {
+    let release = hold_reminder_check(work, child);
+    release(&mut work.pair.service);
+}
+
+fn hold_reminder_check(work: &mut Working, child: &str) -> impl FnOnce(&mut Service) + use<> {
+    let deadline = Instant::now() + LIMIT;
+    let pair = &mut work.pair;
+    loop {
+        pair.service.on_harness_readable(&mut pair.log);
+        pair.service.on_wake(&mut pair.log);
+        if let Some(release) = pair.service.hold_prompt_folder_for_test(child) {
+            return release;
+        }
+        assert!(Instant::now() < deadline, "no folder check");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn check_reminder_failure(work: &mut Working, child: &str, reason: &str) {
+    assert!(work.prompt_in(child, 2).is_none());
+    let error = work.text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", child);
+    assert!(error.contains(reason), "{error}");
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE wake_wait IS NOT NULL AND wake_hold IS NULL AND NOT dispatch_attempted"),
+        1
+    );
+}
+
+#[test]
+fn a_nested_goal_reminder_rechecks_the_same_assignment_when_a_report_advances_its_turn() {
+    for revoke in [false, true] {
+        let (mut work, parent, middle, child) = nested_reminder(true);
+        let task = work.task_id(&middle);
+        wake_nested_reminder(&work, &child);
+        let release = hold_reminder_check(&mut work, &child);
+        work.finishes(&middle, 1);
+        assert!(work.prompt_in(&middle, 2).unwrap().contains("Answer 1"));
+        let row = work.row_of(&parent, &middle);
+        assert_eq!(row["id"], task);
+        assert_eq!(row["child"]["turn"], 2);
+        if revoke {
+            let pair = &mut work.pair;
+            let rules = json!({"op":"set-project-delegation","expected":[],
+                "projects":[{"folder":pair.project,"allowed":["fake"]}]});
+            assert_eq!(by_person(pair, &rules)["reply"], "ok");
+        }
+        release(&mut work.pair.service);
+        if revoke {
+            check_access_hold(&mut work, &child);
+        } else {
+            assert!(work.prompt_in(&child, 2).is_some());
+            assert_eq!(
+                work.pair
+                    .count("goal_turns WHERE wake_wait IS NOT NULL AND wake_hold IS NULL AND dispatch_attempted"),
+                1
+            );
+        }
+    }
+}
+
+fn move_goal_parent(work: &mut Working, parent: &str) {
+    work.finishes(parent, 2);
+    let stage = json!({"op":"set-model","thread":parent,"instance":"opencode","model":"opencode/sample-free"});
+    let reply = person(&mut work.pair, &stage);
+    assert_eq!(reply["reply"], "model-set", "{reply}");
+}
+
+#[test]
+fn a_nested_goal_reminder_records_the_outer_parents_pending_move() {
+    let (mut work, parent, _, child) = nested_reminder(true);
+    move_goal_parent(&mut work, &parent);
+    wake_nested_reminder(&work, &child);
+    check_access_hold(&mut work, &child);
+}
+
+#[test]
+fn a_nested_goal_report_records_the_outer_parents_pending_move() {
+    let (mut work, parent, _, child) = nested_reminder(true);
+    wake_nested_reminder(&work, &child);
+    assert!(work.prompt_in(&child, 2).is_some());
+    let (leaf, _) = work.child_of(&child, "leaf", &assign("fake"));
+    work.finishes(&child, 2);
+    move_goal_parent(&mut work, &parent);
+    work.finishes(&leaf, 1);
+    assert!(work.prompt_in(&child, 3).is_none());
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold='goal-access' AND NOT dispatch_attempted"),
+        1
+    );
+}
+
+#[test]
+fn a_nested_goal_reminder_keeps_a_storage_failure_reading_the_ancestor_thread() {
+    let (mut work, _, middle, child) = nested_reminder(true);
+    work.pair.harness.hold_next_prompt_check();
+    wake_nested_reminder(&work, &child);
+    work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+    assert_eq!(
+        work.pair
+            .db
+            .execute(
+                "UPDATE threads SET harness_name=CAST(harness_name AS BLOB) WHERE id=?1",
+                [&middle]
+            )
+            .unwrap(),
+        1
+    );
+    work.pair.harness.push_event(HarnessEvent::PromptAccessReady {
+        thread_id: child.clone(),
+        session_id: child.clone(),
+        turn: 2,
+    });
+    check_reminder_failure(&mut work, &child, "could not query thread");
+}
+
+#[test]
+fn a_nested_goal_reminder_keeps_a_storage_failure_checking_the_childs_session() {
+    let (mut work, _, _, child) = nested_reminder(true);
+    wake_nested_reminder(&work, &child);
+    let release = hold_reminder_check(&mut work, &child);
+    assert_eq!(
+        work.pair
+            .db
+            .execute(
+                "UPDATE tasks SET chosen=CAST('full-access' AS BLOB) WHERE child_thread=?1",
+                [&child]
+            )
+            .unwrap(),
+        1
+    );
+    release(&mut work.pair.service);
+    check_reminder_failure(&mut work, &child, "children at work");
+}
+
+#[test]
+fn a_nested_goal_reminder_records_an_unconfirmed_parent_session() {
+    let (mut work, parent, _, child) = nested_reminder(true);
+    wake_nested_reminder(&work, &child);
+    let release = hold_reminder_check(&mut work, &child);
+    work.pair.harness.set_session_mode(&parent, "ask-first");
+    release(&mut work.pair.service);
+    check_access_hold(&mut work, &child);
+}
+
+#[test]
+fn a_nested_goal_reminder_reports_a_missing_folder_without_claiming_a_timeout() {
+    let (mut work, _, _, child) = nested_reminder(true);
+    work.pair.harness.hold_next_prompt_check();
+    wake_nested_reminder(&work, &child);
+    work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+    let path = &work.pair.project;
+    std::fs::rename(path, path.with_file_name("saved-proof-project")).unwrap();
+    work.pair.harness.push_event(HarnessEvent::PromptAccessReady {
+        thread_id: child.clone(),
+        session_id: child.clone(),
+        turn: 2,
+    });
+    check_reminder_failure(&mut work, &child, "task folder");
+}
+
+#[test]
+fn a_nested_goal_report_preserves_a_folder_timeout_after_resume() {
+    let (mut work, parent) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+    let (middle, _) = work.child_of(&parent, "middle", &assign("fake"));
+    let (child, _) = work.child_of(&middle, "index", &assign("fake"));
+    work.finishes(&middle, 1);
+    let group = work.row_of(&parent, &middle)["group"].clone();
+    let control = |op: &str| json!({"op":op,"thread":parent,"group":group});
+    assert_eq!(by_person(&mut work.pair, &control("pause-group"))["reply"], "ok");
+    work.pair.harness.hold_next_prompt_check();
+    work.finishes(&child, 1);
+    assert_eq!(by_person(&mut work.pair, &control("resume-group"))["reply"], "ok");
+    work.rows_until(|w| w.pair.count("goal_turns WHERE turn=2 AND wake_turn=1") == 1);
+    work.pair.harness.push_event(HarnessEvent::PromptAccessReady {
+        thread_id: middle.clone(),
+        session_id: middle.clone(),
+        turn: 2,
+    });
+    wait_for_reminder_check(&mut work, &middle);
+    work.pair.service.expire_project_checks_for_test();
+    assert!(work.prompt_in(&middle, 2).is_none());
+    let error = work.text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &middle);
+    assert!(error.contains("in time"), "{error}");
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE turn=2 AND wake_turn=1 AND wake_hold IS NULL AND NOT dispatch_attempted"),
+        1
+    );
+}
+
+#[test]
+fn a_nested_goal_reminder_preserves_the_folder_timeout() {
+    let (mut work, _, _, child) = nested_reminder(true);
+    wake_nested_reminder(&work, &child);
+    wait_for_reminder_check(&mut work, &child);
+    work.pair.service.expire_project_checks_for_test();
+    check_reminder_failure(&mut work, &child, "in time");
+}
+
+#[test]
+fn a_nested_goal_reminder_distinguishes_unreadable_and_changed_assignments() {
+    for during in [false, true] {
+        for unreadable in [false, true] {
+            let (mut work, parent, _, child) = nested_reminder(true);
+            wake_nested_reminder(&work, &child);
+            if during {
+                wait_for_reminder_check(&mut work, &child);
+            }
+            let change = "UPDATE meta SET value=CASE WHEN ?2 THEN CAST(value AS BLOB) ELSE 'other' END
+                          WHERE key='task_project:'||(SELECT id FROM task_groups WHERE parent_thread=?1)";
+            assert_eq!(work.pair.db.execute(change, (&parent, unreadable)).unwrap(), 1);
+            if unreadable {
+                check_reminder_failure(&mut work, &child, "assignment queue");
+            } else {
+                check_access_hold(&mut work, &child);
+            }
+        }
+    }
+}
+
+fn check_access_hold(work: &mut Working, child: &str) {
+    assert!(work.prompt_in(child, 2).is_none());
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE wake_wait IS NOT NULL AND wake_hold='goal-access' AND NOT dispatch_attempted"),
+        1,
+    );
+}
+
+#[test]
+fn a_nested_goal_reminder_keeps_the_hold_when_either_assignment_loses_access() {
+    for allowed in ["fake", "opencode"] {
+        let (mut work, _, _, child) = nested_reminder(true);
+        let pair = &mut work.pair;
+        let rules = json!({"op":"set-project-delegation","expected":[],
+            "projects":[{"folder":pair.project,"allowed":[allowed]}]});
+        assert_eq!(by_person(pair, &rules)["reply"], "ok");
+        wake_nested_reminder(&work, &child);
+        check_access_hold(&mut work, &child);
+    }
+}
+
+#[test]
+fn a_nested_goal_report_records_lost_access_before_or_during_its_folder_check() {
+    for during in [false, true] {
+        let (mut work, parent, _, middle) = nested_reminder(true);
+        wake_nested_reminder(&work, &middle);
+        assert!(work.prompt_in(&middle, 2).is_some());
+        let (leaf, _) = work.child_of(&middle, "leaf", &assign("fake"));
+        work.finishes(&middle, 2);
+        work.pair.harness.hold_next_prompt_check();
+        work.finishes(&leaf, 1);
+        work.rows_until(|w| {
+            w.pair
+                .harness
+                .calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::PromptCheck { turn: 3 }))
+        });
+        assert_eq!(
+            work.pair
+                .count("goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold IS NULL"),
+            1
+        );
+        work.pair.harness.push_event(HarnessEvent::PromptAccessReady {
+            thread_id: middle.clone(),
+            session_id: middle.clone(),
+            turn: 3,
+        });
+        if during {
+            wait_for_reminder_check(&mut work, &middle);
+        }
+        assert_eq!(
+            work.pair
+                .db
+                .execute("UPDATE threads SET project_state='unavailable' WHERE id=?1", [&parent])
+                .unwrap(),
+            1
+        );
+        assert!(work.prompt_in(&middle, 3).is_none());
+        assert_eq!(
+            work.pair.count(
+                "goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold='goal-access' AND NOT dispatch_attempted"
+            ),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_nested_reminder_checks_both_assignments_before_a_fresh_session_takes_the_handoff() {
+    for goal in [false, true] {
+        for allowed in [&["opencode", "fake"][..], &["fake"], &["opencode"]] {
+            check_assignment_handoff(goal, false, allowed);
+        }
+    }
+}
+
+#[test]
+fn a_nested_report_checks_both_assignments_before_a_fresh_session_takes_the_handoff() {
+    for goal in [false, true] {
+        for allowed in [&["opencode", "fake"][..], &["fake"], &["opencode"]] {
+            check_assignment_handoff(goal, true, allowed);
+        }
+    }
+}
+
+fn retire_for_handoff(work: &mut Working, middle: &str) {
+    work.pair.harness.set_pending_schedule(Some(middle.to_owned()));
+    work.finishes(middle, 2);
+    work.pair.harness.mark_exited(middle);
+    work.rows_until(|w| {
+        w.text(
+            "SELECT (needs_handoff AND harness_session_id IS NULL)||'' FROM threads WHERE id=?1",
+            middle,
+        ) == "1"
+    });
+    work.pair.harness.set_pending_schedule(None);
+}
+
+fn check_assignment_handoff(goal: bool, report: bool, allowed: &[&str]) {
+    let (mut work, _, _, middle) = nested_reminder(goal);
+    wake_nested_reminder(&work, &middle);
+    assert!(work.prompt_in(&middle, 2).is_some());
+    let (leaf, _) = work.child_of(&middle, "check", &assign("fake"));
+    let task = work.task_id(&leaf);
+    if !report {
+        let reply = work.calls_tool(
+            &middle,
+            "set_wait",
+            json!({"on":"time","in_minutes":60,"note":"Check the second chapter."}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    retire_for_handoff(&mut work, &middle);
+    let pair = &mut work.pair;
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":pair.project,"allowed":allowed}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    if report {
+        work.finishes(&leaf, 1);
+    } else {
+        wake_nested_reminder(&work, &middle);
+    }
+    work.rows_until(|w| w.pair.count("turns WHERE turn_number=3") == 1);
+    assert_eq!(work.text(
+        "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number=3", &middle
+    ),work.task_id(&middle));
+    open_on(&mut work, &middle, "fresh", FULL, MODEL);
+    let prompt = work.prompt_in(&middle, 3);
+    assert_eq!(
+        prompt.is_some(),
+        allowed.len() == 2,
+        "{goal} {report} {allowed:?} {}",
+        work.text(
+            "SELECT coalesce(error,'') FROM turns WHERE thread_id=?1 AND turn_number=3",
+            &middle
+        )
+    );
+    if let Some(prompt) = prompt {
+        assert!(prompt.contains(&task), "{prompt}");
+        assert!(
+            prompt.contains(if report {
+                "Answer 1 of"
+            } else {
+                "Check the second chapter."
+            }),
+            "{prompt}"
+        );
+    } else {
+        assert_eq!(work.turn_state(&middle, 3), "failed");
+        assert_eq!(
+            work.pair.count(
+                "goal_turns WHERE turn=3 AND wake_turn=2 AND wake_hold='goal-access' AND NOT dispatch_attempted"
+            ),
+            i64::from(goal)
+        );
+    }
+}
+
+#[test]
+fn a_report_to_an_open_nested_assignment_checks_its_own_and_its_parents_access() {
+    for (instance, choice) in [("fake", assign("fake")), ("codex", asks("codex", "commands"))] {
+        for allowed in [&["opencode", instance][..], &[instance], &["opencode"]] {
+            let (mut work, parent) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+            let (outer, _) = work.child_of(&parent, "outer", &assign("opencode"));
+            let (middle, _) = work.child_of(&outer, "middle", &choice);
+            let (leaf, _) = work.child_of(&middle, "leaf", &assign(instance));
+            work.finishes(&middle, 1);
+            let pair = &mut work.pair;
+            let rules = json!({"op":"set-project-delegation","expected":[],
+            "projects":[{"folder":pair.project,"allowed":allowed}]});
+            assert_eq!(by_person(pair, &rules)["reply"], "ok");
+            work.finishes(&leaf, 1);
+            if instance == "codex" {
+                open_on(&mut work, &middle, &middle, "read-only+never", "gpt");
+            }
+            let sent = work.prompt_in(&middle, 2).is_some();
+            assert_eq!(
+                work.text("SELECT child_turn||'' FROM tasks WHERE child_thread=?1", &middle),
+                "2"
+            );
+            assert_eq!(sent, allowed.len() == 2, "{allowed:?}");
+            if !sent {
+                assert_eq!(work.turn_state(&middle, 2), "failed");
+                assert_eq!(
+                    work.pair.count(
+                        "goal_turns WHERE turn=2 AND wake_turn=1 AND wake_hold='goal-access' AND NOT dispatch_attempted"
+                    ),
+                    1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_report_outside_a_goal_fails_when_the_parent_has_a_staged_harness_change() {
+    for staged in [false, true] {
+        let mut work = parent_on(HarnessKind::OpenCode, FULL);
+        let parent = work.parent.clone();
+        let (middle, _) = work.child_of(&parent, "middle", &assign("fake"));
+        let (leaf, _) = work.child_of(&middle, "leaf", &assign("fake"));
+        work.finishes(&middle, 1);
+        work.finishes(&parent, 1);
+        if staged {
+            let reply = person(
+                &mut work.pair,
+                &json!({"op":"set-model","thread":parent,"instance":"opencode","model":"opencode/sample-free"}),
+            );
+            assert_eq!(reply["reply"], "model-set", "{reply}");
+        }
+        work.finishes(&leaf, 1);
+        let prompt = work.prompt_in(&middle, 2);
+        if staged {
+            assert!(prompt.is_none());
+            assert_eq!(work.turn_state(&middle, 2), "failed");
+            let error = work.text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &middle);
+            assert!(
+                error.contains("The parent, its access or the folder changed"),
+                "{error}"
+            );
+        } else {
+            assert!(prompt.unwrap().contains("Answer 1"));
+        }
+        assert_eq!(work.pair.count("goal_turns WHERE wake_hold IS NOT NULL"), 0);
+    }
 }

@@ -62,15 +62,24 @@ impl Store {
     }
 
     pub(crate) fn request_paused(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.assignment_controls_operation(thread, turn, false)
+    }
+
+    pub(crate) fn operation_affects_rows(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.assignment_controls_operation(thread, turn, true)
+    }
+
+    fn assignment_controls_operation(&self, thread: &str, turn: u64, include_suppressed: bool) -> Result<bool, String> {
         self.conn
             .prepare_cached(
                 "SELECT 1 FROM paused_assignments a WHERE a.child_thread=?1
                    AND (a.ended_at IS NULL OR EXISTS (SELECT 1 FROM meta WHERE key='pause_interruption:'||a.id))
                  UNION ALL
-                 SELECT 1 FROM assignment_inputs WHERE thread_id=?1 AND turn_number=?2
-                   AND group_id IN (SELECT id FROM paused_groups)",
+                 SELECT 1 FROM assignment_inputs i WHERE i.thread_id=?1 AND i.turn_number=?2
+                   AND (i.group_id IN (SELECT id FROM paused_groups)
+                     OR ?3 AND EXISTS (SELECT 1 FROM suppressed_groups_to_refresh WHERE id=i.group_id))",
             )
-            .and_then(|mut query| query.exists(rusqlite::params![thread, turn as i64]))
+            .and_then(|mut query| query.exists(rusqlite::params![thread, turn as i64, include_suppressed]))
             .map_err(failed)
     }
 
@@ -197,7 +206,7 @@ impl Store {
         self.assignment_owners(thread, turn, false)
     }
 
-    pub(crate) fn desktop_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
+    pub(crate) fn authority_owners(&self, thread: &str, turn: u64) -> Result<Vec<InputOwner>, String> {
         self.assignment_owners(thread, turn, true)
     }
 
@@ -219,10 +228,9 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)
                  )
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
-                        g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop
-                            OR o.stops_with_task AND t.stop_scope IS NOT NULL,
+                        EXISTS (SELECT 1 FROM stopped_assignments s WHERE s.id=t.id AND (o.stops_with_task OR s.by_group)),
                         t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held',o.stops_with_task,
-                        g.stops_with_parent_turn
+                        g.stops_with_parent_turn,t.id
                  FROM owners o JOIN tasks t ON t.id=o.id JOIN reports g ON g.id=t.group_id",
             )
             .and_then(|mut query| {
@@ -243,6 +251,7 @@ impl Store {
                             interrupted_on_hold: row.get(7)?,
                             stops_with_task: row.get(8)?,
                             stops_with_parent_turn: row.get(9)?,
+                            task: row.get(10)?,
                         })
                     })?
                     .collect()

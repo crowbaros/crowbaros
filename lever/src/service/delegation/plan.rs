@@ -863,7 +863,7 @@ impl Service {
             .ok_or_else(unavailable)?;
         record
             .limited_session(child, &inst.id)
-            .map_err(storage)?
+            .map_err(super::session_error)?
             .filter(|session| !session.system_copy && session.access == access)
             .ok_or_else(unavailable)?;
         Ok(DelegatePlan::Limited {

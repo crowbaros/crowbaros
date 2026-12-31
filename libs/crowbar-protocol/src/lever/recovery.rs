@@ -176,6 +176,7 @@ mod proofs {
             changes: None,
             discussion: None,
             group_stopped,
+            group_work_pending: false,
             stopping: false,
             pause: paused.then_some(crate::lever::TaskPause {
                 revision: 1,
