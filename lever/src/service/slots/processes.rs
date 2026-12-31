@@ -186,7 +186,34 @@ impl Processes {
         }
         ReportOpening {
             report: report.start,
-            command: self.prompts.len() - 1,
+            command: Some(self.prompts.len() - 1),
+        }
+    }
+
+    pub(super) fn pending_command(&self) -> Option<ReportOpening> {
+        Some(ReportOpening {
+            report: self.unrecorded_report.as_ref()?.start,
+            command: None,
+        })
+    }
+
+    pub(super) fn start_report_command(&mut self, opening: &mut ReportOpening) {
+        let Some(report) = self.prompts.get(opening.report).filter(|prompt| prompt.held) else {
+            return;
+        };
+        if let Some(owner) = &report.owner {
+            self.prompts.push(Prompt {
+                owner: Some(owner.clone()),
+                began: sys::boot_ticks(),
+                held: true,
+            });
+            opening.command = Some(self.prompts.len() - 1);
+        } else if self
+            .unrecorded_report
+            .as_ref()
+            .is_some_and(|pending| pending.start == opening.report)
+        {
+            *opening = self.await_report();
         }
     }
 
@@ -287,10 +314,11 @@ impl Processes {
                     .prompts
                     .get(opening.report)
                     .is_some_and(|report| report.began <= id.started)
-                && self
-                    .prompts
-                    .get(opening.command)
-                    .is_some_and(|command| id.started < command.began)
+                && opening.command.is_none_or(|index| {
+                    self.prompts
+                        .get(index)
+                        .is_some_and(|command| id.started < command.began)
+                })
             {
                 return opening.report + 1;
             }
@@ -299,7 +327,7 @@ impl Processes {
                 .enumerate()
                 .rposition(|(index, prompt)| {
                     prompt.began <= id.started
-                        && (!prompt.held || opening.is_some_and(|opening| opening.command == index))
+                        && (!prompt.held || opening.and_then(|opening| opening.command) == Some(index))
                 })
                 .map_or(0, |index| index + 1)
         });

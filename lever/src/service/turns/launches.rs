@@ -211,6 +211,23 @@ impl SessionLaunches {
             });
     }
 
+    pub(super) fn pending_command(
+        &mut self,
+        helper: Option<&str>,
+        call: &str,
+        turn: Option<u64>,
+    ) -> Option<&mut ReportOpening> {
+        if self.commands.is_empty() {
+            return None;
+        }
+        let held = self.unrecorded().map(Source::Unrecorded);
+        let command = self.commands.get_mut(&ReportCall::new(helper, call))?;
+        if command.source.turn() != turn || turn.is_none() && Some(command.source) != held {
+            return None;
+        }
+        command.opening.as_mut().filter(|opening| opening.command.is_none())
+    }
+
     pub(super) fn stop_report_command(
         &mut self,
         helper: Option<&str>,

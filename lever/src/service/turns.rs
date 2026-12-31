@@ -3663,14 +3663,29 @@ impl Service {
     ) {
         if !matches!(state, Some(ActState::Done | ActState::Stopped | ActState::Failed))
             && self.turns.unrecorded_report(thread) == Some(source)
-            && self.turns.report_command(thread, helper, call).is_none()
         {
-            let opening = self.await_report_processes(thread);
+            let opening = self.pending_report_command(thread);
             self.turns
                 .session_launches(thread)
                 .open_report_command(helper, call, source, opening);
         }
         self.hold_report_command(thread, helper, call, state, source);
+    }
+
+    fn start_report_command(
+        &mut self,
+        thread: &str,
+        helper: Option<&str>,
+        call: &str,
+        turn: Option<u64>,
+        state: Option<&ActState>,
+    ) {
+        if matches!(state, Some(ActState::Working | ActState::Background))
+            && let Some(session) = self.turns.launches.get_mut(thread)
+            && let Some(opening) = session.pending_command(helper, call, turn)
+        {
+            self.harnesses.start_report_command(thread, opening);
+        }
     }
 
     pub(super) fn hold_report_command(
@@ -3681,6 +3696,7 @@ impl Service {
         state: Option<&ActState>,
         source: Source,
     ) {
+        self.start_report_command(thread, helper, call, source.turn(), state);
         let can_stop = self.turns.command_owner(thread, call).is_none();
         if self
             .turns
@@ -3710,12 +3726,14 @@ impl Service {
         call: &str,
         state: &ActState,
     ) -> bool {
+        let sender = helper.map(|(_, session)| session);
+        self.start_report_command(thread, sender, call, Some(turn), Some(state));
         let recovered = self
             .turns
             .launches
             .get_mut(thread)
             .map_or_else(RecoveredCommand::default, |session| {
-                session.recover_command(helper.map(|(_, session)| session), call, turn, state)
+                session.recover_command(sender, call, turn, state)
             });
         self.track_command_state(thread, turn, helper.map(|(id, _)| id), call, state, recovered)
     }

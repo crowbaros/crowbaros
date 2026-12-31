@@ -218,6 +218,18 @@ pub(super) struct HarnessSlots {
 }
 
 impl HarnessSlots {
+    fn thread_processes(&mut self, thread: &str) -> Option<&mut processes::Processes> {
+        let slot = self.slots.get_mut(&HarnessKey::Thread(thread.into()))?;
+        slot.harness.pid()?;
+        Some(&mut slot.processes)
+    }
+
+    pub(super) fn start_report_command(&mut self, thread: &str, opening: &mut ReportOpening) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.start_report_command(opening);
+        }
+    }
+
     fn keep_for_kill(&self, mut active: Vec<u32>, leader: u32) -> Vec<u32> {
         if self.departures.iter().any(|d| d.process.pid() == leader) {
             active.retain(|&pid| pid != leader);
@@ -1896,9 +1908,7 @@ impl Service {
     }
 
     fn thread_processes(&mut self, thread: &str) -> Option<&mut processes::Processes> {
-        let slot = self.harnesses.slots.get_mut(&HarnessKey::Thread(thread.into()))?;
-        slot.harness.pid()?;
-        Some(&mut slot.processes)
+        self.harnesses.thread_processes(thread)
     }
 
     pub(super) fn begin_process_tracking(&mut self, thread: &str, turn: u64) {
@@ -1907,8 +1917,14 @@ impl Service {
         }
     }
 
-    pub(super) fn await_report_processes(&mut self, thread: &str) -> Option<ReportOpening> {
-        self.thread_processes(thread).map(processes::Processes::await_report)
+    pub(super) fn await_report_processes(&mut self, thread: &str) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.await_report();
+        }
+    }
+
+    pub(super) fn pending_report_command(&mut self, thread: &str) -> Option<ReportOpening> {
+        self.thread_processes(thread)?.pending_command()
     }
 
     pub(super) fn forget_report_processes(&mut self, thread: &str) {
@@ -4314,9 +4330,8 @@ mod tests {
 
     #[test]
     fn a_held_reports_shell_keeps_its_process_after_an_independent_command() {
-        for opening in [&[][..], &["pending"], &["pending", "working"], &["working"]] {
-            check_held_report_process(ProcessArrival::AfterHelper(opening), Some(libc::SIGTERM));
-        }
+        let openings = [&[][..], &["pending"], &["pending", "working"], &["working"]];
+        check_report_cases(openings.map(ProcessArrival::AfterHelper), Some(libc::SIGTERM));
     }
 
     #[test]
@@ -4326,21 +4341,31 @@ mod tests {
 
     #[test]
     fn an_update_cannot_take_the_helpers_process_through_another_commands_opening() {
-        for timing in [Recovery::AfterProcess, Recovery::AfterScan] {
-            check_held_report_process(ProcessArrival::AnotherOpening(timing), None);
-        }
+        check_report_cases(
+            [
+                ProcessArrival::AnotherOpening(Recovery::AfterProcess, "pending"),
+                ProcessArrival::AnotherOpening(Recovery::AfterProcess, "working"),
+                ProcessArrival::AnotherOpening(Recovery::AfterScan, "pending"),
+                ProcessArrival::AnotherOpening(Recovery::AfterScan, "working"),
+            ],
+            None,
+        );
     }
 
     #[test]
     fn an_update_cannot_use_another_commands_opening_when_the_process_arrives_after_recovery() {
-        check_held_report_process(ProcessArrival::AnotherOpening(Recovery::BeforeProcess), None);
+        check_report_cases(
+            ["pending", "working"].map(|state| ProcessArrival::AnotherOpening(Recovery::BeforeProcess, state)),
+            None,
+        );
     }
 
     #[test]
     fn a_held_reports_process_precedes_a_helper_starting_in_the_same_tick() {
-        for scanned in [false, true] {
-            check_held_report_process(ProcessArrival::BeforeHelper { scanned }, Some(libc::SIGTERM));
-        }
+        check_report_cases(
+            [false, true].map(|scanned| ProcessArrival::BeforeHelper { scanned }),
+            Some(libc::SIGTERM),
+        );
     }
 
     #[test]
@@ -4369,6 +4394,21 @@ mod tests {
         check_held_report_process(ProcessArrival::LateOpening(Recovery::BeforeReuse), None);
     }
 
+    #[test]
+    fn a_pending_command_cannot_take_an_independent_server_scanned_before_recovery() {
+        check_held_report_process(ProcessArrival::PendingServer { scanned: true }, None);
+    }
+
+    #[test]
+    fn a_pending_command_cannot_take_an_independent_server_first_scanned_after_recovery() {
+        check_held_report_process(ProcessArrival::PendingServer { scanned: false }, None);
+    }
+
+    #[test]
+    fn a_pending_report_command_before_an_independent_helper_keeps_its_pid_after_recovery() {
+        check_held_report_process(ProcessArrival::PendingBeforeHelper, Some(libc::SIGTERM));
+    }
+
     enum Recovery {
         BeforeBackground,
         BeforeProcess,
@@ -4379,16 +4419,90 @@ mod tests {
 
     enum ProcessArrival {
         LateOpening(Recovery),
+        PendingServer { scanned: bool },
+        PendingBeforeHelper,
         Deferred,
         Recovered,
         Overdue,
         AfterHelper(&'static [&'static str]),
         UpdateOnly,
-        AnotherOpening(Recovery),
+        AnotherOpening(Recovery, &'static str),
         BeforeHelper { scanned: bool },
     }
 
+    fn wait_for_later_process_tick(earlier: u64) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while crate::sys::boot_ticks() <= earlier {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn check_pending_server(
+        service: &mut Service,
+        log: &mut Log,
+        thread: &str,
+        group: i32,
+        db: &rusqlite::Connection,
+        scanned: bool,
+    ) {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let mut server = Command::new("python3")
+            .args([
+                "-c",
+                "import socket,sys\ns=socket.create_server(('127.0.0.1',0))\nprint('up',flush=True)\nsys.stdin.read()",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .process_group(group)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(server.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "up");
+        let id = (server.id(), crate::sys::start_time(server.id()).unwrap());
+        let scan = |service: &mut Service, log: &mut Log| {
+            service.thread_processes(thread).unwrap().check();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while service.thread_processes(thread).unwrap().checking() {
+                assert!(Instant::now() < deadline);
+                service.record_process_changes(log);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        if scanned {
+            scan(service, log);
+        }
+        db.execute_batch("DROP TRIGGER fail_insert;").unwrap();
+        assert_eq!(
+            service.turn_for_session_update(thread, true, &mut Vec::new(), log),
+            Some(3)
+        );
+        scan(service, log);
+        let owners = service.thread_processes(thread).unwrap().command_owners();
+        assert!(server.wait().unwrap().success());
+        assert_eq!(owners.get(&id), Some(&(2, Some("independent".into()))));
+    }
+
     fn check_held_report_process(arrival: ProcessArrival, signal: Option<i32>) {
+        check_report_cases([arrival], signal);
+    }
+
+    fn check_report_cases(cases: impl IntoIterator<Item = ProcessArrival>, signal: Option<i32>) {
+        if !crate::sys::in_reaper_test() {
+            return;
+        }
+        for arrival in cases {
+            run_held_report_case(arrival, signal);
+        }
+    }
+
+    fn run_held_report_case(arrival: ProcessArrival, signal: Option<i32>) {
         use crate::service::TurnDispatch;
         use crate::service::turns::WorkingTurn;
         use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -4431,6 +4545,17 @@ mod tests {
         service.begin_process_tracking(thread, 1);
         service.turns.session_ran(thread, 1);
         service.stop_turn(thread, None, true, &mut log);
+        let helper_turn = if matches!(arrival, ProcessArrival::PendingServer { .. }) {
+            service.store.begin_turn(thread, None, "Second", None, 3).unwrap();
+            service
+                .store
+                .finish_turn(thread, 2, &crowbar_protocol::lever::TurnState::Done, None, 4)
+                .unwrap();
+            service.begin_process_tracking(thread, 2);
+            2
+        } else {
+            1
+        };
         let meta = service.recorded().meta(thread).unwrap().unwrap();
         service.turns.begin_working_turn(
             thread.into(),
@@ -4454,33 +4579,53 @@ mod tests {
         let shell = |state, is_new| command("check", state, is_new);
         let starts_earlier = matches!(
             arrival,
-            ProcessArrival::LateOpening(_) | ProcessArrival::AnotherOpening(_)
+            ProcessArrival::LateOpening(_) | ProcessArrival::AnotherOpening(..) | ProcessArrival::PendingBeforeHelper
         );
-        if starts_earlier || matches!(arrival, ProcessArrival::AfterHelper(_) | ProcessArrival::UpdateOnly) {
+        if starts_earlier
+            || matches!(
+                arrival,
+                ProcessArrival::AfterHelper(_) | ProcessArrival::UpdateOnly | ProcessArrival::PendingServer { .. }
+            )
+        {
             assert_eq!(
                 service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
                 None
             );
+            if matches!(arrival, ProcessArrival::PendingBeforeHelper) {
+                service.apply_harness_event(&key, shell("pending", true), &mut log);
+            }
             service
                 .thread_processes(thread)
                 .unwrap()
-                .command(1, Some("independent"));
+                .command(helper_turn, Some("independent"));
         }
         let group = pid.try_into().unwrap();
+        if let ProcessArrival::PendingServer { scanned } = arrival {
+            wait_for_later_process_tick(crate::sys::boot_ticks());
+            service.apply_harness_event(&key, shell("pending", true), &mut log);
+            wait_for_later_process_tick(crate::sys::boot_ticks());
+            assert!(service.turns.has_unrecorded_report(thread));
+            assert!(service.turns.report_command(thread, None, "check").is_some());
+            check_pending_server(&mut service, &mut log, thread, group, &db, scanned);
+            assert!(leader.wait().unwrap().success());
+            std::fs::remove_dir_all(dir).unwrap();
+            return;
+        }
         let earlier = starts_earlier.then(|| cat(group));
+        if let Some(child) = &earlier
+            && !matches!(arrival, ProcessArrival::AnotherOpening(..))
+        {
+            wait_for_later_process_tick(crate::sys::start_time(child.id()).unwrap());
+        }
         let opens = match arrival {
+            ProcessArrival::PendingBeforeHelper => false,
             ProcessArrival::LateOpening(ref recovery) => {
-                let started = crate::sys::start_time(earlier.as_ref().unwrap().id()).unwrap();
                 let state = if matches!(recovery, Recovery::AfterProcess) {
                     "working"
                 } else {
                     "pending"
                 };
                 service.apply_harness_event(&key, shell(state, true), &mut log);
-                service
-                    .thread_processes(thread)
-                    .unwrap()
-                    .start_last_prompt_at_for_test(started + 1);
                 false
             }
             ProcessArrival::AfterHelper(opening) => {
@@ -4489,10 +4634,10 @@ mod tests {
                 }
                 opening.is_empty()
             }
-            ProcessArrival::UpdateOnly | ProcessArrival::AnotherOpening(_) => {
-                if let Some(child) = &earlier {
-                    let started = crate::sys::start_time(child.id()).unwrap();
-                    service.apply_harness_event(&key, command("other", "pending", true), &mut log);
+            ProcessArrival::UpdateOnly | ProcessArrival::AnotherOpening(..) => {
+                if let ProcessArrival::AnotherOpening(_, state) = arrival {
+                    let started = crate::sys::start_time(earlier.as_ref().unwrap().id()).unwrap();
+                    service.apply_harness_event(&key, command("other", state, true), &mut log);
                     service
                         .thread_processes(thread)
                         .unwrap()
@@ -4516,11 +4661,20 @@ mod tests {
             );
             assert_eq!(service.turns.working_turn_number(thread), Some(2));
         };
-        let before_background = matches!(arrival, ProcessArrival::LateOpening(Recovery::BeforeBackground));
+        let before_background = matches!(
+            arrival,
+            ProcessArrival::LateOpening(Recovery::BeforeBackground) | ProcessArrival::PendingBeforeHelper
+        );
         if before_background {
             recover(&mut service, &mut log);
         }
-        service.apply_harness_event(&key, shell("background", opens), &mut log);
+        let mut background = shell("background", opens);
+        if matches!(arrival, ProcessArrival::PendingBeforeHelper)
+            && let HarnessEvent::Act { kind, .. } = &mut background
+        {
+            *kind = None;
+        }
+        service.apply_harness_event(&key, background, &mut log);
         let mut child = earlier.unwrap_or_else(|| cat(group));
         let event = HarnessEvent::CommandProcess {
             thread_id: thread.into(),
@@ -4531,7 +4685,8 @@ mod tests {
         let deferred = !matches!(
             arrival,
             ProcessArrival::Recovered
-                | ProcessArrival::AnotherOpening(Recovery::BeforeProcess)
+                | ProcessArrival::PendingBeforeHelper
+                | ProcessArrival::AnotherOpening(Recovery::BeforeProcess, _)
                 | ProcessArrival::Overdue
                 | ProcessArrival::LateOpening(
                     Recovery::BeforeBackground | Recovery::BeforeProcess | Recovery::BeforeReuse
@@ -4547,7 +4702,7 @@ mod tests {
         }
         if matches!(
             arrival,
-            ProcessArrival::BeforeHelper { scanned: true } | ProcessArrival::AnotherOpening(Recovery::AfterScan)
+            ProcessArrival::BeforeHelper { scanned: true } | ProcessArrival::AnotherOpening(Recovery::AfterScan, _)
         ) {
             service.thread_processes(thread).unwrap().check();
             let deadline = Instant::now() + Duration::from_secs(3);
