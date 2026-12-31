@@ -1558,6 +1558,12 @@ impl Service {
         broadcasts.extend(above);
     }
 
+    fn record_group(&mut self, owner: &str) -> Result<(), String> {
+        let record = Recorder::new(&self.store, &mut self.journal, &mut self.turns);
+        self.cgroups
+            .record_group(owner, |group| record.save_group(owner, Some(group)))
+    }
+
     fn confirm_group_vacancies(&mut self) {
         let record = Recorder::new(&self.store, &mut self.journal, &mut self.turns);
         self.cgroups

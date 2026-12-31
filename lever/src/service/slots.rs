@@ -2051,12 +2051,6 @@ impl Service {
         Ok(dir)
     }
 
-    pub(super) fn record_group(&mut self, owner: &str) -> Result<(), String> {
-        let record = super::Recorder::new(&self.store, &mut self.journal, &mut self.turns);
-        self.cgroups
-            .record_group(owner, |group| record.save_group(owner, Some(group)))
-    }
-
     pub(super) fn retirement(&self, thread: &str) -> crate::cgroup::EarlierWork<'_> {
         self.cgroups
             .retirement(thread, self.active_process(thread), &self.active_harness_pids(None))
