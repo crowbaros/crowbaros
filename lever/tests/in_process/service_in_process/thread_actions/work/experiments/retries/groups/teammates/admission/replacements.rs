@@ -248,3 +248,136 @@ fn a_new_system_copy_with_a_different_role_or_target_replaces_the_failed_reader(
         assert_eq!(standing_limits(&work), 0, "{previous} {}", card["detail"]);
     }
 }
+
+fn check_refused_reader(access: &str, with_role: bool, copy_role: &str, start: Value) {
+    let mut reader = asking::asks("opencode", access);
+    let mut unavailable = with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}}));
+    if with_role {
+        reader = named(reader, "reviewer");
+        unavailable = named(unavailable, "reviewer");
+    }
+    for reverse in [false, true] {
+        let mut initial = [reader.clone(), named(experiment(), copy_role)];
+        if reverse {
+            initial.reverse();
+        }
+        for refused in [0, 1] {
+            let mut work = failed_group(&initial);
+            let mut assignments = [unavailable.clone(), start.clone()];
+            assignments.swap(0, refused);
+            approve_choices(&mut work, "move", &assignments, Some(refused));
+            finish_report(&mut work, 2);
+            assert_eq!(
+                work.pair
+                    .count("tasks WHERE system_copy IS NULL AND state='failed' AND replaced_turn IS NULL"),
+                1
+            );
+            assert_eq!(
+                work.pair
+                    .count("tasks WHERE system_copy IS NOT NULL AND replaced_turn=2"),
+                1
+            );
+            if !with_role {
+                ask_for_more(&mut work);
+            }
+            let retry = asking::request("retry", std::slice::from_ref(&reader));
+            let given = asking::receipt(&asking::reply(&mut work.pair, retry));
+            assert_eq!(given["tasks"][0]["access"], access, "{given}");
+            assert_eq!(
+                work.pair
+                    .count("tasks t JOIN meta m ON m.key='task_retry:'||t.id WHERE t.system_copy IS NULL"),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn moving_a_researcher_out_of_its_copy_keeps_the_refused_reviewers_retry() {
+    for access in ["parent", "files-only"] {
+        let moved = named(asking::asks("opencode", "parent"), "researcher");
+        check_refused_reader(access, true, "researcher", moved);
+    }
+}
+
+#[test]
+fn moving_a_researcher_out_of_its_copy_keeps_the_unnamed_readers_limit() {
+    for access in ["parent", "files-only"] {
+        let moved = named(asking::asks("opencode", access), "researcher");
+        check_refused_reader("files-only", false, "researcher", moved);
+    }
+}
+
+#[test]
+fn a_new_role_on_the_same_target_preserves_the_refused_reader() {
+    for with_role in [true, false] {
+        let extra = named(asking::asks("opencode", "parent"), "implementer");
+        check_refused_reader("files-only", with_role, "researcher", extra);
+    }
+    check_refused_reader("files-only", true, "researcher", asking::asks("opencode", "files-only"));
+}
+
+#[test]
+fn a_refused_unnamed_system_copy_keeps_the_unnamed_readers_limit() {
+    let plain = asking::asks("opencode", "files-only");
+    let mut work = failed_group(&[plain, named(experiment(), "reviewer")]);
+    let mut dependent = experiment();
+    dependent["after"] = json!([1]);
+    approve_choices(&mut work, "partial", &[asking::assign("fake"), dependent], Some(1));
+    finish_report(&mut work, 2);
+    assert_eq!(standing_limits(&work), 1);
+    ask_for_more(&mut work);
+}
+
+#[test]
+fn two_starts_keep_the_refused_researcher_when_the_reviewer_had_both_placements() {
+    let reader = named(asking::asks("opencode", "files-only"), "researcher");
+    let reviewer = named(asking::asks("opencode", "files-only"), "reviewer");
+    let copy = named(experiment(), "reviewer");
+    let initial = [reader, reviewer, copy];
+    let writer = named(asking::asks("opencode", "parent"), "reviewer");
+    let extra = named(asking::asks("opencode", "parent"), "implementer");
+    let unavailable = named(refused_trials()[1].clone(), "researcher");
+    let mut choices = [writer, extra, unavailable];
+    for _ in 0..2 {
+        let mut work = failed_group(&initial);
+        approve_choices(&mut work, "change", &choices, Some(2));
+        finish_report(&mut work, 2);
+        check_remaining_member(&mut work, "Role", "researcher", "files-only");
+        choices.swap(0, 1);
+    }
+}
+
+#[test]
+fn an_extra_role_keeps_the_refused_reviewers_ordinary_retry_when_both_choices_name_the_reviewer() {
+    let other = named(asking::asks("opencode", "files-only"), "researcher");
+    check_refused_reader("files-only", true, "reviewer", other);
+}
+
+#[test]
+fn an_unnamed_reader_cannot_take_the_refused_reviewers_ordinary_retry() {
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    for copy in [experiment(), named(experiment(), "reviewer")] {
+        let mut work = failed_group(&[reader.clone(), copy.clone()]);
+        let plain = asking::asks("opencode", "files-only");
+        let card = group_card(&mut work, "partial", &[plain.clone(), refused_trials()[1].clone()]);
+        let given = allow_group(&mut work, &card);
+        assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
+        fail(&mut work, &given["tasks"][0], plain["model"].as_str().unwrap());
+        finish_report(&mut work, 2);
+        if copy["role"].is_string() {
+            let reply = asking::reply(&mut work.pair, asking::request("try-copy", &[copy]));
+            assert_eq!(reply["ok"], false, "{reply}");
+        }
+        let retry = asking::request("ordinary", std::slice::from_ref(&reader));
+        let given = asking::receipt(&asking::reply(&mut work.pair, retry));
+        assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
+        assert_eq!(
+            work.pair.count(
+                "tasks t JOIN meta m ON m.key='task_retry:'||t.id JOIN task_groups g ON t.group_id=g.id
+                 WHERE t.system_copy IS NULL AND g.parent_turn=1"
+            ),
+            1
+        );
+    }
+}

@@ -210,6 +210,24 @@ fn take_chain<'a>(remaining: &mut Vec<&'a StandingChoice>, choice: &'a StandingC
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ChoiceMatch {
+    Target,
+    Role,
+    Placement,
+}
+
+fn choice_match(item: &StandingChoice, assignment: &Assignment, member: &Proposed) -> Option<ChoiceMatch> {
+    item.target.chosen_access(assignment)?;
+    Some(if item.role() != assignment.role.as_deref() {
+        ChoiceMatch::Target
+    } else if item.system_copy != in_system_copy(assignment, member.place()) {
+        ChoiceMatch::Role
+    } else {
+        ChoiceMatch::Placement
+    })
+}
+
 fn keep_unassigned_choices(
     request: &mut DelegateGroup,
     members: &[Proposed],
@@ -221,20 +239,24 @@ fn keep_unassigned_choices(
         .iter()
         .filter(|item| item.remote.is_none() && request.replaces.contains(&item.task))
         .collect();
-    let matches = |item: &StandingChoice, assignment: &Assignment| {
-        item.role() == assignment.role.as_deref() && item.target.chosen_access(assignment).is_some()
+    let matching =
+        |item: &StandingChoice, index: usize| choice_match(item, &request.assignments[index], &members[index]);
+    let names = |item: &StandingChoice, index: usize| {
+        request.assignments[index].role.is_some()
+            && matches!(matching(item, index), Some(ChoiceMatch::Role | ChoiceMatch::Placement))
     };
-    let names = |item: &StandingChoice, assignment: &Assignment| assignment.role.is_some() && matches(item, assignment);
-    let reserved: BTreeSet<_> = remaining
+    let reserved: BTreeMap<_, _> = remaining
         .iter()
-        .filter(|item| request.assignments.iter().any(|other| names(item, other)))
-        .map(|item| item.task.as_str())
+        .filter_map(|item| {
+            let strongest = refused.iter().filter_map(|&index| matching(item, index)).max()?;
+            Some((item.task.as_str(), strongest))
+        })
         .collect();
     let repeats_copy = starts.iter().any(|&index| {
         members[index].place() == Some(&Place::SystemCopy)
             && remaining
                 .iter()
-                .any(|item| item.system_copy && item.retry_available() && matches(item, &request.assignments[index]))
+                .any(|item| item.retry_available() && matching(item, index) == Some(ChoiceMatch::Placement))
     });
     let ordinary_limit = |item: &StandingChoice| repeats_copy && !item.system_copy && item.target.access.limited();
     let mut claim = |indices: &[usize]| {
@@ -249,37 +271,38 @@ fn keep_unassigned_choices(
                 changed.push(index);
             }
         }
-        for index in changed {
-            let assignment = &request.assignments[index];
-            let was_refused = refused.contains(&index);
-            let expected_system_copy = in_system_copy(assignment, members[index].place());
-            let keep_role = was_refused
-                && chosen
+        for by in [ChoiceMatch::Placement, ChoiceMatch::Role, ChoiceMatch::Target] {
+            changed.retain(|&index| {
+                let assignment = &request.assignments[index];
+                let was_refused = refused.contains(&index);
+                let system_copy = in_system_copy(assignment, members[index].place());
+                if was_refused
+                    && by == ChoiceMatch::Target
+                    && chosen.iter().any(|item| item.remote.is_none() && names(item, index))
+                {
+                    return true;
+                }
+                let best = remaining
                     .iter()
-                    .any(|item| item.remote.is_none() && names(item, assignment));
-            let matching = remaining
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| {
-                    if !was_refused && ordinary_limit(item) {
-                        return !expected_system_copy && matches(item, assignment);
-                    }
-                    item.target.chosen_access(assignment).is_some() && (!keep_role || names(item, assignment))
-                })
-                .min_by_key(|(_, item)| {
-                    (
-                        item.system_copy != expected_system_copy,
-                        item.role() != assignment.role.as_deref(),
-                        reserved.contains(item.task.as_str()),
-                        !item.retry_available(),
-                        item.target.access.limited() != was_refused,
-                    )
-                });
-            if let Some((at, _)) = matching {
+                    .enumerate()
+                    .filter(|(_, item)| {
+                        (was_refused || by == ChoiceMatch::Placement || !ordinary_limit(item))
+                            && matching(item, index) == Some(by)
+                    })
+                    .min_by_key(|(_, item)| {
+                        (
+                            reserved.get(item.task.as_str()),
+                            item.system_copy != system_copy,
+                            !item.retry_available(),
+                            item.target.access.limited() != was_refused,
+                        )
+                    });
+                let Some((at, _)) = best else { return true };
                 let item = remaining.swap_remove(at);
                 take_chain(&mut remaining, item, &mut taken);
                 claimed.push((index, item));
-            }
+                false
+            });
         }
         (claimed, taken)
     };
@@ -293,15 +316,14 @@ fn keep_unassigned_choices(
     );
     request.replaces.retain(|task| !protected.contains(task.as_str()));
     for &index in refused {
-        let choice = &request.assignments[index];
         let mut shared = started
             .iter()
-            .filter(|(start, item)| names(item, choice) && !names(item, &request.assignments[*start]))
+            .filter(|(start, item)| names(item, index) && !names(item, *start))
             .peekable();
         if shared.peek().is_some()
             && let Some((_, limit)) = shared
                 .chain(&kept)
-                .find(|(_, item)| names(item, choice) && item.target.access.limited())
+                .find(|(_, item)| names(item, index) && item.target.access.limited())
         {
             request.unapproved.insert(index, Some(limit.target.clone()));
         }

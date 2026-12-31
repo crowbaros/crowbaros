@@ -3647,6 +3647,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   Match each chain of saved retry IDs to at most one member.
   Preserve or retire the whole chain together. A second member can
   have the same role, target and access without sharing that history.
+  Match starts first, then refusals. In each pass, take exact retries
+  first. On the same target, match the role and placement before a
+  change of placement, then consider a different role. Two unnamed
+  members match each other. When a start has a choice, leave the
+  closest match for a refused member.
   A member shown as refused keeps its retry and its access limit even
   when a teammate starts. Refuse the request if the choices cannot be
   read. While a Stop or ending awaits a write, keep the choices and ask
