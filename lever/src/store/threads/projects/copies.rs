@@ -16,10 +16,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
-const MARK_GROUPS: &str = "UPDATE meta SET value=json_set(value,'$.recovering',1)
+const RECOVERING: &str = r#"{"recovering":1}"#;
+const REPOPULATED: &str = r#"{"recovering":1,"absent":true,"vacant":false}"#;
+const MARK_GROUPS: &str = "UPDATE meta SET value=json_patch(value,?2)
     WHERE key GLOB 'process_group:*' AND (?1 IS NULL OR key=?1)";
 const REPLACE_GROUP_MARKS: &str = "INSERT OR REPLACE INTO meta(key,value)
-    SELECT key,json_set(value,'$.recovering',1) FROM meta
+    SELECT key,json_patch(value,?2) FROM meta
     WHERE key GLOB 'process_group:*' AND (?1 IS NULL OR key=?1)";
 const USES_COPY: &str = "copy_id=?1 OR cwd=?2 OR (cwd>=?2||'/' AND cwd<?2||'0')
     OR id IN (SELECT w.thread FROM shared_copy_folders w JOIN threads t ON t.id=w.thread AND t.cwd=w.cwd
@@ -76,7 +78,9 @@ impl Store {
         let failed = |e| format!("could not save control group recovery: {e}");
         let guard = self.conn.unchecked_transaction().map_err(failed)?;
         let saved = self.saved_groups()?;
-        let marked = guard.execute(statement, [None::<&str>]).map_err(failed)?;
+        let marked = guard
+            .execute(statement, params![None::<&str>, RECOVERING])
+            .map_err(failed)?;
         if marked != saved.len() {
             return Err("Could not mark all control groups for recovery.".into());
         }
@@ -96,6 +100,14 @@ impl Store {
             }
         };
         let updates = inspect(&saved).into_iter().collect::<HashMap<_, _>>();
+        for (owner, update) in &updates {
+            if let Some(update) = update
+                && saved.get(owner).is_some_and(|prior| prior.repopulated_from(update))
+                && !self.mark_group(&format!("process_group:{owner}"), REPOPULATED)
+            {
+                return Err("Could not preserve a repopulated control group.".into());
+            }
+        }
         let failed = |e| format!("could not finish control group recovery: {e}");
         let finish = self.conn.unchecked_transaction().map_err(failed)?;
         for (owner, group) in &saved {
@@ -118,13 +130,17 @@ impl Store {
         }
     }
 
-    pub(crate) fn save_vacant_group(&self, owner: &str, group: &SavedGroup) -> bool {
-        let key = format!("process_group:{owner}");
-        if !self.group_updated_or_absent(&key, self.conn.execute(MARK_GROUPS, [&key])) {
-            let _ = self.conn.execute(REPLACE_GROUP_MARKS, [&key]);
-            return false;
+    fn mark_group(&self, key: &str, mark: &str) -> bool {
+        if self.group_updated_or_absent(key, self.conn.execute(MARK_GROUPS, [key, mark])) {
+            return true;
         }
-        self.save_group(owner, Some(group)).is_ok()
+        let _ = self.conn.execute(REPLACE_GROUP_MARKS, [key, mark]);
+        false
+    }
+
+    pub(crate) fn save_vacant_group(&self, owner: &str, group: &SavedGroup) -> bool {
+        let mark = if group.repopulated() { REPOPULATED } else { RECOVERING };
+        self.mark_group(&format!("process_group:{owner}"), mark) && self.save_group(owner, Some(group)).is_ok()
     }
 
     pub(crate) fn save_group(&self, owner: &str, group: Option<&SavedGroup>) -> Result<(), String> {

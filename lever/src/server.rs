@@ -661,14 +661,14 @@ fn recover_control_groups(store: &Store, root: PathBuf, log: &mut Log) -> Result
     let mut inspection = None;
     let recovery = store.recover_groups(|saved| {
         let updates = cgroups.recover_work(&owners, saved);
-        inspection = Some(updates.clone());
+        inspection = Some((saved.clone(), updates.clone()));
         updates
     });
     if let Err(err) = recovery {
-        let Some(updates) = inspection else {
+        let Some((before, updates)) = inspection else {
             return Err(format!("Could not begin control group recovery: {err}"));
         };
-        cgroups.retry_unsaved_vacancies(&store.saved_groups()?, updates);
+        cgroups.retry_unsaved_vacancies(&before, updates);
         let _ = log.write(Event::Error, &format!("control groups left by an earlier Lever: {err}"));
     }
     Ok(cgroups)

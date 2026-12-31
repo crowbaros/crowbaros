@@ -22,6 +22,8 @@ pub(crate) struct SavedGroup {
     identity: SavedIdentity,
     #[serde(skip)]
     pending_observation: bool,
+    #[serde(skip)]
+    repopulated: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +162,7 @@ impl InterruptedAction {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Unresolved {
     Drained,
     Repopulated,
@@ -236,6 +239,14 @@ impl ReservedCopy {
 }
 
 impl SavedGroup {
+    pub(crate) fn repopulated(&self) -> bool {
+        self.repopulated
+    }
+
+    pub(crate) fn repopulated_from(&self, next: &Self) -> bool {
+        self.identity.previously_drained() && next.identity == SavedIdentity::Unverified
+    }
+
     fn interrupted_drain(&self) -> bool {
         self.identity == SavedIdentity::InterruptedDrain && self.copy.is_none()
     }
@@ -398,6 +409,7 @@ impl CgroupManager {
             parent,
             identity: SavedIdentity::Recorded,
             pending_observation: false,
+            repopulated: false,
         })
     }
 
@@ -511,6 +523,7 @@ impl CgroupManager {
                 parent,
                 identity: SavedIdentity::Unverified,
                 pending_observation: false,
+                repopulated: false,
             };
             self.remember_unverified_group(&id, &group);
             self.clear_empty_retirement(&id);
@@ -525,17 +538,25 @@ impl CgroupManager {
         let Some(threads) = self.threads_dir() else { return };
         self.retire_drained_leaves();
         for (id, group) in &mut self.groups.unverified {
+            let observation = group.observation(&threads, id);
             let identity = if group.identity == SavedIdentity::Vacant {
                 SavedIdentity::Vacant
             } else {
-                group.identity.after(group.observation(&threads, id))
+                group.identity.after(observation)
             };
+            if group.identity.previously_drained() && observation == Unresolved::Repopulated {
+                group.repopulated = true;
+            }
             if identity == group.identity && !group.pending_observation {
                 continue;
             }
             if !identity.vacant() || group.identity.vacant() || group.interrupted_drain() {
+                let interrupted = group.interrupted_drain();
                 group.identity = identity;
                 group.pending_observation = !save(id, group);
+                if group.pending_observation && interrupted && identity.vacant() {
+                    group.identity = SavedIdentity::InterruptedDrain;
+                }
                 self.groups.placements.invalidate();
                 continue;
             }
@@ -549,6 +570,7 @@ impl CgroupManager {
             let vacant = SavedGroup {
                 identity,
                 pending_observation: false,
+                repopulated: false,
                 copy: None,
                 ..group.clone()
             };
@@ -564,32 +586,27 @@ impl CgroupManager {
 
     pub(crate) fn retry_unsaved_vacancies(
         &mut self,
-        saved: &HashMap<String, SavedGroup>,
+        before: &HashMap<String, SavedGroup>,
         updates: Vec<(String, Option<SavedGroup>)>,
     ) {
-        for (id, observed) in &mut self.groups.unverified {
-            if saved.get(id).is_some_and(SavedGroup::interrupted_drain)
-                && observed.identity != SavedIdentity::InterruptedDrain
-            {
-                observed.pending_observation = true;
-            }
-        }
         for (id, update) in updates {
-            let Some(prior) = saved.get(&id) else { continue };
-            if self
-                .groups
-                .unverified
-                .get(&id)
-                .is_some_and(|group| group.pending_observation)
-            {
+            let Some(prior) = before.get(&id) else { continue };
+            let vacancy_cleared = update
+                .as_ref()
+                .is_some_and(|next| !prior.identity.vacant() && next.identity.vacant());
+            if prior.interrupted_drain() && vacancy_cleared {
+                self.remember_unverified_group(&id, prior);
+                continue;
+            }
+            let Some(observed) = self.groups.unverified.get(&id) else {
+                continue;
+            };
+            if observed.pending_observation {
                 continue;
             }
             let copy_cleared = update
                 .as_ref()
                 .is_some_and(|next| prior.copy.is_some() && next.copy.is_none());
-            let vacancy_cleared = update
-                .as_ref()
-                .is_some_and(|next| !prior.identity.vacant() && next.identity.vacant());
             let pending =
                 update.is_none() && prior.standalone && prior.copy.is_some() || copy_cleared || vacancy_cleared;
             if pending {
