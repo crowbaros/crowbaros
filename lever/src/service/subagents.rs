@@ -2,7 +2,8 @@
 
 use super::turns::{HelperStop, WorkingSubagent};
 use super::wire::{
-    Broadcast, Effects, RequestOutcome, UNFOLLOWED_MESSAGE, error_outcome, ok_reply, subagent_event, unix_now,
+    Broadcast, Effects, RequestOutcome, STOP_UNSAVED, UNFOLLOWED_MESSAGE, error_outcome, error_reply, ok_reply,
+    subagent_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::SubagentLaunch;
@@ -85,8 +86,20 @@ impl Service {
             log,
         ));
         effects.broadcasts.extend(self.stop_subagent_images(thread, id));
+        if !self.recorded().subagent_stop_asked(id) {
+            self.turns.note_individual_stop(id, run);
+            self.record().save_subagent_stop(id, log);
+        }
+        let saved = self
+            .recorded()
+            .working_subagent(id)
+            .is_some_and(|sub| sub.stop_saved == Some(true));
         RequestOutcome {
-            reply: Some(ok_reply()),
+            reply: Some(if saved {
+                ok_reply()
+            } else {
+                error_reply(ErrorCode::StorageError, STOP_UNSAVED)
+            }),
             broadcasts: effects.broadcasts,
             ..Default::default()
         }

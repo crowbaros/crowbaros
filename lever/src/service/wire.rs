@@ -44,6 +44,8 @@ pub fn names_a_thread(subscription: &str) -> bool {
 
 /// Why a subagent the harness took up again after it restarted is shown as
 /// failed, though it may go on.
+pub(super) const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the Stop. It will try again.";
+
 pub(super) const UNFOLLOWED_MESSAGE: &str = "The Agent took up this subagent again after its harness restarted. The harness \
      does not pass on what it does or asks now, so it cannot be followed here.";
 /// Why a message whose prompt was held ended unsent.

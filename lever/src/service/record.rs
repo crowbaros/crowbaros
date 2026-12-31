@@ -4829,9 +4829,6 @@ impl<'a> Recorder<'a> {
         self.turns.hold_working_subagent(subagent.subagent_id.clone(), subagent);
     }
 
-    /// Saves whether the person asked a working subagent to stop, unless the
-    /// store holds that already. One that could not be saved is tried again
-    /// when the subagent is next heard of.
     pub(super) fn save_subagent_stop(&mut self, subagent_id: &str, log: &mut Log) {
         let Some(subagent) = self.turns.working_subagent(subagent_id) else {
             return;
@@ -4842,7 +4839,15 @@ impl<'a> Recorder<'a> {
         }
         match self.store.mark_subagent_stopping(subagent_id, stopping) {
             Ok(()) => self.turns.subagent_stop_saved(subagent_id, stopping),
-            Err(err) => store_failed(log, &err),
+            Err(err) => {
+                store_failed(log, &err);
+                if stopping || subagent.stop_saved == Some(true) {
+                    self.journal.retry_stop(PendingStop::Subagent {
+                        thread: subagent.thread_id.clone(),
+                        id: subagent_id.into(),
+                    });
+                }
+            }
         }
     }
 

@@ -1140,6 +1140,12 @@ impl TurnTracker {
         self.working_subagents.contains_key(subagent_id)
     }
 
+    pub(super) fn note_individual_stop(&mut self, id: &str, run: u64) {
+        if let Some(sub) = self.working_subagents.get_mut(id) {
+            sub.controls = Some(crowbar_protocol::lever::SubagentControls::stopping(run));
+        }
+    }
+
     /// Notes what the store holds of a working subagent's Stop.
     pub(super) fn subagent_stop_saved(&mut self, subagent_id: &str, stopping: bool) {
         if let Some(sub) = self.working_subagents.get_mut(subagent_id) {

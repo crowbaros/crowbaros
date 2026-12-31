@@ -49,6 +49,10 @@ pub(super) enum PendingStop {
         turn: u64,
         sender: Option<String>,
     },
+    Subagent {
+        thread: String,
+        id: String,
+    },
     FindDesktopAsks(Option<String>),
     DesktopAsks {
         thread: String,
@@ -76,6 +80,7 @@ impl PendingStop {
             Self::AllQueues => true,
             Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
+            Self::Subagent { thread, .. } => thread == id,
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
