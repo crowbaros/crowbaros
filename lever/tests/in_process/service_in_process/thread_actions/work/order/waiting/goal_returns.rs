@@ -1535,3 +1535,39 @@ fn check_assignment_handoff(goal: bool, report: bool, allowed: &[&str]) {
         );
     }
 }
+
+#[test]
+fn a_report_to_an_open_nested_assignment_checks_its_own_and_its_parents_access() {
+    for (instance, choice) in [("fake", assign("fake")), ("codex", asks("codex", "commands"))] {
+        for allowed in [&["opencode", instance][..], &[instance], &["opencode"]] {
+            let (mut work, parent) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+            let (outer, _) = work.child_of(&parent, "outer", &assign("opencode"));
+            let (middle, _) = work.child_of(&outer, "middle", &choice);
+            let (leaf, _) = work.child_of(&middle, "leaf", &assign(instance));
+            work.finishes(&middle, 1);
+            let pair = &mut work.pair;
+            let rules = json!({"op":"set-project-delegation","expected":[],
+            "projects":[{"folder":pair.project,"allowed":allowed}]});
+            assert_eq!(by_person(pair, &rules)["reply"], "ok");
+            work.finishes(&leaf, 1);
+            if instance == "codex" {
+                open_on(&mut work, &middle, &middle, "read-only+never", "gpt");
+            }
+            let sent = work.prompt_in(&middle, 2).is_some();
+            assert_eq!(
+                work.text("SELECT child_turn||'' FROM tasks WHERE child_thread=?1", &middle),
+                "2"
+            );
+            assert_eq!(sent, allowed.len() == 2, "{allowed:?}");
+            if !sent {
+                assert_eq!(work.turn_state(&middle, 2), "failed");
+                assert_eq!(
+                    work.pair.count(
+                        "goal_turns WHERE turn=2 AND wake_turn=1 AND wake_hold='goal-access' AND NOT dispatch_attempted"
+                    ),
+                    1
+                );
+            }
+        }
+    }
+}

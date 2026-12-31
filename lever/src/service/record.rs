@@ -1948,10 +1948,6 @@ impl<'a> Recorded<'a> {
             }
     }
 
-    pub(super) fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
-        self.store.report_assignment(group)
-    }
-
     pub(super) fn parked_assignment(
         &self,
         thread: &str,
@@ -3929,7 +3925,7 @@ impl<'a> Recorder<'a> {
         message: &str,
         now: i64,
         inputs: &[NoteInput],
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<u64>), String> {
         self.turns
             .remember_parent(&target.parent, self.store.task_for_child(&target.parent)?.as_ref());
         let turn = self.store.begin_result_turn(target, message, now, inputs)?;
