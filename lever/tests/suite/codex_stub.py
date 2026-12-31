@@ -1332,6 +1332,18 @@ for line in sys.stdin:
                         time.sleep(.01)
                     act = {"type": "collabAgentToolCall", "id": f"passed-{turn}", "tool": "sendInput",
                            "senderThreadId": "sibling", "receiverThreadIds": ["worker"], "agentsStates": {}}
+                    if (home / "replace-helper").exists():
+                        helper_turn = "fresh"
+                        follow = {**act, "id": f"follow-{turn}", "senderThreadId": sid}
+                        frames = [
+                            ("item/started", {"threadId": "sibling", "turnId": "sibling-turn", "item": {**act, "status": "inProgress"}}),
+                            ("item/completed", {"threadId": "sibling", "turnId": "sibling-turn", "item": {**act, "status": "completed"}}),
+                            ("item/started", {"threadId": sid, "turnId": str(turn), "item": {**follow, "status": "inProgress"}}),
+                            ("turn/started", {"threadId": "worker", "turn": {"id": helper_turn}}),
+                            ("item/completed", {"threadId": sid, "turnId": str(turn), "item": {**follow, "status": "completed"}}),
+                        ]
+                        print("\n".join(json.dumps({"method": name, "params": body}) for name, body in frames), flush=True)
+                        continue
                     emit("item/started", threadId="sibling", turnId="sibling-turn", item={**act, "status": "inProgress"})
                     emit("item/completed", threadId="sibling", turnId="sibling-turn", item={**act, "status": "completed"})
                     emit("item/agentMessage/delta", turnId=str(turn), itemId="named", delta="Sender named.")

@@ -593,6 +593,37 @@ fn a_stopped_sender_stops_nested_helpers_when_their_launcher_is_identified() {
 }
 
 #[test]
+fn replacing_a_helper_in_the_same_read_keeps_its_original_launchers_stop() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, thread, db) = stop_sender(&dir, "nested named, helper ends", "");
+    std::fs::write(dir.0.join("replace-helper"), "").unwrap();
+    std::fs::write(dir.0.join("name-sender"), "").unwrap();
+    read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["title"] == "Subagent" && v["state"] == "working"
+    });
+    let live = resume(&mut handshake(&lever.surface), &thread);
+    let rows = &live["turns"][1]["subagents"];
+    assert_eq!(rows[2]["title"], "Reader", "{rows}");
+    assert_eq!(rows[1]["state"], "working", "{rows}");
+    assert_eq!(rows[1]["controls"]["stop"], true, "{rows}");
+    let pending: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='stopping_subagent:' || id)
+             FROM subagents WHERE title='Reader'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(pending, "{rows}");
+    lever.kill_and_wait();
+    let restarted = start(&dir.0);
+    let saved = resume(&mut handshake(&restarted.surface), &thread);
+    let rows = &saved["turns"][1]["subagents"];
+    let states = [0, 1, 2].map(|n| rows[n]["state"].as_str().unwrap());
+    assert_eq!(states, ["stopped", "interrupted", "stopped"], "{rows}");
+}
+
+#[test]
 fn a_late_child_of_a_stopped_helper_inherits_the_stop_during_launch_retry() {
     for (steps, retry) in [
         ("nested named", false),
