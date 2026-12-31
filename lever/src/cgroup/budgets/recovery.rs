@@ -236,6 +236,10 @@ impl ReservedCopy {
 }
 
 impl SavedGroup {
+    fn interrupted_drain(&self) -> bool {
+        self.identity == SavedIdentity::InterruptedDrain && self.copy.is_none()
+    }
+
     fn reservation(&self, owner: &str) -> Option<ReservedCopy> {
         Some(ReservedCopy {
             project: self.project.clone()?,
@@ -514,7 +518,7 @@ impl CgroupManager {
             if identity == group.identity && !group.pending_observation {
                 continue;
             }
-            if !identity.vacant() || group.identity.vacant() {
+            if !identity.vacant() || group.identity.vacant() || group.interrupted_drain() {
                 group.identity = identity;
                 group.pending_observation = !save(id, group);
                 self.groups.placements.invalidate();
@@ -549,9 +553,7 @@ impl CgroupManager {
         updates: Vec<(String, Option<SavedGroup>)>,
     ) {
         for (id, observed) in &mut self.groups.unverified {
-            if saved
-                .get(id)
-                .is_some_and(|prior| prior.identity == SavedIdentity::InterruptedDrain && prior.copy.is_none())
+            if saved.get(id).is_some_and(SavedGroup::interrupted_drain)
                 && observed.identity != SavedIdentity::InterruptedDrain
             {
                 observed.pending_observation = true;

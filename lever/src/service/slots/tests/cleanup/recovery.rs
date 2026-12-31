@@ -1039,20 +1039,36 @@ fn machine_activity_lost_access_after_a_failed_drain_check_cannot_hide_a_late_wo
 
 #[test]
 fn machine_activity_a_failed_recovery_remembers_a_replacement_until_it_can_save() {
-    let (mut service, dir, mut log, group) = drained_project_leaf();
-    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
-    refuse_group_writes(&db);
-    replace(&dir, &group, true);
-    fail_recovery(&mut service, &dir, &mut log);
-    fs::remove_dir_all(&group).unwrap();
-    fs::rename(dir.join("prior"), &group).unwrap();
-    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
-    check_finished(&mut service, &mut log);
-    recover(&mut service, dir.join("groups"), &mut log);
-    check_finished(&mut service, &mut log);
-    assert!(service.prepare_work_group(THREAD).is_err());
-    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
-    fs::remove_dir_all(dir).unwrap();
+    for batch in [true, false] {
+        for populated in [false, true] {
+            let (mut service, dir, mut log, group) = drained_project_leaf();
+            let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+            if !batch {
+                refuse_group_writes(&db);
+                fail_recovery(&mut service, &dir, &mut log);
+                db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+                fs::write(group.join("cgroup.events"), "unavailable\n").unwrap();
+                recover(&mut service, dir.join("groups"), &mut log);
+                check_unknown(&mut service, &mut log);
+            }
+            refuse_group_writes(&db);
+            replace(&dir, &group, populated);
+            if batch {
+                fail_recovery(&mut service, &dir, &mut log);
+            } else {
+                service.release_drained_copies();
+            }
+            fs::remove_dir_all(&group).unwrap();
+            fs::rename(dir.join("prior"), &group).unwrap();
+            db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+            check_finished(&mut service, &mut log);
+            recover(&mut service, dir.join("groups"), &mut log);
+            check_finished(&mut service, &mut log);
+            assert!(service.prepare_work_group(THREAD).is_err());
+            assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
 }
 
 #[test]
