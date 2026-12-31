@@ -2930,39 +2930,52 @@ os.read(read, 1)
 
 #[test]
 fn one_cleanup_pass_stops_only_the_verified_family_after_its_project_move() {
+    use crate::cgroup::tests::finish_pending;
     use std::io::{BufRead, BufReader};
 
     if !sys::in_reaper_test() {
         return;
     }
-    let program = r#"import os, signal, subprocess
+    let program = r#"import os, signal, subprocess, sys
+split = sys.argv[1] == "split"
 read, write = os.pipe()
 worker = os.fork()
 if worker == 0:
     signal.alarm(30)
-    os.setpgid(0, 0)
+    if split:
+        os.setpgid(0, 0)
     os.write(write, b"1")
     input()
     os.write(write, b"2")
     input()
     child = subprocess.Popen(["sleep", "30"])
     print(child.pid, flush=True)
-    input()
+    if input() == "fork":
+        late = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        print(late.pid, flush=True)
+        input()
     os._exit(0)
 os.read(read, 1)
 peer = os.fork()
 if peer == 0:
-    os.setpgid(0, worker)
+    os.setpgid(0, worker if split else 0)
     os.write(write, b"3")
     os.execlp("sleep", "sleep", "30")
 os.read(read, 1)
 print(worker, peer, flush=True)
 os.read(read, 1)
 "#;
-    for adopted in [false, true] {
+    for (split, adopted) in [(false, false), (true, false), (true, true)] {
+        let mode = if split { "split" } else { "original" };
         let mut groups = CgroupManager::disabled();
         groups.prepare_work("review", Some("book"), None).unwrap();
-        let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+        let mut harness = sys::spawn_harness(
+            "python3",
+            &["-I".into(), "-c".into(), program.into(), mode.into()],
+            &[],
+            &[],
+        )
+        .unwrap();
         let mut output = BufReader::new(harness.stdout.take().unwrap()).lines();
         let mut input = harness.stdin.take().unwrap();
         let line = output.next().unwrap().unwrap();
@@ -2982,8 +2995,9 @@ os.read(read, 1)
         let child = output.next().unwrap().unwrap().parse::<u32>().unwrap();
         let child_fd = sys::PidFd::open(child).unwrap();
         let worker_fd = sys::PidFd::open(worker).unwrap();
-        assert_eq!(sys::process_group(peer), Some(worker));
-        assert_eq!(sys::process_group(child), Some(worker));
+        let group = if split { worker } else { leader };
+        assert_eq!(sys::process_group(peer), Some(if split { worker } else { peer }));
+        assert_eq!(sys::process_group(child), Some(group));
         assert_eq!(groups.thread_id_for_pid(child).as_deref(), Some("review"));
         let snapshot = inspect_workers(&groups, "trip");
         if adopted {
@@ -3005,24 +3019,50 @@ os.read(read, 1)
         } else {
             sys::REFUSE_SIGNALS_TO.set(Some(worker));
         }
-        let mut pending = {
+        let pending = {
             let _pass = sys::cleanup_pass();
             groups.kill_thread_group("review", &[])
         };
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].root, if adopted { child } else { worker });
-        while let Some(tree) = pending.pop() {
-            std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
-            let _pass = sys::cleanup_pass();
-            pending.extend(groups.kill_fallback_tree(tree, &[]));
-        }
+        assert_eq!(pending[0].root, if adopted { child } else { group });
+        finish_pending(&mut groups, pending);
         if !adopted {
-            sys::REFUSE_SIGNALS_TO.set(None);
             assert!(!worker_fd.has_exited());
+            writeln!(input, "fork").unwrap();
+            let late = output.next().unwrap().unwrap().parse::<u32>().unwrap();
+            let late_fd = sys::PidFd::open(late).unwrap();
+            sys::REFUSE_SIGNALS_TO.set(Some(late));
             groups.forget_reaped_groups();
             let next = groups.next_fallback_check().unwrap();
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
-            groups.retry_fallback_kills(|_| Vec::new());
+            let pending = {
+                let _pass = sys::cleanup_pass();
+                groups.retry_fallback_kills(|_| Vec::new())
+            };
+            assert_eq!(pending.len(), 1);
+            finish_pending(&mut groups, pending);
+            sys::REFUSE_SIGNALS_TO.set(None);
+            reap_workers(&[worker, child], &[late, peer]);
+            groups.forget_reaped_groups();
+            let owner = groups.thread_id_for_pid(late);
+            let reserved = groups.copy_in_use("review", None, &[]);
+            let survivor = inspect_workers(&groups, "trip");
+            if let Some(next) = groups.next_fallback_check() {
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !late_fd.has_exited() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let stopped = late_fd.has_exited();
+            let _ = late_fd.terminate(true);
+            reap_workers(&[late], &[peer]);
+            assert_eq!(owner.as_deref(), Some("review"));
+            assert!(reserved && stopped);
+            assert_eq!(survivor.len(), 1, "{survivor:?}");
+            assert_eq!(survivor[0].pid, late);
+            assert_eq!(survivor[0].project.as_deref(), Some("book"));
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         while (!child_fd.has_exited() || !worker_fd.has_exited()) && Instant::now() < deadline {
@@ -3050,4 +3090,44 @@ os.read(read, 1)
             assert_eq!(process.project.as_deref(), Some("book"));
         }
     }
+}
+
+#[test]
+fn project_budgets_keep_a_workers_existing_child_when_both_parents_exit_at_the_move() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut groups, mut harness, mut read_pid) = moved_worker(
+        r#"import os, subprocess
+worker = os.fork()
+if worker == 0:
+    os.setpgid(0, 0)
+    print(os.getpid(), flush=True)
+    child = subprocess.Popen(["sleep", "30"])
+    print(child.pid, flush=True)
+    input()
+    os._exit(0)
+os.waitpid(worker, 0)
+"#,
+    );
+    let worker = read_pid();
+    let child = read_pid();
+    let fd = sys::PidFd::open(child).unwrap();
+    assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+    groups.retire("review", Some(harness.id()));
+    writeln!(harness.stdin.as_mut().unwrap()).unwrap();
+    assert!(harness.wait().unwrap().success());
+    groups.prune_fallback_groups("review", &[]);
+    let owner = groups.thread_id_for_pid(child);
+    let reserved = groups.copy_in_use("review", None, &[]);
+    let visible = inspect_workers(&groups, "trip");
+    let _ = fd.terminate(true);
+    reap_workers(&[child], &[]);
+    groups.forget_reaped_groups();
+    assert_eq!(owner.as_deref(), Some("review"));
+    assert!(reserved);
+    assert_eq!(visible.len(), 1, "{visible:?}");
+    assert_eq!(visible[0].pid, child);
+    assert_eq!(visible[0].project.as_deref(), Some("book"));
+    assert!(!groups.copy_in_use("review", None, &[]));
 }

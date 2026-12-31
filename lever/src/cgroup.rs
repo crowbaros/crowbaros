@@ -482,7 +482,7 @@ impl CgroupManager {
     }
 
     pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
-        self.retry_children(keep_pids, |child| child.belongs_to(thread_id));
+        let mut pending = self.retry_children(keep_pids, |child| child.belongs_to(thread_id));
         self.retired_groups.remove(thread_id);
         if let Some(leaf) = self.thread_leaf(thread_id) {
             leaf.with_verified_dir(|dir| {
@@ -493,7 +493,6 @@ impl CgroupManager {
                 }
             });
         }
-        let mut pending = Vec::new();
         if let Some(groups) = self.fallback_groups.remove(thread_id) {
             self.groups.placements.invalidate();
             for (pgid, started) in groups {
@@ -501,22 +500,27 @@ impl CgroupManager {
             }
         }
         for root in self.moved_commands(thread_id) {
-            if self.ending_children.contains_key(&root)
-                || keep_pids.contains(&root.0)
-                || !self.command_member(thread_id, root, root.0).unwrap_or(false)
-                || sys::LiveProcess::read(root.0).is_none()
+            if !self.ending_children.contains_key(&root)
+                && let Some(tree) = self.hold_command(thread_id, root, keep_pids)
             {
-                continue;
-            }
-            let claim = |pid| self.command_member(thread_id, root, pid).unwrap_or(false);
-            if let Some(tree) = sys::HeldTree::command(root.0, root.1, keep_pids, claim) {
                 pending.extend(self.kill_fallback_tree(tree, keep_pids));
-            } else {
-                sys::kill_command(root.0, root.1, keep_pids, claim, |pid| self.fallback_target(pid));
             }
         }
         self.retire_remaining_work(thread_id);
         pending
+    }
+
+    fn hold_command(&self, thread: &str, root: (u32, u64), keep: &[u32]) -> Option<sys::HeldTree> {
+        if keep.contains(&root.0) || !self.command_member(thread, root, root.0).unwrap_or(false) {
+            return None;
+        }
+        sys::LiveProcess::read(root.0)?;
+        let claim = |pid| self.command_member(thread, root, pid).unwrap_or(false);
+        let tree = sys::HeldTree::command(root.0, root.1, keep, claim);
+        if tree.is_none() {
+            sys::kill_command(root.0, root.1, keep, claim, |pid| self.fallback_target(pid));
+        }
+        tree
     }
 
     fn end_fallback_group(&mut self, thread: &str, pgid: u32, started: u64, keep: &[u32]) -> Option<sys::HeldTree> {
@@ -637,9 +641,9 @@ impl CgroupManager {
     }
 
     fn remember_held_children(&mut self, tree: &sys::HeldTree, ready: bool) {
-        let group = (tree.root, tree.started);
+        let group = tree.retry.unwrap_or((tree.root, tree.started));
         let thread = if tree.command {
-            self.command_owner(group).map(str::to_owned)
+            self.command_owner((tree.root, tree.started)).map(str::to_owned)
         } else {
             self.registered_groups()
                 .find_map(|(id, owner)| (id == group).then(|| owner.clone()))
@@ -686,12 +690,14 @@ impl CgroupManager {
             },
             |pid| self.pid_cgroup_owner(pid).map(|owner| owner.is_none()),
         );
-        self.remember_held_children(&tree, ready);
+        self.remember_held_children(&tree, ready || tree.retry.is_some());
         if !ready {
             return Some(tree);
         }
         tree.finish(|pid| self.fallback_target(pid));
-        self.check_after_kill(tree.root, tree.started, keep, command);
+        if tree.retry.is_none() {
+            self.check_after_kill(tree.root, tree.started, keep, command);
+        }
         None
     }
 
@@ -759,14 +765,41 @@ impl CgroupManager {
         self.stop_target(pid, None)
     }
 
-    fn retry_children(&self, keep: &[u32], include: impl Fn(&EndingChild) -> bool) {
-        let children = self.ending_children.iter().filter_map(|(&id, child)| {
-            (child.signalled && include(child) && !kept_harness(keep, child.group)).then_some(id)
-        });
-        sys::HeldTree::retry_children(children, keep, |pid| self.fallback_target(pid));
+    fn retry_children(&mut self, keep: &[u32], include: impl Fn(&EndingChild) -> bool) -> Vec<sys::HeldTree> {
+        let mut pending = Vec::new();
+        let mut children: Vec<_> = self
+            .ending_children
+            .iter()
+            .filter_map(|(&id, child)| {
+                (child.signalled && include(child) && !kept_harness(keep, child.group)).then_some((id, child.group))
+            })
+            .collect();
+        children.sort_unstable_by_key(|&(id, group)| (id != group, id.1, id.0));
+        let mut held = HashSet::new();
+        let mut exact = Vec::new();
+        for (id, group) in children {
+            if held.contains(&id) || keep.contains(&id.0) {
+                continue;
+            }
+            let Some(thread) = self.command_owner(id) else {
+                exact.push(id);
+                continue;
+            };
+            if self.ending_children[&id].belongs_to(thread)
+                && let Some(mut tree) = self.hold_command(thread, id, keep)
+            {
+                held.extend(tree.held_children());
+                tree.retry = Some(group);
+                pending.extend(self.kill_fallback_tree(tree, keep));
+            }
+        }
+        sys::HeldTree::retry_children(exact.into_iter(), keep, |pid| self.fallback_target(pid));
+        pending
     }
 
-    pub(crate) fn retry_fallback_kills(&mut self, keep_for: impl Fn(u32) -> Vec<u32>) {
+    pub(crate) fn retry_fallback_kills(&mut self, keep_for: impl Fn(u32) -> Vec<u32>) -> Vec<sys::HeldTree> {
+        let mut pending = Vec::new();
+        let deferred = sys::cleanup_started().is_some();
         let pass = sys::cleanup_pass();
         let now = pass.began;
         self.retry_interrupted_actions(now);
@@ -776,18 +809,31 @@ impl CgroupManager {
                 return true;
             }
             let keep = &keep_for(group.pgid);
-            if !group.command && !self.superseded((group.pgid, group.started)) {
+            let identity = (group.pgid, group.started);
+            let trees = self.retry_children(keep, |child| child.group == identity);
+            if !group.command && !self.superseded(identity) {
                 sys::retry_process_group(group.pgid, group.started, keep, |pid| {
-                    self.claim_fallback(pid, (group.pgid, group.started))
+                    sys::start_time(pid).is_some_and(|birth| !self.ending_children.contains_key(&(pid, birth)))
+                        && self.claim_fallback(pid, identity)
                 });
             }
-            self.retry_children(keep, |child| child.group == (group.pgid, group.started));
             group.delay *= 2;
-            group.next = now + group.delay;
-            group.delay < Duration::from_secs(1) && !kept_harness(keep, (group.pgid, group.started))
+            group.next = trees.iter().map(|tree| tree.deadline).max().unwrap_or(now) + group.delay;
+            pending.extend(trees);
+            group.delay < Duration::from_secs(1) && !kept_harness(keep, identity)
         });
         self.stopping = stopping;
         self.forget_reaped_groups();
+        drop(pass);
+        if !deferred {
+            while let Some(tree) = pending.pop() {
+                std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
+                let _pass = sys::cleanup_pass();
+                let keep = keep_for(tree.root);
+                pending.extend(self.kill_fallback_tree(tree, &keep));
+            }
+        }
+        pending
     }
 
     /// Resolves which thread owns a reaped orphan using its `/proc/<pid>/cgroup`
@@ -1775,7 +1821,7 @@ mod tests {
         assert_eq!(owner.as_deref(), Some("current"));
     }
 
-    fn finish_pending(groups: &mut CgroupManager, mut pending: Vec<sys::HeldTree>) {
+    pub(super) fn finish_pending(groups: &mut CgroupManager, mut pending: Vec<sys::HeldTree>) {
         while let Some(tree) = pending.pop() {
             std::thread::sleep(tree.next.saturating_duration_since(Instant::now()));
             let _pass = sys::cleanup_pass();

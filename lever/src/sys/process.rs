@@ -1472,10 +1472,11 @@ impl Hold {
 
 pub(crate) struct HeldTree {
     pub(crate) command: bool,
+    pub(crate) retry: Option<(u32, u64)>,
     pub(crate) root: u32,
     pub(crate) started: u64,
     pub(crate) next: Instant,
-    deadline: Instant,
+    pub(crate) deadline: Instant,
     delay: Duration,
     held: HashMap<(u32, u64), Hold>,
     stopped_before_scan: bool,
@@ -1497,6 +1498,7 @@ impl HeldTree {
         let began = cleanup_started()?;
         let mut tree = Self {
             command,
+            retry: None,
             root,
             started,
             next: began,

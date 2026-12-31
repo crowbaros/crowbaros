@@ -2873,8 +2873,10 @@ impl Service {
         self.recheck_retired_stops(began);
         if self.cgroups.next_fallback_check().is_some_and(|at| at <= began) {
             let active = self.active_harness_pids(None);
-            self.cgroups
+            let pending = self
+                .cgroups
                 .retry_fallback_kills(|leader| self.harnesses.keep_for_kill(active.clone(), leader));
+            self.harnesses.held_kills.extend(pending);
         }
         let mut i = 0;
         while i < self.harnesses.held_kills.len() {

@@ -681,13 +681,15 @@ impl CgroupManager {
             .get(thread)
             .and_then(|placement| placement.history.as_deref());
         let harnesses = self.fallback_groups.get(thread);
+        let mut candidates = Vec::new();
         for pid in pids {
-            let Some(started) = sys::start_time(pid) else {
+            let Some(process) = sys::LiveProcess::including_zombie(pid) else {
                 if sys::pid_is_dead(pid) {
                     continue;
                 }
                 return false;
             };
+            let started = process.started;
             let id = (pid, started);
             let origin = self.process_project(thread, id, None);
             let role = if harnesses.is_some_and(|groups| groups.contains(&id)) {
@@ -705,6 +707,7 @@ impl CgroupManager {
                 if args.matches_terminal(owners.terminal) {
                     EarlierRole::Launcher
                 } else {
+                    candidates.push(process);
                     EarlierRole::Unverified
                 }
             };
@@ -712,6 +715,13 @@ impl CgroupManager {
                 history.commands().insert(id, id);
             }
             history.earlier.insert(id, EarlierProcess { origin, role });
+        }
+        if !history.commands().is_empty()
+            && candidates
+                .into_iter()
+                .any(|process| self.record_command_branch(thread, &history, process, None).is_err())
+        {
+            return false;
         }
         let mut placement = Placement::new(project);
         placement.history = Some(Arc::new(history));
@@ -760,16 +770,29 @@ impl CgroupManager {
         let Some(history) = self.command_history(thread) else {
             return Ok(false);
         };
-        let Some(mut process) = sys::LiveProcess::including_zombie(pid) else {
+        if self.command_owner(root) != Some(thread) {
+            return Ok(false);
+        }
+        let Some(process) = sys::LiveProcess::including_zombie(pid) else {
             if sys::pid_is_dead(pid) {
                 return Ok(false);
             }
             return Err(io::Error::other("Could not identify the command."));
         };
-        let id = (process.pid, process.started);
         if process.pid == root.0 && process.started != root.1 {
             return Ok(false);
         }
+        self.record_command_branch(thread, history, process, Some(root))
+    }
+
+    fn record_command_branch(
+        &self,
+        thread: &str,
+        history: &History,
+        mut process: sys::LiveProcess,
+        root: Option<Identity>,
+    ) -> io::Result<bool> {
+        let id = (process.pid, process.started);
         let mut seen = std::collections::HashSet::new();
         loop {
             if !seen.insert(process.pid)
@@ -783,18 +806,18 @@ impl CgroupManager {
             {
                 return Ok(false);
             }
-            if (process.pid, process.started) == root {
-                if self.command_owner(root) != Some(thread) {
-                    return Ok(false);
-                }
+            let current = (process.pid, process.started);
+            if root.is_none_or(|root| root == current) {
                 let mut commands = history.commands();
-                let Some(&source) = commands.get(&root) else {
-                    return Ok(false);
-                };
-                commands.entry(id).or_insert(source);
-                return Ok(true);
+                if let Some(&source) = commands.get(&current) {
+                    commands.entry(id).or_insert(source);
+                    return Ok(true);
+                }
             }
-            if process.parent <= 1 || process.parent == std::process::id() || process.started < root.1 {
+            if process.parent <= 1
+                || process.parent == std::process::id()
+                || root.is_some_and(|root| process.started < root.1)
+            {
                 return Ok(false);
             }
             let Some(parent) = process.verified_parent() else {
