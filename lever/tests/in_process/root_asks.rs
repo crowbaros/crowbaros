@@ -4,6 +4,8 @@
 //! answer, parks them past that, sends them again after its restart, and
 //! withdraws them on a Stop.
 
+mod recovery;
+
 use crate::common;
 
 use common::fake_harness::FakeHarnessHandle;
@@ -198,6 +200,14 @@ fn kept_root_asks(dir: &Path) -> usize {
         .root_asks()
         .unwrap()
         .len()
+}
+
+fn assert_no_pending_asks(dir: &Path, db: &rusqlite::Connection, awaiting_delete: i64) {
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM root_asks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, awaiting_delete);
+    assert_eq!(kept_root_asks(dir), 0);
 }
 
 #[test]
@@ -741,6 +751,30 @@ fn parked_question() -> TempDir {
 }
 
 #[test]
+fn recovery_never_sends_a_question_left_behind_by_a_saved_turn_stop() {
+    let dir = parked_question();
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    let saved = db
+        .execute(
+            "INSERT INTO meta(key,value) SELECT 'stopping_turn:'||id,'1' FROM turns WHERE state='working'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(saved, 1);
+    let later = dir.0.join("later.sock");
+    let helper = std::os::unix::net::UnixListener::bind(&later).unwrap();
+    helper.set_nonblocking(true).unwrap();
+    for _ in 0..2 {
+        let (mut svc, _, mut log) = service(&dir.0, &later);
+        svc.on_wake(&mut log);
+        let state: String = db.query_row("SELECT state FROM turns", [], |row| row.get(0)).unwrap();
+        assert_eq!(state, "stopped");
+        assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(kept_root_asks(&dir.0), 0);
+    }
+}
+
+#[test]
 fn project_capacity_an_unrelated_parked_question_keeps_its_retry_after_a_read_error() {
     let dir = parked_question();
     let later = dir.0.join("later.sock");
@@ -856,7 +890,7 @@ fn project_capacity_a_question_cannot_return_with_the_helper_while_storage_refus
         .unwrap();
     let stopped = svc.handle_request(1, true, false, &json!({"op":"stop-all"}), &mut log);
     assert_eq!(stopped.reply.unwrap()["code"], "storage-error");
-    assert_eq!(kept_root_asks(&dir.0), 1);
+    assert_no_pending_asks(&dir.0, &db, 1);
     pending_question_is_not_repeated(&mut svc, &mut log, &dir, &db);
 }
 
@@ -875,7 +909,7 @@ fn project_capacity_a_declined_ask_is_not_sent_again_while_storage_refuses_delet
     let answer = answer_of_call(&mut svc, &mut log);
     assert_eq!(answer["ok"], false, "{answer}");
     assert_eq!(root.requests().len(), 1);
-    assert_eq!(kept_root_asks(&dir.0), 1);
+    assert_no_pending_asks(&dir.0, &db, 1);
     pending_question_is_not_repeated(&mut svc, &mut log, &dir, &db);
 }
 
@@ -894,7 +928,7 @@ fn pending_question_is_not_repeated(svc: &mut Service, log: &mut Log, dir: &Temp
     );
     db.execute_batch("DROP TRIGGER deny_delete").unwrap();
     svc.on_wake(log);
-    assert_eq!(kept_root_asks(&dir.0), 0);
+    assert_no_pending_asks(&dir.0, db, 0);
     assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
 }
 
@@ -919,11 +953,11 @@ fn stop_without_helper(failure: Option<&str>) {
         ))
         .unwrap();
         let failure = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
-        assert_eq!(kept_root_asks(&dir.0), 1);
+        assert_no_pending_asks(&dir.0, &db, 1);
         assert_eq!(decisions(&mut svc, &mut log), 0);
         db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
         svc.on_wake(&mut log);
-        assert_eq!(kept_root_asks(&dir.0), 0, "the Stop must retry without another request");
+        assert_no_pending_asks(&dir.0, &db, 0);
         assert_eq!(failure.reply.unwrap()["code"], "storage-error");
     } else {
         let stopped = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);

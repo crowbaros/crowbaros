@@ -5,9 +5,10 @@
 //! file. The root helper checks all of it against the real files itself and
 //! never opens the copy.
 
-use super::{SystemCopies, compare};
+use super::{Record, SystemCopies, compare};
 use crate::error::ActionError;
 use crate::root_helper;
+use crowbar_ipc::cgroup::is_valid_thread_cgroup_name;
 use crowbar_ipc::root_helper::{
     APPLIED_ANSWER_LOST, AppliedChanges, AppliedFile, AppliedRecords, AppliedState, MAX_APPLIED_BYTES,
     MAX_APPLIED_FILES, OutputStream, RootAct, SystemCopyEdit,
@@ -74,7 +75,7 @@ impl SystemCopies {
         &self,
         args: &SystemCopyApplyArgs,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(RootAct, bool), ActionError> {
+    ) -> Result<(RootAct, Record), ActionError> {
         let chosen: BTreeSet<&str> = args.paths.iter().map(String::as_str).collect();
         if chosen.is_empty() || args.paths.len() > MAX_APPLIED_FILES || chosen.len() < args.paths.len() {
             return Err(ActionError::invalid_input(format!(
@@ -82,9 +83,11 @@ impl SystemCopies {
             )));
         }
         let (changes, record) = self.compared(&args.id, cancelled)?;
-        let record = record.ok_or_else(|| {
-            ActionError::corrupt_state("The system copy’s owner could not be checked. No files were selected.")
-        })?;
+        let record = record
+            .filter(|record| !record.delegated || record.thread.as_deref().is_some_and(is_valid_thread_cgroup_name))
+            .ok_or_else(|| {
+                ActionError::corrupt_state("The system copy’s owner could not be checked. No files were selected.")
+            })?;
         if compare::digest(&changes)? != args.digest {
             return Err(ActionError::conflict(
                 "The system copy is not what this digest names. Read its changes again. Nothing was asked for.",
@@ -131,7 +134,7 @@ impl SystemCopies {
         } else {
             RootAct::system_copy_apply(&edits)
         };
-        Ok((act, record.delegated))
+        Ok((act, record))
     }
 
     /// Brings chosen changes to the real system (`system-copy apply`),
@@ -143,8 +146,8 @@ impl SystemCopies {
         cancelled: &dyn Fn() -> bool,
         on_output: impl FnMut(OutputStream, &str),
     ) -> Result<AppliedChanges, ActionError> {
-        let (act, delegated) = self.prepare_selection(args, cancelled)?;
-        if !delegated {
+        let (act, owner) = self.prepare_selection(args, cancelled)?;
+        if !owner.delegated {
             return change_files(socket, act, on_output);
         }
         if self.caller != super::Caller::Person {
@@ -152,7 +155,11 @@ impl SystemCopies {
                 "Ask to apply files from this experiment through its assignment.",
             ));
         }
-        let current = || self.to_apply(args, cancelled).is_ok_and(|selection| selection == act) && !cancelled();
+        let current = || {
+            self.prepare_selection(args, cancelled)
+                .is_ok_and(|(selection, record)| record == owner && selection == act)
+                && !cancelled()
+        };
         let (record, result) = root_helper::apply_selection(socket, &act, current)?;
         let applied: AppliedChanges = read(result)?;
         let paths = |names: &[String]| names.iter().cloned().collect::<BTreeSet<_>>();

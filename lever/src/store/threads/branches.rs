@@ -43,14 +43,18 @@ const WORK_BELOW: &str = "WITH RECURSIVE below(id,depth) AS (
      WHERE w.depth<?2 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=b.child_thread)
 )";
 
-fn attached_groups(roots: &str) -> String {
+pub(super) fn attached_groups(roots: &str) -> String {
+    group_tree(roots, false)
+}
+
+pub(super) fn group_tree(roots: &str, include_finished: bool) -> String {
     format!(
         "WITH RECURSIVE roots(id) AS ({roots}), attached(id,origin) AS (
              SELECT id,id FROM roots
              UNION
              SELECT g.id,a.origin FROM attached a CROSS JOIN tasks t ON t.group_id=a.id
                CROSS JOIN task_groups g ON g.within_task=t.id
-             WHERE NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed')
+             WHERE ({include_finished} OR NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed'))
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
          )"
     )
@@ -271,10 +275,10 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(super) fn release_inherited_pause(&self, task: &str) -> Result<Vec<(String, super::TaskSummary)>, String> {
+    pub(super) fn release_inherited_pause(&self, thread: &str) -> Result<Vec<(String, super::TaskSummary)>, String> {
         let groups = attached_groups(
             "SELECT g.id FROM task_groups g JOIN tasks t ON t.id=g.within_task
-             WHERE t.id=?1 AND t.group_id IN (SELECT id FROM paused_groups)
+             WHERE t.child_thread=?1 AND t.group_id IN (SELECT id FROM paused_groups)
                AND NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed')",
         );
         let released = self
@@ -283,7 +287,7 @@ impl Store {
                 "{groups} SELECT parent_thread,id FROM task_groups
                 WHERE id IN (SELECT id FROM attached) ORDER BY seq"
             ))
-            .and_then(|mut q| q.query_map([task], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+            .and_then(|mut q| q.query_map([thread], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
             .map_err(failed)?;
         self.pause_changed(released)
     }
@@ -298,15 +302,17 @@ impl Store {
         self.all_or_none("save the task Stop", || {
             let groups = attached_groups(&format!(
                 "SELECT id FROM task_groups WHERE NOT stopped AND delivery IN ('collecting','ready','held','suppressed')
-                 AND EXISTS (SELECT 1 FROM meta WHERE key GLOB 'pause_revision:*') AND id IN ({roots})"
+                 AND id IN ({roots})"
             ));
             self.conn
                 .execute(
                     &format!(
                         "{groups} INSERT INTO stopping_groups
-                         SELECT DISTINCT id,id IN (SELECT id FROM paused_groups),{by_person} FROM attached
+                         SELECT DISTINCT id,{by_person} FROM attached
                          WHERE EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||attached.id)
-                            OR {by_person} AND EXISTS (SELECT 1 FROM group_input_owners WHERE group_id=attached.id)"
+                            OR EXISTS (SELECT 1 FROM group_inputs WHERE group_id=attached.id)
+                            OR {by_person} AND (EXISTS (SELECT 1 FROM group_input_owners WHERE group_id=attached.id)
+                                OR EXISTS (SELECT 1 FROM deferred_group_holds WHERE group_id=attached.id))"
                     ),
                     scope,
                 )
@@ -386,6 +392,14 @@ impl Store {
                 })?
                 .collect()
             })
+            .map_err(failed)
+    }
+
+    pub(crate) fn group_stop_includes_group(&self, group: &str, pending: &str) -> Result<bool, String> {
+        let groups = group_tree("SELECT ?1", true);
+        self.conn
+            .prepare_cached(&format!("{groups} SELECT 1 FROM attached WHERE id=?2"))
+            .and_then(|mut query| query.exists([group, pending]))
             .map_err(failed)
     }
 

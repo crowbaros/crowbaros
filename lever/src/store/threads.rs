@@ -261,6 +261,14 @@ pub(super) const ATTACHED_BRANCH: &str = "turn_groups(id) AS (
      WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
 )";
 
+fn thread_stop_groups() -> String {
+    format!(
+        "{THREAD_ROOT} {ATTACHED_BRANCH}
+         SELECT id FROM task_groups WHERE ?1 IS NULL OR parent_thread IN (SELECT child FROM branch)
+            OR parent_thread=?1 AND ?2 IS NULL OR id IN (SELECT id FROM turn_groups)"
+    )
+}
+
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
                     t.child_thread,t.child_turn,COALESCE(
                         (SELECT c.created_at FROM turns a JOIN turns c ON c.thread_id=a.thread_id
@@ -867,7 +875,7 @@ impl Store {
             self.release_goal_branch(thread)?;
             self.forget_these_waiting_modes(thread, over)?;
             let mut assignments = self.assignments_for_child(thread, false)?;
-            assignments.extend(self.release_inherited_pause(task)?);
+            assignments.extend(self.release_inherited_pause(thread)?);
             Ok(assignments)
         })
     }
@@ -906,14 +914,61 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO stopped_group_inputs
-                     SELECT thread_id,turn_number,NULL FROM assigned_desktop_work
-                     WHERE task=?1 AND EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||group_id)",
+                     SELECT thread_id,turn_number,NULL,group_id FROM assigned_desktop_work WHERE task=?1",
                     [&task],
                 )
-                .map_err(|e| format!("could not withdraw the assignment’s desktop questions: {e}"))?;
+                .and_then(|_| {
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO stopped_group_waits
+                         SELECT id FROM assignment_waits WHERE task=?1 AND held IS NULL AND due",
+                        [&task],
+                    )
+                })
+                .map_err(|e| format!("could not stop the assignment’s questions and reminders: {e}"))?;
             self.stopped_by_parent(&group)?;
             self.stop_work_below(&[task], false)
         })
+    }
+
+    pub(crate) fn thread_stop_includes_group(
+        &self,
+        thread: &str,
+        turn: Option<u64>,
+        group: &str,
+    ) -> Result<bool, String> {
+        let assignment = match turn {
+            Some(turn) => self.input_assignment(thread, turn)?.filter(|&end| turn <= end),
+            None => None,
+        };
+        let continued = branches::group_tree(
+            "SELECT g.id FROM task_groups g JOIN tasks t ON t.id=g.within_task
+             WHERE t.child_thread=?1 AND t.child_turn=?4 AND g.parent_turn<=?2",
+            true,
+        );
+        self.conn
+            .prepare_cached(&format!(
+                "{continued} SELECT 1 WHERE ?3 IN ({}) OR ?3 IN (SELECT id FROM attached)",
+                thread_stop_groups()
+            ))
+            .and_then(|mut query| {
+                query.exists(params![
+                    thread,
+                    turn.map(|n| n as i64),
+                    group,
+                    assignment.map(|n| n as i64)
+                ])
+            })
+            .map_err(|e| format!("could not check the groups in the thread Stop: {e}"))
+    }
+
+    fn stop_deferred_steer(&self, thread: &str, turn: Option<u64>) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM deferred_steers WHERE thread_id=?1 AND (?2 IS NULL OR turn_number=?2)",
+                params![thread, turn.map(|n| n as i64)],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not stop the pending message: {e}"))
     }
 
     pub(crate) fn stop_tasks_and_inputs(
@@ -924,15 +979,12 @@ impl Store {
         input_turns: &[TaskChild],
     ) -> Result<Vec<(String, String)>, String> {
         self.save_task_stop(
-            &format!(
-                "{THREAD_ROOT} {ATTACHED_BRANCH}
-                 SELECT id FROM task_groups WHERE ?1 IS NULL OR parent_thread IN (SELECT child FROM branch)
-                    OR parent_thread=?1 AND ?2 IS NULL OR id IN (SELECT id FROM turn_groups)"
-            ),
+            &thread_stop_groups(),
             params![thread, turn.map(|n| n as i64)],
             true,
             || {
                 for input in input_turns {
+                    self.stop_deferred_steer(&input.thread, Some(input.turn))?;
                     self.conn
                         .execute(
                             "UPDATE tasks SET stop_scope='task'

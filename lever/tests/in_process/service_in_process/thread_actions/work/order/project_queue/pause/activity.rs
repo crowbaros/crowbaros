@@ -492,6 +492,561 @@ fn interrupted_desktop(restart: bool) {
 }
 
 #[test]
+fn recovery_checks_a_delegates_access_before_submitting_a_parked_desktop_question() {
+    for missing_harness in [false, true] {
+        let (plan, child, _answer) = desktop_before_pause(false);
+        let mut plan = if missing_harness {
+            continuations::without_harness(plan)
+        } else {
+            continuations::clear_project(&plan);
+            waiting::again(plan)
+        };
+        let socket = plan.working.pair._dir.0.join("other.sock");
+        let helper = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        helper.set_nonblocking(true).unwrap();
+        plan.working.pair.service.set_root_helper_socket(socket.clone());
+        plan.wake();
+        assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(plan.working.pair.count("root_asks"), 0);
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+        let mut plan = waiting::again(plan);
+        plan.working.pair.service.set_root_helper_socket(socket);
+        plan.rest();
+        assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
+    }
+}
+
+#[test]
+fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
+    for (table, after_check) in [
+        ("task_input_turns", false),
+        ("thread_sides", false),
+        ("project_folders", true),
+        ("shared_copy_folders", true),
+    ] {
+        for revoke in [false, true] {
+            let (plan, _, _answer) = desktop_before_pause(false);
+            let mut plan = waiting::again(plan);
+            let pair = &mut plan.working.pair;
+            let socket = pair._dir.0.join("check.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            pair.service.set_root_helper_socket(socket);
+            let release = after_check.then(|| pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap());
+            pair.db
+                .execute_batch(&format!("ALTER TABLE {table} RENAME TO unavailable"))
+                .unwrap();
+            if let Some(release) = release {
+                release(&mut pair.service);
+                plan.rest();
+            } else {
+                plan.wake();
+            }
+            assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            assert_eq!(plan.working.pair.count("root_asks"), 1);
+            plan.working
+                .pair
+                .db
+                .execute_batch(&format!("ALTER TABLE unavailable RENAME TO {table}"))
+                .unwrap();
+            if revoke {
+                continuations::clear_project(&plan);
+            }
+            let pair = &mut plan.working.pair;
+            let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+            pair.service.set_root_helper_socket(helper.path.clone());
+            retry_desktop_question(&mut plan, &helper, revoke);
+        }
+    }
+}
+
+#[test]
+fn recovery_keeps_a_desktop_question_until_the_parent_harness_settings_can_be_read() {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let file = plan.working.pair._dir.0.join("lever.json");
+    std::fs::write(&file, "{").unwrap();
+    let mut plan = plan.restart(|store, harness, fulcrum, dir, log| {
+        let settings = crowbar_lever::settings::SettingsManager::from_file(file.clone());
+        let keyring = crowbar_lever::keyring::MemoryKeyring::unlocked();
+        let mut service = waiting::serve_two(store, harness, fulcrum, dir, settings, &keyring);
+        catalog::settle_instances(&mut service, log);
+        service
+    });
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    plan.wake();
+    assert_eq!(plan.working.pair.count("root_asks"), 1);
+    assert!(helper.requests().is_empty());
+    let settings = json!({"instances":[{"id":"fake","name":"Fake","kind":"opencode","program":"fake-harness"}]});
+    std::fs::write(&file, settings.to_string()).unwrap();
+    let pair = &mut plan.working.pair;
+    pair.service.on_settings_changed(&mut pair.log);
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    retry_desktop_question(&mut plan, &helper, false);
+}
+
+#[test]
+fn recovery_keeps_a_desktop_question_while_the_parent_can_cancel_a_move() {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let mut plan = waiting::again(plan);
+    let parent = plan.working.parent.clone();
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    let release = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    let stage = json!({"op":"set-model","thread":parent,"instance":"opencode","model":"opencode/sample-free"});
+    assert_eq!(by_person(pair, &stage)["reply"], "model-set");
+    release(&mut pair.service);
+    crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+    pair.service.on_wake(&mut pair.log);
+    assert_eq!(pair.count("root_asks"), 1);
+    assert!(helper.requests().is_empty());
+    let cancel = json!({"op":"set-model","thread":parent,"instance":"fake","model":MODEL});
+    let reply = by_person(pair, &cancel);
+    assert_eq!(reply["reply"], "model-set", "{reply}");
+    retry_desktop_question(&mut plan, &helper, false);
+}
+
+#[test]
+fn recovery_keeps_a_desktop_question_while_its_parent_starts_a_turn() {
+    parent_during_desktop_check(false);
+}
+
+#[test]
+fn recovery_keeps_a_desktop_question_when_a_later_parent_stop_cannot_be_saved() {
+    parent_during_desktop_check(true);
+}
+
+fn parent_during_desktop_check(stopping: bool) {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let mut plan = waiting::again(plan);
+    let parent = plan.working.parent.clone();
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    let release = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    let sent = json!({"op":"send","thread":parent,"text":"How is it going?"});
+    assert_eq!(person(pair, &sent)["reply"], "sent");
+    plan.until("the parent starts its next turn", |p| {
+        p.working.pair.count("turns WHERE state='working'") > 0
+    });
+    if stopping {
+        open_on(&mut plan.working, &parent, "main", FULL, MODEL);
+        assert!(plan.working.prompt_in(&parent, 2).is_some());
+        let pair = &mut plan.working.pair;
+        pair.db
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+              BEGIN SELECT RAISE(ABORT,'full'); END",
+            )
+            .unwrap();
+        let stop = json!({"op":"stop","thread":parent,"turn":2});
+        let reply = by_person(pair, &stop);
+        assert_eq!(reply["code"], "storage-error", "{reply}");
+    }
+    release(&mut plan.working.pair.service);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("root_asks"), 1);
+    assert!(helper.requests().is_empty());
+    if stopping {
+        plan.working.pair.db.execute_batch("DROP TRIGGER full").unwrap();
+        plan.working.stops(&parent, 2);
+    } else {
+        open_on(&mut plan.working, &parent, "main", FULL, MODEL);
+    }
+    retry_desktop_question(&mut plan, &helper, false);
+}
+
+#[test]
+fn recovery_keeps_a_desktop_question_while_a_rule_folder_is_unavailable() {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    let other = pair._dir.0.join("other");
+    let away = pair._dir.0.join("away");
+    std::fs::create_dir(&other).unwrap();
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":other,"allowed":["codex"]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    std::fs::rename(&other, &away).unwrap();
+    pair.service.retry_parked_questions_for_test();
+    plan.rest();
+    assert_eq!(plan.working.pair.count("root_asks"), 1);
+    assert!(helper.requests().is_empty());
+    std::fs::rename(&away, &other).unwrap();
+    retry_desktop_question(&mut plan, &helper, false);
+}
+
+fn retry_desktop_question(plan: &mut Plan, helper: &FakeRootHelper, revoke: bool) {
+    plan.working.pair.service.retry_parked_questions_for_test();
+    plan.until("the question is settled", |p| p.working.pair.count("root_asks") == 0);
+    plan.working.pair.service.retry_parked_questions_for_test();
+    plan.rest();
+    assert_eq!(helper.requests().len(), usize::from(!revoke));
+    assert_eq!(
+        plan.working.pair.count("queued WHERE state='queued'"),
+        i64::from(!revoke)
+    );
+}
+
+#[test]
+fn recovery_withdraws_a_desktop_question_after_an_interrupted_copy_update() {
+    use super::super::super::super::copies::{copying, repository};
+    for nested in [false, true] {
+        let working = parent_on(HarnessKind::OpenCode, FULL);
+        std::fs::write(working.pair.project.join("text"), "Original.").unwrap();
+        repository(&working.pair.project);
+        let task = if nested { assign("fake") } else { copying(&json!({})) };
+        let mut plan = Plan::on(working, "group", &[task]);
+        let first = plan.started(0);
+        let child = if nested {
+            plan.working.opens(&first, 1, MODEL);
+            plan.working.child_of(&first, "index", &copying(&json!({}))).0
+        } else {
+            plan.open(0);
+            first
+        };
+        let (_, path) = plan.working.copy_of(&child);
+        let _answer = park_desktop_ask(&mut plan, &child);
+        change(&mut plan, "pause-group");
+        let mut plan = waiting::again(plan);
+        std::fs::create_dir(PathBuf::from(path).join(".git/lever-update")).unwrap();
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        retry_desktop_question(&mut plan, &helper, true);
+    }
+}
+
+fn nested_desktop_question(delivered: bool) -> (Plan, String, String, std::sync::mpsc::Sender<Answer>) {
+    let mut plan = Plan::new(FULL, "group", &[assign("opencode")]);
+    let middle = plan.child(0).unwrap();
+    plan.working.opens(&middle, 1, MODEL);
+    let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
+    let answer = park_desktop_ask(&mut plan, &child);
+    if delivered {
+        plan.working.finishes(&child, 1);
+        plan.working.finishes(&middle, 1);
+        plan.until("the inner report reaches the middle assignment", |p| {
+            p.working.pair.count("task_groups WHERE delivery='delivered'") == 1
+        });
+        assert!(plan.working.prompt_in(&middle, 2).is_some());
+    }
+    (plan, middle, child, answer)
+}
+
+#[test]
+fn recovery_keeps_the_childs_desktop_question_when_the_turn_reading_its_report_stops() {
+    for restart in [false, true] {
+        let (mut plan, middle, child, answer) = nested_desktop_question(true);
+        let stop = json!({"op":"stop","thread":middle,"turn":2});
+        assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        plan.working.stops(&middle, 2);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("root_asks"), 1);
+        if restart {
+            plan = waiting::again(plan);
+            let pair = &mut plan.working.pair;
+            let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+            pair.service.set_root_helper_socket(helper.path.clone());
+            pair.service.retry_parked_questions_for_test();
+            plan.until("the desktop answers the child", |p| {
+                p.working.pair.count("root_asks") == 0
+            });
+            assert_eq!(helper.requests().len(), 1);
+            let pair = &mut plan.working.pair;
+            drive_harness_start(&mut pair.service, &mut pair.log, &child);
+        } else {
+            answer.send(Answer::No).unwrap();
+            assert!(plan.working.prompt_in(&child, 2).is_some());
+        }
+        assert_eq!(plan.working.turn_state(&child, 2), "working");
+        assert_eq!(plan.working.pair.count("root_asks"), 0);
+    }
+}
+
+fn manually_read_question() -> (Plan, String, String, std::sync::mpsc::Sender<Answer>) {
+    let (mut plan, middle, child, answer) = nested_desktop_question(false);
+    plan.working.finishes(&child, 1);
+    plan.working.reads(&middle, &child);
+    assert_eq!(plan.working.pair.count("task_groups WHERE delivery='manual'"), 1);
+    (plan, middle, child, answer)
+}
+
+#[test]
+fn recovery_keeps_a_childs_desktop_question_after_its_parent_reads_the_result_and_stops() {
+    for cancel in [false, true] {
+        let (mut plan, middle, child, _answer) = manually_read_question();
+        if cancel {
+            let parent = plan.working.parent.clone();
+            plan.working.cancels(&parent, &middle);
+        } else {
+            let stop = json!({"op":"stop","thread":middle,"turn":1});
+            assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        }
+        plan.working.stops(&middle, 1);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("root_asks"), 1);
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        pair.service.retry_parked_questions_for_test();
+        drive_harness_start(&mut pair.service, &mut pair.log, &child);
+        assert_eq!(helper.requests().len(), 1, "cancel={cancel}");
+        assert_eq!(plan.working.turn_state(&child, 2), "working");
+        assert_eq!(plan.working.pair.count("root_asks"), 0);
+    }
+}
+
+#[test]
+fn recovery_keeps_a_question_while_a_stop_of_the_turn_that_read_the_result_is_pending() {
+    let (plan, middle, child, _answer) = manually_read_question();
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    let release = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    pair.db
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE OF stop_scope ON tasks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let stop = json!({"op":"stop","thread":middle,"turn":1});
+    let reply = by_person(pair, &stop);
+    assert_eq!(reply["code"], "storage-error", "{reply}");
+    release(&mut pair.service);
+    plan.rest();
+    assert!(helper.requests().is_empty());
+    let pair = &mut plan.working.pair;
+    assert_eq!(pair.count("root_asks"), 1);
+    pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    pair.service.retry_parked_questions_for_test();
+    drive_harness_start(&mut pair.service, &mut pair.log, &child);
+    assert_eq!(helper.requests().len(), 1);
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+}
+
+#[test]
+fn recovery_retries_withdrawal_of_the_childs_question_after_a_whole_thread_stop() {
+    for failure in ["ABORT,'full'", "IGNORE"] {
+        let (mut plan, middle, _, _answer) = nested_desktop_question(true);
+        plan.working
+            .pair
+            .db
+            .execute_batch(&format!(
+                "CREATE TRIGGER hold_withdrawal BEFORE DELETE ON root_asks BEGIN SELECT RAISE({failure}); END;"
+            ))
+            .unwrap();
+        let stop = json!({"op":"stop","thread":middle});
+        let reply = by_person(&mut plan.working.pair, &stop);
+        assert_eq!(reply["code"], "storage-error", "{reply}");
+        plan.working.stops(&middle, 2);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("tasks WHERE stop_scope='thread'"), 1);
+        assert_eq!(
+            plan.working
+                .pair
+                .count("task_groups WHERE stopped OR delivery='suppressed'"),
+            0
+        );
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        pair.service.retry_parked_questions_for_test();
+        plan.rest();
+        assert!(helper.requests().is_empty());
+        assert_eq!(plan.working.pair.count("root_asks"), 1);
+        plan.working
+            .pair
+            .db
+            .execute_batch("DROP TRIGGER hold_withdrawal")
+            .unwrap();
+        retry_desktop_question(&mut plan, &helper, true);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'ended_desktop_ask:*'"), 0);
+    }
+}
+
+#[test]
+fn recovery_withdraws_the_childs_desktop_question_when_the_group_reading_its_report_stops() {
+    for blocked in [false, true] {
+        let (mut plan, _, _, _answer) = nested_desktop_question(true);
+        if blocked {
+            plan.working
+                .pair
+                .db
+                .execute_batch(
+                    "CREATE TRIGGER hold_withdrawal BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+                )
+                .unwrap();
+        }
+        let reply = control(&mut plan, "stop-group");
+        assert_eq!(plan.working.pair.count("task_groups WHERE stopped"), 1, "{reply}");
+        assert_eq!(plan.working.pair.count("root_asks"), i64::from(blocked));
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        if blocked {
+            pair.db.execute_batch("DROP TRIGGER hold_withdrawal").unwrap();
+            assert_eq!(pair.count("root_asks"), 1);
+        }
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        retry_desktop_question(&mut plan, &helper, true);
+    }
+}
+
+#[test]
+fn recovery_checks_the_project_rule_for_the_middle_assignment() {
+    for (delivered, revoke) in [(false, false), (false, true), (true, true), (true, false)] {
+        let (mut plan, _, child, _answer) = nested_desktop_question(delivered);
+        change(&mut plan, "pause-group");
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let allowed = if revoke { vec!["fake"] } else { vec!["fake", "opencode"] };
+        let rules = json!({"op":"set-project-delegation","expected":[],
+            "projects":[{"folder":pair.project,"allowed":allowed}]});
+        assert_eq!(by_person(pair, &rules)["reply"], "ok");
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        if delivered && !revoke {
+            pair.service.retry_parked_questions_for_test();
+            drive_harness_start(&mut pair.service, &mut pair.log, &child);
+            assert_eq!(plan.working.turn_state(&child, 2), "working");
+            assert_eq!(helper.requests().len(), 1);
+            assert_eq!(plan.working.pair.count("root_asks"), 0);
+        } else {
+            retry_desktop_question(&mut plan, &helper, revoke);
+        }
+    }
+}
+
+#[test]
+fn recovery_rechecks_the_first_assignments_rule_after_checking_the_second() {
+    let (mut plan, middle, child, _answer) = nested_desktop_question(false);
+    change(&mut plan, "pause-group");
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    let before_settings = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    let rule = pair._dir.0.join("rule");
+    std::fs::create_dir(&rule).unwrap();
+    let allowed = if middle < child { "fake" } else { "opencode" };
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":rule,"allowed":[allowed]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    before_settings(&mut pair.service);
+    crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+    pair.service.on_wake(&mut pair.log);
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    pair.service.retry_parked_questions_for_test();
+    let first = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    first(&mut pair.service);
+    crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+    pair.service.on_wake(&mut pair.log);
+    let second = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    std::fs::remove_dir(&rule).unwrap();
+    std::os::unix::fs::symlink(&pair.project, &rule).unwrap();
+    second(&mut pair.service);
+    retry_desktop_question(&mut plan, &helper, true);
+}
+
+#[test]
+fn recovery_rechecks_access_after_checking_the_assignment_folders_together() {
+    let (mut plan, _, child) = nested_group();
+    let _answer = park_desktop_ask(&mut plan, &child);
+    change(&mut plan, "pause-group");
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    for _ in 0..2 {
+        let check = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+        check(&mut pair.service);
+        crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+        pair.service.on_wake(&mut pair.log);
+    }
+    let together = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":pair.project,"allowed":["codex"]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    together(&mut pair.service);
+    crate::service_in_process::copies::wait_for_copy_step(&pair.service);
+    pair.service.on_wake(&mut pair.log);
+    retry_desktop_question(&mut plan, &helper, true);
+}
+
+#[test]
+fn recovery_withdraws_the_question_of_a_disabled_child_harness() {
+    let mut plan = Plan::new(FULL, "group", &[assign("opencode"), assign("fake")]);
+    let child = plan.child(0).unwrap();
+    plan.open(0);
+    plan.open(1);
+    let _answer = park_desktop_ask(&mut plan, &child);
+    plan.working.finishes(&child, 1);
+    plan.rest();
+    assert_eq!(plan.row(0)["state"], "done");
+    change(&mut plan, "pause-group");
+    let mut plan = waiting::again(plan);
+    change_instance(&mut plan, "opencode", |instance| instance["enabled"] = json!(false));
+    let pair = &mut plan.working.pair;
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    pair.service.retry_parked_questions_for_test();
+    plan.until("question settled", |p| p.working.pair.count("root_asks") == 0);
+    assert_eq!(helper.requests().len(), 0, "helper after disabling the child's harness");
+}
+
+#[test]
+fn recovery_checks_the_current_project_rules_before_retrying_a_desktop_question() {
+    let (plan, _, _answer) = desktop_before_pause(false);
+    let mut plan = waiting::again(plan);
+    let pair = &mut plan.working.pair;
+    pair.service.set_root_helper_socket(pair._dir.0.join("absent.sock"));
+    plan.wake();
+    let pair = &mut plan.working.pair;
+    assert_eq!(pair.count("root_asks"), 1);
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":pair.project,"allowed":["codex"]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    let helper = FakeRootHelper::spawn(&pair._dir.0.join("back.sock"), |_| Answer::No);
+    pair.service.set_root_helper_socket(helper.path.clone());
+    pair.service.retry_parked_questions_for_test();
+    plan.until("the revoked question is withdrawn", |p| {
+        p.working.pair.count("root_asks") == 0
+    });
+    assert!(helper.requests().is_empty());
+    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+}
+
+#[test]
+fn recovery_rechecks_a_desktop_question_after_its_folder_check() {
+    for stop in [false, true] {
+        let (plan, _, _answer) = desktop_before_pause(false);
+        let mut plan = waiting::again(plan);
+        let pair = &mut plan.working.pair;
+        let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(helper.path.clone());
+        let release = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
+        assert_eq!(pair.count("root_asks"), 1);
+        if stop {
+            change(&mut plan, "stop-group");
+        } else {
+            continuations::clear_project(&plan);
+        }
+        release(&mut plan.working.pair.service);
+        plan.until("the question is gone", |p| p.working.pair.count("root_asks") == 0);
+        plan.rest();
+        assert!(helper.requests().is_empty());
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+    }
+}
+
+#[test]
 fn group_pause_keeps_a_desktop_question_after_restart() {
     let (mut plan, child, _answer) = parked_desktop_ask();
     plan.working.finishes(&child, 1);
@@ -538,11 +1093,13 @@ fn group_pause_does_not_claim_a_later_persons_desktop_answer() {
 }
 
 fn desktop_before_pause(interrupted: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
-    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
-    let child = plan.child(0).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    plan.open(1);
-    let answer = park_desktop_ask(&mut plan, &child);
+    let (mut plan, child, answer) = outstanding_desktop_ask(interrupted);
+    change(&mut plan, "pause-group");
+    (plan, child, answer)
+}
+
+fn outstanding_desktop_ask(interrupted: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
+    let (mut plan, child, answer) = open_desktop_question();
     if interrupted {
         plan.working.breaks_off(&child, 1);
     } else {
@@ -550,7 +1107,6 @@ fn desktop_before_pause(interrupted: bool) -> (Plan, String, std::sync::mpsc::Se
     }
     plan.rest();
     assert_eq!(plan.row(0)["state"], if interrupted { "interrupted" } else { "done" });
-    change(&mut plan, "pause-group");
     (plan, child, answer)
 }
 
@@ -877,11 +1433,7 @@ fn group_pause_rechecks_the_request_on_a_desktop_reply() {
 }
 
 fn question_across_pauses() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
-    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
-    let child = plan.child(0).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    plan.open(1);
-    let answer = park_desktop_ask(&mut plan, &child);
+    let (mut plan, child, answer) = open_desktop_question();
     change(&mut plan, "pause-group");
     plan.working.pair.harness.mark_exited(&child);
     plan.until("the assignment was interrupted", |p| p.row(0)["state"] == "interrupted");
@@ -952,14 +1504,7 @@ fn group_pause_recovers_an_earlier_answer_parked_by_a_later_group_at_restart() {
 }
 
 fn desktop_answer_in_later_group(remove: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
-    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
-    let child = plan.child(0).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    plan.open(1);
-    let answer = park_desktop_ask(&mut plan, &child);
-    plan.working.finishes(&child, 1);
-    plan.rest();
-    assert_eq!(plan.row(0)["state"], "done");
+    let (mut plan, child, answer) = outstanding_desktop_ask(false);
     plan.ids[0] = continue_in_new_group(&mut plan, &child, remove);
     assert!(plan.working.prompt_in(&child, 2).is_some());
     change(&mut plan, "pause-group");
@@ -1075,5 +1620,169 @@ fn ownership_a_saved_desktop_answer_goes_only_to_its_authorized_assignment_once(
             p.working.pair.count("queued WHERE state='queued'") == 1
         });
         saved_input_after_restart(plan, &child, "queued WHERE state='queued'", revoke);
+    }
+}
+
+#[test]
+fn ownership_without_pause_checks_the_assignment_after_the_desktop_question_outlives_the_turn() {
+    for revoke in [true, false] {
+        let (mut plan, child, answer) = outstanding_desktop_ask(false);
+        if revoke {
+            continuations::clear_project(&plan);
+        }
+        answer.send(Answer::No).unwrap();
+        assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
+        plan.rest();
+        assert_eq!(continuations::follow_up_prompts(&plan, &child), usize::from(!revoke));
+    }
+}
+
+#[test]
+fn ownership_without_pause_keeps_the_earlier_answer_when_a_later_group_stops() {
+    let (mut plan, child, answer) = outstanding_desktop_ask(false);
+    plan.ids[0] = continue_in_new_group(&mut plan, &child, false);
+    assert!(plan.working.prompt_in(&child, 2).is_some());
+    answer.send(Answer::No).unwrap();
+    plan.until("the earlier reply waits for the later assignment", |p| {
+        p.working.pair.count("queued WHERE state='queued'") == 1
+    });
+    change(&mut plan, "stop-group");
+    assert_eq!(
+        plan.working.pair.count("queued WHERE state='queued' AND return_from=1"),
+        1
+    );
+}
+
+#[test]
+fn ownership_group_stop_keeps_a_personal_desktop_reply_between_reports() {
+    for paused in [false, true] {
+        let (mut plan, middle, child) = direct_turn_between_reports();
+        let answer = park_desktop_ask(&mut plan, &middle);
+        carry_report(&mut plan, &middle, &child);
+        if paused {
+            change(&mut plan, "pause-group");
+        }
+        answer.send(Answer::No).unwrap();
+        let pending = "queued WHERE state='queued' AND return_from=2";
+        plan.until("the person's answer waits behind the report", |p| {
+            p.working.pair.count(pending) == 1
+        });
+        change(&mut plan, "stop-group");
+        assert_eq!(plan.working.pair.count(pending), 1);
+        let plan = waiting::again(plan);
+        assert_eq!(plan.working.pair.count(pending), 1);
+    }
+}
+
+fn open_desktop_question() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
+    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
+    let child = plan.child(0).unwrap();
+    plan.working.opens(&child, 1, MODEL);
+    plan.open(1);
+    let answer = park_desktop_ask(&mut plan, &child);
+    (plan, child, answer)
+}
+
+#[test]
+fn ownership_cancelling_one_assignment_withdraws_its_question_without_a_pause() {
+    let (mut plan, child, answer) = open_desktop_question();
+    let parent = plan.working.parent.clone();
+    plan.working.cancels(&parent, &child);
+    plan.working.stops(&child, 1);
+    plan.rest();
+    assert_eq!(plan.row(0)["state"], "stopped");
+    assert_eq!(plan.row(1)["state"], "working");
+    assert_eq!(plan.working.pair.count("root_asks"), 0);
+    let _ = answer.send(Answer::No);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("queued"), 0);
+    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+}
+
+#[test]
+fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
+    for (personal, revoke) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut plan, child, answer) = open_desktop_question();
+        if personal {
+            queue(&mut plan, &child, "Please continue.");
+        }
+        answer.send(Answer::No).unwrap();
+        plan.until("the answer waits for the assignment to finish", |p| {
+            p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+        });
+        let pair = &mut plan.working.pair;
+        pair.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: child.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        pair.service.on_harness_readable(&mut pair.log);
+        assert_eq!(plan.working.turn_state(&child, 1), "done");
+        let waiting = 1 + i64::from(personal);
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), waiting);
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+        if revoke {
+            continuations::clear_project(&plan);
+        }
+        let mut plan = waiting::again(plan);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 1);
+        open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        if personal {
+            assert!(plan.working.prompt_in(&child, 2).unwrap().contains("Please continue."));
+            assert_eq!(
+                plan.working
+                    .pair
+                    .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=2"),
+                0
+            );
+            plan.working.finishes(&child, 2);
+        }
+        let turn = if personal { 3 } else { 2 };
+        assert_eq!(plan.working.prompt_in(&child, turn).is_some(), !revoke);
+        assert_eq!(
+            plan.working.turn_state(&child, turn),
+            if revoke { "failed" } else { "working" }
+        );
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+        let mut plan = waiting::again(plan);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number>=2"), waiting);
+        assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
+    }
+}
+
+#[test]
+fn ownership_group_stop_keeps_a_personal_desktop_operation_between_reports() {
+    let (mut plan, middle, child) = direct_turn_between_reports();
+    let answer = park_desktop_ask(&mut plan, &middle);
+    carry_report(&mut plan, &middle, &child);
+    let (finish, active) = std::sync::mpsc::channel();
+    answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
+    plan.until("the simulated operation starts", |p| {
+        p.working.pair.count("root_asks") == 0
+    });
+    change(&mut plan, "stop-group");
+    finish.send(unavailable()).unwrap();
+    plan.until("the person's outcome waits behind the report", |p| {
+        p.working.pair.count("queued WHERE state='queued' AND return_from=2") == 1
+    });
+}
+
+#[test]
+fn ownership_a_past_pause_does_not_change_stop_for_an_assignment_without_other_inputs() {
+    for paused in [false, true] {
+        let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+        plan.open(0);
+        if paused {
+            change(&mut plan, "pause-group");
+            change(&mut plan, "resume-group");
+        }
+        change(&mut plan, "stop-group");
+        assert_eq!(
+            plan.working
+                .pair
+                .count("threads WHERE waits_stopped AND id IN (SELECT child_thread FROM tasks)"),
+            1
+        );
     }
 }

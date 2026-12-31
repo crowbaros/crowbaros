@@ -22,6 +22,11 @@ pub(super) fn install_copy_tools(pair: &mut Pair) {
 fn experiments(mut work: Working, count: usize) -> (Working, Vec<String>) {
     let parent = work.parent.clone();
     work.finishes(&parent, 1);
+    let children = assign_experiments(&mut work, &parent, count);
+    (work, children)
+}
+
+fn assign_experiments(work: &mut Working, parent: &str, count: usize) -> Vec<String> {
     install_copy_tools(&mut work.pair);
     let tasks = (0..count)
         .map(|index| {
@@ -40,7 +45,7 @@ fn experiments(mut work: Working, count: usize) -> (Working, Vec<String>) {
         }),
     );
     assert_eq!(given["reply"], "delegated", "{given}");
-    let children = given["tasks"]
+    given["tasks"]
         .as_array()
         .unwrap()
         .iter()
@@ -48,8 +53,7 @@ fn experiments(mut work: Working, count: usize) -> (Working, Vec<String>) {
             assert_eq!(task["system_copy"]["state"], "preparing", "{task}");
             task["child"].as_str().unwrap().to_owned()
         })
-        .collect();
-    (work, children)
+        .collect()
 }
 
 fn until(work: &mut Working, name: &str, done: impl Fn(&Working) -> bool) {
@@ -758,61 +762,63 @@ fn stopping_a_group_during_paused_system_copy_setup_cannot_start_a_new_check() {
     assert_eq!(calls.lines().count(), 1, "{calls}");
 }
 
-fn pause_busy_copy(pause_before_answer: bool) {
+fn start_busy_copy(work: &mut Working, child: &str) {
     use std::fs;
-    let (mut work, children) = experiments(parent_on(HarnessKind::ClaudeCode, FULL), 1);
-    let parent = work.parent.clone();
-    let child = &children[0];
     let dir = work.pair._dir.0.clone();
     for file in ["store-busy", "hold-busy"] {
         fs::write(dir.join(file), "").unwrap();
     }
-    open_on(&mut work, child, "first", READS, "gpt");
-    until(&mut work, "the external busy answer", |_| dir.join("busy-pid").exists());
+    open_on(work, child, "first", READS, "gpt");
+    until(work, "the external busy answer", |_| dir.join("busy-pid").exists());
+}
+
+fn deliver_busy(work: &mut Working, child: &str) {
+    std::fs::remove_file(work.pair._dir.0.join("hold-busy")).unwrap();
+    assert!(work.pair.service.wait_for_copy_error_for_test(child));
+    work.pair.service.on_wake(&mut work.pair.log);
+}
+
+fn check_copy_calls(work: &Working, child: &str, creates: usize, prompts: usize) {
+    let calls = std::fs::read_to_string(work.pair._dir.0.join("calls")).unwrap();
+    assert_eq!(calls.matches("\"create\"").count(), creates, "{calls}");
+    let sent = work
+        .pair
+        .harness
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == child))
+        .count();
+    assert_eq!(sent, prompts);
+}
+
+fn pause_busy_copy(pause_before_answer: bool) {
+    let (mut work, children) = experiments(parent_on(HarnessKind::ClaudeCode, FULL), 1);
+    let parent = work.parent.clone();
+    let child = &children[0];
+    start_busy_copy(&mut work, child);
     let group = work.row_of(&parent, child)["group"].clone();
     let control = |op: &str| json!({"op":op,"thread":parent,"group":group});
-    let deliver_busy = |work: &mut Working| {
-        fs::remove_file(dir.join("hold-busy")).unwrap();
-        assert!(work.pair.service.wait_for_copy_error_for_test(child));
-        work.pair.service.on_wake(&mut work.pair.log);
-    };
     if pause_before_answer {
         assert!(work.pair.service.expire_active_creation_for_test(child));
     } else {
-        deliver_busy(&mut work);
+        deliver_busy(&mut work, child);
         assert!(work.pair.service.expire_copy_retry_for_test(child));
     }
     let pause = by_person(&mut work.pair, &control("pause-group"));
     assert_eq!(pause["reply"], "ok", "{pause}");
     if pause_before_answer {
-        deliver_busy(&mut work);
+        deliver_busy(&mut work, child);
     }
     work.pair.service.on_wake(&mut work.pair.log);
     let row = work.row_of(&parent, child);
     assert_eq!(row["pause"]["state"], "paused", "{row}");
     assert_eq!(row["state"], "working", "{row}");
-    let prompts = |work: &Working| {
-        work.pair
-            .harness
-            .calls()
-            .iter()
-            .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == child))
-            .count()
-    };
-    let creates = || {
-        fs::read_to_string(dir.join("calls"))
-            .unwrap()
-            .matches("\"create\"")
-            .count()
-    };
-    assert_eq!(creates(), 1);
-    assert_eq!(prompts(&work), 0);
+    check_copy_calls(&work, child, 1, 0);
     let resume = by_person(&mut work.pair, &control("resume-group"));
     assert_eq!(resume["reply"], "ok", "{resume}");
     assert!(work.prompt_in(child, 1).is_some(), "{}", work.row_of(&parent, child));
     work.pair.service.on_wake(&mut work.pair.log);
-    assert_eq!(creates(), 2);
-    assert_eq!(prompts(&work), 1);
+    check_copy_calls(&work, child, 2, 1);
 }
 
 #[test]
@@ -823,4 +829,96 @@ fn a_queued_busy_copy_retry_survives_a_group_pause() {
 #[test]
 fn a_busy_copy_answer_received_during_pause_retries_once_on_resume() {
     pause_busy_copy(true);
+}
+
+#[test]
+fn promoting_the_parent_releases_a_busy_copy_retry_with_its_inherited_pause() {
+    for (answered, own_pause) in [(true, false), (false, false), (true, true)] {
+        let mut work = parent_in_folder(HarnessKind::ClaudeCode, FULL, false);
+        work.limits(3, 4);
+        let root = work.parent.clone();
+        let parent = work.chain(&["claude"]).pop().unwrap();
+        let child = assign_experiments(&mut work, &parent, 1).pop().unwrap();
+        start_busy_copy(&mut work, &child);
+        let nested = work.row_of(&parent, &child)["group"].clone();
+        let local = |op: &str| json!({"op":op,"thread":parent,"group":nested});
+        if own_pause {
+            assert_eq!(by_person(&mut work.pair, &local("pause-group"))["reply"], "ok");
+        }
+        let group = work.row_of(&root, &parent)["group"].clone();
+        let pause = json!({"op":"pause-group","thread":root,"group":group});
+        assert_eq!(by_person(&mut work.pair, &pause)["reply"], "ok");
+        let held = work.row_of(&parent, &child);
+        assert_eq!(held["pause"]["inherited"], true, "{held}");
+        if answered {
+            deliver_busy(&mut work, &child);
+        }
+        let promote = json!({"op":"promote","thread":parent,"task":work.task_id(&parent)});
+        let promoted = by_person(&mut work.pair, &promote);
+        assert_eq!(promoted["reply"], "ok", "{promoted}");
+        if own_pause {
+            work.pair.service.on_wake(&mut work.pair.log);
+            let local_pause = work.row_of(&parent, &child);
+            assert_eq!(local_pause["pause"]["state"], "paused", "{local_pause}");
+            check_copy_calls(&work, &child, 1, 0);
+            assert_eq!(by_person(&mut work.pair, &local("resume-group"))["reply"], "ok");
+        }
+        let released = work.row_of(&parent, &child);
+        assert_eq!(released["pause"]["state"], "released", "{released}");
+        if !answered {
+            deliver_busy(&mut work, &child);
+        }
+        assert!(work.prompt_in(&child, 1).is_some(), "{}", work.row_of(&parent, &child));
+        work.pair.service.on_wake(&mut work.pair.log);
+        check_copy_calls(&work, &child, 2, 1);
+    }
+}
+
+#[test]
+fn promoting_a_continued_parent_releases_a_busy_copy_under_its_earlier_assignment() {
+    let mut work = parent_in_folder(HarnessKind::ClaudeCode, FULL, false);
+    work.limits(3, 5);
+    let root = work.parent.clone();
+    let assign = |work: &mut Working, key: &str, assignments: &[Value]| {
+        let request = json!({
+            "op":"delegate","thread":root,"turn":1,"key":key,"report":"group","assignments":assignments
+        });
+        let given = by_person(&mut work.pair, &request);
+        assert_eq!(given["reply"], "delegated", "{given}");
+        given
+    };
+    let choice = asking::assign("claude");
+    let model = choice["model"].as_str().unwrap();
+    let first = assign(&mut work, "first", &[choice.clone(), choice.clone()]);
+    let parent = first["tasks"][0]["child"].as_str().unwrap();
+    work.opens(parent, 1, model);
+    work.opens(first["tasks"][1]["child"].as_str().unwrap(), 1, model);
+    let child = assign_experiments(&mut work, parent, 1).pop().unwrap();
+    start_busy_copy(&mut work, &child);
+    work.breaks_off(parent, 1);
+    let later = assign(&mut work, "later", &[with("claude", &json!({"continue_child":parent}))]);
+    work.opens(parent, 2, model);
+    let pause = json!({"op":"pause-group","thread":root,"group":first["group"]});
+    assert_eq!(by_person(&mut work.pair, &pause)["reply"], "ok");
+    let held = work.row_of(parent, &child);
+    assert_eq!(held["pause"]["inherited"], true, "{held}");
+    deliver_busy(&mut work, &child);
+    let promote = json!({"op":"promote","thread":parent,"task":later["tasks"][0]["task"]});
+    let pair = &mut work.pair;
+    let outcome = pair
+        .service
+        .handle_request(PERSON, true, false, &promote, &mut pair.log);
+    assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+    let released = work.row_of(parent, &child);
+    let updates = branches::task_rows(outcome.broadcasts);
+    let nested: Vec<_> = updates.iter().filter(|task| task["id"] == held["id"]).collect();
+    assert!(work.prompt_in(&child, 1).is_some(), "{}", work.row_of(parent, &child));
+    assert_eq!(released["pause"]["state"], "released", "{released}");
+    assert_eq!(
+        released["pause"]["revision"],
+        held["pause"]["revision"].as_u64().unwrap() + 1
+    );
+    assert_eq!(nested, [&released]);
+    work.pair.service.on_wake(&mut work.pair.log);
+    check_copy_calls(&work, &child, 2, 1);
 }

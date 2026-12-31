@@ -490,3 +490,62 @@ fn group_pause_cannot_pause_stopping_work_after_a_parent_stop() {
         assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'task_pause:*'"), 0);
     }
 }
+
+fn suppressed_reports(reminder: bool) -> (Plan, String) {
+    let (mut plan, middle, child) = nested_after_crash();
+    if reminder {
+        set_reminder(&mut plan, &child);
+    }
+    stop_second_turn(&mut plan, &middle);
+    if reminder {
+        plan.working.finishes(&child, 1);
+    }
+    plan.end_parent(1);
+    let parent = plan.working.parent.clone();
+    plan.working.follows_up(&parent, 2);
+    stop_second_turn(&mut plan, &parent);
+    plan.ends(1, "Ready.", TurnOutcome::Done);
+    plan.rest();
+    assert_eq!(
+        plan.working
+            .pair
+            .count("task_groups WHERE delivery='suppressed' AND report_only_stop AND NOT stopped"),
+        2
+    );
+    (plan, child)
+}
+
+#[test]
+fn ownership_group_stop_reaches_a_nested_reminder_after_both_reports_were_suppressed() {
+    let (mut plan, _) = suppressed_reports(true);
+    assert_eq!(plan.working.pair.count("tasks WHERE ended_at IS NULL"), 0);
+    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+    change(&mut plan, "stop-group");
+    let plan = waiting::again(plan);
+    assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+}
+
+#[test]
+fn ownership_group_stop_reaches_a_nested_turn_after_both_reports_were_suppressed() {
+    for reminder in [false, true] {
+        let (mut plan, child) = suppressed_reports(reminder);
+        let turn = if reminder {
+            plan.working
+                .pair
+                .db
+                .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
+                .unwrap();
+            assert!(plan.working.prompt_in(&child, 2).is_some());
+            2
+        } else {
+            1
+        };
+        assert_eq!(plan.working.pair.count("waits"), 0);
+        plan.working.pair.harness.take_calls();
+        change(&mut plan, "stop-group");
+        assert!(plan.working.told_to_stop(&child));
+        plan.working.stops(&child, turn);
+        plan.rest();
+        assert_eq!(plan.working.turn_state(&child, turn), "stopped");
+    }
+}

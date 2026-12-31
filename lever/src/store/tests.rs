@@ -3510,6 +3510,374 @@ fn three_assignments_with_queued_questions() -> Store {
 }
 
 #[test]
+fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.conn.execute_batch(
+        "UPDATE task_groups SET delivery='suppressed',report_only_stop=1;
+         INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,within_task)
+           VALUES ('nested','folder','one',1,'next','hash','collecting',11,'first');
+         UPDATE tasks SET state='done',ended_at=12;
+         UPDATE tasks SET group_id='nested' WHERE id='second';",
+    ).unwrap();
+    let can_stop = || store.group_to_stop("parent", "group", true).unwrap().is_some();
+    for delivery in ["collecting", "ready", "held", "suppressed"] {
+        store
+            .conn
+            .execute("UPDATE task_groups SET delivery=?1 WHERE id='nested'", [delivery])
+            .unwrap();
+        assert_eq!(can_stop(), delivery != "suppressed", "{delivery}");
+    }
+    store
+        .conn
+        .execute_batch("INSERT INTO meta(key,value) VALUES ('task_pause:nested','nested');")
+        .unwrap();
+    assert!(can_stop());
+    let check_scope = |attached| {
+        assert_eq!(store.group_stop_includes_group("group", "nested").unwrap(), attached);
+        assert_eq!(
+            store.thread_stop_includes_group("parent", None, "nested").unwrap(),
+            attached
+        );
+        assert_eq!(
+            store.thread_stop_includes_group("parent", Some(1), "nested").unwrap(),
+            attached
+        );
+        assert!(!store.thread_stop_includes_group("parent", Some(2), "nested").unwrap());
+        assert!(!store.thread_stop_includes_group("three", Some(1), "nested").unwrap());
+        assert!(store.thread_stop_includes_group("one", Some(1), "nested").unwrap());
+        assert!(!store.group_stop_includes_group("nested", "group").unwrap());
+    };
+    check_scope(true);
+    store.conn.execute_batch(
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn,folder_id)
+         SELECT child_thread,'parent',1,group_id,id,instance,model,effort,cwd,access,limited_to,child_turn,'folder' FROM tasks WHERE id='first';",
+    ).unwrap();
+    assert!(!can_stop());
+    check_scope(false);
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn group_stop_holds_a_reminder_before_its_cancelled_assignment_settles() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO waits (id,thread_id,kind,spec,what,created_at)
+           VALUES ('later','one','time','{}','Read again',11);
+         INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
+        )
+        .unwrap();
+    store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+    store
+        .cancel_task(&crowbar_protocol::lever::TaskChild {
+            thread: "one".into(),
+            turn: 1,
+        })
+        .unwrap();
+    store
+        .begin_turn_with_attachments(
+            "one",
+            None,
+            "Another question.",
+            None,
+            super::TurnAttachments {
+                from_person: true,
+                ..Default::default()
+            },
+            13,
+        )
+        .unwrap();
+    store.lift_waits("one", 13).unwrap();
+    assert!(store.is_assigned_turn("one", 1).unwrap());
+    let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+    store.stop_group(&stop, 14).unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 15).unwrap();
+    assert_eq!(store.wait("later").unwrap().unwrap().held.as_deref(), Some("stop"));
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_personal_turn_stopping_at_restart_does_not_release_a_cancelled_assignments_reminder() {
+    for stopping in [true, false] {
+        let store = three_assignments_with_queued_questions();
+        let path = store.path().to_owned();
+        store
+            .conn
+            .execute_batch(
+                "DELETE FROM queued WHERE thread_id='one';
+             INSERT INTO waits (id,thread_id,kind,spec,what,created_at)
+             VALUES ('later','one','time','{}','Check the draft',11);
+             INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
+            )
+            .unwrap();
+        store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+        let turn = store.begin_turn("one", None, "Read again", None, 13).unwrap();
+        store
+            .cancel_task(&crowbar_protocol::lever::TaskChild {
+                thread: "one".into(),
+                turn: 1,
+            })
+            .unwrap();
+        if stopping {
+            store.mark_turn_stopping("one", turn).unwrap();
+        }
+        store.close().unwrap();
+        for now in [14, 15] {
+            let store = Store::open(&path, now).unwrap();
+            let retained: bool = store
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM meta WHERE key='wait_source:later' AND value='first')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(retained, stopping);
+            store.close().unwrap();
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+fn defer_steer(store: &Store, turn: u64) {
+    store
+        .conn
+        .execute(
+            "INSERT INTO queued(id,thread_id,turn_number,text,state,from_person,created_at)
+             VALUES ('steer','one',?1,'Read again','steering',1,11)",
+            [turn as i64],
+        )
+        .unwrap();
+    store
+        .accept_queued_steer(
+            "steer",
+            NewSteer {
+                thread_id: "one",
+                turn_number: turn,
+                text: "Read again",
+                shares: None,
+                images: None,
+                documents: None,
+                now: 11,
+            },
+            SteerAcceptance::AfterTurn,
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_suppressed_outer_group_can_revoke_only_its_attached_deferred_hold() {
+    for promoted in [false, true] {
+        let store = three_assignments_with_queued_questions();
+        store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "DELETE FROM queued;
+             UPDATE task_groups SET delivery='suppressed',report_only_stop=1;
+             INSERT INTO task_groups(id,folder_id,parent_thread,parent_turn,caller_key,request_hash,
+                                     delivery,created_at,within_task,report_only_stop)
+             VALUES ('nested','folder','two',1,'next','hash','suppressed',11,'second',1);
+             UPDATE tasks SET state='done',ended_at=12;
+             UPDATE tasks SET group_id='nested' WHERE id='first';
+             INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
+             VALUES ('owned','one','time','{}','Read again','stop',12,12),
+                    ('independent','one','time','{}','Another chapter','stop',12,12);
+             INSERT INTO meta(key,value) VALUES ('wait_source:owned','first');",
+            )
+            .unwrap();
+        let turn = store.begin_turn("one", None, "Read", None, 13).unwrap();
+        assert!(store.group_to_stop("parent", "group", true).unwrap().is_none());
+        defer_steer(&store, turn);
+        assert!(store.group_to_stop("parent", "group", false).unwrap().is_none());
+        if promoted {
+            store.conn.execute_batch(
+                "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,
+                                        effort,cwd,access,limited_to,child_turn,folder_id)
+                 SELECT child_thread,'parent',1,group_id,id,instance,model,effort,cwd,access,limited_to,child_turn,'folder'
+                 FROM tasks WHERE id='second';"
+            ).unwrap();
+            assert!(store.group_to_stop("parent", "group", true).unwrap().is_none());
+        } else {
+            let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+            store.stop_group(&stop, 14).unwrap();
+        }
+        store.finish_turn("one", turn, &TurnState::Done, None, 15).unwrap();
+        let lifted = store.lift_selected_waits("one", 16, WaitLift::DeferredSteer).unwrap();
+        assert!(lifted.iter().any(|w| w.id == "independent"));
+        assert_eq!(lifted.iter().any(|w| w.id == "owned"), promoted);
+        discard(store);
+    }
+}
+
+#[test]
+fn stopping_an_attached_thread_revokes_its_older_groups_deferred_hold() {
+    let store = three_assignments_with_queued_questions();
+    store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "DELETE FROM queued;
+         INSERT INTO task_groups(id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+         VALUES ('older','folder','two',1,'next','hash','suppressed',11);
+         UPDATE tasks SET group_id='older',state='done',ended_at=12 WHERE id='first';
+         INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
+         VALUES ('owned','one','time','{}','Read again','moved',12,12);
+         INSERT INTO meta(key,value) VALUES ('wait_source:owned','first');",
+        )
+        .unwrap();
+    let turn = store.begin_turn("one", None, "Read", None, 13).unwrap();
+    defer_steer(&store, turn);
+    let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+    assert!(stop.whole_threads().any(|child| child == "one"));
+    store.stop_group(&stop, 14).unwrap();
+    store.finish_turn("one", turn, &TurnState::Done, None, 15).unwrap();
+    assert!(store.settled_steers().unwrap().is_empty());
+    assert!(
+        store
+            .lift_selected_waits("one", 16, WaitLift::DeferredSteer)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.wait("owned").unwrap().unwrap().held.as_deref(), Some("moved"));
+    discard(store);
+}
+
+#[test]
+fn stopping_an_input_turn_supersedes_its_deferred_steer() {
+    for group in [true, false] {
+        let store = three_assignments_with_queued_questions();
+        store.finish_turn("one", 1, &TurnState::Done, None, 11).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "DELETE FROM queued WHERE thread_id='one';
+                 UPDATE tasks SET state='done',ended_at=11 WHERE id='first';",
+            )
+            .unwrap();
+        let turn = store.begin_turn("one", None, "The reply", None, 11).unwrap();
+        store.conn.execute_batch(
+            "UPDATE turns SET origin='harness',from_person=0 WHERE thread_id='one' AND turn_number=2;
+             INSERT INTO task_input_turns(turn,task) SELECT id,'first' FROM turns WHERE thread_id='one' AND turn_number=2;"
+        ).unwrap();
+        defer_steer(&store, turn);
+        let inputs = store.input_turns_for_stop("parent", 1).unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!((inputs[0].thread.as_str(), inputs[0].turn), ("one", 2));
+        assert!(
+            !store
+                .attached_children("parent", Some(1))
+                .unwrap()
+                .contains(&inputs[0].thread)
+        );
+        if group {
+            let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+            assert_eq!(stop.input_turns, inputs);
+            store.stop_group(&stop, 12).unwrap();
+        } else {
+            store
+                .stop_tasks_and_inputs(Some("parent"), Some(1), None, &inputs)
+                .unwrap();
+        }
+        store.finish_turn("one", turn, &TurnState::Done, None, 13).unwrap();
+        assert!(store.settled_steers().unwrap().is_empty());
+        assert!(
+            !store
+                .conn
+                .prepare("SELECT 1 FROM meta WHERE key GLOB 'personal_steer:*'")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+        discard(store);
+    }
+}
+
+#[test]
+fn an_interrupted_steer_cannot_lift_a_new_hold_or_a_replacement_wait() {
+    let store = store_in_temp("steer-holds");
+    let path = store.path().to_owned();
+    let turn = begin_thread(&store, "one", "Read");
+    store
+        .conn
+        .execute_batch(
+            "WITH ids(id) AS (VALUES ('original'),('held-again'),('replacement'))
+             INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
+             SELECT id,'one','time','{}','Read again','stop',11,11 FROM ids;",
+        )
+        .unwrap();
+    defer_steer(&store, turn);
+    store.hold_wait("held-again", "stop", 11).unwrap();
+    store.delete_wait("replacement").unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
+             VALUES ('replacement','one','time','{}','Read again','stop',11,11);",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 12).unwrap();
+    assert_eq!(store.turn_state("one", turn).unwrap(), Some(TurnState::Interrupted));
+    assert_eq!(store.settled_steers().unwrap(), ["one"]);
+    let lifted = store.lift_selected_waits("one", 13, WaitLift::DeferredSteer).unwrap();
+    assert_eq!(lifted.len(), 1);
+    assert_eq!(lifted[0].id, "original");
+    assert!(store.settled_steers().unwrap().is_empty());
+    assert_eq!(store.lift_waits("one", 14).unwrap().len(), 2);
+    discard(store);
+}
+
+#[test]
+fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.conn.execute_batch(
+        "WITH reasons(held) AS (VALUES (NULL),('moved'),('too-often'),('stop'),('passed'),('goal-note'))
+         INSERT INTO waits (id,thread_id,kind,spec,what,held,created_at)
+         SELECT id||coalesce(held,'later'), child_thread, 'time','{}','Read again',held,11
+         FROM tasks CROSS JOIN reasons;
+         INSERT INTO meta(key,value) SELECT 'wait_source:'||w.id,t.id FROM waits w JOIN tasks t ON t.child_thread=w.thread_id;",
+    ).unwrap();
+    store
+        .cancel_task(&crowbar_protocol::lever::TaskChild {
+            thread: "one".into(),
+            turn: 1,
+        })
+        .unwrap();
+    store.finish_turn("one", 1, &TurnState::Stopped, None, 12).unwrap();
+    store.finish_task("one", 1, 12).unwrap();
+    for thread in ["one", "two"] {
+        assert_eq!(store.lift_waits(thread, 13).unwrap().len(), 3);
+        for wait in store.waits(Some(thread)).unwrap() {
+            store.set_wait_pending(&wait.id, Some("{}")).unwrap();
+            let assignment = store.parked_assignment(thread, None, Some(&wait.id)).unwrap();
+            if wait.held.is_none() {
+                assert_eq!(assignment, (thread == "two").then_some(1), "{}", wait.id);
+            } else {
+                let retained: bool = store
+                    .conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM meta WHERE key='wait_source:'||?1)",
+                        [&wait.id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(retained, "{}", wait.id);
+            }
+        }
+    }
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn group_pause_agent_cancellation_keeps_the_queue_after_resume_and_a_repeated_person_stop() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
@@ -3522,7 +3890,7 @@ fn group_pause_agent_cancellation_keeps_the_queue_after_resume_and_a_repeated_pe
         let stop = store.group_to_stop("parent", "group", by_person).unwrap().unwrap();
         store.stop_group(&stop, 13).unwrap();
         assert_eq!(store.queued_of("one", true).unwrap()[0].1.state.as_str(), "queued");
-        assert!(store.take_stopped_group_inputs().unwrap().queued.is_empty());
+        assert!(store.take_stopped_group_inputs().unwrap().queues.is_empty());
     }
     store.close().unwrap();
     let store = Store::open(&path, 14).unwrap();
@@ -3533,6 +3901,8 @@ fn group_pause_agent_cancellation_keeps_the_queue_after_resume_and_a_repeated_pe
 
 #[test]
 fn group_pause_stop_survives_a_restart_before_the_child_is_notified() {
+    use crowbar_protocol::lever::QueuedState;
+
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     store.set_group_pause("parent", "group", true).unwrap().unwrap();
@@ -3554,9 +3924,26 @@ fn group_pause_stop_survives_a_restart_before_the_child_is_notified() {
     let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
     assert_eq!(stop.children.len(), 3);
     store.stop_group(&stop, 13).unwrap();
+    assert!(
+        !store
+            .set_queued_state("one", "first", &QueuedState::Queued, &QueuedState::Going)
+            .unwrap()
+    );
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
+         VALUES ('next','one',1,'After Stop','queued',14);
+         CREATE TEMP TRIGGER skip_drop BEFORE UPDATE OF state ON main.queued
+         WHEN NEW.state='dropped' BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    assert!(store.drop_stopped_group_queue("one").is_err());
     store.close().unwrap();
     let store = Store::open(&path, 14).unwrap();
-    assert_eq!(store.queued_of("one", true).unwrap()[0].1.state.as_str(), "dropped");
+    let messages = store.queued_of("one", true).unwrap();
+    assert_eq!(messages[0].1.state, QueuedState::Dropped);
+    assert_eq!(messages[1].1.state, QueuedState::Queued);
     assert_eq!(store.wait("later").unwrap().unwrap().held.as_deref(), Some("stop"));
     assert!(store.wait("personal").unwrap().unwrap().held.is_none());
     assert!(store.root_asks().unwrap().is_empty());

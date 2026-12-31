@@ -89,6 +89,218 @@ fn check_reaped(service: &mut Service, log: &mut Log, parent: u32, child: u32) {
     assert_eq!(alive, [false, false], "parent or late child survived");
 }
 
+fn group_child(group: u32) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    Command::new("cat")
+        .process_group(i32::try_from(group).unwrap())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn machine_activity_a_reused_group_cannot_inherit_a_pending_stop_after_the_leader_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("reused-group");
+    let mut leader = group_child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut worker = group_child(group);
+    service.cgroups.record_fallback_process("thread", group, birth - 1);
+    service.cgroups.retire("thread", None);
+    service.harnesses.retired_stops.insert(
+        (group, birth - 1),
+        RetiredStop {
+            thread: "thread".into(),
+            next: Some(Instant::now()),
+            delay: Duration::from_millis(10),
+        },
+    );
+    service.cgroups.record_fallback_process("thread", group, birth);
+    assert!(leader.wait().unwrap().success());
+    let (visible, stopping) = service.wait_processes("thread", None, &[]);
+    let selected = service.stopping_process("thread", worker.id());
+    service.recheck_retired_stops(Instant::now());
+    let survived = worker.wait().unwrap().success();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(survived);
+    assert_eq!(visible, [worker.id()]);
+    assert!(!selected && stopping.is_empty());
+    assert!(service.harnesses.retired_stops.is_empty());
+}
+
+fn finish_held_trees(service: &mut Service) {
+    until(|| {
+        let pass = sys::cleanup_pass();
+        service.advance_fallback_kills(pass.began);
+        service.harnesses.held_kills.is_empty()
+    });
+}
+
+#[test]
+fn one_cleanup_pass_never_stops_a_replacement_through_a_stale_harness() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for (deferred, known) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (mut service, dir) = test_service("reused-harness");
+        let mut leader = group_child(0);
+        let group = leader.id();
+        let birth = sys::start_time(group).unwrap();
+        let mut worker = group_child(group);
+        if !deferred {
+            service.cgroups.record_fallback_process("earlier", group, birth - 1);
+        }
+        service.cgroups.record_fallback_process("current", group, birth);
+        assert!(leader.wait().unwrap().success());
+        let mut old = StubHarness::new(None).0;
+        old.pid = Some(group);
+        old.started = Some(if known { birth - 1 } else { 0 });
+        let earlier = HarnessKey::Thread("earlier".into());
+        service
+            .harnesses
+            .slots
+            .insert(earlier.clone(), managed("instance", old, false, false));
+        let protected = service.thread_harness_identity("earlier").0;
+        let current = HarnessKey::Thread("current".into());
+        let mut keep = service.active_harness_pids(Some(&current));
+        service.forget_thread_group_if_gone(&current, &keep);
+        let owner = service.cgroups.thread_id_for_pid(worker.id());
+        if deferred {
+            let _pass = sys::cleanup_pass();
+            let mut log = Log::open(dir.join("lever.log")).unwrap();
+            service.reap_exited_slot(&earlier, &mut log);
+        } else {
+            let old = service.harnesses.slots.remove(&earlier).unwrap();
+            service.kill_harness(old.harness, None, &mut keep);
+        }
+        let pending = !service.harnesses.held_kills.is_empty();
+        finish_held_trees(&mut service);
+        let status = worker.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(protected, None);
+        assert_eq!(owner.as_deref(), Some("current"));
+        assert!(
+            status.success() && !pending && keep.is_empty(),
+            "deferred={deferred}, known={known}, {status}, {keep:?}"
+        );
+    }
+}
+
+#[test]
+fn one_cleanup_pass_forgets_a_replaced_harness_group_only_after_its_last_worker_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for (reaped, survivor, retired) in [
+        (false, false, false),
+        (false, true, false),
+        (true, true, false),
+        (true, false, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
+        let (mut service, dir) = test_service("replaced-groups");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let key = HarnessKey::Thread("book".into());
+        let mut first = group_child(0);
+        let old = (first.id(), sys::start_time(first.id()).unwrap());
+        let worker = survivor.then(|| group_child(old.0));
+        let mut next = group_child(0);
+        let current = (next.id(), sys::start_time(next.id()).unwrap());
+        let mut stub = StubHarness::new(None).0;
+        stub.pid = Some(current.0);
+        stub.started = Some(current.1);
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("instance", stub, false, false));
+        service.cgroups.record_fallback_process("book", old.0, old.1);
+        if retired {
+            service.cgroups.retire("book", None);
+        }
+        if reaped {
+            assert!(first.wait().unwrap().success());
+            service.sync_fallback_pid(&key);
+            service.harvest_reaped_orphans();
+        } else {
+            service.sync_fallback_pid(&key);
+            let stdout = first.stdout.take().unwrap();
+            drop(first.stdin.take());
+            service
+                .harnesses
+                .depart(&key, "instance", vec![Departing::new(first, stdout)]);
+            until(|| {
+                service.advance_departures(&mut log);
+                service.harnesses.departures.is_empty()
+            });
+        }
+        let kept = service.cgroups.tracks_fallback("book", old);
+        if let Some(mut child) = worker {
+            let pid = child.id();
+            drop(child.stdin.take());
+            until(|| {
+                service.harvest_reaped_orphans();
+                sys::pid_is_dead(pid)
+            });
+        }
+        assert!(next.wait().unwrap().success());
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(kept, survivor);
+        assert!(!service.cgroups.tracks_fallback("book", old));
+        assert!(service.cgroups.tracks_fallback("book", current));
+        assert!(!service.cgroups.retired("book"));
+    }
+}
+
+#[test]
+fn one_cleanup_pass_a_held_tree_cannot_hide_or_follow_a_reused_group() {
+    use std::os::unix::process::ExitStatusExt;
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("held-tree-reuse");
+    let mut leader = group_child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut held = group_child(group);
+    let session = sys::live_session(group).unwrap().0;
+    assert!(leader.wait().unwrap().success());
+    service
+        .cgroups
+        .record_fallback_group("earlier", (group, birth - 1), session);
+    {
+        let _pass = sys::cleanup_pass();
+        service.kill_thread_group("earlier", &[]);
+    }
+    assert_eq!(service.harnesses.held_kills.len(), 1);
+    service
+        .cgroups
+        .record_fallback_group("current", (group, birth), session);
+    let mut worker = group_child(group);
+    let current = HarnessKey::Thread("current".into());
+    let keep = service.active_harness_pids(Some(&current));
+    service.forget_thread_group_if_gone(&current, &keep);
+    let visible = service.cgroups.thread_child_pids("current", None, &[]);
+    let borrowed = service.cgroups.pid_belongs_to_thread("current", held.id(), None, &[]);
+    service.cgroups.prune_fallback_groups("current", &[group]);
+    finish_held_trees(&mut service);
+    let status = held.wait().unwrap();
+    let survived = worker.wait().unwrap().success();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert!(survived);
+    assert_eq!(visible, [worker.id()]);
+    assert!(!borrowed && !keep.contains(&group));
+}
+
 #[test]
 fn one_cleanup_pass_holds_a_retired_command_until_its_new_group_can_be_seen() {
     if !sys::in_reaper_test() {
@@ -1214,6 +1426,64 @@ fn one_cleanup_pass_defers_a_retired_command_that_cannot_stop() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn one_cleanup_pass_a_missing_resume_retry_forgets_the_exited_transport_group() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("missing-resume");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let program = dir.join("fixture");
+    fs::write(
+        &program,
+        "#!/bin/sh\ncase \"$*\" in *--resume*) exit 1;; esac\nexec cat >/dev/null\n",
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let config = HarnessConfig {
+        id: "instance".into(),
+        name: "Fixture".into(),
+        program: program.to_str().unwrap().into(),
+        args: Vec::new(),
+        env: [("CLAUDE_CONFIG_DIR".into(), dir.to_str().unwrap().into())].into(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::ClaudeCode,
+    };
+    let options = HarnessLaunchOptions {
+        thread_id: Some("thread".into()),
+        ..Default::default()
+    };
+    let key = HarnessKey::Thread("thread".into());
+    let mut slot = managed("instance", StubHarness::new(None).0, false, false);
+    slot.harness = ProductionHarnessFactory.spawn(&config, options).unwrap();
+    service.harnesses.slots.insert(key.clone(), slot);
+    let harness = service.thread_harness_mut("thread").unwrap();
+    harness.ensure_session(
+        "thread",
+        1,
+        dir.to_str().unwrap(),
+        Some("11111111-1111-4111-8111-111111111111"),
+        &[],
+    );
+    let old = (harness.pid().unwrap(), harness.start_time().unwrap());
+    service.sync_fallback_pid(&key);
+    assert!(service.cgroups.tracks_fallback("thread", old));
+    until(|| {
+        service.frames_on_wake(&mut log);
+        service.thread_harness("thread").and_then(Harness::pid) != Some(old.0)
+    });
+    service.sync_fallback_pid(&key);
+    let harness = service.thread_harness("thread").unwrap();
+    let current = (harness.pid().unwrap(), harness.start_time().unwrap());
+    service.frames_on_wake(&mut log);
+    assert!(sys::pid_is_dead(old.0));
+    assert!(!service.cgroups.tracks_fallback("thread", old));
+    assert!(service.cgroups.tracks_fallback("thread", current));
+    assert!(!service.cgroups.retired("thread"));
+    service.kill_slot(&key, "end of test", &mut log);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn prepare_lazy_harness(service: &mut Service, dir: &Path, log: &mut Log, script: &str) -> PathBuf {
     let root = dir.join("groups");
     fs::create_dir(&root).unwrap();
@@ -1776,4 +2046,93 @@ fn check_exit(service: &mut Service, thread: &str, other: u32) {
     let event: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(event["process"]["pid"], other);
     assert_eq!(event["process"]["exit_code"], 17);
+}
+
+#[test]
+fn one_cleanup_pass_disowns_a_group_reused_outside_lever_before_its_new_leader_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for retired in [false, true] {
+        let (mut service, dir) = test_service("reused-outside");
+        let mut leader = group_child(0);
+        let group = leader.id();
+        let old = (group, sys::start_time(group).unwrap() - 1);
+        let mut worker = group_child(group);
+        service.cgroups.record_fallback_process("earlier", old.0, old.1);
+        if retired {
+            service.cgroups.retire("earlier", None);
+        }
+        service.harvest_reaped_orphans();
+        let kept = service.cgroups.tracks_fallback("earlier", old);
+        assert!(leader.wait().unwrap().success());
+        let claimed = service.cgroups.claim_fallback(worker.id(), old);
+        let visible = service.cgroups.thread_child_pids("earlier", None, &[]);
+        assert!(worker.wait().unwrap().success());
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            !kept && !claimed && visible.is_empty(),
+            "retired={retired} kept={kept} claimed={claimed} visible={visible:?}"
+        );
+        assert!(!service.cgroups.retired("earlier"));
+    }
+}
+
+#[test]
+fn one_cleanup_pass_a_zombie_leader_still_identifies_its_workers_at_registration() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let mut leader = group_child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut worker = group_child(group);
+    let exit = sys::PidFd::open(group).unwrap();
+    drop(leader.stdin.take());
+    until(|| exit.has_exited());
+    let mut groups = crate::cgroup::CgroupManager::disabled();
+    groups.record_fallback_process("book", group, birth);
+    assert!(leader.wait().unwrap().success());
+    let owner = groups.thread_id_for_pid(worker.id());
+    let visible = groups.thread_child_pids("book", None, &[]);
+    assert!(worker.wait().unwrap().success());
+    assert_eq!(owner.as_deref(), Some("book"));
+    assert_eq!(visible, [worker.id()]);
+}
+
+#[test]
+fn one_cleanup_pass_a_live_harness_keeps_project_usage_unknown_without_a_start_time() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for known in [true, false] {
+        let (mut service, dir) = test_service("unreadable-start");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        prepare_fallback_projects(&mut service, &dir, &mut log);
+        let mut live = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let mut stub = StubHarness::new(None).0;
+        stub.pid = Some(live.id());
+        let birth = if known { sys::start_time(live.id()).unwrap() } else { 0 };
+        stub.started = Some(birth);
+        let key = HarnessKey::Thread("thread".into());
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("instance", stub, false, false));
+        service.sync_fallback_pid(&key);
+        let state = |service: &Service| {
+            (
+                service.cgroups.tracks_fallback("thread", (live.id(), birth)),
+                service.cgroups.resources("book", None).cpu_ms,
+            )
+        };
+        let before = state(&service);
+        service.harvest_reaped_orphans();
+        let after = state(&service);
+        drop(live.stdin.take());
+        live.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(before, (true, None), "known start time: {known}");
+        assert_eq!(after, before, "known start time: {known}");
+    }
 }

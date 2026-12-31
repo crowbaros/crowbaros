@@ -668,7 +668,7 @@ fn two_harnesses(dir: &std::path::Path) -> Value {
     ]})
 }
 
-fn serve_two(
+pub(super) fn serve_two(
     store: Store,
     harness: &FakeHarnessHandle,
     fulcrum: PathBuf,

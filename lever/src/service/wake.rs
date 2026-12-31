@@ -228,6 +228,7 @@ impl Service {
         effects.broadcasts.extend(self.retry_stops(log));
         effects.broadcasts.extend(self.record().retry_withdrawals(log));
         self.record().save_endings();
+        effects.broadcasts.extend(self.apply_settled_steers(log));
         let pending_recoveries = self.record().take_recorded_recoveries();
         for thread_id in pending_recoveries {
             effects.broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
@@ -510,6 +511,10 @@ impl Service {
                     } else {
                         self.checked_parent_prompt(&thread, turn, session, result.folder(), log)
                     });
+                    continue;
+                }
+                ProjectCheck::DesktopQuestion(check) => {
+                    self.resume_root_asks(Some((check, result)), log);
                     continue;
                 }
                 ProjectCheck::ReleaseGroup(resume) => {

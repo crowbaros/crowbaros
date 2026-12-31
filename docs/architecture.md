@@ -1014,7 +1014,8 @@ that takes no other program's word for who is asking.
   A delegate's system copy carries its owner and `delegated` in its record.
   While holding the copy lock, `crowbar` reads that record and binds the
   copy ID to the act as `delegated_copy`, even when the person selects files
-  from a retained copy. Refuse application if the record is unreadable.
+  from a retained copy. Refuse application if the record is unreadable
+  or a delegated copy lacks a valid owner.
   The root helper names the copy in the ask and sets `require_person` on
   the batch. Fulcrum waits for the person's own yes even under a root allowance
   or YOLO mode. The helper checks the full echo and refuses an automatic yes.
@@ -1023,9 +1024,11 @@ that takes no other program's word for who is asking.
   `check_selection` with the ID it will use for the recovery record.
   Lever checks the live assignment, repeats `--prepare` against its original
   digest and compares every edit. It records the ID before confirming that
-  the selection is current. For the person's own selection, `crowbar` checks
-  the copy, digest and edits again. A missing or negative confirmation stops
-  the act. The helper checks the originals once more before changing any file.
+  the selection is current. When the person selects from a retained
+  delegated copy, `crowbar` compares its complete owner record, copy ID,
+  digest and edits with those used for the ask. A missing or negative
+  confirmation stops the act. The helper checks the originals once more
+  before changing any file.
   If it cannot begin the record, `not-applied` confirms no writes began.
   A lost answer gives no such assurance.
   For other selections and undo, allowances still apply. A stop partway
@@ -3552,6 +3555,31 @@ Apply these rules at each step of a
   start time and project at the move. A command and its later children
   count once against the original project. If that evidence is lost,
   show the project as unknown.
+- **Keep one generation of each fallback group.** In memory, the control
+  group manager records the harness PID and its start time. A newer
+  launch with the same PID permanently ends discovery and retries
+  for the older group. Removing a registration invalidates pending
+  Activity reads. Before the first signal, verify that the process
+  still belongs to the group or descends from a verified member.
+  A child already held for cleanup keeps its own PID, start time and
+  original owner even if it changes groups. A new harness with the old
+  leader’s PID cannot cancel retries for that child. For live processes
+  and reaped exits, [Lever’s process checks](../lever/src/sys/process.rs)
+  require the recorded leader’s exact start time and a member born no
+  earlier. Apply the same check when excluding another harness’s
+  processes. A harness starts a private session. For a group in a
+  shared session, record the session ID with the verified leader.
+  Check that a member belongs to that session even after the leader
+  exits. A worker in another verified harness session stays with
+  that session even if its process group has the old number. A new
+  group leader within that session stays with its workers. A departed
+  leader can leave members behind. Check for an empty group even
+  when the adapter reaped its own transport or another thread
+  received the exit.
+  Remove the registration when the last member exits. An unreadable
+  leader cannot confirm membership.
+  A verified control group determines the owner of an exit and takes
+  precedence over a pending fallback Stop.
 - **Check what the operating system can confirm.** Activity,
   accounting, project budgets, Stop and copy cleanup must use the
   same observation. Verify each process and its start time or the
@@ -3565,7 +3593,15 @@ Apply these rules at each step of a
 - **Pause before the next start.** A running operation can finish.
   Before releasing held work, check the original assignment, pause
   revision, access and destination again. Stop wins over a pending
-  release.
+  release. Save promotion and the release of inherited pauses in
+  one transaction. Check the current assignment to authorize promotion.
+  Release inherited pauses under every assignment of that thread,
+  including work it gave out before a continuation. For Pause, Resume
+  and promotion, use the task summaries from that transaction to update
+  pending copy creation, wake notices and publish the result. A nested
+  group with a pause of its own stays paused. Restore the retry deadline
+  for a busy creation only for the matching child and turn when its
+  pause ends.
 - **Apply only the reviewed changes.** Bind the protected ask to the
   assignment, owner, system copy, paths and digest of the comparison.
   Check them and current permission again before applying anything.
@@ -3628,8 +3664,16 @@ Apply these rules at each step of a
   attempt. Use `task_arrivals` for a delegate’s result. It can return
   even when the parent has less access. For a queued message, a reply
   to a desktop request or a wait, check the original recipient, claim
-  and access at delivery. This includes reminders. Recover known unsent
-  work only while it is still authorized.
+  and access at delivery. Record the task that asked the question in
+  `queued_assignment:` when its reply is queued. Record the task that set
+  a reminder in `wait_source:` when the wait is created. A pause controls
+  delivery and never establishes ownership. The store resolves both links
+  through `assignment_messages` and `assignment_waits` for Pause, Stop,
+  startup and delivery. At startup look for an assigned reply anywhere
+  in the queue and drain in order. Check each entry against its own
+  source. Claim the input and bind its turn to the same task in
+  `task_input_turns` in one transaction. Promotion ends that authority.
+  Recover known unsent work only while it is still authorized.
   Retire stale claims and leave an uncertain delivery for the person
   to decide. Repeating Stop or recovery must never send a second prompt
   or perform an act twice.
@@ -4240,17 +4284,56 @@ from what [Lever supports today](../lever/README.md#delegate).
   and submitted private input with the assignment when its turn ends.
   Use the saved queue and waits even when the harness is unavailable
   at restart. An ask that has reached Fulcrum stays with Fulcrum. Save the
-  asking turn and its assignment when the question opens. Keep its answer
-  or the operation's outcome with that task, even when a nested report
-  advances the assignment or the task ends before Pause. Check the asking
-  task even when a pause on a later assignment holds the answer.
+  asking turn and its assignment when the question opens. On restart and
+  on every retry, check its Stop and the current access of the thread
+  and its parents. For an assignment, check the original project, the
+  folder and current delegation rules as for Resume. For a nested
+  assignment, check every attached owner even after the inner report
+  arrives. Recheck their folders together. Then read the question and
+  its owners again before contacting the helper. Retry if a read fails,
+  a parent’s move is pending or a rule changes during the check. If
+  authority has ended, withdraw only that question. Once the parent
+  receives a report or reads the result with `task_result`, stopping
+  the reading turn leaves the child's earlier question alone. A Stop
+  on the whole thread reaches its attached children. If removing a
+  question fails, record its ID under `ended_desktop_ask:` in the store.
+  Exclude those questions from pending decisions and retry their
+  removal after restart.
+  Keep the answer or the operation's outcome with its task, even when
+  a nested report advances the assignment or the task ends before Pause.
+  Check the asking task even when a pause on a later assignment holds
+  the answer.
   A person's group Stop withdraws the question and drops its queued answer.
   Use the assignment that owns each question, reply and reminder so a Stop
   on a reused child leaves the other groups' inputs alone. An Agent's
   cancellation withdraws that assignment's questions and keeps queued
-  answers. Record which assignment requested private input when the
-  request opens. Keep pending delivery in the scope of Stop and recheck
-  the assignment even after its turn ends. A person's own turn between
+  answers and future reminders. Hold a reminder already due when its
+  assignment or group is cancelled. Suppressing a report leaves the
+  group's remaining inputs open to Stop, including those of attached
+  groups. Keep replies and reminders with a cancelled assignment until
+  it ends and the person has a message that survives Stop. Whichever
+  happens last saves the release in the same transaction. Look back
+  to the turn the assignment began on, even when a later report
+  continues it. Count a person's message if its turn failed or was
+  interrupted. Exclude a stopped turn. Record a personal message
+  accepted during an automatic turn in `personal_steer:` with that
+  turn’s ID. While a Stop is pending, mark the turn in `deferred_steer:`.
+  Record the holds and scheduled retry in effect when the harness
+  accepts that message. Use the turn ID and the wait’s sequence number
+  in `deferred_wait:`. A later Stop by the person supersedes the message
+  for the turns it covers. A new hold on a reminder supersedes the
+  earlier release for that reminder alone.
+  The saved ending determines whether the message counts. If it does,
+  keep the marker until the store ends the scheduled retry and releases
+  the eligible holds. Retry a failed release on the journal’s timer.
+  If a Stop for the owning group or parent turn is waiting to be
+  saved, settle it before recording an ending that would release a
+  queued reply or reminder. Keep held reminders with their owners
+  until the hold lifts. Apply the same Stop check before lifting it,
+  even after the task ends.
+  Record which assignment requested private input when the request opens.
+  Keep pending delivery in the scope of Stop and recheck the assignment
+  even after its turn ends. A person's own turn between
   reports keeps its questions and reminders separate from the assignment.
   Hold the task's reminders even if they fall due after it finishes.
   Check the task that set the reminder, even if a later assignment on
@@ -4290,9 +4373,15 @@ from what [Lever supports today](../lever/README.md#delegate).
   began while the assignment remained open. A parent's cancellation
   keeps the person's queued messages.
   A person's group Stop drops only messages already queued behind the
-  stopped assignments. The first group Stop sets that boundary even
-  across a retry or restart. A held report can still be stopped after
-  all assignments have ended.
+  stopped assignments. The first Stop sets that boundary. On a shared
+  queue, save the selected message IDs with the Stop so a retry or
+  restart drops only those messages. A held report can still be stopped
+  after all assignments have ended. Until the queue write succeeds,
+  report the pending Stop on each enclosing group and turn. Keep
+  the affected group IDs with the pending write even for a Stop on
+  a turn. Follow the attached assignments through delivered reports
+  and stopped groups. A continuation still belongs to that assignment
+  after it ends. A later personal turn has its own scope.
   Keep the receipt, completed outcomes and links to the assigned turns.
 - **Clients read the same record.** Parent events and history carry
   bounded task summaries keyed by task ID, including at most a single-line live

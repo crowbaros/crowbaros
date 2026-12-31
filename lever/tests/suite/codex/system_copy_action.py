@@ -118,6 +118,8 @@ if act == "changes":
 
 assert act == "apply"
 hold_check("copy-check", "checking-copy")
+if (root / "foreign").exists():
+    fail("permission-denied", "Another thread or the person made this system copy.")
 if args["digest"] != digest or (root / "stale").exists():
     fail("conflict", "The comparison changed.")
 assert sorted(args["paths"]) in (["/etc/motd"], ["/etc/issue", "/etc/motd"])
