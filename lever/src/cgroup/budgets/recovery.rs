@@ -262,6 +262,10 @@ impl SavedGroup {
         self.identity == SavedIdentity::Unverified
     }
 
+    pub(crate) fn previously_drained(&self) -> bool {
+        self.identity.previously_drained()
+    }
+
     pub(crate) fn vacancy_observed(&self) -> bool {
         matches!(self.identity, SavedIdentity::Vacant | SavedIdentity::InterruptedVacancy)
     }

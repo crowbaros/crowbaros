@@ -116,6 +116,9 @@ impl Store {
             let Some(mark) = update.as_ref().and_then(recovery_mark) else {
                 continue;
             };
+            if mark == UNVERIFIED_GROUP && !saved.get(owner).is_some_and(SavedGroup::previously_drained) {
+                continue;
+            }
             observations_saved &= self.mark_group(&format!("process_group:{owner}"), mark);
         }
         if !observations_saved {

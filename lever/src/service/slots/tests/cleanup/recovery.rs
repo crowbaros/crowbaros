@@ -1380,3 +1380,41 @@ fn machine_activity_an_unreadable_retry_saves_a_replacement_after_both_writes_fa
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+fn r11_sibling(update_only: bool) {
+    let (mut service, dir, mut log) = fixture();
+    service
+        .store
+        .create_discovered_thread("other", "Draft", "/tmp", "inst", "Stub", "another", "ask-first", 1, 1)
+        .unwrap();
+    let group = service.prepare_work_group(THREAD).unwrap().unwrap();
+    let other = service.prepare_work_group("other").unwrap().unwrap();
+    fs::write(other.join("cgroup.events"), "populated 1\n").unwrap();
+    fs::write(other.join("cgroup.kill"), "").unwrap();
+    replace(&dir, &group, true);
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    db.execute_batch(if update_only {
+        "CREATE TRIGGER refuse_update BEFORE UPDATE ON meta WHEN NEW.key GLOB 'process_group:*'\n         BEGIN SELECT RAISE(ABORT,'full'); END;"
+    } else {
+        "CREATE TRIGGER refuse_update BEFORE UPDATE ON meta\n         WHEN NEW.key='process_group:thread' AND json_extract(NEW.value,'$.absent')=1\n         BEGIN SELECT RAISE(ABORT,'full'); END;"
+    })
+    .unwrap();
+    let mut groups = crate::cgroup::CgroupManager::init(dir.join("groups"), &mut log);
+    let owners = service.store.project_action_owners().unwrap();
+    let _ = service
+        .store
+        .recover_groups(|saved| groups.recover_work(&owners, saved));
+    db.execute_batch("DROP TRIGGER refuse_update").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    let sibling = serde_json::to_value(&service.store.saved_groups().unwrap()["other"]).unwrap();
+    assert_ne!(sibling["absent"], true);
+    assert!(service.stop_process_group("other"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_displaced_group_write_cannot_unplace_a_live_sibling() {
+    for update_only in [false, true] {
+        r11_sibling(update_only);
+    }
+}
