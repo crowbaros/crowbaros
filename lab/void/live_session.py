@@ -73,6 +73,7 @@ LAUNCHER = Path(__file__).with_name('live_launcher.c')
 STUB = 'stub'
 AGENT_WINDOW = 'com.crowbaros.Agent'
 SHOWN = 'agent surface shown '
+DRAWER_EDGE = 16
 THEMED = 'SHELL theme='
 WATCHED = {'fulcrum': FULCRUM / 'crowbar-compositor', 'launcher': PROGRAMS / 'crowbar-launcher',
            'lever': PROGRAMS / 'crowbar-lever',
@@ -462,8 +463,10 @@ class Session:
         place, usable = live_tree.focused_window(self.trusted / 'person-actions')
         if not place:
             raise LookupError('Fulcrum does not say where the window in front is')
-        rows = live_picture.ppm_rows(self.grab('-t', 'ppm', '-'))
-        down = live_picture.lowered(rows, place.x, place.y, place.width, place.height, len(rows) - usable)
+        rows, view = live_picture.ppm_rows(self.grab('-t', 'ppm', '-')), self.view()
+        docked = view['drawer_up'] and not view.get('popped_out')
+        down = live_picture.lowered(rows, place.x, place.y, place.width, place.height, len(rows) - usable,
+                                    self.drawer(view)[0] - DRAWER_EDGE if docked else None)
         if down is None:
             raise LookupError("The frame of the window in front is not in view. Use click with a point from a shot")
         return replace(place, y=place.y + down)

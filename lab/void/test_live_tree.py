@@ -266,8 +266,10 @@ class Placing(unittest.TestCase):
                 for y in range(max(0, over - 4), over + 5):
                     rows[y] = [source.randbytes(3) for _ in range(400)]
             with self.subTest(seed=seed, covered=covered):
-                self.assertEqual(live_picture.lowered([b''.join(row) for row in rows], left, top, width, height, 72), down)
+                self.assertEqual(live_picture.lowered([b''.join(row) for row in rows], left, top, width, height, 72,
+                                                      left + 180 if covered == 'right' else None), down)
         self.assertIsNone(live_picture.lowered([bytes(1200)] * 400, 10, 10, 300, 200, 72))
+        self.assertIsNone(live_picture.lowered([bytes(1200)] * 400, 10, 10, 300, 200, 72, until=60))
 
 
 class Asking(unittest.TestCase):
@@ -279,7 +281,7 @@ class Asking(unittest.TestCase):
             def serve():
                 link, _ = server.accept()
                 with link:
-                    link.recv(100)
+                    link.recv(24, socket.MSG_WAITALL)
                     link.sendall(message(2, 0, 7, text('wl_seat'), 9) + message(2, 0, 8, text('other'), 1) + message(3, 0, 1))
                     said.append(link.recv(200))
 
