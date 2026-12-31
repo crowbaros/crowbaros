@@ -1477,6 +1477,35 @@ else:
     }
 
     #[test]
+    fn a_recovered_reports_process_is_not_claimed_by_the_previous_helper() {
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        processes.command(1, Some("earlier"));
+        processes.await_report();
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = child.id();
+        let report = ReportedProcess::from(pid);
+        checked(&mut processes, children(vec![pid], &[]));
+        assert!(processes.changes().is_empty());
+        processes.track_report(2, true);
+        processes.reported("check".into(), report, Owner { turn: 2, helper: None });
+        assert!(processes.stop("check"));
+        checked(&mut processes, children(vec![pid], &[]));
+        let mut changes = processes.changes();
+        if let Some(job) = processes.running.get("check") {
+            wait_for_exit(&job.members[0].fd);
+        }
+        let exit = child.wait().unwrap();
+        checked(&mut processes, Vec::new());
+        changes.extend(processes.changes());
+        assert!(!exit.success());
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].state, ActState::Stopped);
+    }
+
+    #[test]
     fn a_pid_reported_by_the_wrong_turn_never_receives_a_signal() {
         use std::process::{Command, Stdio};
 

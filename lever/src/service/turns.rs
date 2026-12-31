@@ -3521,8 +3521,8 @@ impl Service {
             .turns
             .working_subagents()
             .all(|s| s.thread_id != thread_id || s.stop_asked.is_some())
-            && self.turns.moved_commands_were_asked_to_stop(thread_id)
-            && (current || !self.has_private_work(thread_id))
+            && (current
+                || self.turns.moved_commands_were_asked_to_stop(thread_id) && !self.has_private_work(thread_id))
             && self.turns.working_turn(thread_id).is_none_or(|active| {
                 active.covered_by_stop(requested_turn)
                     && active
@@ -3720,7 +3720,7 @@ impl Service {
             .or_else(|| self.turns.inherited_stop(thread, turn));
         let stopped = match helper {
             Some(_) => helper_stop.is_some(),
-            None => self.turns.launch_stop_time(thread, turn).is_some() || self.recorded().turn_stopped(thread, turn),
+            None => launch_stop.is_some() || self.recorded().turn_stopped(thread, turn),
         };
         if (stopped
             || self.recorded().turn_stopping(thread, turn)

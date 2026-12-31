@@ -327,104 +327,65 @@ fn a_background_process_report_survives_a_failed_owner_read() {
 }
 
 #[test]
-fn a_recovered_report_watches_its_helpers_background_process() {
+fn a_recovered_report_watches_its_own_and_its_helpers_background_processes() {
     use crowbar_lever::channel::PeerProcess;
     use std::time::Instant;
 
-    let mut rig = independent_message_with_helper(Duration::ZERO);
-    let thread = rig.thread.clone();
-    rig.harness.set_process(
-        &thread,
-        PeerProcess {
-            pid: u32::MAX,
-            start_time: None,
-        },
-    );
-    let db = begin_held_report(&mut rig, HeldReportFailure::Insert);
-    helper_command(&mut rig, "report-helper", "working");
-    helper_command(&mut rig, "report-helper", "background");
-    rig.harness.push_event(HarnessEvent::CommandProcess {
-        thread_id: thread.clone(),
-        harness_subagent_id: Some("report-helper".into()),
-        harness_call_id: "check".into(),
-        pid: u32::MAX - 1,
-    });
-    rig.heard();
-    rig.act("working");
-    rig.act("done");
-    restore_held_report_db(&db, HeldReportFailure::Insert);
-    rig.harness.push_event(HarnessEvent::TextChunk {
-        thread_id: thread.clone(),
-        text: "Recovered.".into(),
-    });
-    rig.heard();
-    assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
-    let deadline = Instant::now() + LIMIT;
-    loop {
-        rig.svc.on_wake(&mut rig.log);
-        let record = rig.record();
-        let act = &record["turns"][2]["subagents"][0]["acts"][0];
-        if act["state"] != "background" || act["detail"].is_string() {
-            assert_eq!(act["state"], "failed", "{record}");
-            assert_eq!(record["turns"][1]["subagents"][0]["state"], "working");
-            break;
+    for helper in [None, Some("report-helper")] {
+        let mut rig = independent_message_with_helper(Duration::ZERO);
+        let thread = rig.thread.clone();
+        rig.harness.set_process(
+            &thread,
+            PeerProcess {
+                pid: u32::MAX,
+                start_time: None,
+            },
+        );
+        let db = begin_held_report(&mut rig, HeldReportFailure::Insert);
+        if let Some(session) = helper {
+            helper_command(&mut rig, session, "working");
+            helper_command(&mut rig, session, "background");
+        } else {
+            rig.act("working");
+            rig.act("background");
         }
-        assert!(Instant::now() < deadline, "{record}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-#[test]
-fn a_recovered_report_tracks_its_live_process_beside_an_earlier_helper() {
-    use std::process::{Command, Stdio};
-    use std::time::Instant;
-
-    let mut rig = held_after_stop(Duration::ZERO, false);
-    let thread = rig.thread.clone();
-    let peer = thread_process(&mut rig.svc, &mut rig.log, &rig.dir, &thread);
-    rig.harness.set_process(&thread, peer);
-    let group = rig.svc.place_thread_for_test(&thread).unwrap();
-    let mut rig = independent_message_with_helper_from(rig);
-    let db = begin_held_report(&mut rig, HeldReportFailure::Insert);
-    rig.act("working");
-    let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
-    std::fs::write(group.join("cgroup.procs"), child.id().to_string()).unwrap();
-    rig.act("background");
-    rig.harness.push_event(HarnessEvent::CommandProcess {
-        thread_id: thread.clone(),
-        harness_subagent_id: None,
-        harness_call_id: "check".into(),
-        pid: child.id(),
-    });
-    rig.heard();
-    let baseline = rig.svc.wait_poll_fds().len();
-    let deadline = Instant::now() + LIMIT;
-    rig.svc.on_wake(&mut rig.log);
-    while rig.svc.wait_poll_fds().len() > baseline {
-        rig.svc.on_wake(&mut rig.log);
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    restore_held_report_db(&db, HeldReportFailure::Insert);
-    rig.harness.push_event(HarnessEvent::TextChunk {
-        thread_id: thread.clone(),
-        text: "Recovered.".into(),
-    });
-    rig.heard();
-    let deadline = Instant::now() + LIMIT;
-    loop {
-        rig.svc.on_wake(&mut rig.log);
-        let record = rig.record();
-        let act = &record["turns"][2]["acts"][0];
-        if act["state"] != "background" || Instant::now() >= deadline {
-            drop(child.stdin.take());
-            let exit = child.wait().unwrap();
-            assert_eq!(act["state"], "stopped", "{record}");
-            assert!(!exit.success());
-            assert_eq!(record["turns"][1]["subagents"][0]["state"], "working", "{record}");
-            break;
+        rig.harness.push_event(HarnessEvent::CommandProcess {
+            thread_id: thread.clone(),
+            harness_subagent_id: helper.map(str::to_owned),
+            harness_call_id: "check".into(),
+            pid: u32::MAX - 1,
+        });
+        rig.heard();
+        if helper.is_some() {
+            rig.act("working");
+            rig.act("done");
         }
-        std::thread::sleep(Duration::from_millis(1));
+        restore_held_report_db(&db, HeldReportFailure::Insert);
+        rig.harness.push_event(HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Recovered.".into(),
+        });
+        rig.heard();
+        assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            rig.svc.on_wake(&mut rig.log);
+            let record = rig.record();
+            let report = &record["turns"][2];
+            let owner = if helper.is_some() {
+                &report["subagents"][0]
+            } else {
+                report
+            };
+            let act = &owner["acts"][0];
+            if act["state"] != "background" || act["detail"].is_string() {
+                assert_eq!(act["state"], "failed", "{record}");
+                assert_eq!(record["turns"][1]["subagents"][0]["state"], "working");
+                break;
+            }
+            assert!(Instant::now() < deadline, "{record}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -454,4 +415,78 @@ fn a_helpers_process_report_cannot_take_over_a_parent_command_with_the_same_call
     rig.heard();
     assert_eq!(rig.ask(&json!({"op":"stop","thread":thread}))["reply"], "ok");
     assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
+}
+
+fn stop_during_a_failed_command_read(older: bool) -> Rig {
+    let mut rig = Rig::new(Duration::ZERO);
+    rig.harness.report_own_turns();
+    let thread = rig.thread.clone();
+    rig.act("working");
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
+    if older {
+        assert_eq!(
+            rig.ask(&json!({"op":"send","thread":thread,"text":"Next."}))["reply"],
+            "sent"
+        );
+        finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
+    }
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    db.execute_batch("ALTER TABLE acts RENAME TO offline_acts").unwrap();
+    rig.act("background");
+    assert_eq!(rig.ask(&json!({"op":"watch"}))["working"], json!([thread]));
+    let stopped = rig.ask(&json!({"op":"stop","thread":thread}));
+    assert_eq!(stopped["code"], "storage-error", "{stopped}");
+    db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
+    rig
+}
+
+#[test]
+fn a_thread_stop_during_a_failed_command_read_ends_an_overdue_command_from_any_turn() {
+    for older in [false, true] {
+        let mut rig = stop_during_a_failed_command_read(older);
+        rig.svc.on_wake(&mut rig.log);
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(rig.harness.take_stopped_commands(), ["check"], "{older}");
+        assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], false, "{older}");
+        assert_eq!(rig.record()["turns"][0]["acts"][0]["state"], "stopped");
+        assert!(!rig.works());
+    }
+}
+
+#[test]
+fn a_thread_stop_during_a_failed_command_read_still_stops_a_later_callback() {
+    let mut rig = stop_during_a_failed_command_read(false);
+    rig.harness.take_calls();
+    rig.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: rig.thread.clone(),
+        text: "Late callback.".into(),
+    });
+    rig.heard();
+    assert_eq!(task_cancellations(&rig.harness), ["s-1"]);
+}
+
+#[test]
+fn a_scoped_stop_during_a_failed_command_read_spares_another_turns_command() {
+    let mut rig = Rig::new(Duration::ZERO);
+    let thread = rig.thread.clone();
+    rig.harness.push_event(reader(&thread, "reader", "working"));
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
+    assert_eq!(
+        rig.ask(&json!({"op":"send","thread":thread,"text":"Next."}))["reply"],
+        "sent"
+    );
+    rig.act("working");
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
+    let db = rusqlite::Connection::open(&rig.db).unwrap();
+    db.execute_batch("ALTER TABLE acts RENAME TO offline_acts").unwrap();
+    rig.act("background");
+    rig.harness.take_calls();
+    let stopped = rig.ask(&json!({"op":"stop","thread":thread,"turn":1}));
+    assert_eq!(stopped["code"], "storage-error", "{stopped}");
+    assert_eq!(task_cancellations(&rig.harness), ["reader"]);
+    db.execute_batch("ALTER TABLE offline_acts RENAME TO acts").unwrap();
+    rig.svc.on_wake(&mut rig.log);
+    assert!(rig.harness.take_stopped_commands().is_empty());
+    assert_eq!(rig.record()["turns"][1]["acts"][0]["state"], "background");
+    assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
 }
