@@ -838,12 +838,7 @@ impl CgroupManager {
 
     pub(super) fn observe_exiting_command(&self, thread: &str, member: sys::GroupMember) {
         let root = (member.pid, member.started);
-        if self.command_owner(root) != Some(thread)
-            || member.pid != member.group
-                && self
-                    .registered_groups()
-                    .any(|(group, _)| group.0 == member.group && self.member_of(member, group).unwrap_or(false))
-        {
+        if self.command_owner(root) != Some(thread) {
             return;
         }
         let Some(history) = self.command_history(thread) else {
@@ -855,23 +850,23 @@ impl CgroupManager {
         let Some((survivors, incomplete)) = member.survivors_before_reap() else {
             return;
         };
-        let mut unresolved = HashSet::new();
+        let mut unresolved = std::collections::HashSet::new();
         if incomplete {
             unresolved.insert(member.group);
         }
+        let private_session = member.session == member.pid;
         for process in survivors {
             let id = (process.pid, process.started);
-            let other_group = member.session != member.pid && process.group != member.group;
             if self.command_owner(id).is_some()
                 || matches!(self.pid_cgroup_owner(id.0), Ok(Some(_)))
                 || matches!(
-                    self.registered_owner(process.member(), (!other_group).then_some(thread)),
-                    Ok(Some(owner)) if other_group || owner != thread
+                    self.registered_owner(process.member(), private_session.then_some(thread)),
+                    Ok(Some(owner)) if !private_session || owner != thread
                 )
             {
                 continue;
             }
-            if member.session == member.pid {
+            if private_session {
                 history.commands().entry(id).or_insert(source);
             } else if !self
                 .record_command_branch(thread, history, process, None)

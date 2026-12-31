@@ -2347,9 +2347,8 @@ fn moved_fork_worker(
     )
     .unwrap();
     let leader = harness.id();
-    service
-        .cgroups
-        .record_fallback_process("thread", leader, sys::start_time(leader).unwrap());
+    let started = sys::start_time(leader).unwrap();
+    service.cgroups.record_fallback_process("thread", leader, started);
     let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
     let mut read_pid = move || lines.next().unwrap().unwrap().parse::<u32>().unwrap();
     let input = harness.stdin.take().unwrap();
@@ -2367,6 +2366,11 @@ fn moved_fork_worker(
     harness.kill().unwrap();
     harness.wait().unwrap();
     service.frames_on_wake(log);
+    if matches!(mode, "original-stay" | "original-split") {
+        assert_eq!(sys::process_group(worker), Some(leader));
+        assert!(service.cgroups.tracks_fallback("thread", (leader, started)));
+        assert!(service.cgroups.group_current((leader, started)).unwrap());
+    }
     (worker, input, read_pid)
 }
 
@@ -2388,6 +2392,16 @@ fn one_cleanup_pass_protects_a_late_fork_in_a_new_group_without_claiming_its_ses
     }
 }
 
+#[test]
+fn one_cleanup_pass_stops_a_late_fork_only_if_it_stays_in_the_registered_group() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for mode in ["original-stay", "original-split"] {
+        unseen_fork(mode, ReplacementTiming::None);
+    }
+}
+
 fn unseen_fork(mode: &str, timing: ReplacementTiming) {
     let (mut service, dir) = test_service("unseen-fork");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
@@ -2399,7 +2413,10 @@ r, w = os.pipe()
 worker = os.fork()
 if worker == 0:
     signal.alarm(30)
-    os.setpgid(0, 0) if mode in ("group", "child-group", "split-group") else os.setsid()
+    if mode in ("group", "child-group", "split-group"):
+        os.setpgid(0, 0)
+    elif mode not in ("original-stay", "original-split"):
+        os.setsid()
     os.write(w, b"1")
     input()
     if mode == "cached-middle":
@@ -2424,7 +2441,7 @@ if worker == 0:
     if child == 0:
         if adopt and os.fork():
             os._exit(0)
-        if mode not in ("group", "child-group", "child-session", "cached-middle"):
+        if mode not in ("original-stay", "group", "child-group", "child-session", "cached-middle"):
             os.setpgid(0, 0)
         signal.alarm(30)
         print(os.getpid(), flush=True)
@@ -2436,7 +2453,7 @@ if worker == 0:
         input()
     os._exit(0)
 os.read(r, 1)
-if mode == "split-group":
+if mode in ("original-stay", "original-split", "split-group"):
     peer = os.fork()
     if peer == 0:
         signal.alarm(30)
@@ -2445,13 +2462,14 @@ if mode == "split-group":
         signal.pause()
     os.read(r, 1)
 print(worker, flush=True)
-if mode == "split-group":
+if mode in ("original-stay", "original-split", "split-group"):
     print(peer, flush=True)
 os.close(w)
 os.read(r, 1)
 "#;
     let (worker, mut input, mut read_pid) = moved_fork_worker(&mut service, &mut log, mode, program);
-    let peer = (mode == "split-group").then(|| sys::PidFd::open(read_pid()).unwrap());
+    let peer = matches!(mode, "original-stay" | "original-split" | "split-group")
+        .then(|| sys::PidFd::open(read_pid()).unwrap());
     let replace = |service: &mut Service| {
         service.cgroups.prepare_work("thread", Some("trip"), None).unwrap();
         assert!(service.cgroups.retired("thread"));
@@ -2571,7 +2589,7 @@ os.read(r, 1)
         sys::pid_is_dead(worker)
     });
     let expected = match mode {
-        "group" | "child-group" | "child-session" | "split-group" | "split-session" => None,
+        "group" | "child-group" | "child-session" | "original-split" | "split-group" | "split-session" => None,
         "foreign" => Some("trip"),
         _ => Some("thread"),
     };
@@ -2594,7 +2612,11 @@ os.read(r, 1)
     let listed = row
         .processes
         .iter()
-        .filter(|process| process.pid == child && process.project.as_deref() == Some("book"))
+        .filter(|process| process.pid == child)
+        .filter(|process| match mode {
+            "original-stay" => process.project_unknown,
+            _ => process.project.as_deref() == Some("book"),
+        })
         .count();
     assert_eq!(listed, usize::from(proven), "{mode}");
     assert_eq!(stopped, proven, "{mode}");
