@@ -4261,7 +4261,19 @@ fn native_controls_a_subagents_stop_outlasts_every_way_lever_loses_its_work() {
                 store.mark_subagent_stopping(&id, false).unwrap();
             }
         }
-        update(&store, "finished", SubagentState::Done);
+        let ended = update(&store, "finished", SubagentState::Done);
+        for id in [ended.as_str(), "missing"] {
+            store.mark_subagent_stopping(id, true).unwrap();
+            let marked: bool = store
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM meta WHERE key='stopping_subagent:'||?1)",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!marked);
+        }
         match lost {
             "Lever is killed" => {
                 let path = store.path().to_owned();

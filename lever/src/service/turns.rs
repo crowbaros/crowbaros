@@ -5282,7 +5282,7 @@ mod tests {
         assert!(!service.record().confirm_subagent_stop(&id, 7, &mut log));
         let record = service.recorded();
         assert!(record.stop_pending(None));
-        assert!(record.work_stop_pending("thread"));
+        assert!(!record.work_stop_pending("thread"));
         assert_eq!(record.history_turn("thread", "reader", true), None);
         assert_eq!(record.history_turn("thread", "root", false), Some((2, None)));
         assert_eq!(
@@ -5312,7 +5312,7 @@ mod tests {
             .unwrap();
             service.record().save_subagent_stop(&id, &mut log);
             assert_eq!(service.record().confirm_subagent_stop(&id, 7, &mut log), block_clear);
-            assert_eq!(service.recorded().work_stop_pending("thread"), !block_clear);
+            assert_eq!(service.recorded().stop_pending(None), !block_clear);
             service.handle_subagent_updated(
                 "thread",
                 "reader",
@@ -5325,7 +5325,7 @@ mod tests {
                 &mut log,
             );
             assert!(!service.recorded().subagent_stop_asked(&id));
-            assert!(service.recorded().work_stop_pending("thread"));
+            assert_eq!(service.recorded().stop_pending(None), block_clear);
             let marks = "SELECT count(*) FROM meta WHERE key='stopping_subagent:'||?1";
             let marked = || db.query_row(marks, [&id], |row| row.get::<_, bool>(0)).unwrap();
             assert_eq!(marked(), block_clear);
@@ -5333,7 +5333,7 @@ mod tests {
                 Some(crowbar_protocol::lever::SubagentControls::stop_only(8, "Reading"));
             db.execute_batch("DROP TRIGGER full; DROP TRIGGER untouchable").unwrap();
             service.retry_stops(&mut log);
-            assert!(!service.recorded().work_stop_pending("thread"));
+            assert!(!service.recorded().stop_pending(None));
             assert!(!marked());
             assert!(!service.recorded().subagent_stop_asked(&id));
             service.interrupt_thread("thread", &mut log);
@@ -5348,9 +5348,24 @@ mod tests {
 
     #[test]
     fn native_controls_a_stopping_reader_is_stopped_on_interrupt_and_exit() {
-        for exit in [true, false] {
+        for (exit, reject_end) in [(false, true), (true, true), (false, false), (true, false)] {
             let dir = TempDir::new();
-            let (mut service, _id, mut log) = stopping_reader(&dir);
+            let (mut service, id, mut log) = stopping_reader(&dir);
+            let path = dir.0.join("lever.sqlite");
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_subagent:*'
+                 BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+            if reject_end {
+                db.execute_batch(
+                    "CREATE TRIGGER refuse_end BEFORE UPDATE ON subagents BEGIN SELECT RAISE(ABORT,'busy'); END;",
+                )
+                .unwrap();
+            }
+            service.record().save_subagent_stop(&id, &mut log);
+            assert!(service.recorded().stop_pending(None));
             if exit {
                 service.interrupt_thread("thread", &mut log);
             } else {
@@ -5366,12 +5381,21 @@ mod tests {
                     &mut log,
                 );
             }
-            let row = service
-                .recorded()
-                .subagent_summary("thread", "reader")
-                .unwrap()
-                .unwrap();
-            assert_eq!(row.state, SubagentState::Stopped, "exit={exit}");
+            assert_eq!(service.recorded().stop_pending(None), reject_end);
+            db.execute_batch("DROP TRIGGER full").unwrap();
+            if reject_end {
+                service.retry_stops(&mut log);
+                db.execute_batch("DROP TRIGGER refuse_end").unwrap();
+            }
+            assert!(!service.recorded().stop_pending(None));
+            drop(service);
+            let store = Store::open(&path, unix_now()).unwrap();
+            let row = store.subagent_summary("thread", "reader").unwrap().unwrap();
+            assert_eq!(
+                row.state,
+                SubagentState::Stopped,
+                "exit={exit}, reject_end={reject_end}"
+            );
         }
     }
 
