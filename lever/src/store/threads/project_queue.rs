@@ -2,6 +2,7 @@ mod status;
 
 use super::Store;
 use super::order::{HELD_BACK, ready_to_start};
+use crate::project::ProjectError;
 use crowbar_protocol::lever::ProjectCapacity;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
@@ -51,9 +52,14 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
-        if !self.assignment_project_matches(child, turn)? {
-            return Err("The parent’s project changed. Give the work again.".into());
+    pub(crate) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), ProjectError> {
+        if !self
+            .assignment_project_matches(child, turn)
+            .map_err(ProjectError::Storage)?
+        {
+            return Err(ProjectError::Refused(
+                "The parent’s project changed. Give the work again.",
+            ));
         }
         Ok(())
     }

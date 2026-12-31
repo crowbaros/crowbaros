@@ -859,7 +859,8 @@ impl Store {
             if self.assignment_paused(thread)? {
                 return Err("This group is paused.".into());
             }
-            self.check_assignment_project(thread, turn)?;
+            self.check_assignment_project(thread, turn)
+                .map_err(|error| error.message().to_owned())?;
             self.save_delegate_source(thread, turn, source)?;
             self.bind_note_inputs(thread, turn, inputs.iter().copied())
         })

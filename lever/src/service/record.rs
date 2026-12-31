@@ -1005,7 +1005,7 @@ impl<'a> Recorded<'a> {
         self.store.assignment_project_matches(child, turn)
     }
 
-    pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
+    pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), ProjectError> {
         self.store.check_assignment_project(child, turn)
     }
 
@@ -1918,7 +1918,7 @@ impl<'a> Recorded<'a> {
         Ok(InputSource::Assigned(assignments))
     }
 
-    pub(super) fn assignment_parents(&self, thread: &str, turn: u64) -> Result<Vec<TaskChild>, String> {
+    pub(super) fn assignment_parents(&self, thread: &str, turn: u64) -> Result<Vec<TaskChild>, ProjectError> {
         let Some(assigned) = self
             .turns
             .working_turn(thread)
@@ -1927,8 +1927,8 @@ impl<'a> Recorded<'a> {
         else {
             return Ok(Vec::new());
         };
-        let changed = || "The assignment changed. Give the work again.".to_string();
-        let InputSource::Assigned(mut owners) = self.input_source(thread, turn)? else {
+        let changed = || ProjectError::Refused("The assignment changed. Give the work again.");
+        let InputSource::Assigned(mut owners) = self.input_source(thread, turn).map_err(ProjectError::Storage)? else {
             self.check_assignment_project(thread, assigned)?;
             return Err(changed());
         };

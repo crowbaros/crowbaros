@@ -4888,7 +4888,11 @@ impl Service {
         if result.unanswered {
             return Err(folder_unchecked());
         }
-        let current = self.recorded().assignment_parents(child, turn)?;
+        let current = match self.recorded().assignment_parents(child, turn) {
+            Ok(current) => current,
+            Err(ProjectError::Refused(_)) => return Ok(AssignmentAccess::Withdrawn),
+            Err(error) => return Err(error.message().to_owned().into()),
+        };
         if current.len() < result.parents.len()
             && current
                 .iter()
@@ -4947,8 +4951,9 @@ impl Service {
                 }
                 return Vec::new();
             }
-            _ if active.wait_spec.is_some()
-                || scoped && matches!(active.task_context, Some(TaskContext::Report(_))) =>
+            Ok(AssignmentAccess::Withdrawn)
+                if active.wait_spec.is_some()
+                    || scoped && matches!(active.task_context, Some(TaskContext::Report(_))) =>
             {
                 let reason = self.record().hold_goal_dispatch(child, turn, "goal-access");
                 return self.fail_turn(child, turn, reason, log);
@@ -5093,7 +5098,7 @@ impl Service {
         if let Some(assigned) = active.parked_assignment() {
             self.recorded()
                 .check_assignment_project(child, assigned)
-                .map_err(|err| error_outcome(ErrorCode::Refused, &err))?;
+                .map_err(|error| error_outcome(error.code(), error.message()))?;
         } else if self.turns.has_open_task(child) || active.is_follow_up() {
             let record = self.recorded();
             let storage = |err: String| error_outcome(ErrorCode::StorageError, &err);
@@ -5103,7 +5108,7 @@ impl Service {
                 let assigned = task.child.ok_or_else(changed)?.turn;
                 record
                     .check_assignment_project(child, assigned)
-                    .map_err(|err| error_outcome(ErrorCode::Refused, &err))?;
+                    .map_err(|error| error_outcome(error.code(), error.message()))?;
                 if !self
                     .given_folder_matches(child, assigned, result.folder().ok_or_else(changed)?)
                     .map_err(storage)?
