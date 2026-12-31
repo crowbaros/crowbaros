@@ -108,7 +108,7 @@ struct History {
 }
 
 struct UnresolvedGroup {
-    source: Identity,
+    sources: std::collections::HashSet<Identity>,
     handle: Option<Arc<sys::GroupHandle>>,
 }
 
@@ -142,7 +142,10 @@ impl History {
     fn unresolved_sources(&self) -> Vec<Identity> {
         let mut groups = self.unresolved.lock().unwrap_or_else(PoisonError::into_inner);
         groups.retain(|&id, group| sys::GroupHandle::current(group.handle.as_deref(), id).unwrap_or(true));
-        groups.values().map(|group| group.source).collect()
+        groups
+            .values()
+            .flat_map(|group| group.sources.iter().copied())
+            .collect()
     }
 
     fn forget_exits(&self) {
@@ -892,12 +895,17 @@ impl CgroupManager {
             } else {
                 (pid, sys::start_time(pid).unwrap_or_default())
             };
-            let handle = sys::GroupHandle::capture(group.0, group.1);
             history
                 .unresolved
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(group, UnresolvedGroup { source, handle });
+                .entry(group)
+                .or_insert_with(|| UnresolvedGroup {
+                    sources: Default::default(),
+                    handle: sys::GroupHandle::capture(group.0, group.1),
+                })
+                .sources
+                .insert(source);
         }
     }
 

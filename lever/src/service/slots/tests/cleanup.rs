@@ -2701,6 +2701,86 @@ os.read(r, 1)
 }
 
 #[test]
+fn one_cleanup_pass_keeps_both_projects_uncertain_after_two_commands_leave_the_same_session() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("two-moves");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    let program = r#"import os, signal
+def worker():
+    if os.fork():
+        return False
+    signal.alarm(30)
+    os.setpgid(0, 0)
+    print(os.getpid(), flush=True)
+    return True
+start, release = os.pipe()
+if worker():
+    os.read(start, 1)
+    if worker():
+        signal.pause()
+    os._exit(0)
+input()
+if worker():
+    signal.pause()
+input()
+os.write(release, b"1")
+input()
+"#;
+    let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+    let leader = harness.id();
+    service
+        .cgroups
+        .record_fallback_process("thread", leader, sys::start_time(leader).unwrap());
+    let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+    let mut next_worker = || lines.next().unwrap().unwrap().parse::<u32>().unwrap();
+    let mut input = harness.stdin.take().unwrap();
+    let mut advance = || std::io::Write::write_all(&mut input, b"\n").unwrap();
+    let mut move_thread = |pid, project| {
+        let id = (pid, sys::start_time(pid).unwrap());
+        assert!(
+            !service
+                .cgroups
+                .needs_new_group("thread", Some(project), || crate::cgroup::ProcessOwners {
+                    commands: std::collections::HashMap::from([(id, (1, None))]),
+                    ..Default::default()
+                })
+        );
+    };
+    let first = next_worker();
+    move_thread(first, "trip");
+    advance();
+    let second = sys::PidFd::open(next_worker()).unwrap();
+    move_thread(second.pid(), "later");
+    service.cgroups.retire("thread", Some(leader));
+    advance();
+    let child = sys::PidFd::open(next_worker()).unwrap();
+    harness.kill().unwrap();
+    harness.wait().unwrap();
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(first)
+    });
+    let totals = |service: &Service| ["book", "trip"].map(|project| service.cgroups.resources(project, None).cpu_ms);
+    let before = totals(&service);
+    second.terminate(true).unwrap();
+    assert!(reap_stopped_command(&mut service, second));
+    let after = totals(&service);
+    let reserved = service.processes_using_copy("thread");
+    assert!(!child.has_exited());
+    child.terminate(true).unwrap();
+    assert!(reap_stopped_command(&mut service, child));
+    assert_eq!(before, [None, None]);
+    assert_eq!(after, [None, None]);
+    assert!(reserved);
+    assert_eq!(totals(&service), [Some(5), Some(5)]);
+    assert!(!service.processes_using_copy("thread"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn one_cleanup_pass_counts_the_live_sibling_of_an_exiting_adopted_command() {
     if !sys::in_reaper_test() {
         return;
