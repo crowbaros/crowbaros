@@ -371,15 +371,8 @@ fn approve_other(work: &mut Working, assignment: Value) {
 
 #[test]
 fn the_approved_replacement_starts_when_an_overlapping_retry_is_withdrawn() {
-    let mut work = parent_on(HarnessKind::OpenCode, FULL);
-    let first = by_person(
-        &mut work.pair,
-        &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","report":"group",
-                "assignments":[asking::assign("fake")]}),
-    );
-    report_failure(&mut work, &first["tasks"][0], MODEL);
+    let mut work = failed_group_in(&[asking::assign("fake")], true);
     let pair = &mut work.pair;
-    refresh_parent(pair);
     std::fs::write(pair.project.join("text"), "original").unwrap();
     copies::repository(&pair.project);
     let copy = copies::copying(&json!({}));
@@ -413,6 +406,98 @@ fn an_open_card_cannot_offer_a_retry_that_another_assignment_has_replaced() {
     assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 1);
     assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
     nothing_admitted(&mut work, 2);
+}
+
+fn hold_system_copy_retry(ordinary: Value, system: Value) -> Working {
+    let mut work = failed_group_in(&[ordinary, system.clone(), asking::assign("fake")], true);
+    let pair = &mut work.pair;
+    std::fs::write(pair.project.join("text"), "original").unwrap();
+    copies::repository(&pair.project);
+    pair.service.hold_copies_for_test(true);
+    let request = asking::request("in-flight", &[system, copies::copying(&json!({}))]);
+    let call = tool(pair, "main", "delegate", request);
+    let outcome = pair
+        .service
+        .handle_request_from(TOOL + 1, false, true, Some(pair.peer), &call, &mut pair.log);
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    assert!(pair.until("the copy begins", |p| !p.copies().is_empty()).is_empty());
+    work
+}
+
+fn finish_system_copy_retry(pair: &mut Pair) {
+    pair.service.hold_copies_for_test(false);
+    let given = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, TOOL + 1));
+    assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
+    assert_eq!(pair.count("meta WHERE key GLOB 'task_retry:*'"), 2);
+    assert_eq!(pair.count("tasks WHERE replaced_turn IS NOT NULL"), 0);
+}
+
+fn no_system_copy(card: &Value) {
+    assert!(
+        card["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["answer"] != "in-system-copy"),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_pending_system_copy_retry_cannot_raise_another_reviewers_access() {
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let mut work = hold_system_copy_retry(reader, named(experiment(), "reviewer"));
+    let writer = named(asking::asks("opencode", "parent"), "reviewer");
+    let card = replacement(&mut work, writer);
+    no_system_copy(&card);
+    assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+    refused(&work.pair.next(), "declined");
+    finish_system_copy_retry(&mut work.pair);
+    check_reviewer_limit(&mut work);
+}
+
+#[test]
+fn a_pending_system_copy_retry_cannot_authorize_a_second_experiment() {
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let system = named(experiment(), "reviewer");
+    let mut work = hold_system_copy_retry(reader, system.clone());
+    let retry = asking::reply(&mut work.pair, asking::request("again", &[system]));
+    refused(&retry, "permission to edit");
+    finish_system_copy_retry(&mut work.pair);
+    check_reviewer_limit(&mut work);
+}
+
+#[test]
+fn a_pending_system_copy_retry_is_not_offered_on_an_ordinary_retry_card() {
+    let ordinary = asking::asks("opencode", "parent");
+    let mut work = hold_system_copy_retry(ordinary.clone(), experiment());
+    asking::ask_before(&mut work.pair);
+    let card = group_card(&mut work, "ordinary", &[ordinary]);
+    no_system_copy(&card);
+    let given = allow_group(&mut work, &card);
+    assert!(given["tasks"][0].get("system_copy").is_none(), "{given}");
+    assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
+    work.pair.service.hold_copies_for_test(false);
+}
+
+#[test]
+fn a_system_copy_retry_beside_new_work_keeps_the_ordinary_reviewers_limit() {
+    let mut work = failed_reviewers(false);
+    let system = named(experiment(), "reviewer");
+    let card = group_card(&mut work, "again", &[system, asking::assign("fake")]);
+    let given = allow_group(&mut work, &card);
+    assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
+    let sibling = given["tasks"][1]["child"].as_str().unwrap();
+    work.opens(sibling, 1, MODEL);
+    work.finishes(sibling, 1);
+    finish_experiment(&mut work, &given["tasks"][0]);
+    finish_report(&mut work, 2);
+    check_reviewer_limit(&mut work);
+    assert_eq!(
+        work.pair
+            .count("tasks WHERE limited_to='files-only' AND system_copy IS NULL AND replaced_turn IS NOT NULL"),
+        0
+    );
 }
 
 #[test]
@@ -520,27 +605,31 @@ fn an_open_replacement_card_cannot_reuse_the_same_system_copy_retry() {
 fn finishing_a_system_copy_retry_keeps_the_ordinary_reviewers_limit() {
     let mut work = failed_reviewers(false);
     let writer = named(asking::asks("opencode", "parent"), "reviewer");
-    let card = replacement(&mut work, writer.clone());
+    let card = replacement(&mut work, writer);
     assert_eq!(work.pair.answer(&card, "in-system-copy")["reply"], "ok");
     let given = asking::receipt(&work.pair.next());
     let task = &given["tasks"][0];
     assert!(task["system_copy"].is_object(), "{given}");
     assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 0);
     assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
+    finish_experiment(&mut work, task);
+    finish_report(&mut work, 2);
+    check_reviewer_limit(&mut work);
+}
+
+fn finish_experiment(work: &mut Working, task: &Value) {
     let child = task["child"].as_str().unwrap();
     open_on(
-        &mut work,
+        work,
         child,
         "trial",
         task["mode"].as_str().unwrap(),
-        writer["model"].as_str().unwrap(),
+        experiment()["model"].as_str().unwrap(),
     );
-    until(&mut work, "system copy ready", |work| {
+    until(work, "system copy ready", |work| {
         work.pair.count("tasks WHERE system_copy->>'$.state'='ready'") == 1
     });
     work.finishes(child, 1);
-    finish_report(&mut work, 2);
-    check_reviewer_limit(&mut work);
 }
 
 #[test]

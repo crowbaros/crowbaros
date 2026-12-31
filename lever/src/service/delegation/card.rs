@@ -359,12 +359,14 @@ impl Service {
                 detail.push_str(" Lever makes a waiting task’s copy when it starts.");
             }
         }
-        let system_copy = self.system_copy_instead(
-            &proposal.parent,
-            request,
-            &proposal.members,
-            proposal.selection.targets(),
-        );
+        let system_copy = self
+            .system_copy_instead(
+                &proposal.parent,
+                request,
+                &proposal.members,
+                proposal.selection.targets(),
+            )
+            .filter(|members| !self.has_pending_retry(request, &proposal.selection.retries(request, members)));
         if system_copy.is_some() {
             detail.push_str("\n\n");
             detail.push_str(crowbar_protocol::lever::TaskSystemCopy::PLACEMENT);

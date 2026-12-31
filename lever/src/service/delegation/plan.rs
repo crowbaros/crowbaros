@@ -192,7 +192,7 @@ impl Service {
         for (index, choice) in request.assignments.iter().enumerate() {
             let shown = shown.and_then(|shown| shown.get(index));
             let place = shown.and_then(Proposed::place);
-            let chosen = chosen.take_access(request, index, shown);
+            let chosen = chosen.take_access(self, request, index, shown);
             let mut member = match self.propose_one(&giving, parent, request, (index, place), chosen) {
                 Ok(Proposed::Start {
                     given: Given::Limited(access, Some(why)),

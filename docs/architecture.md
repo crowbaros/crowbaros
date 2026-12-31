@@ -3636,6 +3636,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   task IDs with each placement on the card. Check the IDs for the
   approved placement at confirmation and admission. Record the prior
   and new task IDs in `task_retry:` only for members proposed to start.
+  While one request checks or prepares a retry, another cannot offer
+  that retry or use its access. Withdrawing the competing retry leaves
+  an approved replacement in place. Starting a system copy beside new
+  work preserves the limit on an unassigned ordinary choice.
   A member shown as refused keeps its retry and its access limit even
   when a teammate starts. Refuse the request if the choices cannot be
   read. While a Stop or ending awaits a write, keep the choices and ask

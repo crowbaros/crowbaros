@@ -53,13 +53,15 @@ impl AssignmentChoices {
 impl ChosenTargets<'_> {
     pub(super) fn take_access(
         &mut self,
+        service: &Service,
         request: &DelegateGroup,
         index: usize,
         shown: Option<&Proposed>,
     ) -> Option<DelegateAccess> {
         let choice = &request.assignments[index];
         let retry = in_system_copy(choice, shown.and_then(Proposed::place))
-            && take_retry(&mut self.available, request, index, shown).is_some();
+            && take_retry(&mut self.available, request, index, shown)
+                .is_some_and(|item| !service.pending_choice(request, &item.task));
         let same_role = |target: &TurnDelegate| {
             target.saved.as_ref().is_some_and(|saved| {
                 saved.members.iter().any(|member| {
@@ -190,7 +192,7 @@ fn take_retry<'a>(
     Some(remaining.swap_remove(matched))
 }
 
-fn keep_refused(
+fn keep_unassigned_choices(
     request: &mut DelegateGroup,
     members: &[Proposed],
     chosen: &[StandingChoice],
@@ -246,9 +248,18 @@ fn keep_refused(
     };
     let started = claim(starts);
     let kept = claim(refused);
-    request
-        .replaces
-        .retain(|task| kept.iter().all(|(_, item)| task != &item.task));
+    let ordinary_limits = remaining.iter().filter(|item| {
+        !item.system_copy
+            && item.target.access.limited()
+            && started.iter().any(|(index, prior)| {
+                prior.system_copy
+                    && members[*index].place() == Some(&Place::SystemCopy)
+                    && item.target.chosen_access(&request.assignments[*index]).is_some()
+            })
+    });
+    request.replaces.retain(|task| {
+        kept.iter().all(|(_, item)| task != &item.task) && ordinary_limits.clone().all(|item| task != &item.task)
+    });
     for &index in refused {
         let choice = &request.assignments[index];
         let mut shared = started
@@ -291,8 +302,8 @@ impl AssignmentChoices {
             request.message_choice.clone_from(&self.current);
         } else if request.replaces.is_empty() {
             request.retries = self.retries(request, members);
-        } else if !refused.is_empty() {
-            keep_refused(request, members, &self.saved, &starts, &refused);
+        } else if !refused.is_empty() || members.iter().any(|member| member.place() == Some(&Place::SystemCopy)) {
+            keep_unassigned_choices(request, members, &self.saved, &starts, &refused);
         }
     }
 }

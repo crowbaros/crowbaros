@@ -1340,6 +1340,10 @@ impl Service {
         request: &DelegateGroup,
         retries: &BTreeMap<usize, String>,
     ) -> bool {
+        retries.values().any(|task| self.pending_choice(request, task))
+    }
+
+    pub(in super::super) fn pending_choice(&self, request: &DelegateGroup, task: &str) -> bool {
         let checking = self.instances.projects.iter().filter_map(|job| match &job.request {
             Some((_, ProjectCheck::Assign(check))) => Some(check.request.as_ref()),
             _ => None,
@@ -1347,9 +1351,7 @@ impl Service {
         checking.chain(self.preparing_groups()).any(|pending| {
             pending.thread == request.thread
                 && (pending.turn != request.turn || pending.key != request.key)
-                && retries
-                    .values()
-                    .any(|id| pending.retries.values().any(|other| other == id) || pending.replaces.contains(id))
+                && pending.retries.values().chain(&pending.replaces).any(|id| id == task)
         })
     }
 
