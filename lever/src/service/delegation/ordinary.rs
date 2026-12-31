@@ -28,6 +28,10 @@ impl Giving<'_> {
     }
 }
 
+fn storage_failure(outcome: &RequestOutcome) -> bool {
+    outcome.reply.as_ref().and_then(|reply| reply.refusal_code()) == Some(&super::ErrorCode::StorageError)
+}
+
 impl Service {
     pub(super) fn delegate_policy(
         &self,
@@ -156,12 +160,7 @@ impl Service {
         let active = DelegateSession::saved(&meta, assignment.turn, assignment.turn);
         match self.verify_delegate_access(child, active, &meta.harness_instance, folders, result) {
             Ok(_) => Ok(DesktopAccess::Current),
-            Err(outcome)
-                if outcome.reply.as_ref().and_then(|reply| reply.refusal_code())
-                    == Some(&super::ErrorCode::StorageError) =>
-            {
-                Err("The assignment could not be read.".into())
-            }
+            Err(outcome) if storage_failure(&outcome) => Err("The assignment could not be read.".into()),
             Err(_) => Ok(DesktopAccess::Withdrawn),
         }
     }
@@ -210,7 +209,8 @@ impl Service {
         let limits = self.delegate_project_limits(active.cwd, folders, result.matches())?;
         self.delegate_permission(&link.instance, Some(&limits))
             .map_err(|status| refused(status.label()))?;
-        self.delegate_directory(Some(child), active.cwd, result)?;
+        self.delegate_directory(Some(child), active.cwd, result)
+            .map_err(|outcome| if storage_failure(&outcome) { outcome } else { changed() })?;
         let folder = result.folder().ok_or_else(changed)?;
         if folder.cwd != active.cwd
             || !record
