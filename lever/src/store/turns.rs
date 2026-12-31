@@ -11,7 +11,7 @@ pub(crate) use overlap::{full_path, meeting};
 pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
 use super::records::*;
-use super::schema::{STATE_WHEN_LOST, TURN_WHEN_LOST};
+use super::schema::{STATE_WHEN_LOST, TURN_WHEN_LOST, end_lost_turns};
 use super::{GoalWake, NoteInput, Store, WaitRecord};
 use crate::project::FolderFingerprint;
 use crate::sys;
@@ -882,15 +882,7 @@ impl Store {
             interrupted.push(row.map_err(|e| format!("could not read working turn row: {e}"))?);
         }
         if !interrupted.is_empty() {
-            self.conn
-                .execute(
-                    &format!(
-                        "UPDATE turns SET state = {TURN_WHEN_LOST}, ended_at = ?1 WHERE state = 'working'
-                 AND id NOT IN (SELECT turn_id FROM held_access)"
-                    ),
-                    params![now],
-                )
-                .map_err(|e| format!("could not mark working turns interrupted: {e}"))?;
+            end_lost_turns(&self.conn, None, now)?;
         }
         self.conn
             .execute(
@@ -966,12 +958,7 @@ impl Store {
                 .map_err(|e| format!("could not read thread compaction row: {e}"))?;
             drop(stmt);
             if !turns.is_empty() || !subagents.is_empty() || !compactions.is_empty() {
-                self.conn
-                    .execute(
-                        &format!("UPDATE turns SET state = {TURN_WHEN_LOST}, ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'"),
-                        params![now, thread_id],
-                    )
-                    .map_err(|e| format!("could not mark thread turns interrupted: {e}"))?;
+                end_lost_turns(&self.conn, Some(thread_id), now)?;
                 self.conn
                     .execute(
                         &format!("UPDATE subagents SET state = {STATE_WHEN_LOST}, ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'"),

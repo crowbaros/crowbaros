@@ -15,6 +15,26 @@ pub(super) const STATE_WHEN_LOST: &str = "CASE WHEN EXISTS (SELECT 1 FROM meta \
 pub(super) const TURN_WHEN_LOST: &str = "CASE WHEN EXISTS (SELECT 1 FROM stopping_turns \
      WHERE id=turns.id) THEN 'stopped' ELSE 'interrupted' END";
 
+pub(super) fn end_lost_turns(conn: &Connection, thread: Option<&str>, now: i64) -> Result<(), String> {
+    conn.execute(
+        &format!(
+            "UPDATE turns SET state={TURN_WHEN_LOST}, ended_at=?1,
+                resume_after=CASE WHEN resume_after IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM stopping_turns WHERE id=turns.id)
+                    AND EXISTS (
+                        SELECT 1 FROM turns report
+                        WHERE report.thread_id=turns.thread_id AND report.turn_number=turns.resume_after
+                          AND (report.state='interrupted' OR (report.state='working' AND NOT EXISTS (
+                              SELECT 1 FROM stopping_turns WHERE id=report.id))))
+                    THEN NULL ELSE resume_after END
+             WHERE state='working' AND (thread_id=?2 OR (?2 IS NULL AND id NOT IN (SELECT turn_id FROM held_access)))"
+        ),
+        params![now, thread],
+    )
+    .map(drop)
+    .map_err(|e| format!("could not end working turns: {e}"))
+}
+
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
     format!("lever-v{version}-{}.sqlite", &digest[..8])
@@ -181,14 +201,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(failed)?;
 
     // Recover stale working/waiting rows left behind by an abrupt exit.
-    conn.execute(
-        &format!(
-            "UPDATE turns SET state = {TURN_WHEN_LOST}, ended_at = ?1 WHERE state = 'working'
-                 AND id NOT IN (SELECT turn_id FROM held_access)"
-        ),
-        params![now],
-    )
-    .map_err(|e| format!("could not mark interrupted turns: {e}"))?;
+    end_lost_turns(conn, None, now)?;
     conn.execute(
         "UPDATE subagents SET pending_launch = NULL WHERE pending_launch IS NOT NULL",
         [],

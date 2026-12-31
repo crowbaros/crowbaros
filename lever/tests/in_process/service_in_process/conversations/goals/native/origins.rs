@@ -181,10 +181,7 @@ fn a_turn_stop_already_in_force_survives_restart_before_the_late_turn_confirms()
         book.harness = harness;
         book.log = log;
         let history = book.call(json!({"op":"resume","thread":thread}));
-        assert_eq!(
-            history["turns"][1]["state"],
-            if whole_thread { "stopped" } else { "done" }
-        );
+        assert_eq!(history["turns"][1]["state"], "done");
         assert_eq!(history["turns"][2]["state"], "stopped", "whole thread: {whole_thread}");
         book.assert_no_work();
     }
