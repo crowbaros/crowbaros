@@ -3107,3 +3107,85 @@ fn surviving_generation(mode: &str) {
     let expected = if original { 1 } else { 3 };
     assert_eq!(protected, vec![(true, true, true, None); expected], "{mode}");
 }
+
+#[test]
+fn one_cleanup_pass_keeps_a_child_left_in_the_session_its_parent_departed() {
+    if sys::in_reaper_test() {
+        for mode in ["observed", "recorded"] {
+            left_behind(mode);
+        }
+    }
+}
+
+fn left_behind(mode: &str) {
+    let (mut service, dir) = test_service("left-behind");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    let program = r#"import os, signal, sys
+first = os.fork()
+if first:
+    signal.alarm(30)
+    os.waitpid(first, 0)
+    signal.pause()
+if os.fork():
+    os._exit(0)
+if sys.argv[1] == "observed":
+    signal.alarm(30)
+    os.setpgid(0, 0)
+    print(os.getpid(), flush=True)
+    input()
+    if os.fork():
+        os._exit(0)
+signal.alarm(30)
+print(os.getpid(), flush=True)
+input()
+if os.fork():
+    os.setsid()
+    os._exit(0)
+signal.alarm(30)
+print(os.getpid(), flush=True)
+input()
+os.setpgid(0, 0)
+print(os.getpid(), flush=True)
+signal.pause()
+"#;
+    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, mode, program);
+    until(|| sys::parent_group_session(worker).is_some_and(|(parent, _, _)| parent == std::process::id()));
+    service.cgroups.retire("thread", Some(harness.id()));
+    let mut advance = |service: &mut Service, parent| {
+        std::io::Write::write_all(&mut input, b"\n").unwrap();
+        let child = read_pid();
+        until(|| {
+            service.harvest_reaped_orphans();
+            sys::pid_is_dead(parent)
+        });
+        child
+    };
+    let parent = if mode == "observed" {
+        advance(&mut service, worker)
+    } else {
+        worker
+    };
+    let child = sys::PidFd::open(advance(&mut service, parent)).unwrap();
+    assert_eq!(sys::parent_group_session(child.pid()).unwrap().2, harness.id());
+    harness.kill().unwrap();
+    harness.wait().unwrap();
+    service.frames_on_wake(&mut log);
+    std::io::Write::write_all(&mut input, b"\n").unwrap();
+    assert_eq!(read_pid(), child.pid());
+    service.frames_on_wake(&mut log);
+    let used = service.processes_using_copy("thread");
+    let (row, _) = thread_activity(&service, Some("trip"));
+    let cpu = service.cgroups.resources("book", None).cpu_ms;
+    assert!(!service.stop_process_group("thread"));
+    service.kill_thread_group("thread", &[]);
+    assert!(!reap_stopped_command(&mut service, child));
+    assert!(!service.processes_using_copy("thread"));
+    assert_eq!(service.cgroups.resources("book", None).cpu_ms, Some(5));
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (used, row.retired, row.working, cpu),
+        (true, true, true, None),
+        "{mode}"
+    );
+}

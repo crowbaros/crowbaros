@@ -1186,7 +1186,11 @@ impl GroupMember {
             .then_some(exited)
     }
 
-    pub(crate) fn survivors_before_reap(self, protected: &[u32]) -> Option<(Vec<LiveProcess>, bool)> {
+    pub(crate) fn survivors_before_reap(
+        self,
+        protected: &[u32],
+        prior_session: impl Fn(u32) -> bool,
+    ) -> Option<(Vec<LiveProcess>, bool)> {
         self.exited()?;
         let pass = cleanup_pass();
         let mut tree = ProcessTree::for_group(self.group, self.session, &[], &[]);
@@ -1221,7 +1225,9 @@ impl GroupMember {
                 && process.started >= self.started
                 && process.session != self.session
                 && Some(process.group) != own_group
-                && process.verified_session_leader().is_none()
+                && process.verified_session_leader().is_none_or(|leader| {
+                    self.session == self.pid && leader.started <= self.started && prior_session(leader.pid)
+                })
             {
                 found.push(process);
             }

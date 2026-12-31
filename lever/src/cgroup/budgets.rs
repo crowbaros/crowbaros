@@ -143,6 +143,7 @@ impl UnresolvedGroup {
 
 #[derive(Clone)]
 struct EarlierProcess {
+    session: u32,
     origin: Origin,
     role: EarlierRole,
 }
@@ -791,7 +792,14 @@ impl CgroupManager {
             if matches!(role, EarlierRole::Worker) {
                 history.commands().insert(id, id);
             }
-            history.earlier.insert(id, EarlierProcess { origin, role });
+            history.earlier.insert(
+                id,
+                EarlierProcess {
+                    session: process.session,
+                    origin,
+                    role,
+                },
+            );
         }
         if !history.commands().is_empty()
             && candidates
@@ -942,7 +950,8 @@ impl CgroupManager {
         sources: &[Identity],
         protected: &[u32],
     ) {
-        let Some((survivors, incomplete)) = member.survivors_before_reap(protected) else {
+        let prior_session = |session| sources.iter().any(|id| history.earlier[id].session == session);
+        let Some((survivors, incomplete)) = member.survivors_before_reap(protected, prior_session) else {
             return;
         };
         let mut unresolved = HashMap::new();
