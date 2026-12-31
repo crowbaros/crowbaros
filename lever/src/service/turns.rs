@@ -5274,6 +5274,11 @@ mod tests {
              BEGIN SELECT RAISE(ABORT,'full'); END;",
         )
         .unwrap();
+        assert_eq!(
+            service.recorded().history_turn("thread", "root", false),
+            Some((2, None))
+        );
+        service.record().save_subagent_stop(&id, &mut log);
         assert!(!service.record().confirm_subagent_stop(&id, 7, &mut log));
         let record = service.recorded();
         assert!(record.stop_pending(None));
