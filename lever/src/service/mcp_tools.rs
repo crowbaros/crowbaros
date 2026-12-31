@@ -989,14 +989,17 @@ impl Service {
                         (IN_SYSTEM_COPY.into(), "Allow in a system copy".into()),
                     );
                 }
-                let work = proposal.map(|proposal| AllowedWork {
-                    goal: proposal.request.goal.clone(),
-                    inherited_goal: proposal.request.inherited_goal,
-                    text: proposal.work.clone(),
-                    definition_blobs: proposal.definition_blobs(),
-                    members: proposal.members.clone(),
-                    elsewhere: elsewhere.map(|elsewhere| elsewhere.members),
-                    system_copy,
+                let work = proposal.map(|proposal| {
+                    let offer = |members| proposal.offer(members, !replaces.is_empty());
+                    AllowedWork {
+                        goal: proposal.request.goal.clone(),
+                        inherited_goal: proposal.request.inherited_goal,
+                        text: proposal.work.clone(),
+                        definition_blobs: proposal.definition_blobs(),
+                        shown: offer(proposal.members.clone()),
+                        elsewhere: elsewhere.map(|elsewhere| offer(elsewhere.members)),
+                        system_copy: system_copy.map(offer),
+                    }
                 });
                 if detail.len() > 16 * 1024 {
                     return mcp_error(if work.is_some() {

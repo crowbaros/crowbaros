@@ -93,7 +93,9 @@ fn chosen_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
         .transpose()?;
     if let Some(choice) = &target.saved
         && !matches!(choice.members.as_slice(), [member]
-            if member.target.matches(&target.instance, &target.model, &target.effort))
+            if member.target.matches(&target.instance, &target.model, &target.effort)
+                && member.access == target.access
+                && crowbar_protocol::lever::DefinitionPath::try_from(format!("global/roles/{}.md", member.role)).is_ok())
     {
         return Err(rusqlite::Error::FromSqlConversionFailure(
             row.as_ref().column_index("choice")?,
@@ -1344,7 +1346,7 @@ impl Store {
                         params![id, data],
                     ).map_err(|e| format!("could not save the task’s role: {e}"))?;
                 }
-                if let Some(prior) = request.retries.get(index) {
+                if let Some(prior) = request.retries.get(&index) {
                     self.record_retry(prior, &id)?;
                 }
                 if let Some(fleet) = &request.fleet {

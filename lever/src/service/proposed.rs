@@ -1,14 +1,19 @@
 use crate::project::copies::launch_start;
 use crowbar_protocol::lever::{CopyStart, DelegateAccess, LaunchCopy, ProjectCopy, mode_can_write};
 
+pub(super) struct OfferedPlacement {
+    pub(super) members: Vec<Proposed>,
+    pub(super) retries: std::collections::BTreeMap<usize, String>,
+}
+
 pub(super) struct AllowedWork {
     pub(super) inherited_goal: bool,
     pub(super) goal: Option<crowbar_protocol::lever::GoalWork>,
     pub(super) text: String,
     pub(super) definition_blobs: Vec<Option<String>>,
-    pub(super) members: Vec<Proposed>,
-    pub(super) elsewhere: Option<Vec<Proposed>>,
-    pub(super) system_copy: Option<Vec<Proposed>>,
+    pub(super) shown: OfferedPlacement,
+    pub(super) elsewhere: Option<OfferedPlacement>,
+    pub(super) system_copy: Option<OfferedPlacement>,
 }
 
 pub(super) struct RoleCall {

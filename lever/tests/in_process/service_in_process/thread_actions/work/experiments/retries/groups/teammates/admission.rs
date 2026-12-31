@@ -1,0 +1,371 @@
+use super::*;
+
+fn hold_ending(work: &mut Working) {
+    let thread = work.pair.target.clone();
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER hold_ending BEFORE UPDATE OF state ON turns WHEN NEW.state != 'working'
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    work.pair.selected(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    assert_eq!(work.turn_state(&thread, 1), "working");
+}
+
+fn save_ending(work: &mut Working) {
+    work.pair.db.execute_batch("DROP TRIGGER hold_ending").unwrap();
+    work.pair.service.on_wake(&mut work.pair.log);
+    assert_eq!(work.turn_state(&work.pair.target, 1), "done");
+}
+
+fn begin_check(work: &mut Working, choices: &[Value]) {
+    let call = tool(&work.pair, "main", "delegate", asking::request("candidate", choices));
+    let pair = &mut work.pair;
+    let outcome = pair
+        .service
+        .handle_request_from(TOOL, false, true, Some(pair.peer), &call, &mut pair.log);
+    assert!(outcome.reply.is_none());
+    assert!(
+        !outcome
+            .broadcasts
+            .iter()
+            .any(|event| event.message["event"] == "request")
+    );
+}
+
+fn nothing_admitted(work: &mut Working, before: i64) {
+    let reply = work.pair.next();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(asking::tasks(&work.pair), before, "{reply}");
+    assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
+}
+
+#[test]
+fn a_pending_ending_requires_consent_even_for_the_current_choice() {
+    for exact in [false, true] {
+        let mut work = parent_on(HarnessKind::OpenCode, FULL);
+        let reader = asking::asks("opencode", "files-only");
+        if exact {
+            choose(&work.pair, &reader["model"], "files-only");
+        }
+        hold_ending(&mut work);
+        let card = group_card(&mut work, "read", &[reader]);
+        assert!(card["detail"].as_str().unwrap().contains("Files only"), "{card}");
+        assert_eq!(asking::tasks(&work.pair), 0);
+    }
+}
+
+#[test]
+fn a_pending_ending_during_checks_cannot_start_work_or_consume_retries() {
+    let choices = [asking::asks("opencode", "files-only"), experiment()];
+    for count in 0..=2 {
+        let mut work = if count == 0 {
+            parent_on(HarnessKind::OpenCode, FULL)
+        } else {
+            failed_group(&choices)
+        };
+        let before = asking::tasks(&work.pair);
+        begin_check(&mut work, &choices[..count.max(1)]);
+        hold_ending(&mut work);
+        nothing_admitted(&mut work, before);
+    }
+}
+
+#[test]
+fn a_retry_or_replacement_requires_the_original_task_to_stand_at_admission() {
+    for replace in [false, true] {
+        let choices = [asking::asks("opencode", "files-only")];
+        let mut work = failed_group(&choices);
+        if replace {
+            let card = group_card(&mut work, "replacement", &[asking::assign("fake")]);
+            assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+        } else {
+            begin_check(&mut work, &choices);
+        }
+        let changed = work
+            .pair
+            .db
+            .execute("UPDATE tasks SET state='done' WHERE state='failed'", [])
+            .unwrap();
+        assert_eq!(changed, 1);
+        nothing_admitted(&mut work, 1);
+    }
+}
+
+#[test]
+fn a_persons_assignment_failing_during_checks_requires_a_new_decision() {
+    for proposed in [asking::asks("opencode", "parent"), asking::assign("fake")] {
+        for block in [false, true] {
+            let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
+            let choice = asking::asks("opencode", "files-only");
+            let first = by_person(
+                &mut work.pair,
+                &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","report":"group","assignments":[choice]}),
+            );
+            let task = &first["tasks"][0];
+            let child = task["child"].as_str().unwrap();
+            open_on(
+                &mut work,
+                child,
+                "first",
+                task["mode"].as_str().unwrap(),
+                choice["model"].as_str().unwrap(),
+            );
+            work.prompt_in(child, 1).unwrap();
+            refresh_parent(&mut work.pair);
+            begin_check(&mut work, std::slice::from_ref(&proposed));
+            if block {
+                work.pair
+                    .db
+                    .execute_batch(
+                        "CREATE TRIGGER hold_failure BEFORE UPDATE OF state ON turns WHEN NEW.state='failed'
+                     BEGIN SELECT RAISE(ABORT,'full'); END;",
+                    )
+                    .unwrap();
+            }
+            work.pair.selected(HarnessEvent::PromptFinished {
+                thread_id: child.into(),
+                turn: 1,
+                outcome: TurnOutcome::Failed("No result".into()),
+            });
+            nothing_admitted(&mut work, 1);
+        }
+    }
+}
+
+#[test]
+fn a_pending_ending_keeps_the_choice_and_consumes_only_the_approved_retry() {
+    for copy in [false, true] {
+        let mut work = failed_reviewers(false);
+        hold_ending(&mut work);
+        check_reviewer_limit(&mut work);
+        let assignment = if copy {
+            experiment()
+        } else {
+            asking::asks("opencode", "files-only")
+        };
+        let choice = named(assignment, "reviewer");
+        let card = group_card(&mut work, "retry", std::slice::from_ref(&choice));
+        let given = allow_group(&mut work, &card);
+        let task = &given["tasks"][0];
+        assert_eq!(task.get("system_copy").is_some(), copy, "{given}");
+        assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
+        save_ending(&mut work);
+        if copy {
+            let again = asking::reply(&mut work.pair, asking::request("again", &[choice]));
+            refused(&again, "permission to edit");
+        } else {
+            let again = group_card(&mut work, "again", &[choice]);
+            assert!(again["detail"].as_str().unwrap().starts_with("Requested:"), "{again}");
+        }
+        assert_eq!(asking::tasks(&work.pair), 3);
+    }
+}
+
+#[test]
+fn an_unsaved_ending_cannot_turn_a_refused_member_into_a_choice() {
+    for flush_first in [false, true] {
+        let mut work = failed_group(&[asking::assign("fake")]);
+        hold_ending(&mut work);
+        let reader = asking::asks("opencode", "files-only");
+        let unavailable = named(
+            with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}})),
+            "reviewer",
+        );
+        let dependent = named(
+            with("opencode", &json!({"access":"files-only","after":[2]})),
+            "researcher",
+        );
+        let card = group_card(&mut work, "partial", &[reader.clone(), unavailable, dependent]);
+        let detail = card["detail"].as_str().unwrap();
+        assert!(detail.contains("Won’t start"), "{card}");
+        if flush_first {
+            save_ending(&mut work);
+        }
+        let given = allow_group(&mut work, &card);
+        for index in [1, 2] {
+            assert!(given["tasks"][index]["refusal"].is_string(), "{given}");
+        }
+        assert_eq!(work.pair.count("tasks WHERE state='refused' AND person_chose"), 0);
+        assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 1);
+        assert!(detail.starts_with("Requested:"), "{card}");
+        if !flush_first {
+            save_ending(&mut work);
+        }
+        assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
+        let again = group_card(&mut work, "again", &[named(reader, "researcher")]);
+        assert!(again["detail"].as_str().unwrap().starts_with("Requested:"), "{again}");
+    }
+}
+
+#[test]
+fn an_unstartable_member_cannot_claim_a_retry_during_a_group_proposal() {
+    let reader = asking::asks("opencode", "files-only");
+    let researcher = named(reader.clone(), "researcher");
+    let reviewer = named(reader, "reviewer");
+    let unavailable = named(with("opencode", &json!({"workspace":{"type":"copy"}})), "reviewer");
+    for start in [0, 1] {
+        let mut work = failed_group(&[researcher.clone(), reviewer.clone()]);
+        let mut choices = [researcher.clone(), unavailable.clone()];
+        choices.swap(0, start);
+        let given = asking::receipt(&asking::reply(&mut work.pair, asking::request("partial", &choices)));
+        assert!(given["tasks"][start]["child"].is_string(), "{given}");
+        assert!(given["tasks"][1 - start]["refusal"].is_string(), "{given}");
+        assert_eq!(work.pair.count("tasks WHERE state='refused' AND person_chose"), 0);
+        assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
+        let again = asking::receipt(&asking::reply(
+            &mut work.pair,
+            asking::request("review", std::slice::from_ref(&reviewer)),
+        ));
+        assert_eq!(again["tasks"][0]["access"], "files-only", "{again}");
+        assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 2);
+        let repeated = group_card(&mut work, "again", std::slice::from_ref(&reviewer));
+        assert!(
+            repeated["detail"].as_str().unwrap().starts_with("Requested:"),
+            "{repeated}"
+        );
+    }
+}
+
+#[test]
+fn moving_a_retry_to_a_system_copy_only_consumes_a_matching_experiment() {
+    for role in [false, true] {
+        for both in [false, true] {
+            let assignment = |value| if role { named(value, "reviewer") } else { value };
+            let ordinary = assignment(asking::asks("opencode", "parent"));
+            let copy = assignment(experiment());
+            let mut work = failed_group(&[ordinary.clone(), copy.clone()][..if both { 2 } else { 1 }]);
+            asking::ask_before(&mut work.pair);
+            let card = replacement(&mut work, ordinary.clone());
+            assert_eq!(work.pair.answer(&card, "in-system-copy")["reply"], "ok");
+            let given = asking::receipt(&work.pair.next());
+            assert!(given["tasks"][0]["system_copy"].is_object(), "{given}");
+            assert_eq!(
+                work.pair
+                    .count("tasks t JOIN meta m ON m.key='task_retry:'||t.id WHERE t.system_copy IS NULL"),
+                0
+            );
+            assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), i64::from(both));
+            let policy = json!({"op":"set-delegation","expected":{"when":"ask-before-delegating"},"delegation":{}});
+            assert_eq!(by_person(&mut work.pair, &policy)["reply"], "ok");
+            let again = asking::receipt(&asking::reply(&mut work.pair, asking::request("ordinary", &[ordinary])));
+            assert!(again["tasks"][0].get("system_copy").is_none(), "{again}");
+            let repeated = group_card(&mut work, "copy", &[copy]);
+            assert!(
+                repeated["detail"].as_str().unwrap().starts_with("Requested:"),
+                "{repeated}"
+            );
+        }
+    }
+}
+
+fn rejects_damaged_choice(work: &mut Working) {
+    let before = asking::tasks(&work.pair);
+    let writer = named(asking::asks("opencode", "parent"), "reviewer");
+    let reply = asking::reply(&mut work.pair, asking::request("write", &[writer]));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(
+        reply["text"],
+        "Lever could not read or save this request. Try again later."
+    );
+    assert_eq!(asking::tasks(&work.pair), before);
+}
+
+#[test]
+fn a_damaged_personal_choice_cannot_authorize_work() {
+    for (path, value) in [
+        ("$.saved.members", json!([])),
+        ("$.saved.members[0].target.model", json!("other")),
+        ("$.saved.members[0].role", json!("")),
+    ] {
+        let mut work = parent_on(HarnessKind::OpenCode, FULL);
+        choose_members(&work, &["reviewer"], "files-only");
+        let changed = work
+            .pair
+            .db
+            .execute(
+                "UPDATE turns SET delegate=json_set(delegate,?1,json(?2)) WHERE thread_id=?3 AND turn_number=1",
+                [path, &value.to_string(), &work.parent],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        rejects_damaged_choice(&mut work);
+    }
+}
+
+#[test]
+fn a_damaged_limit_cannot_override_the_saved_access_for_a_refused_member() {
+    let mut work = failed_reviewers(false);
+    let reader = asking::asks("opencode", "files-only");
+    approve_choices(&mut work, "partial", &[reader, refused_trials()[1].clone()], Some(1));
+    finish_report(&mut work, 2);
+    approve_choices(&mut work, "other", &[asking::assign("fake")], None);
+    finish_report(&mut work, 3);
+    let changed = work
+        .pair
+        .db
+        .execute(
+            "UPDATE meta SET value=json_set(value,'$.saved.members[0].access','parent')
+          WHERE key GLOB 'message_member:*' AND value->>'$.claim'='limit'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    rejects_damaged_choice(&mut work);
+}
+
+fn approve_other(work: &mut Working, assignment: Value) {
+    let peer = TOOL + 1;
+    let call = tool(&work.pair, "main", "delegate", asking::request("other", &[assignment]));
+    let pair = &mut work.pair;
+    let outcome = pair
+        .service
+        .handle_request_from(peer, false, true, Some(pair.peer), &call, &mut pair.log);
+    let event = outcome
+        .broadcasts
+        .into_iter()
+        .find(|e| e.message["event"] == "request")
+        .unwrap();
+    assert_eq!(pair.answer(&event.message, "once")["reply"], "ok");
+    asking::receipt(&project_reply(&mut pair.service, &mut pair.log, peer));
+}
+
+#[test]
+fn an_open_card_cannot_offer_a_retry_that_another_assignment_has_replaced() {
+    let reader = asking::asks("opencode", "files-only");
+    let mut work = failed_group(std::slice::from_ref(&reader));
+    asking::ask_before(&mut work.pair);
+    let card = group_card(&mut work, "retry", &[reader]);
+    approve_other(&mut work, asking::assign("fake"));
+    assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 1);
+    assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+    nothing_admitted(&mut work, 2);
+}
+
+#[test]
+fn an_open_card_keeps_only_the_retry_for_the_placement_the_person_approves() {
+    for moved in [false, true] {
+        for retry_copy in [false, true] {
+            let ordinary = asking::asks("opencode", "parent");
+            let mut work = failed_group(&[ordinary.clone(), experiment()]);
+            asking::ask_before(&mut work.pair);
+            let card = group_card(&mut work, "retry", std::slice::from_ref(&ordinary));
+            approve_other(&mut work, if retry_copy { experiment() } else { ordinary });
+            let answer = if moved { "in-system-copy" } else { "once" };
+            assert_eq!(work.pair.answer(&card, answer)["reply"], "ok");
+            let reply = work.pair.next();
+            let independent = moved != retry_copy;
+            assert_eq!(reply["ok"], independent, "{reply}");
+            assert_eq!(
+                work.pair.count("meta WHERE key GLOB 'task_retry:*'"),
+                1 + i64::from(independent)
+            );
+            assert_eq!(asking::tasks(&work.pair), 3 + i64::from(independent));
+        }
+    }
+}

@@ -3631,14 +3631,16 @@ from what [Lever supports today](../lever/README.md#delegate).
   turn and member position in `message_member:`. For a task, use its
   saved ID, role and definition revision, target, access and placement.
   Two members can have the same role and target. A system copy and
-  an ordinary assignment have separate retries. Record the prior and
-  new task IDs in `task_retry:` when starting a retry. Consuming it
-  cannot remove a refused teammate’s limit. Keep that limit with the
-  member even when another task takes its place. Build the proposal,
-  including any alternative placement, from one reading of these choices.
-  Refuse the request if they cannot be read. While a Stop or ending
-  awaits a write, keep saved limits and ask before assigning any work.
-  Check the choices again at admission and ask before granting wider access.
+  an ordinary assignment have separate retries. Build the proposal and
+  its alternatives from one reading of these choices. Keep the original
+  task IDs with each placement on the card. Check the IDs for the
+  approved placement at confirmation and admission. Record the prior
+  and new task IDs in `task_retry:` only for members proposed to start.
+  A member shown as refused keeps its retry and its access limit even
+  when a teammate starts. Refuse the request if the choices cannot be
+  read. While a Stop or ending awaits a write, keep the choices and ask
+  before assigning any work. If the plan or the choices that authorized
+  it have changed at admission, stop and ask for a new decision.
 - **Return by thread identity.** A saved name carries no history. Keep
   the role and sources on the task. Only the same parent in the same
   project can explicitly continue an idle member with the same role,

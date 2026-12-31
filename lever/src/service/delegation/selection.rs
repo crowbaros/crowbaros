@@ -1,20 +1,13 @@
 use super::super::proposed::{Given, Place, Proposed};
-use super::super::record::StandingChoices;
+use super::super::record::AssignmentChoices;
 use super::super::wire::RequestOutcome;
 use super::{Service, storage};
 use crate::store::{DelegateGroup, StandingChoice};
 use crowbar_protocol::lever::{Assignment, DelegateAccess, LaunchWorkspace, SavedChoice, SavedMember, TurnDelegate};
+use std::collections::BTreeMap;
 
 pub(super) fn in_system_copy(choice: &Assignment, shown: Option<&Place>) -> bool {
     matches!(choice.workspace, Some(LaunchWorkspace::SystemCopy {})) || shown == Some(&Place::SystemCopy)
-}
-
-pub(super) enum Selection {
-    Current(u64, Box<TurnDelegate>),
-    Earlier {
-        standing: StandingChoices,
-        limits: Vec<TurnDelegate>,
-    },
 }
 
 #[derive(Default)]
@@ -24,22 +17,20 @@ pub(super) struct ChosenTargets<'a> {
     available: Vec<&'a StandingChoice>,
 }
 
-impl Selection {
+impl AssignmentChoices {
     pub(super) fn targets(&self) -> ChosenTargets<'_> {
-        match self {
-            Self::Current(_, target) => ChosenTargets {
-                limits: std::slice::from_ref(target.as_ref()),
-                ..ChosenTargets::default()
-            },
-            Self::Earlier { standing, limits } => ChosenTargets {
-                limits,
-                standing: &standing.saved,
-                available: standing
-                    .saved
-                    .iter()
-                    .filter(|item| !standing.pending && item.remote.is_none() && item.system_copy)
-                    .collect(),
-            },
+        let limits = match &self.current {
+            Some((_, target)) => std::slice::from_ref(target.as_ref()),
+            None => self.limits.as_slice(),
+        };
+        ChosenTargets {
+            limits,
+            standing: &self.saved,
+            available: self
+                .saved
+                .iter()
+                .filter(|item| item.remote.is_none() && item.system_copy)
+                .collect(),
         }
     }
 }
@@ -87,16 +78,10 @@ impl ChosenTargets<'_> {
 }
 
 impl Service {
-    pub(super) fn assignment_selection(&self, request: &DelegateGroup) -> Result<Selection, RequestOutcome> {
-        let record = self.recorded();
-        if let Some((turn, target)) = record.turn_delegate(&request.thread, request.turn).map_err(storage)? {
-            return Ok(Selection::Current(turn, Box::new(target)));
-        }
-        let standing = record
-            .standing_choices(&request.thread, request.turn)
-            .map_err(storage)?;
-        let limits = record.report_limits(&request.thread, request.turn).map_err(storage)?;
-        Ok(Selection::Earlier { standing, limits })
+    pub(super) fn assignment_selection(&self, request: &DelegateGroup) -> Result<AssignmentChoices, RequestOutcome> {
+        self.recorded()
+            .assignment_choices(&request.thread, request.turn)
+            .map_err(storage)
     }
 }
 
@@ -231,34 +216,34 @@ fn keep_refused(
     }
 }
 
-impl Selection {
-    pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed]) {
-        if let Self::Earlier { standing, .. } = self
-            && request.replaces.is_empty()
-        {
-            let chosen = &standing.saved;
-            if !standing.pending && chosen.iter().all(|item| item.remote.is_none()) {
-                let mut remaining: Vec<_> = chosen.iter().collect();
-                request.retries = members
-                    .iter()
-                    .enumerate()
-                    .map(|(index, member)| {
-                        take_retry(&mut remaining, request, index, Some(member)).map(|item| item.task.clone())
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .unwrap_or_default();
-            }
-            return;
+impl AssignmentChoices {
+    pub(super) fn retries(&self, request: &DelegateGroup, members: &[Proposed]) -> BTreeMap<usize, String> {
+        if self.saved.is_empty() || self.saved.iter().any(|item| item.remote.is_some()) {
+            return BTreeMap::new();
         }
+        let mut remaining: Vec<_> = self.saved.iter().collect();
+        let mut retries = BTreeMap::new();
+        for (index, member) in members.iter().enumerate() {
+            let Some(choice) = take_retry(&mut remaining, request, index, Some(member)) else {
+                return BTreeMap::new();
+            };
+            if member.place().is_some() {
+                retries.insert(index, choice.task.clone());
+            }
+        }
+        retries
+    }
+
+    pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed]) {
         let (starts, refused): (Vec<_>, Vec<_>) =
             (0..members.len()).partition(|&index| members[index].place().is_some());
         request.unapproved = refused.iter().map(|&index| (index, None)).collect();
-        match self {
-            Self::Current(turn, target) => request.message_choice = Some((*turn, target.clone())),
-            Self::Earlier { standing, .. } if !refused.is_empty() => {
-                keep_refused(request, members, &standing.saved, &starts, &refused);
-            }
-            Self::Earlier { .. } => {}
+        if self.current.is_some() {
+            request.message_choice.clone_from(&self.current);
+        } else if request.replaces.is_empty() {
+            request.retries = self.retries(request, members);
+        } else if !refused.is_empty() {
+            keep_refused(request, members, &self.saved, &starts, &refused);
         }
     }
 }

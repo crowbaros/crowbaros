@@ -1,7 +1,8 @@
-use super::super::proposed::{Given, Place, Proposed};
+use super::super::proposed::{Given, OfferedPlacement, Place, Proposed};
+use super::super::record::AssignmentChoices;
 use super::super::thread_access::{acts_freely, has_auto};
 use super::choice::Elsewhere;
-use super::selection::{Selection, matches_choice};
+use super::selection::matches_choice;
 use super::{Service, ThreadMeta};
 use crate::store::{DelegateGroup, FleetGroup};
 use crowbar_protocol::lever::{
@@ -17,10 +18,31 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) allowed: bool,
     pub(in crate::service) unreviewed: bool,
     freely: bool,
-    selection: Selection,
+    selection: AssignmentChoices,
 }
 
 impl Proposal {
+    pub(in crate::service) fn offer(&self, members: Vec<Proposed>, replacing: bool) -> OfferedPlacement {
+        let retries = if replacing {
+            Default::default()
+        } else {
+            self.selection.retries(&self.request, &members)
+        };
+        OfferedPlacement { members, retries }
+    }
+
+    pub(in crate::service) fn bind_choices(&mut self, approved: Option<OfferedPlacement>) -> bool {
+        self.allowed = approved.is_some();
+        let retries = approved.map(|placement| {
+            self.members = placement.members;
+            placement.retries
+        });
+        if !self.members.is_empty() {
+            self.selection.apply(&mut self.request, &self.members);
+        }
+        retries.is_none_or(|expected| expected == self.request.retries)
+    }
+
     pub(in crate::service) fn definition_blobs(&self) -> Vec<Option<String>> {
         self.request
             .team_offer
@@ -120,7 +142,7 @@ impl Service {
         if unreviewed {
             work.insert_str(0, "Nothing will review the work of delegates with Full access. Allow this for harnesses without Auto while this thread stays in Auto?\n\n");
         }
-        let mut proposal = Proposal {
+        Ok(Proposal {
             selection,
             work,
             unreviewed,
@@ -129,9 +151,7 @@ impl Service {
             parent,
             request,
             members,
-        };
-        proposal.selection.apply(&mut proposal.request, &proposal.members);
-        Ok(proposal)
+        })
     }
 
     pub(super) fn asks_before_delegating(&self) -> bool {
@@ -260,13 +280,13 @@ impl Service {
 
     pub(in crate::service) fn assignment_card(&self, proposal: &Proposal) -> Option<Card> {
         let request = &proposal.request;
-        let replaced = self.replaced_choice(proposal);
+        let replaced = self.replaced_choice(&proposal.selection, request, &proposal.members);
         let asks_first = self.asks_before_delegating();
         let access_asks = proposal
             .members
             .iter()
             .any(|member| member.needs_the_person(proposal.freely));
-        let pending = matches!(&proposal.selection, Selection::Earlier { standing, .. } if standing.pending);
+        let pending = proposal.selection.pending;
         if !(request.is_outgoing() || asks_first || pending || proposal.unreviewed || access_asks || replaced.is_some())
         {
             return None;
@@ -333,8 +353,28 @@ impl Service {
         })
     }
 
-    fn replaced_choice(&self, proposal: &Proposal) -> Option<Replaced> {
-        let request = &proposal.request;
+    pub(super) fn selection_current(
+        &self,
+        choices: &AssignmentChoices,
+        request: &DelegateGroup,
+        proposed: &[Proposed],
+        allowed: bool,
+    ) -> bool {
+        request.message_choice == choices.current
+            && request
+                .replaces
+                .iter()
+                .all(|id| choices.saved.iter().any(|choice| &choice.task == id))
+            && (request.retries.is_empty() || request.retries == choices.retries(request, proposed))
+            && (allowed || !choices.pending && self.replaced_choice(choices, request, proposed).is_none())
+    }
+
+    fn replaced_choice(
+        &self,
+        choices: &AssignmentChoices,
+        request: &DelegateGroup,
+        members: &[Proposed],
+    ) -> Option<Replaced> {
         let (thread, turn) = (request.thread.as_str(), request.turn);
         let other_group = || {
             self.recorded()
@@ -342,26 +382,23 @@ impl Service {
                 .unwrap_or(true)
                 || self.has_pending_assign(thread, turn, &request.key)
         };
-        let chosen = match &proposal.selection {
-            Selection::Earlier { standing, .. } if standing.pending => return None,
-            Selection::Earlier { standing, .. } => &standing.saved,
-            Selection::Current(_, requested) => {
-                let exact = !request.is_outgoing() && matches_choice(request, &proposal.members, requested);
-                let already_assigned = other_group();
-                if exact && !already_assigned {
-                    return None;
-                }
-                let mut proposed = target_names(&request.assignments);
-                if already_assigned && request.assignments.len() == 1 {
-                    proposed.insert_str(0, "additional assignment: ");
-                }
-                return Some(Replaced {
-                    requested: requested_label(requested),
-                    proposed,
-                    tasks: Vec::new(),
-                });
+        if let Some((_, requested)) = &choices.current {
+            let exact = !request.is_outgoing() && matches_choice(request, members, requested);
+            let already_assigned = other_group();
+            if exact && !already_assigned {
+                return None;
             }
-        };
+            let mut proposed = target_names(&request.assignments);
+            if already_assigned && request.assignments.len() == 1 {
+                proposed.insert_str(0, "additional assignment: ");
+            }
+            return Some(Replaced {
+                requested: requested_label(requested),
+                proposed,
+                tasks: Vec::new(),
+            });
+        }
+        let chosen = &choices.saved;
         let retry = !request.is_outgoing() && !request.retries.is_empty() && !self.has_pending_retry(request);
         if chosen.is_empty() || retry {
             return None;

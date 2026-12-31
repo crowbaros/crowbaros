@@ -1,6 +1,7 @@
 use super::super::delegate_access::{FORBIDS_CHILD, MUST_ASK, continued, continued_mode, give, opened, same_harness};
 use super::super::instances::{AssignmentCheck, CopyOrders, ProjectResult};
 use super::super::proposed::{Given, Place, Proposed};
+use super::super::record::AssignmentChoices;
 use super::super::wire::RequestOutcome;
 use super::copies::{Taken, not_made};
 use super::ordinary::{CHANGED, Giving};
@@ -134,14 +135,24 @@ impl Service {
         requester: &DelegateRequester,
         parent: &ThreadMeta,
         request: &DelegateGroup,
-        shown: Option<&[Proposed]>,
+        check: Option<&AssignmentCheck>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
         let selection = match requester {
             DelegateRequester::Person => None,
             DelegateRequester::Agent { .. } => Some(self.assignment_selection(request)?),
         };
-        let targets = selection.as_ref().map_or_default(super::selection::Selection::targets);
-        self.propose_with_targets(requester, parent, request, shown, targets)
+        let targets = selection.as_ref().map_or_default(AssignmentChoices::targets);
+        let shown = check.map(|check| check.proposed.as_slice());
+        let proposed = self.propose_with_targets(requester, parent, request, shown, targets)?;
+        if let Some(check) = check
+            && (proposed != check.proposed
+                || selection
+                    .as_ref()
+                    .is_some_and(|choices| !self.selection_current(choices, request, &proposed, check.allowed)))
+        {
+            return Err(refused(CHANGED));
+        }
+        Ok(proposed)
     }
 
     pub(super) fn propose_with_targets(
@@ -450,11 +461,7 @@ impl Service {
         if request.fleet.is_some() && !self.allows_paired_work(&request.thread) {
             return Err(refused("The destination thread stopped. Start no new work there."));
         }
-        let mut proposed = self.propose(requester, parent, request, Some(&check.proposed))?;
-        let changed = |(now, shown): (&Proposed, &Proposed)| matches!(now, Proposed::Start { .. }) && now != shown;
-        if proposed.len() != check.proposed.len() || proposed.iter().zip(&check.proposed).any(changed) {
-            return Err(refused(CHANGED));
-        }
+        let mut proposed = self.propose(requester, parent, request, Some(check))?;
         let freely = self.parent_acts_freely(&request.thread, parent);
         if self.needs_unreviewed_consent(&request.thread, parent, &proposed)?
             && !(check.allowed && request.allow_unreviewed.as_ref() == Some(&parent.mode))
@@ -555,7 +562,7 @@ impl Service {
                     } if !access.limited() => Some(mode.clone()),
                     _ => None,
                 };
-                let selected = matches!(requester, DelegateRequester::Person) || index < request.retries.len();
+                let selected = matches!(requester, DelegateRequester::Person) || request.retries.contains_key(&index);
                 let system_copy = !access.limited()
                     && (selected && in_system_copy(choice, None)
                         || check.allowed && check.proposed[index].place() == Some(&Place::SystemCopy));

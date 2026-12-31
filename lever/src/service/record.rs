@@ -52,13 +52,15 @@ use crowbar_protocol::lever::{
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
     QueuedState, RequestLink, RequestState, ShareRequestState, SubagentState, TaskChild, TaskHistory, TaskParent,
-    TaskReport, TaskSummary, TurnFailure, TurnOrigin, TurnState,
+    TaskReport, TaskSummary, TurnDelegate, TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-pub(super) struct StandingChoices {
+pub(super) struct AssignmentChoices {
+    pub(super) current: Option<(u64, Box<TurnDelegate>)>,
+    pub(super) limits: Vec<TurnDelegate>,
     pub(super) saved: Vec<StandingChoice>,
     pub(super) pending: bool,
 }
@@ -2506,31 +2508,26 @@ impl<'a> Recorded<'a> {
         )
     }
 
-    pub(super) fn turn_delegate(
-        &self,
-        thread_id: &str,
-        turn_number: u64,
-    ) -> Result<Option<(u64, crowbar_protocol::lever::TurnDelegate)>, String> {
-        let source = self.turns.report_from(thread_id, turn_number).unwrap_or(turn_number);
-        Ok(self
+    pub(super) fn assignment_choices(&self, thread: &str, turn: u64) -> Result<AssignmentChoices, String> {
+        let source = self.turns.report_from(thread, turn).unwrap_or(turn);
+        let current = self
             .store
-            .turn_delegate(thread_id, source)?
-            .map(|choice| (source, choice)))
-    }
-
-    pub(super) fn standing_choices(&self, thread: &str, turn: u64) -> Result<StandingChoices, String> {
-        Ok(StandingChoices {
-            saved: self.store.standing_choices(thread, turn)?,
+            .turn_delegate(thread, source)?
+            .map(|choice| (source, Box::new(choice)));
+        let (saved, limits) = if current.is_some() {
+            (Vec::new(), Vec::new())
+        } else {
+            (
+                self.store.standing_choices(thread, turn)?,
+                self.store.report_limits(thread, turn)?,
+            )
+        };
+        Ok(AssignmentChoices {
+            current,
+            saved,
+            limits,
             pending: self.journal.standing_choices_wait_for_writes(),
         })
-    }
-
-    pub(super) fn report_limits(
-        &self,
-        thread: &str,
-        turn: u64,
-    ) -> Result<Vec<crowbar_protocol::lever::TurnDelegate>, String> {
-        self.store.report_limits(thread, turn)
     }
 
     pub(super) fn turn_has_other_group(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {

@@ -325,7 +325,7 @@ pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub replaces: Vec<String>,
     #[serde(skip)]
-    pub retries: Vec<String>,
+    pub retries: BTreeMap<usize, String>,
     #[serde(skip)]
     pub unapproved: BTreeMap<usize, Option<TurnDelegate>>,
     #[serde(skip)]
@@ -353,7 +353,7 @@ impl From<DelegateRequest> for DelegateGroup {
             report: request.report,
             assignments: request.assignments,
             replaces: Vec::new(),
-            retries: Vec::new(),
+            retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
             message_choice: None,
         }
@@ -441,7 +441,7 @@ impl DelegateGroup {
             alternatives: false,
             history: None,
             replaces: Vec::new(),
-            retries: Vec::new(),
+            retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
             message_choice: None,
         }

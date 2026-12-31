@@ -438,25 +438,28 @@ impl Service {
                 }
                 let allowed = approval.and_then(|approval| approval.work);
                 self.add_earlier_turns(&mut request)?;
-                let shown = allowed.as_ref().map(|allowed| allowed.members.as_slice());
+                let shown = allowed.as_ref().map(|allowed| allowed.shown.members.as_slice());
                 let mut proposal = self.proposal(parent, request, shown)?;
-                if let Some(allowed) = allowed {
+                let approved = if let Some(allowed) = allowed {
                     if allowed.goal != proposal.request.goal
                         || allowed.text != proposal.work
                         || allowed.definition_blobs != proposal.definition_blobs()
-                        || allowed.members != proposal.members
+                        || allowed.shown.members != proposal.members
                     {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
                     }
-                    if let Some(elsewhere) = allowed.elsewhere {
-                        proposal.members = elsewhere;
-                    }
-                    if proposal.unreviewed
-                        && self.needs_unreviewed_consent(thread, &proposal.parent, &proposal.members)?
-                    {
-                        proposal.request.allow_unreviewed = Some(proposal.parent.mode.clone());
-                    }
-                    proposal.allowed = true;
+                    Some(allowed.elsewhere.unwrap_or(allowed.shown))
+                } else {
+                    None
+                };
+                if !proposal.bind_choices(approved) {
+                    return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
+                }
+                if proposal.allowed
+                    && proposal.unreviewed
+                    && self.needs_unreviewed_consent(thread, &proposal.parent, &proposal.members)?
+                {
+                    proposal.request.allow_unreviewed = Some(proposal.parent.mode.clone());
                 }
                 TaskTool::Give(Box::new(proposal))
             }

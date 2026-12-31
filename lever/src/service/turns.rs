@@ -5513,7 +5513,7 @@ mod tests {
         service.record().save_subagent_stop(&id, &mut log);
         let record = service.recorded();
         assert!(record.stop_pending(None));
-        let choices = record.standing_choices("thread", 2).unwrap();
+        let choices = record.assignment_choices("thread", 2).unwrap();
         assert!(!choices.pending);
         assert!(choices.saved.is_empty());
         assert!(!record.work_stop_pending("thread"));
@@ -5526,7 +5526,7 @@ mod tests {
         service
             .record()
             .retry_stop(crate::service::journal::PendingStop::Queue("other".into()));
-        assert!(service.recorded().standing_choices("thread", 2).unwrap().pending);
+        assert!(service.recorded().assignment_choices("thread", 2).unwrap().pending);
     }
 
     #[test]

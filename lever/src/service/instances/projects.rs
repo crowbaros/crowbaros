@@ -1344,8 +1344,8 @@ impl Service {
                 && (pending.turn != request.turn || pending.key != request.key)
                 && request
                     .retries
-                    .iter()
-                    .any(|id| pending.retries.contains(id) || pending.replaces.contains(id))
+                    .values()
+                    .any(|id| pending.retries.values().any(|other| other == id) || pending.replaces.contains(id))
         })
     }
 

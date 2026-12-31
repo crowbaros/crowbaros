@@ -1,5 +1,7 @@
 use super::*;
 
+mod admission;
+
 fn failed_reader_with_refused_experiment() -> Working {
     let mut work = second_look("parent");
     let reader = asking::asks("opencode", "files-only");
@@ -429,6 +431,7 @@ fn an_unreadable_reviewers_choice_cannot_be_treated_as_no_access_limit() {
     for (path, value) in [
         ("$.choice", json!({})),
         ("$.choice.members", json!([])),
+        ("$.choice.members[0].role", json!("")),
         ("$.choice.members[0].target.model", json!("other")),
     ] {
         let mut work = failed_reviewers(false);
