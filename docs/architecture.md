@@ -1014,7 +1014,8 @@ that takes no other program's word for who is asking.
   A delegate's system copy carries its owner and `delegated` in its record.
   While holding the copy lock, `crowbar` reads that record and binds the
   copy ID to the act as `delegated_copy`, even when the person selects files
-  from a retained copy. Refuse application if the record is unreadable.
+  from a retained copy. Refuse application if the record is unreadable
+  or a delegated copy lacks a valid owner.
   The root helper names the copy in the ask and sets `require_person` on
   the batch. Fulcrum waits for the person's own yes even under a root allowance
   or YOLO mode. The helper checks the full echo and refuses an automatic yes.
@@ -1023,9 +1024,11 @@ that takes no other program's word for who is asking.
   `check_selection` with the ID it will use for the recovery record.
   Lever checks the live assignment, repeats `--prepare` against its original
   digest and compares every edit. It records the ID before confirming that
-  the selection is current. For the person's own selection, `crowbar` checks
-  the copy, digest and edits again. A missing or negative confirmation stops
-  the act. The helper checks the originals once more before changing any file.
+  the selection is current. When the person selects from a retained
+  delegated copy, `crowbar` compares its complete owner record, copy ID,
+  digest and edits with those used for the ask. A missing or negative
+  confirmation stops the act. The helper checks the originals once more
+  before changing any file.
   If it cannot begin the record, `not-applied` confirms no writes began.
   A lost answer gives no such assurance.
   For other selections and undo, allowances still apply. A stop partway

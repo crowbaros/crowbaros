@@ -110,12 +110,20 @@ fn the_persons_direct_apply_of_a_retained_delegated_copy_still_requires_a_person
 }
 
 #[test]
-fn a_retained_delegated_copy_requires_the_same_files_after_approval_and_a_matching_record() {
+fn a_retained_delegated_copy_requires_the_same_owner_and_files_after_approval_and_a_matching_record() {
     use crowbar_ipc::frames::{FramedStream, states_version};
     use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootRequest, SelectionCheck};
     use std::os::unix::net::UnixListener;
 
-    for case in ["approved", "changed", "early", "wrong-record", "invalid-id", "lost"] {
+    for case in [
+        "approved",
+        "changed",
+        "owner",
+        "early",
+        "wrong-record",
+        "invalid-id",
+        "lost",
+    ] {
         let fixture = Fixture::new();
         let owner = fixture.thread("child");
         let id = owner
@@ -134,6 +142,7 @@ fn a_retained_delegated_copy_requires_the_same_files_after_approval_and_a_matchi
         let denied = owner.apply(&socket, &args, &|| false, |_, _| {}).unwrap_err();
         assert_eq!(denied.kind, ErrorKind::PermissionDenied);
         let listener = UnixListener::bind(&socket).unwrap();
+        let source = fixture.copies.store.join(&id).join(RECORD);
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut io = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
@@ -155,10 +164,16 @@ fn a_retained_delegated_copy_requires_the_same_files_after_approval_and_a_matchi
             if case == "changed" {
                 put(&root, "etc/motd", "another\n");
             }
+            if case == "owner" {
+                let mut original: Record = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+                assert_eq!(original.thread.as_deref(), Some("child"));
+                original.thread = Some("other".into());
+                std::fs::write(&source, serde_json::to_vec(&original).unwrap()).unwrap();
+            }
             io.write_frame_before(&json!({"reply":"check_selection","record":record}), deadline)
                 .unwrap();
             let answer: SelectionCheck = io.read_frame_before(deadline).unwrap();
-            assert_eq!(answer.current, !matches!(case, "changed" | "invalid-id"));
+            assert_eq!(answer.current, !matches!(case, "changed" | "owner" | "invalid-id"));
             if answer.current {
                 io.write_frame_before(&json!({"reply":"running"}), deadline).unwrap();
                 if case != "lost" {
@@ -170,7 +185,7 @@ fn a_retained_delegated_copy_requires_the_same_files_after_approval_and_a_matchi
         server.join().unwrap();
         match case {
             "approved" => assert_eq!(result.unwrap().changed, ["/etc/motd"]),
-            "changed" | "invalid-id" => assert_eq!(result.unwrap_err().kind, ErrorKind::Conflict),
+            "changed" | "owner" | "invalid-id" => assert_eq!(result.unwrap_err().kind, ErrorKind::Conflict),
             "early" => assert_eq!(result.unwrap_err().kind, ErrorKind::CorruptState),
             _ => assert!(
                 result
@@ -195,7 +210,17 @@ fn a_damaged_record_cannot_turn_delegated_files_into_an_ordinary_application() {
     let id = owner.create_for(args, &|| false).unwrap().id;
     put(&fixture.root_of(&id), "etc/motd", "hello\n");
     let digest = fixture.changes(&id).digest;
-    std::fs::remove_file(fixture.copies.store.join(&id).join(RECORD)).unwrap();
+    let source = fixture.copies.store.join(&id).join(RECORD);
+    let mut record: Record = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    for owner in [None, Some(String::new()), Some("wrong/owner".into())] {
+        record.thread = owner;
+        std::fs::write(&source, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(
+            to_apply(&fixture, &id, &["/etc/motd"], &digest).unwrap_err().kind,
+            ErrorKind::CorruptState
+        );
+    }
+    std::fs::remove_file(source).unwrap();
     assert_eq!(
         to_apply(&fixture, &id, &["/etc/motd"], &digest).unwrap_err().kind,
         ErrorKind::CorruptState
