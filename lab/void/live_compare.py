@@ -1,5 +1,5 @@
 """Says where the pictures of two sessions differ, and puts each pair side by side."""
-from pathlib import Path
+from collections import Counter
 
 import live_picture
 
@@ -51,19 +51,28 @@ def side_by_side(before, after):
     return [old + BETWEEN * GAP + new for old, new in zip(*columns)]
 
 
+def pictures(folder):
+    """The pictures of a session by the name each was given, or by its number if it has none or shares it."""
+    paths = sorted(folder.glob('[0-9]*.png'))
+    given = Counter(path.stem.partition('-')[2] for path in paths)
+    return {name if name and given[name] == 1 else path.stem: path
+            for path in paths for name in [path.stem.partition('-')[2]]}
+
+
 def compare(before, after, into):
     """Lines that say how each picture of the folder `before` differs from the one of that name in `after`."""
-    names = [{path.name for path in folder.glob('[0-9]*.png')} for folder in (before, after)]
+    paths = [pictures(folder) for folder in (before, after)]
+    names = [set(found) for found in paths]
     lines, same, places = [], 0, {}
-    for name in sorted(names[0] & names[1]):
-        old, new = (live_picture.png_rows((folder / name).read_bytes()) for folder in (before, after))
+    for name in sorted(names[0] & names[1], key=lambda name: paths[1][name].name):
+        old, new = (live_picture.png_rows(found[name].read_bytes()) for found in paths)
         alike = len(old) == len(new) and len(old[0]) == len(new[0])
         parts = areas(old, new) if alike else []
         if alike and not parts:
             same += 1
             continue
         into.mkdir(parents=True, exist_ok=True)
-        path = Path(into) / name
+        path = into / f'{name}.png'
         path.write_bytes(live_picture.png(side_by_side(outlined(old, parts), outlined(new, parts))))
         where = '; '.join(f'x {left} to {right}, y {top} to {bottom}' for left, top, right, bottom in parts) if alike else (
             f'{len(old[0]) // 3}x{len(old)} before, {len(new[0]) // 3}x{len(new)} after')

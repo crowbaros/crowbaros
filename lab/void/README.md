@@ -136,8 +136,8 @@ two hours without a step. Captures, logs and Lever's state stay in
 aside.
 
 The scripted harness follows [`live_script.json`](live_script.json). A message
-with `ask`, `fail`, `crash`, `quick`, `long` or `hold` in it gets that kind of
-turn, and any other gets a short answer. `up --held models` holds the list of
+with `ask`, `fail`, `crash`, `quick`, `long`, `hold` or `remind` in it gets that
+kind of turn, and any other gets a short answer. `up --held models` holds the list of
 Models, and `--held turn` holds the `hold` turn, until `release models` or
 `release turn`. Give `--script` a file of your own for anything else. It
 stands in for OpenCode, so the Model picker shows OpenCode's settings, and its
@@ -161,18 +161,19 @@ lab/void/live_session.py play lab/void/live_drawer.txt --session after
 lab/void/live_session.py compare before after
 ```
 
-`compare` says where each picture differs and puts the pairs that do side by
-side with the difference outlined. A scripted session has a clock of its own
+`compare` pairs pictures by the name `look` gave them, says where each differs
+and puts the pairs that do side by side with the difference outlined. A scripted session has a clock of its own
 that starts at 9:41 on 5 January 2026, so times of day do not differ. `play`
-stops at the first step that fails, and `wait` fails when what it names does
-not come, so a file of steps is also a check. Two plays of one build should
+stops at the first step that fails. `wait` fails when what it names does not
+come, and `run` when its command does, so a file of steps is also a check. Two plays of one build should
 give the same pictures: play a new file twice before you trust it, and end on
 states that stand still. A permission card takes no keys for a moment after it
 appears, so `look` before you answer it with one.
 
-`clock 1h` moves that clock ahead, for ages in the list, reminders and long
-turns. It moves the time of day only: a program that sleeps for an hour still
-sleeps. `logs` prints what each program logged since the last time.
+`clock 1h` moves that clock ahead, for ages in the list, long turns and
+reminders, as in `do new 'send "remind me"' 'wait idle' 'clock 31m' 'wait text
+"The bread is ready"'`. It moves the time of day only: a program that sleeps for
+an hour still sleeps, and files keep their real dates. `logs` prints what each program logged since the last time.
 
 #### Real harnesses
 

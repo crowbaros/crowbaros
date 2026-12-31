@@ -240,7 +240,7 @@ class Session:
         self.clock = INSIDE / 'clock' if (INSIDE / 'clock.so').exists() else None
         if self.clock:
             self.set_clock(FIRST_MINUTE.timestamp() - time.time())
-            self.env.update(LD_PRELOAD=str(INSIDE / 'clock.so'), LIVE_CLOCK=str(self.clock), TZ='UTC')
+            self.env.update(LD_PRELOAD=str(INSIDE / 'clock.so'), LIVE_CLOCK=str(self.clock))
         self.write_settings(harnesses, model, effort, mode)
         self.display = dict({name: value for name, value in self.env.items() if name != 'LD_PRELOAD'}, WAYLAND_DISPLAY=str(display_socket(DISPLAY)))
         self.input = Input(self.display['WAYLAND_DISPLAY'], SIZE)
@@ -621,12 +621,22 @@ class Session:
         return [*said, *live_picture.report(read), *full, f'{samples} samples. Every frame is in {folder}',
                 f"{path} shows {', '.join(map(str, shown))} ms"]
 
+    def redraw(self):
+        """Has the pointer cross a control and come back, since the drawer writes ages anew only as it draws."""
+        for control in self.view()['controls'][:1]:
+            back = self.input.at
+            self.do_hover(control['id'])
+            time.sleep(0.1)
+            self.input.move(*back)
+            self.settled()
+
     def do_clock(self, ahead):
         if not self.clock:
             raise ValueError('A session with a real harness keeps the real time')
         if not re.fullmatch(r'[0-9]+[smhd]', ahead):
             raise ValueError('Move the clock by a number and s, m, h or d, as in 30m')
         self.set_clock(self.ahead + int(ahead[:-1]) * SECONDS[ahead[-1]])
+        self.redraw()
         now = datetime.fromtimestamp(time.time() + self.ahead, timezone.utc)
         return [f'It is {now:%A %d %B %Y, %H:%M:%S}']
 
@@ -656,7 +666,9 @@ class Session:
                 with suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
-            return [*said(), *([f'exit {child.returncode}'] if child.returncode else [])]
+            if child.returncode:
+                raise RuntimeError('\n'.join([f'exit {child.returncode}', *said()]))
+            return said()
 
     def do_app(self, command):
         env = dict(self.env, WAYLAND_DISPLAY=str(self.trusted / 'apps'))
@@ -665,6 +677,7 @@ class Session:
         began = time.monotonic()
         log = INSIDE / 'app.log'
         log.unlink(missing_ok=True)
+        self.read.pop(log.name, None)
         self.spawn('app', shlex.split(command), env, lambda: True)
         while time.monotonic() - began < APP_STARTS:
             if self.children['app'].poll() is not None:
@@ -713,11 +726,9 @@ class Session:
         with suppress(Exception), time_limit(4, 'Looking at what is left'):
             same = self.grab('-t', 'ppm', '-') == before
             still = '. Nothing on the display changed meanwhile' if same else ''
-            self.shots += 1
-            path = INSIDE / f'{self.shots:03}-timeout.png'
-            self.grab(str(path))
+            path = self.take('timeout')
             return TimeoutError('\n'.join([
-                f'{error}{still}', *summary(self.view()), str(path),
+                f'{error}{still}', *summary(self.view()), path,
                 'If the picture does not show the drawer these lines describe, the shell stopped drawing: restart shell']))
         return error
 
@@ -881,7 +892,20 @@ def drive(folder, step, limit):
     return [line.replace(str(INSIDE), str(folder)) for line in answer['ok']]
 
 
-def sandbox(home=None, binds=(), files=(), network=True):
+def etc(zone):
+    """The options that give a sandbox the host's /etc, with `zone` for the time zone if there is one."""
+    if not zone:
+        return ['--ro-bind', '/etc', '/etc']
+    options = ['--dir', '/etc', '--symlink', f'/usr/share/zoneinfo/{zone}', '/etc/localtime']
+    for entry in sorted(Path('/etc').iterdir()):
+        if entry.is_symlink() and entry.name != 'localtime':
+            options += ['--symlink', os.readlink(entry), str(entry)]
+        elif entry.name not in ('localtime', 'passwd'):
+            options += ['--ro-bind-try', str(entry), str(entry)]
+    return options
+
+
+def sandbox(home=None, binds=(), files=(), network=True, zone=None):
     """A bubblewrap command that sees the system's programs, `home` and `binds`, and nothing else of the person's.
 
     Returns the command and the descriptors it reads `files` from. Start it with `OUTER` as its environment, which
@@ -889,7 +913,7 @@ def sandbox(home=None, binds=(), files=(), network=True):
     """
     command = ['bwrap', '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--hostname', 'crowbaros',
                *([] if network else ['--unshare-net']),
-               '--die-with-parent', '--clearenv', '--ro-bind', '/usr', '/usr', '--ro-bind', '/etc', '/etc',
+               '--die-with-parent', '--clearenv', '--ro-bind', '/usr', '/usr', *etc(zone),
                '--ro-bind-try', '/opt', '/opt', '--ro-bind-try', '/var/cache/fontconfig', '/var/cache/fontconfig',
                '--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve', '--proc', '/proc', '--dev', '/dev',
                '--tmpfs', '/tmp', '--perms', '0700', '--tmpfs', str(RUNTIME)]
@@ -1033,7 +1057,8 @@ def keep(request):
         binds += [('ro-bind', path, path) for path in (PROGRAMS, FULCRUM, Path(__file__).resolve().parent, *ASSETS)]
         binds += [('bind', login, HOME / live_accounts.HARNESSES[name].folder) for name, login in logins.items()]
         files = [(HOME / path, text.encode()) for path, text in request['files'].items()]
-        command, descriptors = sandbox(folder / 'home', binds, files, network=request['network'])
+        command, descriptors = sandbox(folder / 'home', binds, files, network=request['network'],
+                                       zone=None if request['network'] else 'UTC')
         alive_until, held = os.pipe()
         driver = [*command, '/usr/bin/python3', '-B', str(Path(__file__).resolve()), 'serve', '--held', str(held),
                   json.dumps(request['session'])]
@@ -1155,12 +1180,15 @@ def read_play(path):
 
 def play(folder, options):
     starts, lines, steps = read_play(options.file)
-    words = [*starts, *(['--no-build'] if options.no_build else [])]
-    up(folder, command_line().parse_args(['up', *words]))
+    start = command_line().parse_args(['up', *starts, *(['--no-build'] if options.no_build else [])])
+    if 'session' in start or 'limit' in start:
+        raise SystemExit('Give --session and --limit to play, not in its file. Nothing was started')
+    up(folder, start)
     try:
         for line, (step, limit) in zip(lines, steps):
             print(f'> {line}'.replace('\n', '\\n'), flush=True)
             show(drive(folder, step, limit or options.limit))
+        drive(folder, ['state', 'connected'], options.limit)
     finally:
         down(folder)
 
@@ -1169,7 +1197,7 @@ def compare(before, after):
     for folder in (before, after):
         if not folder.is_dir():
             raise SystemExit(f'No session named {folder.name} has run')
-    show(live_compare.compare(before, after, after / f'against-{before.name}'))
+    show(live_compare.compare(before, after, unused(after / f'against-{before.name}')))
 
 
 def accounts():
