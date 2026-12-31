@@ -845,7 +845,8 @@ impl Store {
             if self.assignment_paused(thread)? {
                 return Err("This group is paused.".into());
             }
-            self.check_assignment_project(thread, turn)?;
+            self.check_assignment_project(thread, turn)
+                .map_err(|error| error.message().to_owned())?;
             self.save_delegate_source(thread, turn, source)?;
             self.bind_note_inputs(thread, turn, inputs.iter().copied())
         })
@@ -965,7 +966,7 @@ impl Store {
             .map_err(|e| format!("could not find the folder this work was given in: {e}"))
     }
 
-    pub(crate) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {
+    pub(crate) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, ProjectError> {
         self.conn
             .query_row(
                 &format!(
@@ -991,10 +992,10 @@ impl Store {
                 },
             )
             .optional()
-            .map_err(|e| format!("could not check the assignment: {e}"))?
+            .map_err(|e| ProjectError::Storage(format!("could not check the assignment: {e}")))?
             .map(|(id, session, access)| {
                 if id != instance || access != crate::harness::LIMITED_ACCESS.id() {
-                    return Err("The harness or access does not match the assignment.".into());
+                    return Err(ProjectError::Refused("The harness or access does not match the assignment."));
                 }
                 Ok(session)
             })
@@ -1799,7 +1800,7 @@ impl Store {
         message: &str,
         now: i64,
         inputs: &[NoteInput],
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<u64>), String> {
         self.all_or_none("return the results", || {
             self.check_goal_wake(&target.parent, crate::store::GoalWake::Report(&target.group))?;
             let turn = self.create_turn(&target.parent, message, Some(TurnOrigin::TaskResult), now)?;
@@ -1838,7 +1839,7 @@ impl Store {
             self.bind_note_inputs(&target.parent, turn, inputs.iter().copied())?;
             self.conn.execute("UPDATE goal_wakes SET failures=0,held=NULL WHERE group_id=?1", [&target.group])
                 .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
-            Ok(turn)
+            Ok((turn, self.input_assignment(&target.parent, turn)?))
         })
     }
 }

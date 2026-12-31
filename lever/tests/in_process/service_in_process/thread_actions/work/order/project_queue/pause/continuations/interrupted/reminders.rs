@@ -857,3 +857,85 @@ fn ownership_a_personal_turn_still_stopping_at_restart_cannot_release_the_remind
     assert_eq!(plan.working.turn_state(&middle, 2), "stopped");
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 1);
 }
+
+fn wake_after_report(plan: &Plan, thread: &str) {
+    assert_eq!(
+        plan.working
+            .pair
+            .db
+            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [thread])
+            .unwrap(),
+        1
+    );
+}
+
+fn delegate_after_report() -> (Plan, String, String) {
+    let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+    let parent = plan.working.parent.clone();
+    let middle = plan.child(0).unwrap();
+    plan.working.opens(&middle, 1, MODEL);
+    set_reminder(&mut plan, &middle);
+    plan.working.finishes(&middle, 1);
+    plan.working.finishes(&parent, 1);
+    assert!(plan.working.prompt_in(&parent, 2).is_some());
+    plan.working.finishes(&parent, 2);
+    assert_eq!(plan.working.pair.count("task_groups WHERE delivery='delivered'"), 1);
+    wake_after_report(&plan, &middle);
+    assert!(plan.working.prompt_in(&middle, 2).is_some());
+    assert_eq!(plan.working.pair.count("task_input_turns"), 1);
+    let (child, _) = plan.working.child_of(&middle, "index", &assign("opencode"));
+    assert_eq!(control(&mut plan, "stop-group")["code"], "refused");
+    assert!(!plan.working.told_to_stop(&child));
+    (plan, middle, child)
+}
+
+fn refuse_middle(plan: &mut Plan) {
+    let pair = &mut plan.working.pair;
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":pair.project,"allowed":["opencode"]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+}
+
+#[test]
+fn ownership_a_reminder_that_delegates_after_its_report_passes_on_its_assignment() {
+    for (revoke, promote) in [(true, false), (false, false), (true, true)] {
+        let (mut plan, middle, child) = delegate_after_report();
+        set_reminder(&mut plan, &child);
+        plan.working.finishes(&child, 1);
+        if promote {
+            let command = json!({"op":"promote","thread":middle,"task":plan.ids[0]});
+            let reply = by_person(&mut plan.working.pair, &command);
+            assert_eq!(reply["reply"], "ok", "{reply}");
+        }
+        if revoke {
+            refuse_middle(&mut plan);
+        }
+        wake_after_report(&plan, &child);
+        assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke || promote);
+        assert_eq!(follow_up_prompts(&plan, &child), usize::from(!revoke || promote));
+        assert_eq!(
+            plan.working
+                .text("SELECT within_task FROM task_groups WHERE parent_thread=?1", &middle),
+            plan.ids[0]
+        );
+        assert_eq!(plan.row(0)["state"], "done");
+    }
+}
+
+#[test]
+fn ownership_a_reminder_that_delegates_after_its_report_checks_access_on_return() {
+    for revoke in [true, false] {
+        let (mut plan, middle, child) = delegate_after_report();
+        plan.working.finishes(&middle, 2);
+        if revoke {
+            refuse_middle(&mut plan);
+        }
+        plan.working.finishes(&child, 1);
+        assert_eq!(plan.working.prompt_in(&middle, 3).is_some(), !revoke);
+        assert_eq!(plan.working.text(
+            "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number=3", &middle
+        ), plan.ids[0]);
+        assert_eq!(plan.row(0)["state"], "done");
+        assert_eq!(plan.working.pair.count("task_groups WHERE delivery='delivered'"), 2);
+    }
+}

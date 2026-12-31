@@ -285,6 +285,15 @@ impl Store {
         }).optional()).map_err(failed)
     }
 
+    pub(crate) fn pending_goal_return(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2 AND wake_turn IS NOT NULL AND NOT dispatch_attempted",
+            )
+            .and_then(|mut query| query.exists(params![thread, turn as i64]))
+            .map_err(failed)
+    }
+
     pub(super) fn check_goal_dispatch(&self, thread: &str, turn: u64) -> Result<(), String> {
         let Some(reason) = self.goal_wake_hold(thread, GoalWake::Turn(turn))? else {
             return Ok(());

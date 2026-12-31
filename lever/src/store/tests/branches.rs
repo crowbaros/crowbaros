@@ -219,7 +219,7 @@ impl Tree {
             .into_iter()
             .filter_map(|result| result.note_input)
             .collect();
-        let turn = self.store.begin_result_turn(&target, "Results", 23, &inputs).unwrap();
+        let (turn, _) = self.store.begin_result_turn(&target, "Results", 23, &inputs).unwrap();
         Some((turn, tasks))
     }
 

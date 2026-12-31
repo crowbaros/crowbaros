@@ -14,8 +14,8 @@ use super::delegation::{
 };
 use super::instance_resolve::InstanceUse;
 use super::instances::{
-    AssignmentCheck, AutomaticCopy, AutomaticStart, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult,
-    RecoveryCheck, StartCheck, StartCopy,
+    AssignmentAccess, AssignmentCheck, AutomaticCopy, AutomaticStart, DirectoryRequest, FolderRules, ProjectCheck,
+    ProjectResult, RecoveryCheck, StartCheck, StartCopy,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -674,7 +674,8 @@ impl Service {
         Ok(mode == LIMITED_ACCESS.id()
             && self
                 .recorded()
-                .limited_session(thread, instance)?
+                .limited_session(thread, instance)
+                .map_err(|error| error.message().to_owned())?
                 .is_some_and(|review| review.cwd == cwd))
     }
 
@@ -4114,7 +4115,6 @@ impl Service {
             self.require_unpaused(thread, None)?;
         }
         let parked_assignment = match (parsed.requested_thread, origin) {
-            (Some(_), SendOrigin::TaskResult(target, _)) => self.recorded().report_assignment(&target.group),
             (Some(thread), SendOrigin::PrivateInput { source, .. }) => self.recorded().input_assignment(thread, source),
             (Some(thread), SendOrigin::Wait(wait)) => self.recorded().parked_assignment(thread, None, Some(&wait.id)),
             (Some(thread), SendOrigin::Queued { .. }) => {
@@ -4347,7 +4347,7 @@ impl Service {
 
     fn record_turn<'a>(
         &mut self,
-        prepared: PreparedTurn<'a>,
+        mut prepared: PreparedTurn<'a>,
         log: &mut Log,
     ) -> Result<RecordedTurn<'a>, RequestOutcome> {
         let target = &prepared.target;
@@ -4399,6 +4399,10 @@ impl Service {
             SendOrigin::TaskResult(group, inputs) => self
                 .record()
                 .result_turn_begun(group, &request.text, prepared.started_at, inputs)
+                .map(|(turn, assignment)| {
+                    prepared.parked_assignment = assignment;
+                    turn
+                })
                 .map_err(crate::store::BeginTurnError::Storage),
             _ => self.record().turn_begun(
                 &target.thread_id,
@@ -4548,7 +4552,10 @@ impl Service {
     fn returning_to_goal(&self, thread: &str, active: &WorkingTurn) -> bool {
         active.wait_spec.is_some()
             || active.private_input.is_some()
-            || matches!(active.task_context, Some(TaskContext::Report(_)))
+            || matches!(
+                active.task_context,
+                Some(TaskContext::Report(_) | TaskContext::Handoff(Some(_)))
+            ) && !active.from_person
                 && !matches!(
                     self.recorded().goal_turn(thread, active.turn),
                     Ok(crate::store::GoalTurn::Unscoped)
@@ -4567,7 +4574,7 @@ impl Service {
                     active.task_context,
                     active.launch.is_some(),
                     self.returning_to_goal(thread, active)
-                        || active.task_context == Some(TaskContext::Handoff)
+                        || active.task_context == Some(TaskContext::Handoff(None))
                             && self.recorded().has_open_goals(thread).unwrap_or(true),
                 )
             })
@@ -4590,7 +4597,7 @@ impl Service {
                     session: session.to_owned(),
                     folders: self.folder_rules(cwd),
                 }
-            } else if context == Some(TaskContext::Handoff)
+            } else if context == Some(TaskContext::Handoff(None))
                 || context == Some(TaskContext::Report(None)) && !self.recheck_after_pause(&child)
                 || continuation && context.is_none()
             {
@@ -4636,6 +4643,17 @@ impl Service {
         events
     }
 
+    fn handoff_requires_goal_conversation(&self, thread: &str, active: &WorkingTurn) -> Result<bool, String> {
+        if active.task_context != Some(TaskContext::Handoff(None)) {
+            return Ok(false);
+        }
+        let record = self.recorded();
+        let released_wait = active.wait_spec.is_some()
+            && matches!(record.goal_turn(thread, active.turn)?, GoalTurn::Unscoped)
+            && record.task_parent(thread)?.is_some_and(|parent| parent.independent);
+        Ok(!released_wait)
+    }
+
     pub(super) fn checked_goal_prompt(
         &mut self,
         thread: &str,
@@ -4655,7 +4673,7 @@ impl Service {
             let folders = &checked.session;
             let current = result.folder()?;
             if !folders.first()?.is(&current.cwd, &current.identity)
-                || (active.task_context != Some(TaskContext::Handoff) || active.folder.is_some())
+                || (active.task_context != Some(TaskContext::Handoff(None)) || active.folder.is_some())
                     && active.folder != Some(FolderFingerprint::checked(folders))
                 || !self.session_matches_folders(thread, folders)
             {
@@ -4664,7 +4682,11 @@ impl Service {
             self.checked_thread_folder(thread, &active.cwd, checked.projects(), result.checked_copy.as_ref())
                 .ok()
         });
-        if active.task_context == Some(TaskContext::Handoff) {
+        let needs_conversation = match self.handoff_requires_goal_conversation(thread, active) {
+            Ok(required) => required,
+            Err(error) => return self.fail_turn(thread, turn, error, log),
+        };
+        if needs_conversation {
             if let Some(meta) = checked
                 && self.recorded().is_goal_conversation(thread)
             {
@@ -4724,7 +4746,10 @@ impl Service {
                             && !h.is_subagent_session(&session)
                     }) =>
             {
-                if matches!(active.task_context, Some(TaskContext::Report(_))) {
+                if matches!(
+                    active.task_context,
+                    Some(TaskContext::Report(_) | TaskContext::Handoff(_))
+                ) {
                     return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
                 }
                 return self.send_ready_prompt(thread, session, None, log);
@@ -4763,7 +4788,7 @@ impl Service {
         };
         let evidence = match active.task_context {
             Some(TaskContext::Report(_)) => TaskEvidence::Report(turn),
-            Some(TaskContext::Handoff) => TaskEvidence::Handoff(turn),
+            Some(TaskContext::Handoff(_)) => TaskEvidence::Handoff(turn),
             Some(TaskContext::Delegate | TaskContext::FollowUp(_)) | None => return Vec::new(),
         };
         if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
@@ -4773,7 +4798,7 @@ impl Service {
             }
             return self.fail_turn(thread, turn, &message, log);
         }
-        let tasks = if active.task_context == Some(TaskContext::Handoff) && !active.harness_command {
+        let tasks = if active.is_handoff() && !active.harness_command {
             match self.task_handoff(thread, turn, &folder.cwd) {
                 Ok(context) => context,
                 Err(message) => return self.fail_turn(thread, turn, &message, log),
@@ -4879,6 +4904,49 @@ impl Service {
             || record.task_folder_matches(child, folder, TaskEvidence::Assignment(turn))?)
     }
 
+    fn checked_assignment_parents(
+        &self,
+        child: &str,
+        turn: u64,
+        result: &ProjectResult,
+    ) -> Result<AssignmentAccess, crate::harness::Failure> {
+        if result.unanswered {
+            return Err(folder_unchecked());
+        }
+        let current = match self.recorded().assignment_parents(child, turn) {
+            Ok(current) => current,
+            Err(ProjectError::Refused(_)) => return Ok(AssignmentAccess::Withdrawn),
+            Err(error) => return Err(error.message().to_owned().into()),
+        };
+        if !current.iter().eq(result.parents.iter().map(|item| &item.0)) {
+            let retained = current.iter().all(|owner| {
+                result.parents.iter().any(|(prior, _, _)| {
+                    prior.task == owner.task
+                        && prior.child.thread == owner.child.thread
+                        && prior.child.turn <= owner.child.turn
+                })
+            });
+            return Ok(if retained {
+                AssignmentAccess::Retry
+            } else {
+                AssignmentAccess::Withdrawn
+            });
+        }
+        for (owner, rules, checked) in &result.parents {
+            if rules.revision != self.project_revision() {
+                return Ok(AssignmentAccess::Retry);
+            }
+            if checked.assignment_folder_unavailable() {
+                return Err("Lever couldn’t check the task folder. Check that it’s available, then try again.".into());
+            }
+            match self.verify_assignment_parent(&owner.child, rules, checked)? {
+                AssignmentAccess::Current => {}
+                access => return Ok(access),
+            }
+        }
+        Ok(AssignmentAccess::Current)
+    }
+
     pub(super) fn checked_task_prompt(
         &mut self,
         child: &str,
@@ -4899,16 +4967,33 @@ impl Service {
             Ok(crate::store::GoalTurn::Unscoped) => false,
             _ => return self.stop_turn_work(child, Some(turn), false, false, log),
         };
-        if self.parent_starting(child, active) || self.recorded().assignment_paused(child) != Ok(false) {
-            if let Some(active) = self.turns.working_turn_mut(child) {
-                active.dispatch = TurnDispatch::ReadyForFolderCheck;
+        let access = if self.parent_starting(child, active) || self.recorded().assignment_paused(child) != Ok(false) {
+            Ok(AssignmentAccess::Retry)
+        } else if active.parked_assignment().is_some() {
+            self.checked_assignment_parents(child, turn, result)
+        } else {
+            Ok(AssignmentAccess::Current)
+        };
+        match access {
+            Ok(AssignmentAccess::Current) => {}
+            Ok(AssignmentAccess::Retry) => {
+                if let Some(active) = self.turns.working_turn_mut(child) {
+                    active.dispatch = TurnDispatch::ReadyForFolderCheck;
+                }
+                return Vec::new();
             }
-            return Vec::new();
+            Ok(AssignmentAccess::Withdrawn) => {
+                return match self.record().hold_assignment_return(child, turn) {
+                    Ok(Some(reason)) | Err(reason) => self.fail_turn(child, turn, reason, log),
+                    Ok(None) => self.fail_turn(child, turn, "The assignment changed. Give the work again.", log),
+                };
+            }
+            Err(reason) => return self.fail_turn(child, turn, reason, log),
         }
         if matches!(
             active.task_context,
             Some(TaskContext::Delegate | TaskContext::Report(_))
-        ) || active.is_follow_up() && self.limited_slot(child).is_none()
+        ) || (active.is_follow_up() || active.is_handoff()) && self.limited_slot(child).is_none()
         {
             return self.checked_delegate_prompt(child, turn, folders, result, log);
         }
@@ -4922,14 +5007,18 @@ impl Service {
         };
         let session_id = match self.verified_limited_prompt(child, active, folders, result) {
             Ok(Some(sid)) => sid,
+            Err(outcome) if continuation.is_some() && outcome.storage_failure() => {
+                let why = refusal(outcome.reply.as_ref(), "The assignment could not be read.");
+                return self.fail_turn(child, turn, why, log);
+            }
             _ if continuation.is_some() => {
-                let hold = if result
+                let hold = match result
                     .folder()
-                    .is_some_and(|folder| matches!(self.given_folder_matches(child, turn, folder), Ok(true)))
+                    .map(|folder| self.given_folder_matches(child, turn, folder))
                 {
-                    "goal-access"
-                } else {
-                    "goal-folder"
+                    Some(Ok(true)) => "goal-access",
+                    Some(Err(reason)) => return self.fail_turn(child, turn, reason, log),
+                    Some(Ok(false)) | None => "goal-folder",
                 };
                 let reason = self.record().hold_goal_dispatch(child, turn, hold);
                 return self.fail_turn(child, turn, reason, log);
@@ -4944,6 +5033,9 @@ impl Service {
                 return self.fail_turn(child, turn, why, log);
             }
         };
+        if active.is_handoff() {
+            return self.checked_parent_prompt(child, turn, session_id, result.folder(), log);
+        }
         let experiment = self
             .limited_slot(child)
             .is_some_and(|(_, session, _)| session.system_copy);
@@ -5040,7 +5132,7 @@ impl Service {
         if let Some(assigned) = active.parked_assignment() {
             self.recorded()
                 .check_assignment_project(child, assigned)
-                .map_err(|err| error_outcome(ErrorCode::Refused, &err))?;
+                .map_err(|error| error_outcome(error.code(), error.message()))?;
         } else if self.turns.has_open_task(child) || active.is_follow_up() {
             let record = self.recorded();
             let storage = |err: String| error_outcome(ErrorCode::StorageError, &err);
@@ -5050,7 +5142,7 @@ impl Service {
                 let assigned = task.child.ok_or_else(changed)?.turn;
                 record
                     .check_assignment_project(child, assigned)
-                    .map_err(|err| error_outcome(ErrorCode::Refused, &err))?;
+                    .map_err(|error| error_outcome(error.code(), error.message()))?;
                 if !self
                     .given_folder_matches(child, assigned, result.folder().ok_or_else(changed)?)
                     .map_err(storage)?
@@ -5073,15 +5165,18 @@ impl Service {
         let Some(active) = self.turns.working_turn(child) else {
             return Vec::new();
         };
-        let report = matches!(active.task_context, Some(TaskContext::Report(_)));
-        let goal = active.wait_spec.is_some() || report && self.returning_to_goal(child, active);
+        let parent = matches!(
+            active.task_context,
+            Some(TaskContext::Report(_) | TaskContext::Handoff(_))
+        );
+        let goal = active.wait_spec.is_some() || parent && self.returning_to_goal(child, active);
         let session = match self.verified_delegate_session(child, active.into(), folders, result) {
             Ok(session) => session,
-            Err(_) if goal => {
+            Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
+            Err(outcome) if goal && !outcome.storage_failure() => {
                 let reason = self.record().hold_goal_dispatch(child, turn, "goal-access");
                 return self.fail_turn(child, turn, reason, log);
             }
-            Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
                 let why = refusal(outcome.reply.as_ref(), "The session for this work is unavailable.");
                 return self.fail_turn(child, turn, why, log);
@@ -5090,7 +5185,7 @@ impl Service {
         if goal || active.is_follow_up() && active.needs_return_folder() {
             return self.checked_goal_prompt(child, turn, session, result, log);
         }
-        if report {
+        if parent {
             return self.checked_parent_prompt(child, turn, session, result.folder(), log);
         }
         if active.is_follow_up() {
@@ -5632,7 +5727,7 @@ impl Service {
         } else if (target.move_commit.is_some() || target.needs_handoff && !defer_goals)
             && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
         {
-            Some(TaskContext::Handoff)
+            Some(TaskContext::Handoff(parked_assignment))
         } else if matches!(origin, SendOrigin::TaskResult(..))
             && !matches!(self.recorded().read_only_thread(&target.thread_id), Ok(Some(_)))
         {
@@ -5650,7 +5745,8 @@ impl Service {
         let handoff_pending = handoff_prompt.is_some()
             || !is_slash
                 && !defer_goals
-                && (target.handoff_kind == Some(HandoffKind::Tasks) || task_context == Some(TaskContext::Handoff));
+                && (target.handoff_kind == Some(HandoffKind::Tasks)
+                    || matches!(task_context, Some(TaskContext::Handoff(_))));
         if reconnect
             && let Some(session) = target.existing_session_id.as_deref()
             && self.lost_idle_connection(&thread_key, &target.instance_id, session)

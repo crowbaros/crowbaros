@@ -29,15 +29,16 @@ use crate::project::copies::version::StartingPaths;
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentProgress, CheckedFolder,
-    CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage,
-    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop, IncomingAssignment,
-    IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
-    NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
-    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
-    StandingChoice, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary,
-    TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignedTurn, AssignmentAnswer, AssignmentProgress,
+    CheckedFolder, CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread,
+    DiscussionPage, DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop,
+    IncomingAssignment, IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
+    NewThreadMove, NewVideo, NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult,
+    PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget,
+    SavedAccess, SideLink, Speaker, StandingChoice, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
@@ -87,10 +88,10 @@ pub(super) struct Recorder<'a> {
     turns: &'a mut TurnTracker,
 }
 
-pub(super) enum DesktopSource {
+pub(super) enum InputSource {
     Withdrawn,
     Personal,
-    Assigned(Vec<TaskChild>),
+    Assigned(Vec<AssignedTurn>),
 }
 
 pub(super) struct ReadOnlyLink {
@@ -1005,7 +1006,7 @@ impl<'a> Recorded<'a> {
         self.store.assignment_project_matches(child, turn)
     }
 
-    pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
+    pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), ProjectError> {
         self.store.check_assignment_project(child, turn)
     }
 
@@ -1889,33 +1890,58 @@ impl<'a> Recorded<'a> {
                     .any(|parent| self.stop_pending(Some(parent))))
     }
 
-    pub(super) fn desktop_source(&self, thread: &str, turn: u64) -> Result<DesktopSource, String> {
+    pub(super) fn input_source(&self, thread: &str, turn: u64) -> Result<InputSource, String> {
         if self.archived(thread)?
             || self.being_deleted(thread)
             || matches!(self.turn_state(thread, turn)?, None | Some(TurnState::Stopped))
             || self.turn_stop_asked(thread, turn)
             || matches!(self.goal_turn(thread, turn)?, crate::store::GoalTurn::Closed)
         {
-            return Ok(DesktopSource::Withdrawn);
+            return Ok(InputSource::Withdrawn);
         }
-        let owners = self.store.desktop_owners(thread, turn)?;
+        let owners = self.store.authority_owners(thread, turn)?;
         if owners.is_empty() {
-            return Ok(DesktopSource::Personal);
+            return Ok(InputSource::Personal);
         }
         let mut assignments = Vec::with_capacity(owners.len());
         for owner in owners {
             if self.input_owner_stopped(&owner)
                 || !self.assignment_project_matches(&owner.child.thread, owner.child.turn)?
             {
-                return Ok(DesktopSource::Withdrawn);
+                return Ok(InputSource::Withdrawn);
             }
-            assignments.push(owner.child);
+            assignments.push(AssignedTurn {
+                task: owner.task,
+                child: owner.child,
+            });
         }
-        assignments.sort_by(|a, b| a.thread.cmp(&b.thread));
-        if !assignments.iter().any(|child| child.thread == thread) {
-            return Ok(DesktopSource::Withdrawn);
+        assignments.sort_by(|a, b| a.child.thread.cmp(&b.child.thread));
+        if !assignments.iter().any(|owner| owner.child.thread == thread) {
+            return Ok(InputSource::Withdrawn);
         }
-        Ok(DesktopSource::Assigned(assignments))
+        Ok(InputSource::Assigned(assignments))
+    }
+
+    pub(super) fn assignment_parents(&self, thread: &str, turn: u64) -> Result<Vec<AssignedTurn>, ProjectError> {
+        let Some(assigned) = self
+            .turns
+            .working_turn(thread)
+            .filter(|active| active.turn == turn)
+            .and_then(super::turns::WorkingTurn::parked_assignment)
+        else {
+            return Ok(Vec::new());
+        };
+        let changed = || ProjectError::Refused("The assignment changed. Give the work again.");
+        let InputSource::Assigned(mut owners) = self.input_source(thread, turn).map_err(ProjectError::Storage)? else {
+            self.check_assignment_project(thread, assigned)?;
+            return Err(changed());
+        };
+        let leaf = owners
+            .iter()
+            .position(|owner| owner.child.thread == thread && owner.child.turn == assigned)
+            .ok_or_else(changed)?;
+        owners.remove(leaf);
+        Ok(owners)
     }
 
     pub(super) fn harness_source_stopped(&self, thread: &str, turn: u64) -> bool {
@@ -1924,10 +1950,6 @@ impl<'a> Recorded<'a> {
                 Ok(owners) => owners.iter().any(|owner| self.input_owner_stopped(owner)),
                 Err(_) => true,
             }
-    }
-
-    pub(super) fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
-        self.store.report_assignment(group)
     }
 
     pub(super) fn parked_assignment(
@@ -2268,7 +2290,7 @@ impl<'a> Recorded<'a> {
         self.store.exchanges_messages(group)
     }
 
-    pub(super) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {
+    pub(super) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, ProjectError> {
         self.store.limited_session(thread, instance)
     }
 
@@ -3675,6 +3697,13 @@ impl<'a> Recorder<'a> {
         self.store.set_side_mode(side, mode, own, unix_now())
     }
 
+    pub(super) fn hold_assignment_return(&mut self, thread: &str, turn: u64) -> Result<Option<String>, String> {
+        Ok(self
+            .store
+            .pending_goal_return(thread, turn)?
+            .then(|| self.hold_goal_dispatch(thread, turn, "goal-access")))
+    }
+
     pub(super) fn hold_goal_dispatch(&mut self, thread: &str, turn: u64, fallback: &str) -> String {
         let reason = self
             .store
@@ -3905,7 +3934,7 @@ impl<'a> Recorder<'a> {
         message: &str,
         now: i64,
         inputs: &[NoteInput],
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<u64>), String> {
         self.turns
             .remember_parent(&target.parent, self.store.task_for_child(&target.parent)?.as_ref());
         let turn = self.store.begin_result_turn(target, message, now, inputs)?;

@@ -14,6 +14,15 @@ fn change(plan: &mut Plan, op: &str) {
     assert_eq!(reply["reply"], "ok", "{op} {reply}");
 }
 
+fn set_reminder(plan: &mut Plan, child: &str) {
+    let reply = plan.working.calls_tool(
+        child,
+        "set_wait",
+        json!({"on":"time","in_minutes":60,"note":"Check the chapter."}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
 fn queue(plan: &mut Plan, child: &str, message: &str) {
     plan.working.pair.harness.set_decline_steer(true);
     let follow = json!({"op":"send","thread":child,"text":message});

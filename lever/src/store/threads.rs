@@ -334,7 +334,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                               CROSS JOIN tasks b ON b.id=w.id CROSS JOIN task_groups o ON o.id=b.group_id
                              WHERE NOT (f.summary->>'$.independent')
                                AND (b.stop_scope IS NOT NULL OR f.summary->>'$.state'='stopping'
-                                 OR (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed' AND NOT g.report_only_stop
+                                 OR (EXISTS (SELECT 1 FROM stopped_assignments WHERE id=t.id)
                                      OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id AND p.member=b.id))
                                     AND f.summary->>'$.state'='outcome-unknown')
                         )
@@ -345,7 +345,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             'stop_unconfirmed',EXISTS (SELECT 1 FROM paired_stops WHERE state='outcome-unknown')
                                OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id
                                    AND (p.lost='stop-unconfirmed' OR p.lost='closed' AND
-                                       (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed' AND NOT g.report_only_stop))),
+                                       EXISTS (SELECT 1 FROM stopped_assignments WHERE id=t.id))),
                             'working',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
                                        WHERE t.ended_at IS NULL AND b.id<>t.id AND b.state='working'),
                             'starting',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id

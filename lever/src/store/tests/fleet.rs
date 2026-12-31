@@ -134,7 +134,7 @@ fn equal_targets_keep_their_own_machines_limits_across_a_group_report() {
         }
         let mut target = ready.unwrap();
         target.tasks = receipts.iter().map(|receipt| receipt.id.task.clone()).collect();
-        let returned = store.begin_result_turn(&target, "Results", 15, &[]).unwrap();
+        let (returned, _) = store.begin_result_turn(&target, "Results", 15, &[]).unwrap();
         let limits = store.report_limits("parent", returned).unwrap();
         let access: Vec<_> = limits.iter().map(|limit| limit.access).collect();
         assert_eq!(access, named.then_some(FilesOnly).as_slice());
