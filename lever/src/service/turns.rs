@@ -6263,7 +6263,7 @@ mod tests {
         let mut log = Log::open(dir.0.join("test.log")).unwrap();
         start_prompt(&mut service, 2);
         assert!(service.track_command("thread", 2, None, "build", &ActState::Background));
-        let asked = Instant::now() - service.stop_timeout;
+        let asked = Instant::now().checked_sub(service.stop_timeout).unwrap();
         assert_eq!(
             service.turns.ask_moved_commands_to_stop("thread", Some(2), asked),
             ["build"]
