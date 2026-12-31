@@ -19,11 +19,13 @@ const PAGE_SIZE: usize = 16;
 const RECOVERING: &str = r#"{"recovering":1}"#;
 const INTERRUPTED_VACANCY: &str = r#"{"recovering":2}"#;
 const REPOPULATED: &str = r#"{"recovering":1,"absent":true,"vacant":false}"#;
-const MARK_GROUPS: &str = "UPDATE meta SET value=json_patch(value,?2)
-    WHERE key GLOB 'process_group:*' AND (?1 IS NULL OR key=?1)";
+const MARK_GROUPS: &str = "UPDATE meta SET value=json_insert(value,'$.recovering',1)
+    WHERE key GLOB 'process_group:*'";
 const REPLACE_GROUP_MARKS: &str = "INSERT OR REPLACE INTO meta(key,value)
-    SELECT key,json_patch(value,?2) FROM meta
-    WHERE key GLOB 'process_group:*' AND (?1 IS NULL OR key=?1)";
+    SELECT key,json_insert(value,'$.recovering',1) FROM meta WHERE key GLOB 'process_group:*'";
+const MARK_GROUP: &str = "UPDATE meta SET value=json_patch(value,?2) WHERE key=?1";
+const REPLACE_GROUP_MARK: &str = "INSERT OR REPLACE INTO meta(key,value)
+    SELECT key,json_patch(value,?2) FROM meta WHERE key=?1";
 const USES_COPY: &str = "copy_id=?1 OR cwd=?2 OR (cwd>=?2||'/' AND cwd<?2||'0')
     OR id IN (SELECT w.thread FROM shared_copy_folders w JOIN threads t ON t.id=w.thread AND t.cwd=w.cwd
               WHERE w.copy_id=?1)";
@@ -79,9 +81,7 @@ impl Store {
         let failed = |e| format!("could not save control group recovery: {e}");
         let guard = self.conn.unchecked_transaction().map_err(failed)?;
         let saved = self.saved_groups()?;
-        let marked = guard
-            .execute(statement, params![None::<&str>, RECOVERING])
-            .map_err(failed)?;
+        let marked = guard.execute(statement, []).map_err(failed)?;
         if marked != saved.len() {
             return Err("Could not mark all control groups for recovery.".into());
         }
@@ -137,10 +137,10 @@ impl Store {
     }
 
     fn mark_group(&self, key: &str, mark: &str) -> bool {
-        if self.group_updated_or_absent(key, self.conn.execute(MARK_GROUPS, [key, mark])) {
+        if self.group_updated_or_absent(key, self.conn.execute(MARK_GROUP, [key, mark])) {
             return true;
         }
-        let _ = self.conn.execute(REPLACE_GROUP_MARKS, [key, mark]);
+        let _ = self.conn.execute(REPLACE_GROUP_MARK, [key, mark]);
         false
     }
 
