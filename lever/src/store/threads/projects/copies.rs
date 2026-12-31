@@ -172,11 +172,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT substr(key,length('process_group:')+1),
-                        CASE WHEN json_extract(value,'$.absent') AND json_extract(value,'$.vacant') THEN value
-                             WHEN json_extract(value,'$.recovering')
-                             THEN json_set(value,'$.absent',json('true'),'$.vacant',json('false'))
-                             ELSE value END
+                "SELECT substr(key,length('process_group:')+1),value
                  FROM meta WHERE key GLOB 'process_group:*'",
             )
             .map_err(failed)?;

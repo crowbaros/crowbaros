@@ -589,19 +589,7 @@ fn sibling_after_failed_release() -> (Service, PathBuf, PathBuf, rusqlite::Conne
          WHEN NEW.key='process_group:thread' BEGIN SELECT RAISE(ABORT,'full'); END;",
     )
     .unwrap();
-    let mut groups = crate::cgroup::CgroupManager::init(dir.join("groups"), &mut log);
-    let owners = service.store.project_action_owners().unwrap();
-    let mut updates = None;
-    service
-        .store
-        .recover_groups(|saved| {
-            let observed = groups.recover_work(&owners, saved);
-            updates = Some(observed.clone());
-            observed
-        })
-        .unwrap_err();
-    groups.retry_unsaved_vacancies(&service.store.saved_groups().unwrap(), updates.unwrap());
-    service.set_cgroups(groups);
+    fail_recovery(&mut service, &dir, &mut log);
     assert!(service.cgroups.action_uses_copy("book", "draft"));
     (service, dir, group, db)
 }
@@ -982,4 +970,120 @@ fn machine_activity_moving_after_vacancy_cleans_only_the_original_session() {
         assert_eq!(session.exists(), replaced);
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+fn fail_recovery(service: &mut Service, dir: &Path, log: &mut Log) {
+    let mut groups = crate::cgroup::CgroupManager::init(dir.join("groups"), log);
+    let owners = service.store.project_action_owners().unwrap();
+    let mut updates = None;
+    service
+        .store
+        .recover_groups(|saved| {
+            let observed = groups.recover_work(&owners, saved);
+            updates = Some(observed.clone());
+            observed
+        })
+        .unwrap_err();
+    groups.retry_unsaved_vacancies(&service.store.saved_groups().unwrap(), updates.unwrap());
+    service.set_cgroups(groups);
+}
+
+#[test]
+fn machine_activity_a_saved_drain_survives_a_failed_replacement_write() {
+    for batch in [false, true] {
+        let (mut service, dir, mut log, group) = drained_project_leaf();
+        fs::rename(&group, dir.join("original")).unwrap();
+        fs::create_dir(&group).unwrap();
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        refuse_group_writes(&db);
+        if batch {
+            fail_recovery(&mut service, &dir, &mut log);
+        } else {
+            check_finished(&mut service, &mut log);
+        }
+        db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+        if !batch {
+            recover(&mut service, dir.join("groups"), &mut log);
+        }
+        check_finished(&mut service, &mut log);
+        service.prepare_work_group(THREAD).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn machine_activity_lost_access_after_a_failed_drain_check_cannot_hide_a_late_worker() {
+    for batch in [false, true] {
+        let (mut service, dir, mut log, group) = drained_project_leaf();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        refuse_group_writes(&db);
+        fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+        if batch {
+            fail_recovery(&mut service, &dir, &mut log);
+        } else {
+            check_unknown(&mut service, &mut log);
+        }
+        db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+        fs::write(group.join("cgroup.events"), "unavailable\n").unwrap();
+        for _ in 0..2 {
+            recover(&mut service, dir.join("groups"), &mut log);
+            check_unknown(&mut service, &mut log);
+        }
+        assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        check_finished(&mut service, &mut log);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn machine_activity_a_failed_recovery_remembers_a_replacement_until_it_can_save() {
+    let (mut service, dir, mut log, group) = drained_project_leaf();
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    refuse_group_writes(&db);
+    replace(&dir, &group, true);
+    fail_recovery(&mut service, &dir, &mut log);
+    fs::remove_dir_all(&group).unwrap();
+    fs::rename(dir.join("prior"), &group).unwrap();
+    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    check_finished(&mut service, &mut log);
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    assert!(service.prepare_work_group(THREAD).is_err());
+    assert!(fs::read(group.join("cgroup.kill")).unwrap().is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_healthy_retry_confirms_an_unchanged_drain() {
+    let (mut service, dir, mut log, _) = drained_project_leaf();
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    refuse_group_writes(&db);
+    fail_recovery(&mut service, &dir, &mut log);
+    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    check_finished(&mut service, &mut log);
+    service.release_drained_copies();
+    recover(&mut service, dir.join("missing"), &mut log);
+    check_finished(&mut service, &mut log);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn machine_activity_a_refused_start_after_cleanup_can_retry_after_restart() {
+    let (mut service, dir, mut log) = fixture();
+    let group = attached_group(&mut service, &dir);
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    fs::rename(&group, dir.join("removed")).unwrap();
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    refuse_group_writes(&db);
+    assert!(service.prepare_work_group(THREAD).is_err());
+    db.execute_batch("DROP TRIGGER refuse_save").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    recover(&mut service, dir.join("groups"), &mut log);
+    check_finished(&mut service, &mut log);
+    assert!(service.prepare_work_group(THREAD).unwrap().unwrap().starts_with(&group));
+    fs::remove_dir_all(dir).unwrap();
 }

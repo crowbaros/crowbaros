@@ -1255,7 +1255,10 @@ that takes no other program's word for who is asking.
   copy can complete recovery for that thread only while its original
   group and project are still verified. If Lever cannot mark the records,
   it stops before accepting work. An interrupted recovery leaves marked
-  placements unusable. Once the kernel confirms the group is empty, new work can
+  placements unusable. A mark on a previously empty group preserves
+  that evidence for the next check. Keep the group unresolved while
+  it cannot be inspected. A verified replacement retires the earlier
+  identity. Once the kernel confirms the group is empty, new work can
   claim it and record a fresh placement. If Lever can read the thread
   groups but cannot create a new one, it still recovers the earlier
   workers. If the groups cannot be inspected, new starts in threads

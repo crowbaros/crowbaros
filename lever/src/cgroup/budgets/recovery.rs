@@ -29,6 +29,7 @@ pub(crate) struct SavedGroup {
 enum SavedIdentity {
     Recorded,
     Unverified,
+    InterruptedDrain,
     Drained,
     Vacant,
 }
@@ -38,11 +39,15 @@ impl SavedIdentity {
         matches!(self, Self::Drained | Self::Vacant)
     }
 
+    fn previously_drained(self) -> bool {
+        matches!(self, Self::Drained | Self::InterruptedDrain)
+    }
+
     fn after(self, observation: Unresolved) -> Self {
         match observation {
             Unresolved::Drained => Self::Drained,
             Unresolved::Vacant => Self::Vacant,
-            Unresolved::Displaced if self.vacant() => Self::Vacant,
+            Unresolved::Displaced if self.vacant() || self == Self::InterruptedDrain => Self::Vacant,
             Unresolved::Repopulated | Unresolved::Displaced => Self::Unverified,
             Unresolved::Unreadable => self,
         }
@@ -55,15 +60,18 @@ struct IdentityFlags {
     absent: Option<bool>,
     #[serde(default)]
     vacant: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovering: Option<u8>,
 }
 
 impl From<IdentityFlags> for SavedIdentity {
     fn from(flags: IdentityFlags) -> Self {
-        match (flags.absent, flags.vacant) {
-            (None | Some(false), false) => Self::Recorded,
-            (Some(true), true) => Self::Vacant,
-            (Some(false), true) => Self::Drained,
-            (Some(true), false) | (None, true) => Self::Unverified,
+        match (flags.absent, flags.vacant, flags.recovering) {
+            (None | Some(false), false, None) => Self::Recorded,
+            (Some(true), true, _) => Self::Vacant,
+            (Some(false), true, None) => Self::Drained,
+            (Some(false), true, Some(_)) => Self::InterruptedDrain,
+            _ => Self::Unverified,
         }
     }
 }
@@ -72,7 +80,8 @@ impl From<SavedIdentity> for IdentityFlags {
     fn from(identity: SavedIdentity) -> Self {
         Self {
             absent: Some(matches!(identity, SavedIdentity::Unverified | SavedIdentity::Vacant)),
-            vacant: identity.vacant(),
+            vacant: identity.vacant() || identity == SavedIdentity::InterruptedDrain,
+            recovering: (identity == SavedIdentity::InterruptedDrain).then_some(1),
         }
     }
 }
@@ -287,10 +296,10 @@ impl SavedGroup {
                         Err(Unresolved::Drained)
                     }
                     GroupState::Empty | GroupState::Missing => Err(Unresolved::Vacant),
-                    GroupState::Populated if same_leaf && self.identity == SavedIdentity::Drained => {
+                    GroupState::Populated if same_leaf && self.identity.previously_drained() => {
                         Err(Unresolved::Repopulated)
                     }
-                    GroupState::Unavailable if same_leaf && self.identity == SavedIdentity::Drained => {
+                    GroupState::Unavailable if same_leaf && self.identity.previously_drained() => {
                         Err(Unresolved::Unreadable)
                     }
                     _ => Err(Unresolved::Displaced),
@@ -539,8 +548,25 @@ impl CgroupManager {
         saved: &HashMap<String, SavedGroup>,
         updates: Vec<(String, Option<SavedGroup>)>,
     ) {
+        for (id, observed) in &mut self.groups.unverified {
+            if saved
+                .get(id)
+                .is_some_and(|prior| prior.identity == SavedIdentity::InterruptedDrain && prior.copy.is_none())
+                && observed.identity != SavedIdentity::InterruptedDrain
+            {
+                observed.pending_observation = true;
+            }
+        }
         for (id, update) in updates {
             let Some(prior) = saved.get(&id) else { continue };
+            if self
+                .groups
+                .unverified
+                .get(&id)
+                .is_some_and(|group| group.pending_observation)
+            {
+                continue;
+            }
             let copy_cleared = update
                 .as_ref()
                 .is_some_and(|next| prior.copy.is_some() && next.copy.is_none());
