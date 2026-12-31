@@ -37,7 +37,7 @@ records, with no Lever and on any compositor that has layer shell, for design
 work. It is built only with the `gallery` feature, which Base never builds:
 
 ```sh
-cargo run --release --locked --features gallery -- --drawer-gallery thread \
+cargo run --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
@@ -123,10 +123,9 @@ image and runs the shell as Base runs it, on a copy of that image. On Base the
 shell runs as its own service account, `crowbar-shell`, and connects to the
 compositor's shell socket and control channel, which take the shell's user ID
 alone.
-The [development guide](../../docs/development/local-vms.md) also describes a
-nested, same-user rendering experiment, which runs no launcher service and has
-no separate accounts. The shell needs Base's launcher service, so that
-experiment starts an app and not the shell.
+A [live session](../../lab/void/README.md#drive-a-live-session) runs the shell
+with Lever and nested Fulcrum as one user, with no launcher service and no
+separate accounts.
 
 The [RTX 5060 record](../../docs/research/fulcrum-rtx-5060-2026-11-20.md)
 shows the shell on Fulcrum on real hardware.

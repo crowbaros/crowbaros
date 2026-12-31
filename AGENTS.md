@@ -39,8 +39,13 @@ For a change to what a person sees or does, check the result against the
 [design system](DESIGN.md) and the [craft guide](docs/design-craft.md).
 Start with the
 [desktop feature map](lab/void/README.md#check-a-desktop-change).
-Choose the shortest route that reaches the changed behavior. Run one
-check at a time from the repository root.
+Choose the shortest route that reaches the changed behavior. For the
+Agent drawer and Lever, start with a
+[live session](lab/void/README.md#drive-a-live-session): it runs the real
+programs without a guest, takes one step at a time, and shows an edit in
+seconds. Use a real harness there when the change touches one and the
+person agrees to spend quota. Run one check at a time from the repository
+root.
 
 For a speed claim, follow the lab guide's
 [launch](lab/void/README.md#measure-launch-performance) or

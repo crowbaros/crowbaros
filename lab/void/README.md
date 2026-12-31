@@ -8,6 +8,14 @@ keeps the checks and the code that drives a guest.
 
 ## Check a desktop change
 
+Pick the quickest route that can show the change:
+
+| To see | Use | What it cannot show |
+| --- | --- | --- |
+| How the drawer looks in one state | The [drawer gallery](../../apps/shell/README.md), a named scene from fixed records | Anything that needs an answer from Lever |
+| How the drawer behaves, step by step | A [live session](#drive-a-live-session), with a scripted or a real harness | Accounts, the launcher, the portal, the lock, the keyring |
+| Those, a fixed path through a feature, or evidence for a pull request | The checks below | |
+
 From the repository root, run one check at a time. The
 [project gallery](#prepare-a-gallery-host) runs directly on the host.
 The desktop and compositor checks drive a disposable guest with QEMU input.
@@ -85,6 +93,99 @@ The full check visits every Settings page before trying Light. The focused
 Appearance check opens the gallery directly. A new interaction outside
 the scripted path still needs a step in the relevant [scenario](scenarios/)
 and a capture of its result.
+
+### Drive a live session
+
+`live_session.py` runs the real drawer, Lever and Fulcrum on a private
+display, with no guest. You take one step at a time and see the result.
+
+```sh
+lab/void/live_session.py up
+lab/void/live_session.py do new 'send "Please look at the folder"' 'wait idle' look
+lab/void/live_session.py reload
+lab/void/live_session.py down
+```
+
+`look` prints the thread, its last turn, anything the turn says beside its
+answer, and the ID of every control, then captures the drawer. Open the
+picture: the text says what the shell holds, and only the picture shows how it
+looks. `press` takes one of those IDs. Items of an open menu have none, so use
+`click` with a point from `shot`, or the keyboard. `reload` builds, restarts
+what changed and shows the same thread again. `--help` lists every step.
+
+| To try | Steps |
+| --- | --- |
+| A permission request, after `up --mode ask-first` | `do new 'send "ask me"' 'wait request' look` |
+| A failed turn | `do new 'send "please fail"' 'wait idle' look` |
+| Stop, after `up --held turn` | `do new 'send "hold"' 'wait text "Before the hold"' 'press stop' 'wait idle' look` |
+| The list of threads and back | `do 'press threads' look 'press list-back'` |
+| The drawer as a window and back | `do 'press pop-out' 'wait state popped_out true' look 'press dock'` |
+
+`send` types a message, presses Enter and says whether it started a turn,
+joined one or waits behind one. `wait idle` then waits for the turn to end.
+Each step has a time limit, which `--limit` changes. One that runs out prints
+and captures what the drawer shows. Interrupting the command cancels its step.
+
+Several sessions can run at once: name each with `--session`. One ends after
+two hours without a step. Captures, logs and Lever's state stay in
+`.lab/live/<session>/`, and starting again under the same name moves them
+aside.
+
+The scripted harness follows [`live_script.json`](live_script.json). A message
+with `ask`, `fail`, `crash`, `quick`, `long` or `hold` in it gets that kind of
+turn, and any other gets a short answer. `up --held models` holds the list of
+Models, and `--held turn` holds the `hold` turn, until `release models` or
+`release turn`. Give `--script` a file of your own for anything else. It
+stands in for OpenCode, so the Model picker shows OpenCode's settings.
+
+`motion 2 send "A long one"` takes a step and watches the drawer until two
+seconds after it. It says when the drawer changed and how far content moved,
+counts the times it came straight back, and puts up to eight frames side by
+side in one picture. Use it for text that jumps, which a still cannot show.
+
+#### Real harnesses
+
+Many faults show only with a real harness and Model:
+
+```sh
+lab/void/live_session.py accounts
+lab/void/live_session.py up --harness claude --harness codex
+```
+
+These turns spend the quota of the person signed in. Use them when that person
+asked for it or the change touches a harness, and keep messages few and short.
+New threads start with a low-cost Model. `--model` and `--effort` choose
+another.
+
+| Harness | How it signs in |
+| --- | --- |
+| `claude`, `codex`, `antigravity` | A login of the lab's own, if the person made one with `live_session.py sign-in <harness>`. It stays in `~/.local/state/crowbaros-lab/accounts/`, and one session at a time can use it. |
+| `claude`, `codex` | Otherwise the gateway and key in the person's own CLI settings, if there is one. The key is handed over in memory, and hooks, servers and instructions in those settings stay behind. |
+| `opencode` | Free hosted Models, with no account |
+
+A session never uses the login that the person's own CLI refreshes, since
+using it in two places can end it in both.
+
+Everything runs in a bubblewrap sandbox with a home folder of its own and a
+sample project, `~/Projects/Reading`. The person's files, environment, session
+bus and keyring are out of reach. A scripted session has no network. A real
+harness has the host's, which reaches services on its loopback address too,
+and what it runs can read the key or login it was given. Keep raw captures and
+transcripts out of Git.
+
+#### Watch it
+
+`up --window` shows the session in a window on the display `WAYLAND_DISPLAY`
+names, where a person can watch or take over. Only the sandbox that draws the
+window reaches that display, never the one the harness runs in.
+
+#### What it cannot show
+
+One user runs every program, so checks between accounts are not exercised.
+There is no launcher service, so saved themes, text size and starting apps are
+missing. Software draws the display, so use the [timing
+checks](#measure-interaction-performance) for any claim about speed. The host
+needs `bwrap`, `sway`, `grim` and `xkbcli`.
 
 ### Measure launch performance
 
@@ -1687,6 +1788,7 @@ tell us whether a live Model would notice or correct the defect.
 | Path | Contents |
 | --- | --- |
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
+| `live_session.py` | Runs and drives a [live session](#drive-a-live-session), with `live_input.py` for its keyboard and pointer, `live_picture.py` to read captured frames, `live_accounts.py` for sign-in and `live_script.json` for the scripted harness |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
