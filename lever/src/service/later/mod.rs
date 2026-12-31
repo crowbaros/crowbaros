@@ -42,7 +42,7 @@ use super::wire::{
     unix_now,
 };
 use crate::log::Log;
-use crate::store::{WaitPlanCheck, WaitRecord};
+use crate::store::{WaitLift, WaitPlanCheck, WaitRecord};
 use crate::sys::{self, PidFd, ProcessExitStatus};
 use crowbar_protocol::lever::{ErrorCode, Reply as WireReply, TaskChild, TurnState, WaitWire};
 use serde_json::{Value, json};
@@ -1384,21 +1384,22 @@ impl Service {
     /// A wait for once whose time passed, or whose process ended, while it
     /// was held stays held as `passed`: what came then starts no turn.
     pub(super) fn lift_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        self.lift_selected_waits(thread_id, WaitLift::Message, log)
+    }
+
+    pub(super) fn lift_selected_waits(&mut self, thread_id: &str, lift: WaitLift, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         let now = unix_now();
         let mut broadcasts = self.refresh_wait_clock(now, log);
-        let mut held = match self.store.waits(Some(thread_id)) {
-            Ok(waits) => waits
-                .into_iter()
-                .filter(WaitRecord::lifts_on_message)
-                .collect::<Vec<_>>(),
+        let mut held = match self.store.waits_to_lift(thread_id, lift) {
+            Ok(waits) => waits,
             Err(err) => {
                 store_failed(log, &err);
                 return broadcasts;
             }
         };
         if !held.is_empty() {
-            let hidden = match self.record().recheck_wait_plans(WaitPlanCheck::Lift(thread_id)) {
+            let hidden = match self.record().recheck_wait_plans(WaitPlanCheck::Lift(thread_id, lift)) {
                 Ok(hidden) => hidden,
                 Err(err) => {
                     store_failed(log, &err);
@@ -1449,7 +1450,11 @@ impl Service {
                 }
             }
         }
-        let lifted = match self.store.lift_waits(thread_id, now) {
+        let result = match lift {
+            WaitLift::Message => self.store.lift_waits(thread_id, now),
+            WaitLift::DeferredSteer => self.store.lift_selected_waits(thread_id, now, lift),
+        };
+        let lifted = match result {
             Ok(lifted) => lifted,
             Err(err) => {
                 store_failed(log, &err);

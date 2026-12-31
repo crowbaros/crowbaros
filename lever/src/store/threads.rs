@@ -961,6 +961,17 @@ impl Store {
             .map_err(|e| format!("could not check the groups in the thread Stop: {e}"))
     }
 
+    fn stop_deferred_steer(&self, thread: &str, turn: Option<u64>) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM meta WHERE key IN (SELECT key FROM deferred_steers
+                     WHERE thread_id=?1 AND (?2 IS NULL OR turn_number=?2))",
+                params![thread, turn.map(|n| n as i64)],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not stop the pending message: {e}"))
+    }
+
     pub(crate) fn stop_tasks_and_inputs(
         &self,
         thread: Option<&str>,
@@ -974,6 +985,7 @@ impl Store {
             true,
             || {
                 for input in input_turns {
+                    self.stop_deferred_steer(&input.thread, Some(input.turn))?;
                     self.conn
                         .execute(
                             "UPDATE tasks SET stop_scope='task'

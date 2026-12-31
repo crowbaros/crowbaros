@@ -277,8 +277,23 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  SELECT 1 FROM meta WHERE key=OLD.key);
          END;
          CREATE TEMP VIEW deferred_steers AS
-         SELECT m.key,t.thread_id,t.state FROM meta m CROSS JOIN turns t ON t.id=m.value
+         SELECT m.key,t.id,t.thread_id,t.turn_number,t.state FROM meta m CROSS JOIN turns t ON t.id=m.value
          WHERE m.key GLOB 'deferred_steer:*' AND m.key='deferred_steer:'||t.id;
+         CREATE TEMP VIEW deferred_waits AS
+         SELECT w.seq FROM deferred_steers d JOIN waits w ON w.thread_id=d.thread_id
+         WHERE d.state NOT IN ('working','stopped')
+           AND EXISTS (SELECT 1 FROM meta WHERE key='deferred_wait:'||d.id||':'||w.seq AND value=w.seq);
+         CREATE TEMP VIEW deferred_group_holds AS
+         SELECT m.key,a.group_id FROM meta m CROSS JOIN waits w ON w.seq=m.value
+             JOIN assignment_waits a ON a.id=w.id
+         WHERE m.key GLOB 'deferred_wait:*' AND a.held IS NOT NULL;
+         CREATE TEMP TRIGGER forget_steer_waits AFTER DELETE ON main.meta
+         WHEN OLD.key GLOB 'deferred_steer:*' BEGIN
+             DELETE FROM meta WHERE key GLOB 'deferred_wait:*' AND key='deferred_wait:'||OLD.value||':'||value;
+         END;
+         CREATE TEMP TRIGGER forget_steer_hold AFTER UPDATE OF held ON main.waits BEGIN
+             DELETE FROM meta WHERE key GLOB 'deferred_wait:*' AND value=OLD.seq;
+         END;
          CREATE TEMP TRIGGER settle_steer AFTER UPDATE OF state ON main.turns
          WHEN OLD.state='working' AND NEW.state<>'working'
            AND EXISTS (SELECT 1 FROM meta WHERE key='deferred_steer:'||NEW.id)
@@ -356,6 +371,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END;
          CREATE TEMP TRIGGER wait_removed AFTER DELETE ON main.waits BEGIN
              DELETE FROM meta WHERE key='wait_source:'||OLD.id;
+             DELETE FROM meta WHERE key GLOB 'deferred_wait:*' AND value=OLD.seq;
              DELETE FROM stopped_group_waits WHERE id=OLD.id;
          END;
          CREATE TEMP TRIGGER group_wait_released AFTER UPDATE OF held ON main.waits
@@ -523,6 +539,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT INTO stopped_group_inputs
              SELECT thread_id,turn_number,id,group_id FROM assignment_messages
              WHERE group_id=OLD.id AND OLD.id IN (SELECT id FROM stopping_groups WHERE by_person);
+             DELETE FROM meta WHERE key IN (SELECT key FROM deferred_group_holds WHERE group_id=OLD.id)
+               AND OLD.id IN (SELECT id FROM stopping_groups WHERE by_person);
              INSERT OR IGNORE INTO stopped_group_waits SELECT id FROM assignment_waits
              WHERE group_id=OLD.id AND held IS NULL AND (due OR OLD.id IN (SELECT id FROM stopping_groups WHERE by_person));
              DELETE FROM releasable_inputs WHERE group_id=OLD.id

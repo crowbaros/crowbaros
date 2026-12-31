@@ -232,9 +232,10 @@ impl Service {
             Ok(threads) => {
                 for thread in threads {
                     if !self.recorded().stop_pending(Some(&thread)) {
-                        effects
-                            .broadcasts
-                            .extend(self.message_accepted(&thread, super::SendCaller::Person, log));
+                        let lift = crate::store::WaitLift::DeferredSteer;
+                        self.turns.personal_message_accepted(&thread);
+                        effects.broadcasts.extend(self.end_selected_retries(&thread, lift, log));
+                        effects.broadcasts.extend(self.lift_selected_waits(&thread, lift, log));
                     }
                 }
             }

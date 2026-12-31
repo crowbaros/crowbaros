@@ -3645,6 +3645,117 @@ fn a_personal_turn_stopping_at_restart_does_not_release_a_cancelled_assignments_
     }
 }
 
+fn defer_steer(store: &Store, turn: u64) {
+    store
+        .conn
+        .execute(
+            "INSERT INTO queued(id,thread_id,turn_number,text,state,from_person,created_at)
+             VALUES ('steer','one',?1,'Read again','steering',1,11)",
+            [turn as i64],
+        )
+        .unwrap();
+    store
+        .accept_queued_steer(
+            "steer",
+            NewSteer {
+                thread_id: "one",
+                turn_number: turn,
+                text: "Read again",
+                shares: None,
+                images: None,
+                documents: None,
+                now: 11,
+            },
+            SteerAcceptance::AfterTurn,
+        )
+        .unwrap();
+}
+
+#[test]
+fn stopping_an_input_turn_supersedes_its_deferred_steer() {
+    for group in [true, false] {
+        let store = three_assignments_with_queued_questions();
+        store.finish_turn("one", 1, &TurnState::Done, None, 11).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "DELETE FROM queued WHERE thread_id='one';
+                 UPDATE tasks SET state='done',ended_at=11 WHERE id='first';",
+            )
+            .unwrap();
+        let turn = store.begin_turn("one", None, "The reply", None, 11).unwrap();
+        store.conn.execute_batch(
+            "UPDATE turns SET origin='harness',from_person=0 WHERE thread_id='one' AND turn_number=2;
+             INSERT INTO task_input_turns(turn,task) SELECT id,'first' FROM turns WHERE thread_id='one' AND turn_number=2;"
+        ).unwrap();
+        defer_steer(&store, turn);
+        let inputs = store.input_turns_for_stop("parent", 1).unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!((inputs[0].thread.as_str(), inputs[0].turn), ("one", 2));
+        assert!(
+            !store
+                .attached_children("parent", Some(1))
+                .unwrap()
+                .contains(&inputs[0].thread)
+        );
+        if group {
+            let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+            assert_eq!(stop.input_turns, inputs);
+            store.stop_group(&stop, 12).unwrap();
+        } else {
+            store
+                .stop_tasks_and_inputs(Some("parent"), Some(1), None, &inputs)
+                .unwrap();
+        }
+        store.finish_turn("one", turn, &TurnState::Done, None, 13).unwrap();
+        assert!(store.settled_steers().unwrap().is_empty());
+        assert!(
+            !store
+                .conn
+                .prepare("SELECT 1 FROM meta WHERE key GLOB 'personal_steer:*'")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+        discard(store);
+    }
+}
+
+#[test]
+fn an_interrupted_steer_cannot_lift_a_new_hold_or_a_replacement_wait() {
+    let store = store_in_temp("steer-holds");
+    let path = store.path().to_owned();
+    let turn = begin_thread(&store, "one", "Read");
+    store
+        .conn
+        .execute_batch(
+            "WITH ids(id) AS (VALUES ('original'),('held-again'),('replacement'))
+             INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
+             SELECT id,'one','time','{}','Read again','stop',11,11 FROM ids;",
+        )
+        .unwrap();
+    defer_steer(&store, turn);
+    store.hold_wait("held-again", "stop", 11).unwrap();
+    store.delete_wait("replacement").unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
+             VALUES ('replacement','one','time','{}','Read again','stop',11,11);",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 12).unwrap();
+    assert_eq!(store.turn_state("one", turn).unwrap(), Some(TurnState::Interrupted));
+    assert_eq!(store.settled_steers().unwrap(), ["one"]);
+    let lifted = store.lift_selected_waits("one", 13, WaitLift::DeferredSteer).unwrap();
+    assert_eq!(lifted.len(), 1);
+    assert_eq!(lifted[0].id, "original");
+    assert!(store.settled_steers().unwrap().is_empty());
+    assert_eq!(store.lift_waits("one", 14).unwrap().len(), 2);
+    discard(store);
+}
+
 #[test]
 fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
     let store = three_assignments_with_queued_questions();

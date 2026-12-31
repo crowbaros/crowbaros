@@ -445,6 +445,12 @@ impl Store {
             self.stop_group_assignments(&stop.group, stop.by_person, now)?;
             self.stop_work_below(&self.attached_tasks(&stop.group)?, stop.by_person)?;
             if stop.by_person {
+                for thread in stop.whole_threads() {
+                    self.stop_deferred_steer(thread, None)?;
+                }
+                for input in &stop.input_turns {
+                    self.stop_deferred_steer(&input.thread, Some(input.turn))?;
+                }
                 self.stop_attached_work(&self.threads_working_on(&stop.group, &stop.children)?)?;
                 for (task, _) in &stop.input_owners {
                     self.finish_group_input_stop(task)?;

@@ -55,7 +55,7 @@ pub(crate) use turns::{
     TurnAttachments, full_path, meeting,
 };
 pub use waits::WaitRecord;
-pub(crate) use waits::{GoalWake, ReportCheck, ReportFolder, WaitPlanCheck};
+pub(crate) use waits::{GoalWake, ReportCheck, ReportFolder, WaitLift, WaitPlanCheck};
 
 use crate::attachments::previews::{self, Kept};
 use crate::sys;

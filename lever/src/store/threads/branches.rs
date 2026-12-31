@@ -311,7 +311,8 @@ impl Store {
                          SELECT DISTINCT id,{by_person} FROM attached
                          WHERE EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||attached.id)
                             OR EXISTS (SELECT 1 FROM group_inputs WHERE group_id=attached.id)
-                            OR {by_person} AND EXISTS (SELECT 1 FROM group_input_owners WHERE group_id=attached.id)"
+                            OR {by_person} AND (EXISTS (SELECT 1 FROM group_input_owners WHERE group_id=attached.id)
+                                OR EXISTS (SELECT 1 FROM deferred_group_holds WHERE group_id=attached.id))"
                     ),
                     scope,
                 )

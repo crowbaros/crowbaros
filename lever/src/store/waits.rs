@@ -28,10 +28,16 @@ pub(crate) enum GoalWake<'a> {
     Turn(u64),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitLift {
+    Message,
+    DeferredSteer,
+}
+
 pub(crate) enum WaitPlanCheck<'a> {
     Notes,
     Sources,
-    Lift(&'a str),
+    Lift(&'a str, WaitLift),
 }
 
 /// One wait that outlasts its turn, as the record keeps it.
@@ -233,12 +239,17 @@ impl Store {
             .map_err(|e| format!("could not read a wait: {e}"))
     }
 
-    pub(crate) fn scheduled_retry(&self, thread: &str) -> Result<Option<WaitRecord>, String> {
+    pub(crate) fn scheduled_retry(&self, thread: &str, lift: WaitLift) -> Result<Option<WaitRecord>, String> {
         self.conn
             .prepare_cached(&format!(
-                "SELECT {COLUMNS},note_input FROM waits WHERE thread_id=?1 AND retry_after_stop IS NOT NULL"
+                "SELECT {COLUMNS},note_input FROM waits WHERE thread_id=?1 AND retry_after_stop IS NOT NULL
+                   AND (?2 OR seq IN (SELECT seq FROM deferred_waits))"
             ))
-            .and_then(|mut query| query.query_row([thread], |row| wait_from_row(&self.conn, row, &[])))
+            .and_then(|mut query| {
+                query.query_row(params![thread, lift == WaitLift::Message], |row| {
+                    wait_from_row(&self.conn, row, &[])
+                })
+            })
             .optional()
             .map_err(|error| format!("Could not read the scheduled retry. {error}"))
     }
@@ -308,19 +319,44 @@ impl Store {
         self.wait(id)
     }
 
+    pub(crate) fn waits_to_lift(&self, thread_id: &str, lift: WaitLift) -> Result<Vec<WaitRecord>, String> {
+        let failed = |e| format!("could not read the held waits: {e}");
+        let mut query = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS},note_input FROM waits WHERE thread_id=?1
+                   AND (?2 OR seq IN (SELECT seq FROM deferred_waits)) ORDER BY seq"
+            ))
+            .map_err(failed)?;
+        let mut held = query
+            .query_map(params![thread_id, lift == WaitLift::Message], |row| {
+                wait_from_row(&self.conn, row, &[])
+            })
+            .map_err(failed)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(failed)?;
+        held.retain(WaitRecord::lifts_on_message);
+        Ok(held)
+    }
+
     /// Lifts holds for a move, a thread Stop or coming too often. A wait held
     /// for coming too often forgets when it started turns. A wait held by
     /// a thread Stop keeps those times. Passed waits and waits held for a
     /// goal stay held.
     /// Returns the waits it lifted.
     pub fn lift_waits(&self, thread_id: &str, now: i64) -> Result<Vec<WaitRecord>, String> {
+        self.lift_selected_waits(thread_id, now, WaitLift::Message)
+    }
+
+    pub(crate) fn lift_selected_waits(
+        &self,
+        thread_id: &str,
+        now: i64,
+        lift: WaitLift,
+    ) -> Result<Vec<WaitRecord>, String> {
         self.all_or_none("lift waits", || {
+            let held = self.waits_to_lift(thread_id, lift)?;
             self.set_waits_stopped(Some(thread_id), false)?;
-            let held: Vec<WaitRecord> = self
-                .waits(Some(thread_id))?
-                .into_iter()
-                .filter(WaitRecord::lifts_on_message)
-                .collect();
             for wait in &held {
                 self.conn
                     .execute(
@@ -330,7 +366,18 @@ impl Store {
                     )
                     .map_err(|e| format!("could not lift the wait: {e}"))?;
             }
-            self.release_stopped_inputs(thread_id)?;
+            if lift == WaitLift::Message {
+                self.release_stopped_inputs(thread_id)?;
+            } else {
+                for wait in &held {
+                    self.conn
+                        .execute(
+                            "DELETE FROM releasable_inputs WHERE thread_id=?1 AND key='wait_source:'||?2",
+                            params![thread_id, wait.id],
+                        )
+                        .map_err(|e| format!("could not release the stopped assignment’s reminder: {e}"))?;
+                }
+            }
             held.iter()
                 .map(|w| self.wait(&w.id))
                 .collect::<Result<Vec<_>, _>>()

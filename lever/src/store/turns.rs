@@ -866,6 +866,16 @@ impl Store {
                          SELECT 'deferred_steer:'||id,id FROM turns WHERE thread_id=?1 AND turn_number=?2",
                         params![thread_id, turn as i64],
                     )
+                    .and_then(|_| {
+                        self.conn.execute(
+                            "INSERT OR IGNORE INTO meta(key,value)
+                             SELECT 'deferred_wait:'||t.id||':'||w.seq,w.seq
+                             FROM turns t JOIN waits w USING(thread_id)
+                             WHERE t.thread_id=?1 AND t.turn_number=?2
+                               AND (w.held IS NOT NULL OR w.retry_after_stop IS NOT NULL)",
+                            params![thread_id, turn as i64],
+                        )
+                    })
                     .map_err(|e| format!("could not keep the person's message until the turn ends: {e}"))?;
             } else if personal && acceptance == SteerAcceptance::Immediate {
                 self.conn
