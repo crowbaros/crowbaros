@@ -185,6 +185,7 @@ fn needs_fresh_scan() -> bool {
 struct ProcessTree {
     incomplete: Cell<bool>,
     reused_children: Cell<bool>,
+    exited_leaders: HashSet<(u32, u64)>,
     children: HashMap<u32, Vec<u32>>,
     groups: HashMap<u32, Vec<(u32, u64)>>,
 }
@@ -286,11 +287,14 @@ impl ProcessTree {
         if let Some(parent) = fields.next().and_then(|p| p.parse::<u32>().ok()) {
             self.children.entry(parent).or_default().push(pid);
         }
-        if live
-            && let Some(group) = fields.next().and_then(|p| p.parse::<u32>().ok())
+        if let Some(group) = fields.next().and_then(|p| p.parse::<u32>().ok())
             && let Some(started) = crowbar_ipc::process::start_time_from(&stat)
         {
-            self.groups.entry(group).or_default().push((pid, started));
+            if live {
+                self.groups.entry(group).or_default().push((pid, started));
+            } else if group == pid {
+                self.exited_leaders.insert((pid, started));
+            }
         }
     }
 
@@ -1170,7 +1174,15 @@ impl GroupMember {
         {
             return None;
         }
-        let tree = ProcessTree::for_harness(self.pid, &[], &[]);
+        let pass = cleanup_pass();
+        let mut tree = ProcessTree::for_harness(self.pid, &[], &[]);
+        if !pass.process_scan_complete()
+            && ProcessTree::current(|snapshot| {
+                snapshot.incomplete.get() || !snapshot.exited_leaders.contains(&(self.pid, self.started))
+            })
+        {
+            tree = ProcessTree::read();
+        }
         let mut incomplete = tree.incomplete.get();
         let mut found = Vec::new();
         for &(pid, birth) in tree.groups.values().flatten() {

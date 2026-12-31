@@ -1994,9 +1994,13 @@ impl Service {
                 .slots
                 .get(&key)
                 .is_some_and(|slot| self.slot_has_children(&key, slot))
-            || self
-                .cgroups
-                .copy_in_use(thread, self.active_process(thread), &self.active_harness_pids(None))
+            || self.earlier_work_uses_copy(thread)
+    }
+
+    fn earlier_work_uses_copy(&self, thread: &str) -> bool {
+        let _pass = crate::sys::cleanup_pass();
+        self.cgroups
+            .copy_in_use(thread, self.active_process(thread), &self.active_harness_pids(None))
             || !self
                 .cgroups
                 .groups_to_recheck(thread, &self.keep_for_retired_group(thread))
@@ -3021,7 +3025,7 @@ impl Service {
             let key = HarnessKey::Thread(thread.into());
             let keep = self.active_harness_pids(Some(&key));
             self.forget_thread_group_if_gone(&key, &keep);
-            if self.thread_harness(thread).is_some() && matches!(self.retired_work(thread), RetiredWork::None) {
+            if self.thread_harness(thread).is_some() && !self.earlier_work_uses_copy(thread) {
                 self.cgroups.clear_unreserved_retirement(thread);
             }
         }

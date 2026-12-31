@@ -148,6 +148,67 @@ fn machine_activity_a_pending_stop_defers_an_unverified_group() {
 }
 
 #[test]
+fn machine_activity_keeps_an_unverified_group_visible_without_authorizing_stop() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("unverified-group");
+    let mut leader = group_child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut worker = group_child(group);
+    assert!(leader.wait().unwrap().success());
+    service.cgroups.record_fallback_process("thread", group, birth);
+    service.cgroups.retire("thread", None);
+    let (row, _) = thread_activity(&service, None);
+    let used = service.processes_using_copy("thread");
+    let stopped = service.stop_process_group("thread");
+    let alive = worker.wait().unwrap().success();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(used && alive && !stopped, "{used} {alive} {stopped} {row:?}");
+    assert!(row.processes.is_empty());
+    assert!(row.retired && row.working, "{row:?}");
+}
+
+#[test]
+fn machine_activity_rechecking_an_exit_preserves_an_unverified_group_beside_a_new_session() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("unverified-copy");
+    let mut leader = group_child(0);
+    let group = leader.id();
+    let birth = sys::start_time(group).unwrap();
+    let mut worker = group_child(group);
+    assert!(leader.wait().unwrap().success());
+    service.cgroups.record_fallback_process("thread", group, birth);
+    service.cgroups.retire("thread", None);
+    assert!(service.processes_using_copy("thread"));
+    let mut live = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    let mut stub = StubHarness::new(None).0;
+    stub.pid = Some(live.id());
+    stub.started = Some(sys::start_time(live.id()).unwrap());
+    let key = HarnessKey::Thread("thread".into());
+    service
+        .harnesses
+        .slots
+        .insert(key.clone(), managed("instance", stub, false, false));
+    service.sync_fallback_pid(&key);
+    service.retired_child_exited("thread");
+    let kept = service.cgroups.retired("thread");
+    let protected = service.processes_using_copy("thread");
+    let owner = service.cgroups.thread_id_for_pid(worker.id());
+    let alive = worker.wait().unwrap().success();
+    service.retired_child_exited("thread");
+    let released = !service.cgroups.retired("thread") && !service.processes_using_copy("thread");
+    assert!(live.wait().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+    assert!(kept && protected && alive, "{kept} {protected} {alive}");
+    assert_eq!(owner, None);
+    assert!(released);
+}
+
+#[test]
 fn machine_activity_a_reused_group_cannot_inherit_a_pending_stop_after_the_leader_exits() {
     if !sys::in_reaper_test() {
         return;
@@ -1649,6 +1710,8 @@ fn one_cleanup_pass_keeps_the_group_reserved_for_a_lazy_harness_after_a_bridge_e
     let (mut service, dir) = test_service("lazy-bridge");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
     let group = prepare_lazy_harness(&mut service, &dir, &mut log, "exec cat");
+    let procs = group.join("cgroup.procs");
+    fs::write(&procs, "").unwrap();
     let [bridge] = detached_commands(&mut service, "thread", "printf crowbar-lever > /proc/self/comm", &dir);
     service.cgroups.retire("thread", None);
     until(|| {
@@ -1656,10 +1719,6 @@ fn one_cleanup_pass_keeps_the_group_reserved_for_a_lazy_harness_after_a_bridge_e
         sys::pid_is_dead(bridge)
     });
     assert!(!service.cgroups.retired("thread"));
-    let procs = group.join("cgroup.procs");
-    if group.exists() {
-        fs::write(&procs, "").unwrap();
-    }
     let (_, placed) = launch(&mut service, &dir);
     let written = fs::read_to_string(&procs).ok();
     service.stop_harness_slot(&HarnessKey::Thread("thread".into()), "after idle timeout", &mut log);
@@ -2230,7 +2289,7 @@ fn one_cleanup_pass_keeps_the_unseen_fork_of_a_moved_command_across_its_exit() {
     if !sys::in_reaper_test() {
         return;
     }
-    for mode in ["session", "group", "adopted", "stop", "partial", "foreign"] {
+    for mode in ["session", "group", "adopted", "stop", "partial", "foreign", "cached"] {
         unseen_fork(mode);
     }
 }
@@ -2294,6 +2353,12 @@ os.read(r, 1)
     harness.kill().unwrap();
     harness.wait().unwrap();
     service.frames_on_wake(&mut log);
+    let stale = (mode == "cached").then(|| {
+        sys::disable_child_lists_for_test();
+        let pass = sys::cleanup_pass();
+        sys::descendants(std::process::id());
+        pass
+    });
     std::io::Write::write_all(&mut input, b"\n").unwrap();
     let child = read_pid();
     let threads = dir.join("groups/threads");
@@ -2312,6 +2377,7 @@ os.read(r, 1)
         service.frames_on_wake(&mut log);
         assert!(sys::pid_is_dead(worker));
     }
+    drop(stale);
     let fd = sys::PidFd::open(child).unwrap();
     if mode == "stop" {
         service.kill_thread_group("thread", &[]);
