@@ -102,11 +102,16 @@ impl Store {
         };
         let updates = inspect(&saved).into_iter().collect::<HashMap<_, _>>();
         for (owner, update) in &updates {
-            if let Some(update) = update
-                && saved.get(owner).is_some_and(|prior| prior.repopulated_from(update))
-                && !self.mark_group(&format!("process_group:{owner}"), REPOPULATED)
-            {
-                return Err("Could not preserve a repopulated control group.".into());
+            let Some(update) = update else { continue };
+            let mark = if update.retired() {
+                INTERRUPTED_VACANCY
+            } else if saved.get(owner).is_some_and(|prior| prior.repopulated_from(update)) {
+                REPOPULATED
+            } else {
+                continue;
+            };
+            if !self.mark_group(&format!("process_group:{owner}"), mark) {
+                return Err("Could not preserve a control group observation.".into());
             }
         }
         let failed = |e| format!("could not finish control group recovery: {e}");
@@ -140,7 +145,7 @@ impl Store {
     }
 
     pub(crate) fn save_vacant_group(&self, owner: &str, group: &SavedGroup) -> bool {
-        let mark = if group.interrupted_vacancy() {
+        let mark = if group.retired() {
             INTERRUPTED_VACANCY
         } else if group.repopulated() {
             REPOPULATED
