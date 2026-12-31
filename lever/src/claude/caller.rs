@@ -64,7 +64,11 @@ pub(super) struct ParentCalls {
 }
 
 pub(super) fn main_only(value: &Value) -> bool {
-    unowned(value) && value.get("subagent_type").is_none()
+    no_replay_marker(value) && main_sender(value)
+}
+
+fn main_sender(value: &Value) -> bool {
+    no_agent(value) && value.get("subagent_type").is_none()
 }
 
 pub(super) fn one_command(ids: &Value, command: &str) -> bool {
@@ -73,13 +77,32 @@ pub(super) fn one_command(ids: &Value, command: &str) -> bool {
 }
 
 pub(super) fn main_event(value: &Value) -> bool {
-    main_only(value)
+    no_replay_marker(value) && main_source(value)
+}
+
+pub(super) fn main_steer(value: &Value) -> bool {
+    main_source(value)
+        && ["isReplay", "is_replay"]
+            .iter()
+            .all(|key| value.get(*key).is_none_or(|flag| flag == false))
+}
+
+fn main_source(value: &Value) -> bool {
+    main_sender(value)
         && value["parent_tool_use_id"].is_null()
         && value.get("origin").is_none()
         && value.get("wakeup_source").is_none()
 }
 
 fn unowned(value: &Value) -> bool {
+    no_replay_marker(value) && no_agent(value)
+}
+
+fn no_replay_marker(value: &Value) -> bool {
+    value.get("isReplay").is_none() && value.get("is_replay").is_none()
+}
+
+fn no_agent(value: &Value) -> bool {
     [
         "agent_id",
         "agentId",
@@ -87,8 +110,6 @@ fn unowned(value: &Value) -> bool {
         "owned_by_subagent",
         "parent_task_id",
         "parentToolUseId",
-        "isReplay",
-        "is_replay",
     ]
     .iter()
     .all(|key| value.get(key).is_none())

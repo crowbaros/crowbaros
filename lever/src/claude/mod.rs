@@ -344,7 +344,7 @@ struct PendingSteer {
 
 #[derive(Default)]
 struct PendingPrompt {
-    prior_failure: Option<Failure>,
+    before_steer: Option<TurnOutcome>,
     behind_report: Option<(u64, String)>,
     request: Option<crate::harness::BackgroundRequest>,
     stopping: bool,
@@ -709,6 +709,12 @@ impl Harness for ClaudeHarness {
                     steer: steer.steer_id,
                     taken: false,
                 });
+            }
+            if self.pending_prompt.before_steer.is_some()
+                && let Some(outcome) = self.take_stop_or_failure()
+                && let Some((turn, thread)) = self.active_turn.take()
+            {
+                self.deferred_turn_finish = Some((turn, thread, outcome));
             }
             self.flush_deferred_turn_finish(&mut events);
             if self.is_probe_slot && !self.initialized {
@@ -1252,7 +1258,7 @@ impl Harness for ClaudeHarness {
         self.options.limited.is_none()
             && self.active_turn.is_some()
             && self.deferred_turn_finish.is_none()
-            && self.pending_prompt.prior_failure.is_none()
+            && matches!(self.pending_prompt.before_steer, None | Some(TurnOutcome::Done))
             && !self.stop_requested
             && self.session_to_thread.contains_key(session_id)
     }
