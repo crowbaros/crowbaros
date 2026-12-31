@@ -524,7 +524,7 @@ impl Service {
         }
         let origin = if let Some(pending) = launch.and_then(|l| l.pending) {
             SubagentOrigin::Pending(pending)
-        } else if from_launcher && state.is_some() {
+        } else if from_launcher && (state.is_some() || before.is_none()) {
             SubagentOrigin::Launch
         } else {
             SubagentOrigin::Update
@@ -582,12 +582,15 @@ impl Service {
         let title = title.map(|value| self.redact_private(thread_id, value));
         let error = error.map(|value| self.redact_private(thread_id, value));
         let parent = match (origin, &effective_state) {
-            (SubagentOrigin::Launch, Some(SubagentState::Working)) => self
+            (SubagentOrigin::Launch, None | Some(SubagentState::Working)) => self
                 .launcher_session(thread_id, harness_subagent_id)
                 .and_then(|session| {
                     let record = self.recorded();
                     if let Some(parent) = record.working_subagent_of_session(thread_id, session) {
-                        return (parent.turn == turn).then(|| parent.subagent_id.clone());
+                        let owner = record
+                            .unsaved_launch_stop(thread_id, session)
+                            .map_or(parent.turn, |(owner, _)| owner);
+                        return (owner == turn).then(|| parent.subagent_id.clone());
                     }
                     if launch?.turn.is_some() {
                         return None;
@@ -791,12 +794,6 @@ impl Service {
         self.thread_harness(thread_id)?.launcher_of(harness_subagent_id)
     }
 
-    /// The working subagent of a thread that launched a nested one.
-    pub(super) fn launcher(&self, thread_id: &str, harness_subagent_id: &str) -> Option<&WorkingSubagent> {
-        let launcher_sid = self.launcher_session(thread_id, harness_subagent_id)?;
-        self.recorded().working_subagent_of_session(thread_id, launcher_sid)
-    }
-
     /// The turn a subagent's update belongs to: a nested subagent's is the
     /// turn of the subagent that launched it (whether still working or already
     /// recorded in SQLite), a delayed direct subagent from a retired pre-move
@@ -806,10 +803,14 @@ impl Service {
         self.recorded()
             .working_subagent_of_session(thread_id, harness_subagent_id)
             .map(|s| s.turn)
-            .or_else(|| self.launcher(thread_id, harness_subagent_id).map(|s| s.turn))
             .or_else(|| {
-                let launcher_sid = self.launcher_session(thread_id, harness_subagent_id)?;
-                self.recorded().subagent_turn(thread_id, launcher_sid).ok().flatten()
+                let launcher = self.launcher_session(thread_id, harness_subagent_id)?;
+                let record = self.recorded();
+                record
+                    .unsaved_launch_stop(thread_id, launcher)
+                    .map(|(owner, _)| owner)
+                    .or_else(|| record.working_subagent_of_session(thread_id, launcher).map(|s| s.turn))
+                    .or_else(|| record.subagent_turn(thread_id, launcher).ok().flatten())
             })
             .or_else(|| {
                 self.thread_harness(thread_id)
