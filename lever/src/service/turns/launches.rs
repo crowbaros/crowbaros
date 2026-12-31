@@ -318,9 +318,15 @@ impl SessionLaunches {
     pub(super) fn end_report(&mut self) {
         if let Some(asked) = self.unrecorded() {
             self.commands.retain(|call, command| {
-                call.helper.is_none()
+                call.helper.is_some()
                     || command.state != ReportCommandState::Foreground
                     || command.source != Source::Unrecorded(asked)
+            });
+            self.deferred_processes.retain(|call, _| {
+                call.helper.is_some()
+                    || self.commands.get(call).is_some_and(|command| {
+                        command.state != ReportCommandState::Foreground || command.source != Source::Unrecorded(asked)
+                    })
             });
             self.parent_stop = None;
         }

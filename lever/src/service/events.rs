@@ -2077,7 +2077,7 @@ impl Service {
                 ) else {
                     if let Some(owner) = self.recorded().report_helper(thread_id, harness_subagent_id) {
                         let helper = Some(harness_subagent_id);
-                        if kind == Some("command") {
+                        if kind == Some("command") || state == Some(&ActState::Background) {
                             self.open_report_command(thread_id, helper, harness_call_id, state, owner);
                         } else {
                             self.hold_report_command(thread_id, helper, harness_call_id, state, owner);

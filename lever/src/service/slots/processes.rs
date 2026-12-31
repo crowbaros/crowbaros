@@ -335,18 +335,21 @@ impl Processes {
             if let Some(opening) = opening
                 && let Some(report) = self.prompts.iter().position(|prompt| prompt.id == opening.report)
                 && self.prompts[report].began <= process_id.started
-                && (self
-                    .unrecorded_report
-                    .as_ref()
-                    .is_some_and(|pending| pending.start == opening.report)
-                    || opening.command.is_some_and(|command_id| {
-                        self.prompts
-                            .iter()
-                            .find(|prompt| prompt.id == command_id)
-                            .is_some_and(|command| process_id.started < command.began)
-                    }))
             {
-                return report + 1;
+                let command = opening
+                    .command
+                    .and_then(|command_id| self.prompts.iter().position(|prompt| prompt.id == command_id));
+                if command.is_some_and(|command| process_id.started < self.prompts[command].began)
+                    || self
+                        .unrecorded_report
+                        .as_ref()
+                        .is_some_and(|pending| pending.start == opening.report)
+                {
+                    return report + 1;
+                }
+                if let Some(command) = command.filter(|&command| self.prompts[command].owner.is_some()) {
+                    return command + 1;
+                }
             }
             self.prompts
                 .iter()
@@ -642,28 +645,46 @@ impl Processes {
         for child in children {
             let id = child.process.id;
             let parent = child.parent.and_then(|pid| by_pid.get(&pid));
-            let owner = self
-                .candidates
-                .get(&id)
-                .or_else(|| parent.and_then(|key| owners.get(key)))
-                .or_else(|| {
-                    let limit = self.prompts_at_report.get(&id).copied().unwrap_or(self.prompts.len());
-                    let known = reported.as_ref().is_some_and(|roots| roots.contains(&id));
-                    let prompt = self.prompts[..limit]
-                        .iter()
-                        .rev()
-                        .find(|p| p.began <= id.started && (p.owner.is_some() || !known))?;
-                    if !known
-                        && let Some(held) = &mut self.unrecorded_report
-                        && (prompt.owner.is_none()
-                            || held.members.contains(&id)
-                            || parent.is_some_and(|key| held.members.contains(key)))
-                    {
-                        held.members.insert(id);
-                        return None;
-                    }
-                    prompt.owner.as_ref()
-                });
+            let known = reported.as_ref().is_some_and(|roots| roots.contains(&id));
+            let owner = if let Some(&limit) = self.prompts_at_report.get(&id) {
+                let prompt = self.prompts[..limit]
+                    .iter()
+                    .rev()
+                    .find(|p| p.began <= id.started && (p.owner.is_some() || !known));
+                if !known
+                    && let Some(held) = &mut self.unrecorded_report
+                    && let Some(prompt) = prompt
+                    && (prompt.owner.is_none()
+                        || held.members.contains(&id)
+                        || parent.is_some_and(|key| held.members.contains(key)))
+                {
+                    held.members.insert(id);
+                    None
+                } else {
+                    prompt.and_then(|prompt| prompt.owner.as_ref())
+                }
+            } else {
+                self.candidates
+                    .get(&id)
+                    .or_else(|| parent.and_then(|key| owners.get(key)))
+                    .or_else(|| {
+                        let prompt = self
+                            .prompts
+                            .iter()
+                            .rev()
+                            .find(|p| p.began <= id.started && (p.owner.is_some() || !known))?;
+                        if !known
+                            && let Some(held) = &mut self.unrecorded_report
+                            && (prompt.owner.is_none()
+                                || held.members.contains(&id)
+                                || parent.is_some_and(|key| held.members.contains(key)))
+                        {
+                            held.members.insert(id);
+                            return None;
+                        }
+                        prompt.owner.as_ref()
+                    })
+            };
             if let Some(owner) = owner {
                 owners.insert(id, owner.clone());
             }
@@ -1644,6 +1665,50 @@ else:
         assert!(!exit.success());
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].state, ActState::Stopped);
+    }
+
+    #[test]
+    fn a_recovered_report_process_uses_its_owned_command_prompt_after_an_independent_command() {
+        let mut processes = Processes::default();
+        processes.begin(1);
+        let opening = processes.await_report();
+        let started = sys::boot_ticks() + 2;
+        for prompt in &mut processes.prompts {
+            prompt.began = started - 1;
+        }
+        processes.track_report(2, true);
+        processes.command(1, Some("independent"));
+        processes.note_report(ProcessId { started, pid: 1 }, Some(opening));
+        assert_eq!(processes.prompts_at_report[&ProcessId { started, pid: 1 }], 2);
+    }
+
+    #[test]
+    fn a_report_limit_overrides_a_stale_scan_candidate() {
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        processes.begin(2);
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let id = ProcessId {
+            started: sys::start_time(child.id()).unwrap(),
+            pid: child.id(),
+        };
+        for prompt in &mut processes.prompts {
+            prompt.began = id.started;
+        }
+        processes.prompts_at_report.insert(id, processes.prompts.len());
+        processes.candidates.insert(
+            id,
+            Owner {
+                turn: 1,
+                helper: Some("stale".into()),
+            },
+        );
+        let owners = processes.owners(&children(vec![id.pid], &[]));
+        assert_eq!(owners.get(&id), Some(&Owner { turn: 2, helper: None }));
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
     }
 
     #[test]
