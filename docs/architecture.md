@@ -3583,8 +3583,14 @@ Apply these rules at each step of a
   attempt. Use `task_arrivals` for a delegate’s result. It can return
   even when the parent has less access. For a queued message, a reply
   to a desktop request or a wait, check the original recipient, claim
-  and access at delivery. This includes reminders. Recover known unsent
-  work only while it is still authorized.
+  and access at delivery. Record the task that asked the question in
+  `queued_assignment:` when its reply is queued. Record the task that set
+  a reminder in `wait_source:` when the wait is created. A pause controls
+  delivery and never establishes ownership. The store resolves both links
+  through `assignment_messages` and `assignment_waits` for Pause, Stop,
+  startup and delivery. Claim the input and bind its turn to the same
+  task in `task_input_turns` in one transaction. Promotion ends that
+  authority. Recover known unsent work only while it is still authorized.
   Retire stale claims and leave an uncertain delivery for the person
   to decide. Repeating Stop or recovery must never send a second prompt
   or perform an act twice.

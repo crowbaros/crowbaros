@@ -1802,12 +1802,16 @@ impl<'a> Recorded<'a> {
         self.store.request_paused(thread, turn)
     }
 
+    pub(super) fn wait_paused(&self, id: &str) -> Result<bool, String> {
+        self.store.wait_paused(id)
+    }
+
     pub(super) fn queue_paused(&self, thread: &str) -> Result<bool, String> {
         self.store.queue_paused(thread)
     }
 
-    pub(super) fn queue_held_by_pause(&self, thread: &str) -> Result<bool, String> {
-        self.store.queue_held_by_pause(thread)
+    pub(super) fn queue_needs_recovery(&self, thread: &str) -> Result<bool, String> {
+        self.store.queue_needs_recovery(thread)
     }
 
     pub(super) fn input_assignment(&self, thread: &str, turn: u64) -> Result<Option<u64>, String> {

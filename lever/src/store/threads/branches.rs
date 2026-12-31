@@ -298,14 +298,15 @@ impl Store {
         self.all_or_none("save the task Stop", || {
             let groups = attached_groups(&format!(
                 "SELECT id FROM task_groups WHERE NOT stopped AND delivery IN ('collecting','ready','held','suppressed')
-                 AND EXISTS (SELECT 1 FROM meta WHERE key GLOB 'pause_revision:*') AND id IN ({roots})"
+                 AND id IN ({roots})"
             ));
             self.conn
                 .execute(
                     &format!(
                         "{groups} INSERT INTO stopping_groups
-                         SELECT DISTINCT id,id IN (SELECT id FROM paused_groups),{by_person} FROM attached
+                         SELECT DISTINCT id,{by_person} FROM attached
                          WHERE EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||attached.id)
+                            OR EXISTS (SELECT 1 FROM group_inputs WHERE group_id=attached.id)
                             OR {by_person} AND EXISTS (SELECT 1 FROM group_input_owners WHERE group_id=attached.id)"
                     ),
                     scope,

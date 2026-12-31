@@ -43,14 +43,16 @@ fn group_pause_holds_a_reminder_set_during_a_resumed_desktop_reply() {
 
 #[test]
 fn group_pause_stopping_a_later_assignment_preserves_an_earlier_reminder() {
-    for interrupted in [true, false] {
+    for (pause, interrupted) in [(false, false), (true, true), (true, false)] {
         let (mut plan, child) = reminder_with_sibling();
         plan.working.finishes(&child, 1);
         plan.rest();
         plan.ids[0] = continue_in_new_group(&mut plan, &child, false);
         assert!(plan.working.prompt_in(&child, 2).is_some());
         set_reminder(&mut plan, &child);
-        change(&mut plan, "pause-group");
+        if pause {
+            change(&mut plan, "pause-group");
+        }
         if interrupted {
             plan.working.pair.harness.mark_exited(&child);
             plan.until("the later assignment was interrupted", |p| {
@@ -391,4 +393,29 @@ fn ownership_a_resumed_reminder_and_its_own_next_reminder_stop_with_the_group() 
         1
     );
     assert_eq!(plan.working.pair.count("turns WHERE turn_number>=3"), 0);
+}
+
+#[test]
+fn group_pause_rechecks_the_original_assignment_when_a_reminder_falls_due_after_resume() {
+    for revoke in [true, false] {
+        let (mut plan, child) = finished_with_reminder();
+        change(&mut plan, "resume-group");
+        if revoke {
+            clear_project(&plan);
+        }
+        plan.working
+            .pair
+            .db
+            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
+            .unwrap();
+        assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
+    }
+}
+
+#[test]
+fn group_pause_stops_a_resumed_reminder_before_it_is_due() {
+    let (mut plan, child) = finished_with_reminder();
+    change(&mut plan, "resume-group");
+    stop_and_check_reminder(&mut plan, &child);
 }

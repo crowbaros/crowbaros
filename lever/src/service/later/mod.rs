@@ -167,7 +167,7 @@ impl Service {
 
     pub(super) fn restore_queued_work(&mut self) {
         for thread in self.recorded().queued_threads().unwrap_or_default() {
-            if self.recorded().queue_held_by_pause(&thread) == Ok(true) {
+            if self.recorded().queue_needs_recovery(&thread) == Ok(true) {
                 self.rearm_thread_for_runnable_instance(&thread);
             } else {
                 self.rearm_queue_after_goal_stop(&thread, None);
@@ -779,7 +779,7 @@ impl Service {
     }
 
     fn ready_for_wait(&self, id: &str, thread: &str, retry: bool) -> bool {
-        self.ready_for_machine_turn(thread, retry) && self.store.wait_paused(id) == Ok(false)
+        self.ready_for_machine_turn(thread, retry) && self.recorded().wait_paused(id) == Ok(false)
     }
 
     fn wait_start_delayed(&self, id: &str) -> bool {

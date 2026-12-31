@@ -412,7 +412,9 @@ impl Store {
         let scope = params![stop.parent, stop.group, threads];
         self.save_task_stop(roots, scope, stop.by_person, || {
             for (task, thread) in &stop.input_owners {
-                self.stage_group_inputs(task, thread, stop.whole_threads().any(|id| id == thread))?;
+                if stop.whole_threads().any(|id| id == thread) {
+                    self.stage_unassigned_messages(task, thread)?;
+                }
             }
             let giver: Option<Option<String>> = self
                 .conn

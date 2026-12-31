@@ -305,13 +305,17 @@ impl Store {
         if let Some(wait) = attachments.retry_wait {
             self.take_retry_wait(thread_id, wait, attachments.retried_turn, now)?;
         }
-        if let Some(id) = attachments.queued_id
-            && !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Going)?
-        {
-            return Err(BeginTurnError::Storage(
-                "The queued message is no longer waiting.".into(),
-            ));
-        }
+        let queued_assignment = if let Some(id) = attachments.queued_id {
+            let assignment = self.parked_assignment(thread_id, Some(id), None)?;
+            if !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Going)? {
+                return Err(BeginTurnError::Storage(
+                    "The queued message is no longer waiting.".into(),
+                ));
+            }
+            assignment
+        } else {
+            None
+        };
         if let Some(ref thread) = new_thread {
             self.create_thread(thread_id, thread, now)?;
         }
@@ -332,9 +336,7 @@ impl Store {
             self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, attachments.origin.cloned(), now)?;
-        if let Some(id) = attachments.queued_id
-            && let Some(assignment) = self.parked_assignment(thread_id, Some(id), None)?
-        {
+        if let Some(assignment) = queued_assignment {
             self.bind_input_turn(thread_id, turn, assignment)?;
         }
         if attachments.private_activity {

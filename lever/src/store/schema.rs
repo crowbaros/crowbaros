@@ -216,12 +216,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          SELECT task AS id,state='working' AND origin IS NOT 'harness' AS whole_thread FROM live_assignment_inputs
          UNION ALL SELECT id,1 FROM paused_assignments WHERE ended_at IS NOT NULL
            AND EXISTS (SELECT 1 FROM meta WHERE key='pause_interruption:'||id);
-         CREATE TEMP VIEW group_input_owners AS
-         SELECT t.id,t.group_id,t.child_thread FROM tasks t
-         WHERE (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop))
-           AND EXISTS (SELECT 1 FROM tasks a JOIN meta p ON p.key='pause_revision:'||a.group_id
-                       WHERE a.child_thread=t.child_thread)
-           AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread);",
+         CREATE TEMP VIEW assignment_waits AS
+         SELECT w.id,w.thread_id,t.id AS task,t.group_id,t.child_turn,w.pending IS NOT NULL AS due
+         FROM waits w JOIN meta m ON m.key='wait_source:'||w.id
+             JOIN tasks t ON t.id=m.value AND t.child_thread=w.thread_id
+         WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=w.thread_id);",
         crate::mcp::TOOL_REQUEST_SECRET,
         assignment_continuations(),
         paused_groups()
@@ -253,15 +252,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT OR IGNORE INTO meta(key,value)
              SELECT 'queued_assignment:'||id, NEW.id FROM queued
              WHERE thread_id=NEW.child_thread AND state='queued' AND NOT requires_caller AND return_from IS NULL;
-             INSERT OR IGNORE INTO meta(key,value)
-             SELECT 'wait_assignment:'||w.id,s.value FROM waits w
-             JOIN meta s ON s.key='wait_source:'||w.id
-             WHERE w.thread_id=NEW.child_thread AND w.pending IS NOT NULL AND w.held IS NULL;
          END;
-         CREATE TEMP VIEW assignment_waits AS
-         SELECT w.id,t.id AS task,t.group_id FROM waits w JOIN meta m ON m.key='wait_source:'||w.id
-             JOIN tasks t ON t.id=m.value AND t.child_thread=w.thread_id
-         WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=w.thread_id);
          CREATE TEMP VIEW paused_waits AS
          SELECT * FROM assignment_waits WHERE group_id IN (SELECT id FROM paused_groups);
          CREATE TEMP VIEW assignment_messages AS
@@ -272,16 +263,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE stopped_group_inputs (thread_id TEXT NOT NULL, turn_number INTEGER NOT NULL, queued_id TEXT);
          CREATE TEMP TABLE stopped_group_waits (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE stopping_groups (
-             id TEXT PRIMARY KEY, paused INTEGER NOT NULL, by_person INTEGER NOT NULL
+             id TEXT PRIMARY KEY, by_person INTEGER NOT NULL
          ) WITHOUT ROWID;
-         CREATE TEMP TRIGGER parked_reminder AFTER UPDATE OF pending ON main.waits
-         WHEN OLD.pending IS NULL AND NEW.pending IS NOT NULL AND NEW.held IS NULL
-         BEGIN
-             INSERT OR IGNORE INTO meta(key,value)
-             SELECT 'wait_assignment:'||NEW.id,task FROM assignment_waits
-             WHERE id=NEW.id AND (group_id IN (SELECT id FROM paused_groups) OR EXISTS (
-                 SELECT 1 FROM paused_assignments a WHERE a.child_thread=NEW.thread_id AND a.ended_at IS NOT NULL));
-         END;
          CREATE TEMP TRIGGER forget_interruption AFTER DELETE ON main.tasks BEGIN
              DELETE FROM meta WHERE key='pause_interruption:'||OLD.id;
          END;
@@ -451,6 +434,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          SELECT d.thread_id,d.turn_number,d.group_id,d.task FROM assignment_inputs d
          WHERE d.running OR EXISTS (SELECT 1 FROM root_asks a
                                     WHERE a.thread_id=d.thread_id AND a.turn_number=d.turn_number);
+         CREATE TEMP VIEW group_inputs AS
+         SELECT thread_id,group_id FROM assignment_waits
+         UNION ALL SELECT thread_id,group_id FROM assignment_messages
+         UNION ALL SELECT thread_id,group_id FROM assigned_desktop_work;
+         CREATE TEMP VIEW group_input_owners AS
+         SELECT t.id,t.group_id,t.child_thread FROM tasks t
+         WHERE (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop))
+           AND (EXISTS (SELECT 1 FROM tasks a JOIN meta p ON p.key='pause_revision:'||a.group_id
+                        WHERE a.child_thread=t.child_thread)
+                OR EXISTS (SELECT 1 FROM group_inputs i WHERE i.thread_id=t.child_thread))
+           AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread);
          CREATE TEMP TRIGGER withdraw_stopped_question AFTER INSERT ON stopped_group_inputs
          WHEN NEW.queued_id IS NULL
          BEGIN
@@ -471,9 +465,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  SELECT 1 FROM queued WHERE id IN (SELECT queued_id FROM stopped_group_inputs) AND state='queued');
              INSERT OR IGNORE INTO stopped_group_waits SELECT id FROM waits
              WHERE held IS NULL
-               AND id IN (SELECT id FROM assignment_waits WHERE group_id=OLD.id)
-               AND (OLD.id IN (SELECT id FROM stopping_groups WHERE paused)
-                    OR EXISTS (SELECT 1 FROM meta WHERE key='wait_assignment:'||waits.id));
+               AND id IN (SELECT id FROM assignment_waits WHERE group_id=OLD.id);
              UPDATE waits SET held='stop',held_at=unixepoch(),pending=NULL
              WHERE held IS NULL AND id IN (SELECT id FROM stopped_group_waits);
              SELECT RAISE(ABORT,'Could not stop the group reminders') WHERE EXISTS (

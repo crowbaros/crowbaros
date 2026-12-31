@@ -538,6 +538,12 @@ fn group_pause_does_not_claim_a_later_persons_desktop_answer() {
 }
 
 fn desktop_before_pause(interrupted: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
+    let (mut plan, child, answer) = outstanding_desktop_ask(interrupted);
+    change(&mut plan, "pause-group");
+    (plan, child, answer)
+}
+
+fn outstanding_desktop_ask(interrupted: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
     let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
@@ -550,7 +556,6 @@ fn desktop_before_pause(interrupted: bool) -> (Plan, String, std::sync::mpsc::Se
     }
     plan.rest();
     assert_eq!(plan.row(0)["state"], if interrupted { "interrupted" } else { "done" });
-    change(&mut plan, "pause-group");
     (plan, child, answer)
 }
 
@@ -952,14 +957,7 @@ fn group_pause_recovers_an_earlier_answer_parked_by_a_later_group_at_restart() {
 }
 
 fn desktop_answer_in_later_group(remove: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
-    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
-    let child = plan.child(0).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    plan.open(1);
-    let answer = park_desktop_ask(&mut plan, &child);
-    plan.working.finishes(&child, 1);
-    plan.rest();
-    assert_eq!(plan.row(0)["state"], "done");
+    let (mut plan, child, answer) = outstanding_desktop_ask(false);
     plan.ids[0] = continue_in_new_group(&mut plan, &child, remove);
     assert!(plan.working.prompt_in(&child, 2).is_some());
     change(&mut plan, "pause-group");
@@ -1075,5 +1073,67 @@ fn ownership_a_saved_desktop_answer_goes_only_to_its_authorized_assignment_once(
             p.working.pair.count("queued WHERE state='queued'") == 1
         });
         saved_input_after_restart(plan, &child, "queued WHERE state='queued'", revoke);
+    }
+}
+
+#[test]
+fn ownership_without_pause_checks_the_assignment_after_the_desktop_question_outlives_the_turn() {
+    for revoke in [true, false] {
+        let (mut plan, child, answer) = outstanding_desktop_ask(false);
+        if revoke {
+            continuations::clear_project(&plan);
+        }
+        answer.send(Answer::No).unwrap();
+        assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
+        plan.rest();
+        assert_eq!(continuations::follow_up_prompts(&plan, &child), usize::from(!revoke));
+    }
+}
+
+#[test]
+fn ownership_without_pause_keeps_the_earlier_answer_when_a_later_group_stops() {
+    let (mut plan, child, answer) = outstanding_desktop_ask(false);
+    plan.ids[0] = continue_in_new_group(&mut plan, &child, false);
+    assert!(plan.working.prompt_in(&child, 2).is_some());
+    answer.send(Answer::No).unwrap();
+    plan.until("the earlier reply waits for the later assignment", |p| {
+        p.working.pair.count("queued WHERE state='queued'") == 1
+    });
+    change(&mut plan, "stop-group");
+    assert_eq!(
+        plan.working.pair.count("queued WHERE state='queued' AND return_from=1"),
+        1
+    );
+}
+
+#[test]
+fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
+    for revoke in [false, true] {
+        let (plan, child, _answer) = outstanding_desktop_ask(false);
+        let mut plan = continuations::without_harness(plan);
+        let pair = &mut plan.working.pair;
+        let root = FakeRootHelper::spawn(&pair._dir.0.join("other.sock"), |_| Answer::No);
+        pair.service.set_root_helper_socket(root.path.clone());
+        plan.until("the answer is saved while the harness is unavailable", |p| {
+            p.working.pair.count("queued WHERE state='queued'") == 1
+        });
+        plan.rest();
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+        if revoke {
+            continuations::clear_project(&plan);
+        }
+        let mut plan = waiting::again(plan);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 1);
+        open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
+        assert_eq!(
+            plan.working.turn_state(&child, 2),
+            if revoke { "failed" } else { "working" }
+        );
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+        let mut plan = waiting::again(plan);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number>=2"), 1);
+        assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
     }
 }

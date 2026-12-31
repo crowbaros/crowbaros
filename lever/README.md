@@ -11455,9 +11455,11 @@ private input in your next turn even while a command from the finished
 assignment keeps running.
 Your questions and reminders also stay separate while the child waits
 for a report from its delegates.
-If a pause held a message you queued or your reply to a desktop question,
-Lever picks it up after a restart when the harness is ready. A message the
-harness might have taken stays uncertain.
+After a restart, Lever picks up your reply to the assignment’s desktop
+question when the harness is ready, even if you never paused the group.
+The same holds for a message you queued while the group was paused.
+Lever checks the original assignment before sending a reply or starting
+a reminder. A message the harness might have taken stays uncertain.
 
 If the harness or Model is unavailable after Resume, the child keeps the
 message or reminder and releases the finished task’s project place. Lever
