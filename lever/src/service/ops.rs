@@ -4114,7 +4114,6 @@ impl Service {
             self.require_unpaused(thread, None)?;
         }
         let parked_assignment = match (parsed.requested_thread, origin) {
-            (Some(_), SendOrigin::TaskResult(target, _)) => self.recorded().report_assignment(&target.group),
             (Some(thread), SendOrigin::PrivateInput { source, .. }) => self.recorded().input_assignment(thread, source),
             (Some(thread), SendOrigin::Wait(wait)) => self.recorded().parked_assignment(thread, None, Some(&wait.id)),
             (Some(thread), SendOrigin::Queued { .. }) => {
@@ -4347,7 +4346,7 @@ impl Service {
 
     fn record_turn<'a>(
         &mut self,
-        prepared: PreparedTurn<'a>,
+        mut prepared: PreparedTurn<'a>,
         log: &mut Log,
     ) -> Result<RecordedTurn<'a>, RequestOutcome> {
         let target = &prepared.target;
@@ -4399,6 +4398,10 @@ impl Service {
             SendOrigin::TaskResult(group, inputs) => self
                 .record()
                 .result_turn_begun(group, &request.text, prepared.started_at, inputs)
+                .map(|(turn, assignment)| {
+                    prepared.parked_assignment = assignment;
+                    turn
+                })
                 .map_err(crate::store::BeginTurnError::Storage),
             _ => self.record().turn_begun(
                 &target.thread_id,

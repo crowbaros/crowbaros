@@ -804,7 +804,7 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
+    fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
         self.conn
             .prepare_cached(
                 "SELECT t.child_turn FROM task_groups g JOIN assignment_inputs i

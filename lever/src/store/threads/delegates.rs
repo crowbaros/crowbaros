@@ -1814,7 +1814,7 @@ impl Store {
         message: &str,
         now: i64,
         inputs: &[NoteInput],
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, Option<u64>), String> {
         self.all_or_none("return the results", || {
             self.check_goal_wake(&target.parent, crate::store::GoalWake::Report(&target.group))?;
             let turn = self.create_turn(&target.parent, message, Some(TurnOrigin::TaskResult), now)?;
@@ -1853,7 +1853,7 @@ impl Store {
             self.bind_note_inputs(&target.parent, turn, inputs.iter().copied())?;
             self.conn.execute("UPDATE goal_wakes SET failures=0,held=NULL WHERE group_id=?1", [&target.group])
                 .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
-            Ok(turn)
+            Ok((turn, self.input_assignment(&target.parent, turn)?))
         })
     }
 }

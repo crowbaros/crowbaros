@@ -81,7 +81,7 @@ impl<'a> From<&'a super::turns::WorkingTurn> for DelegateSession<'a> {
             model: active.desired_model.as_deref(),
             effort: active.desired_effort.as_deref(),
             from_person: active.from_person,
-            paused_assignment: active.parked_assignment(),
+            paused_assignment: active.parked_assignment().filter(|&turn| turn != active.turn),
             recovery: active.recovery.as_deref(),
         }
     }
