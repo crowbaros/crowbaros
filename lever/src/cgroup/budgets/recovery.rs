@@ -615,9 +615,11 @@ impl CgroupManager {
         }
         for (id, update) in updates {
             let Some(prior) = before.get(&id) else { continue };
+            let Some(current) = saved.get(&id) else { continue };
             let vacancy_cleared = update
                 .as_ref()
-                .is_some_and(|next| !prior.identity.vacant() && next.identity.vacant());
+                .is_some_and(|next| !prior.identity.vacant() && next.identity.vacant())
+                && !current.identity.vacant();
             if prior.interrupted_drain()
                 && vacancy_cleared
                 && let Some(observed) = self.groups.unverified.get_mut(&id)
@@ -635,7 +637,8 @@ impl CgroupManager {
             }
             let copy_cleared = update
                 .as_ref()
-                .is_some_and(|next| prior.copy.is_some() && next.copy.is_none());
+                .is_some_and(|next| prior.copy.is_some() && next.copy.is_none())
+                && current.copy == prior.copy;
             let pending =
                 update.is_none() && prior.standalone && prior.copy.is_some() || copy_cleared || vacancy_cleared;
             if pending {

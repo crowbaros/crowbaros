@@ -111,18 +111,17 @@ impl Store {
             }
         };
         let updates = inspect(&saved).into_iter().collect::<HashMap<_, _>>();
-        let mut observations_saved = true;
         for (owner, update) in &updates {
             let Some(mark) = update.as_ref().and_then(recovery_mark) else {
                 continue;
             };
-            if mark == UNVERIFIED_GROUP && !saved.get(owner).is_some_and(SavedGroup::previously_drained) {
+            if !saved
+                .get(owner)
+                .is_some_and(|prior| prior.previously_drained() && !prior.vacancy_observed())
+            {
                 continue;
             }
-            observations_saved &= self.mark_group(&format!("process_group:{owner}"), mark);
-        }
-        if !observations_saved {
-            return Err("Could not preserve a control group observation.".into());
+            let _ = self.mark_group(&format!("process_group:{owner}"), mark);
         }
         let failed = |e| format!("could not finish control group recovery: {e}");
         let finish = self.conn.unchecked_transaction().map_err(failed)?;

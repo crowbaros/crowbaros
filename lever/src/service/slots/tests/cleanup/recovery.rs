@@ -973,20 +973,7 @@ fn machine_activity_moving_after_vacancy_cleans_only_the_original_session() {
 }
 
 fn fail_recovery(service: &mut Service, dir: &Path, log: &mut Log) {
-    let mut groups = crate::cgroup::CgroupManager::init(dir.join("groups"), log);
-    let owners = service.store.project_action_owners().unwrap();
-    let mut updates = None;
-    service
-        .store
-        .recover_groups(|saved| {
-            let observed = groups.recover_work(&owners, saved);
-            updates = Some((saved.clone(), observed.clone()));
-            observed
-        })
-        .unwrap_err();
-    let (before, updates) = updates.unwrap();
-    groups.retry_unsaved_vacancies(&before, &service.store.saved_groups().unwrap(), updates);
-    service.set_cgroups(groups);
+    assert!(try_recovery(service, dir, log).is_err());
 }
 
 #[test]
@@ -1332,11 +1319,15 @@ fn machine_activity_a_failed_batch_marks_every_late_worker_before_restart() {
     db.execute_batch(
         "CREATE TRIGGER skip_observation BEFORE UPDATE ON meta
          WHEN NEW.key GLOB 'process_group:*' AND json_extract(NEW.value,'$.absent')=1
-         BEGIN SELECT RAISE(IGNORE); END;",
+         BEGIN SELECT RAISE(IGNORE); END;
+         CREATE TRIGGER refuse_final BEFORE INSERT ON meta
+         WHEN NEW.key GLOB 'process_group:*' AND json_extract(NEW.value,'$.recovering') IS NULL
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
     )
     .unwrap();
     fail_recovery(&mut service, &dir, &mut log);
-    db.execute_batch("DROP TRIGGER skip_observation").unwrap();
+    db.execute_batch("DROP TRIGGER skip_observation; DROP TRIGGER refuse_final")
+        .unwrap();
     for (id, group) in &groups {
         fs::rename(group, dir.join(id)).unwrap();
         fs::create_dir(group).unwrap();
@@ -1381,7 +1372,24 @@ fn machine_activity_an_unreadable_retry_saves_a_replacement_after_both_writes_fa
     }
 }
 
-fn r11_sibling(update_only: bool) {
+fn try_recovery(service: &mut Service, dir: &Path, log: &mut Log) -> Result<(), String> {
+    let mut groups = crate::cgroup::CgroupManager::init(dir.join("groups"), log);
+    let owners = service.store.project_action_owners().unwrap();
+    let mut updates = None;
+    let result = service.store.recover_groups(|saved| {
+        let observed = groups.recover_work(&owners, saved);
+        updates = Some((saved.clone(), observed.clone()));
+        observed
+    });
+    if result.is_err() {
+        let (before, updates) = updates.unwrap();
+        groups.retry_unsaved_vacancies(&before, &service.store.saved_groups().unwrap(), updates);
+    }
+    service.set_cgroups(groups);
+    result
+}
+
+fn recovery_sibling(case: &str, blanket: bool) {
     let (mut service, dir, mut log) = fixture();
     service
         .store
@@ -1391,30 +1399,98 @@ fn r11_sibling(update_only: bool) {
     let other = service.prepare_work_group("other").unwrap().unwrap();
     fs::write(other.join("cgroup.events"), "populated 1\n").unwrap();
     fs::write(other.join("cgroup.kill"), "").unwrap();
-    replace(&dir, &group, true);
+    if case.starts_with("drained") || case == "interrupted-vacancy" {
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+        recover(&mut service, dir.join("groups"), &mut log);
+        service.release_drained_copies();
+        let drained = serde_json::to_value(&service.store.saved_groups().unwrap()[THREAD]).unwrap();
+        assert!(drained["vacant"] == true && drained["absent"] == false, "{drained}");
+        assert!(service.stop_process_group("other"), "control before the fault");
+    }
     let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
-    db.execute_batch(if update_only {
-        "CREATE TRIGGER refuse_update BEFORE UPDATE ON meta WHEN NEW.key GLOB 'process_group:*'\n         BEGIN SELECT RAISE(ABORT,'full'); END;"
+    if case == "interrupted-vacancy" {
+        db.execute_batch("UPDATE meta SET value=json_set(value,'$.recovering',2) WHERE key='process_group:thread'")
+            .unwrap();
+    }
+    match case {
+        "vanished" => fs::rename(&group, dir.join("gone")).unwrap(),
+        "displaced" | "drained-replaced" => replace(&dir, &group, true),
+        "drained-refilled" | "interrupted-vacancy" => fs::write(group.join("cgroup.events"), "populated 1\n").unwrap(),
+        _ => unreachable!(),
+    }
+    db.execute_batch(if blanket {
+        "CREATE TRIGGER refuse_update BEFORE UPDATE ON meta WHEN NEW.key GLOB 'process_group:*'
+         BEGIN SELECT RAISE(ABORT,'full'); END;"
     } else {
-        "CREATE TRIGGER refuse_update BEFORE UPDATE ON meta\n         WHEN NEW.key='process_group:thread' AND json_extract(NEW.value,'$.absent')=1\n         BEGIN SELECT RAISE(ABORT,'full'); END;"
+        "CREATE TRIGGER refuse_update BEFORE UPDATE ON meta WHEN NEW.key='process_group:thread'
+         AND (json_extract(NEW.value,'$.recovering')=2 OR json_extract(NEW.value,'$.absent')=1)
+         BEGIN SELECT RAISE(ABORT,'full'); END;"
     })
     .unwrap();
-    let mut groups = crate::cgroup::CgroupManager::init(dir.join("groups"), &mut log);
-    let owners = service.store.project_action_owners().unwrap();
-    let _ = service
-        .store
-        .recover_groups(|saved| groups.recover_work(&owners, saved));
+    let first = try_recovery(&mut service, &dir, &mut log);
+    assert_eq!(
+        first.is_err(),
+        blanket || case == "interrupted-vacancy",
+        "{case} blanket={blanket}: {first:?}"
+    );
+    let live = service.stop_process_group("other");
     db.execute_batch("DROP TRIGGER refuse_update").unwrap();
+    for _ in 0..3 {
+        service.release_drained_copies();
+    }
     recover(&mut service, dir.join("groups"), &mut log);
-    let sibling = serde_json::to_value(&service.store.saved_groups().unwrap()["other"]).unwrap();
-    assert_ne!(sibling["absent"], true);
-    assert!(service.stop_process_group("other"));
+    let stopped = service.stop_process_group("other");
+    assert!(live, "{case} blanket={blanket}: sibling lost Stop before restart");
+    assert!(
+        stopped,
+        "{case} blanket={blanket}: sibling is beyond Stop after restart"
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn machine_activity_a_displaced_group_write_cannot_unplace_a_live_sibling() {
-    for update_only in [false, true] {
-        r11_sibling(update_only);
+fn machine_activity_a_refused_recovery_mark_keeps_a_verified_sibling_across_restart() {
+    for case in [
+        "vanished",
+        "drained-replaced",
+        "drained-refilled",
+        "interrupted-vacancy",
+    ] {
+        for blanket in [false, true] {
+            recovery_sibling(case, blanket);
+        }
     }
+}
+
+#[test]
+fn machine_activity_a_displaced_group_write_cannot_unplace_a_live_sibling() {
+    for blanket in [false, true] {
+        recovery_sibling("displaced", blanket);
+    }
+}
+
+#[test]
+fn machine_activity_a_refused_mark_does_not_retain_a_copy_cleared_by_recovery() {
+    let (mut service, dir, mut log) = fixture();
+    let _group = project_leaf(&mut service);
+    let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+    db.execute_batch(
+        "UPDATE meta SET value=json_set(value,'$.copy','draft','$.absent',json('true'),'$.vacant',json('false'))
+         WHERE key='process_group:thread';
+         CREATE TRIGGER refuse_update BEFORE UPDATE ON meta WHEN NEW.key GLOB 'process_group:*'
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    assert!(try_recovery(&mut service, &dir, &mut log).is_err());
+    db.execute_batch("DROP TRIGGER refuse_update").unwrap();
+    for _ in 0..3 {
+        service.release_drained_copies();
+    }
+    let saved = serde_json::to_value(&service.store.saved_groups().unwrap()[THREAD]).unwrap();
+    assert!(saved.get("copy").is_none(), "db still has copy: {saved}");
+    assert!(
+        !service.cgroups.action_uses_copy("book", "draft"),
+        "copy reservation stuck in memory despite cleared copy in db: {saved}"
+    );
+    fs::remove_dir_all(dir).unwrap();
 }
