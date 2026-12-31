@@ -165,3 +165,30 @@ fn exhausted_starts(delayed: bool) {
         "{results}"
     );
 }
+
+#[test]
+fn a_paused_start_retry_keeps_the_same_assignment_and_attempt() {
+    let mut working = waiting();
+    let child = working.child.clone();
+    let thread = working.parent.clone();
+    let group = working.text("SELECT group_id FROM tasks WHERE child_thread=?1", &child);
+    let pause = json!({"op":"pause-group","thread":thread,"group":group});
+    let resume = json!({"op":"resume-group","thread":thread,"group":group});
+    assert_eq!(person(&mut working.pair, &pause)["reply"], "ok");
+    let spawned = working.pair.harness.spawns();
+    working.pair.service.start_again_after(PAUSE * 4, &mut working.pair.log);
+    assert_eq!(working.pair.harness.spawns(), spawned);
+    assert_eq!(
+        working.text("SELECT starts||'' FROM tasks WHERE child_thread=?1", &child),
+        "1"
+    );
+    assert_eq!(person(&mut working.pair, &resume)["reply"], "ok");
+    working.pair.service.start_again_after(PAUSE * 4, &mut working.pair.log);
+    working.pair.harness.take_calls();
+    assert!(working.open(1, "full-access").is_some());
+    assert_eq!(
+        working.text("SELECT starts||'' FROM tasks WHERE child_thread=?1", &child),
+        "2"
+    );
+    assert_eq!(working.pair.count("tasks"), 1);
+}

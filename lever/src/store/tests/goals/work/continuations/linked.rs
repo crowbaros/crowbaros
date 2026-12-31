@@ -69,7 +69,16 @@ fn overtaken(state: &TurnState, expected: &str) {
     tree.store.prompt_sent("book", prompt).unwrap();
     let report = tree
         .store
-        .begin_harness_turn_from("book", "", Some(earlier), Some(prompt), false, 8)
+        .begin_harness_turn_from(
+            "book",
+            "",
+            crate::store::HarnessTurnContext {
+                source: Some(earlier),
+                waiting: Some(prompt),
+                ..Default::default()
+            },
+            8,
+        )
         .unwrap();
     tree.store
         .finish_turn("book", report, &TurnState::Done, None, 9)
@@ -111,7 +120,15 @@ fn reopened(declined: bool) {
     tree.end("book", &TurnState::Done);
     let turn = tree
         .store
-        .begin_harness_turn_from("book", "", Some(source), None, false, 7)
+        .begin_harness_turn_from(
+            "book",
+            "",
+            crate::store::HarnessTurnContext {
+                source: Some(source),
+                ..Default::default()
+            },
+            7,
+        )
         .unwrap();
     decline(&tree, "book", turn, "command", "no");
     tree.end("book", &TurnState::Done);

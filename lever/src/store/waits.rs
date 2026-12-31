@@ -184,6 +184,16 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not keep the wait: {e}"))?;
+            self.conn
+                .execute(
+                    "INSERT INTO meta(key,value) SELECT 'wait_source:'||?1,task FROM (
+                         SELECT task FROM assignment_inputs WHERE thread_id=?2 AND turn_number=?3
+                         UNION ALL SELECT task FROM open_assignment_turns WHERE thread_id=?2 AND turn_number=?3
+                         LIMIT 1
+                     )",
+                    params![wait.id, wait.thread_id, turn],
+                )
+                .map_err(|e| format!("could not keep the wait’s assignment: {e}"))?;
             if retry {
                 self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             }
@@ -357,6 +367,7 @@ impl Store {
              AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?2 AND state = 'working')";
         self.all_or_none("begin a wait turn", || {
             self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
+            let assignment = self.parked_assignment(&wait.thread_id, None, Some(&wait.id))?;
             let note_input = self
                 .conn
                 .query_row("SELECT note_input FROM waits WHERE id=?1", [&wait.id], |r| {
@@ -402,6 +413,9 @@ impl Store {
                 return Err("The wait is no longer ready.".into());
             }
             let turn = self.create_turn(&wait.thread_id, message, Some(TurnOrigin::Wait), now)?;
+            if let Some(assigned) = assignment {
+                self.bind_input_turn(&wait.thread_id, turn, assigned)?;
+            }
             if let Some(note_input) = note_input {
                 self.inherit_goal_notes(note_input, &wait.thread_id, turn)?;
             }

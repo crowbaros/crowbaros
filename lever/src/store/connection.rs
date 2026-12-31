@@ -11,8 +11,10 @@ pub(super) struct StoreConnection {
     checkpoints: Option<checkpoints::Checkpoints>,
     db: Connection,
     text: text::Batches,
-    request_ends: PendingEnds,
-    desktop_ends: PendingEnds,
+    request_ends: PendingIds,
+    deferred_requests: PendingIds,
+    desktop_ends: PendingIds,
+    desktop_running: PendingIds,
 }
 
 impl StoreConnection {
@@ -23,19 +25,31 @@ impl StoreConnection {
     }
 
     pub(super) fn new(db: Connection) -> Result<Self, String> {
-        let request_ends = PendingEnds::register(&db, "request_ended")?;
-        let desktop_ends = PendingEnds::register(&db, "desktop_ask_ended")?;
+        let request_ends = PendingIds::register(&db, "request_ended")?;
+        let deferred_requests = PendingIds::register(&db, "request_deferred")?;
+        let desktop_ends = PendingIds::register(&db, "desktop_ask_ended")?;
+        let desktop_running = PendingIds::register(&db, "desktop_running")?;
         Ok(Self {
             checkpoints: None,
             db,
             text: text::Batches::default(),
             request_ends,
+            deferred_requests,
             desktop_ends,
+            desktop_running,
         })
     }
 
     pub(super) fn request_end_pending(&self, id: &str, pending: bool) {
         self.request_ends.set(id, pending);
+    }
+
+    pub(super) fn set_request_deferred(&self, id: &str, deferred: bool) {
+        self.deferred_requests.set(id, deferred);
+    }
+
+    pub(super) fn set_desktop_running(&self, turn: &str, running: bool) {
+        self.desktop_running.set(turn, running);
     }
 
     pub(super) fn desktop_end_pending(&self, id: &str, pending: bool) {
@@ -60,9 +74,9 @@ impl Deref for StoreConnection {
     }
 }
 
-struct PendingEnds(Arc<Mutex<BTreeSet<String>>>);
+struct PendingIds(Arc<Mutex<BTreeSet<String>>>);
 
-impl PendingEnds {
+impl PendingIds {
     fn register(conn: &Connection, name: &str) -> Result<Self, String> {
         let ids = Arc::new(Mutex::new(BTreeSet::<String>::new()));
         let pending = Arc::clone(&ids);

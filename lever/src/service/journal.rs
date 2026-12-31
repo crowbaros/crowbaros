@@ -5,9 +5,9 @@
 
 use super::wire::unix_now;
 use crate::store::{
-    GroupStop, Store, SubagentRecord, TaskReturn, TaskStop, ThreadRecord, ThreadSummary, answer_questions,
+    GroupStop, InputOwner, Store, SubagentRecord, TaskReturn, TaskStop, ThreadRecord, ThreadSummary, answer_questions,
 };
-use crowbar_protocol::lever::{RequestState, SubagentState, ThreadState, TurnState};
+use crowbar_protocol::lever::{RequestState, SubagentState, TaskChild, ThreadState, TurnState};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -84,6 +84,7 @@ pub(super) enum PendingStop {
         turn: Option<u64>,
         returns_from: Option<u64>,
         children: Vec<String>,
+        input_turns: Vec<TaskChild>,
     },
 }
 
@@ -103,15 +104,20 @@ impl PendingStop {
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
             Self::Subagent { thread, .. } => thread.as_deref() == Some(id),
             Self::SubagentLaunch(launch) => launch.thread == id && matches!(launch.scope, HelperStop::Thread(_)),
-            Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
-            Self::Group(stop) => {
-                stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
-            }
+            Self::Delegate(stop) => stop.turns().any(|child| child.thread == id),
+            Self::Group(stop) => stop.threads().any(|thread| thread == id),
             Self::FindDesktopAsks(thread) | Self::Waits(thread) | Self::NewWaits(thread) => {
                 thread.as_deref().is_none_or(|t| t == id)
             }
-            Self::Tasks { thread, children, .. } => {
-                thread.as_deref().is_none_or(|t| t == id) || children.iter().any(|c| c == id)
+            Self::Tasks {
+                thread,
+                children,
+                input_turns,
+                ..
+            } => {
+                thread.as_deref().is_none_or(|t| t == id)
+                    || children.iter().any(|c| c == id)
+                    || input_turns.iter().any(|input| input.thread == id)
             }
         }
     }
@@ -243,6 +249,36 @@ impl WriteBehindJournal {
         self.stops
             .iter()
             .any(|s| matches!(s, PendingStop::Group(stop) if stop.group == group))
+    }
+
+    pub(super) fn input_stop_pending(&self, store: &Store, owner: &InputOwner) -> bool {
+        self.stops.iter().any(|stop| match stop {
+            PendingStop::Group(stop) => {
+                stop.group == owner.group || stop.by_person && stop.whole_threads().any(|id| id == &owner.parent.thread)
+            }
+            PendingStop::Delegate(stop) => stop.child == owner.child,
+            PendingStop::Tasks {
+                thread,
+                turn,
+                children,
+                input_turns,
+                ..
+            } => {
+                thread.as_ref().is_none_or(|id| {
+                    id == &owner.parent.thread && turn.is_none_or(|n| n == owner.parent.turn)
+                        || id == &owner.child.thread
+                            && (owner.open && turn.is_none_or(|n| owner.child.turn <= n)
+                                || owner.interrupted_on_hold && turn.is_none_or(|n| owner.child.turn == n))
+                }) || children.contains(&owner.parent.thread)
+                    || input_turns.iter().any(|input| {
+                        input.thread == owner.child.thread
+                            && store
+                                .input_assignment(&input.thread, input.turn)
+                                .map_or(true, |assigned| assigned == Some(owner.child.turn))
+                    })
+            }
+            _ => false,
+        })
     }
 
     pub(super) fn retry_withdrawal(&mut self, thread: String, ids: HashSet<String>) {

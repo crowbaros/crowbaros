@@ -11,7 +11,16 @@ fn overlap(name: &str) -> Tree {
 fn report(tree: &Tree, waiting: Option<u64>) -> u64 {
     let turn = tree
         .store
-        .begin_harness_turn_from("book", "", Some(1), waiting, false, 6)
+        .begin_harness_turn_from(
+            "book",
+            "",
+            crate::store::HarnessTurnContext {
+                source: Some(1),
+                waiting,
+                ..Default::default()
+            },
+            6,
+        )
         .unwrap();
     tree.store.append_answer("book", turn, "Private report.", 6).unwrap();
     turn
@@ -122,7 +131,16 @@ fn goal_ordering_store_a_stale_waiting_message_cannot_displace_a_running_one() {
     for stale in [1, 3, 9] {
         assert!(
             tree.store
-                .begin_harness_turn_from("book", "", Some(1), Some(stale), false, 6)
+                .begin_harness_turn_from(
+                    "book",
+                    "",
+                    crate::store::HarnessTurnContext {
+                        source: Some(1),
+                        waiting: Some(stale),
+                        ..Default::default()
+                    },
+                    6
+                )
                 .is_err()
         );
         assert_eq!(

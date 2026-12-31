@@ -10020,6 +10020,64 @@ fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
 }
 
 #[test]
+fn group_activity_beside_a_delegate_keeps_the_draft_and_ignores_stale_actions() {
+    use super::wire::parse_agent_event;
+    use crowbar_protocol::lever::GroupAction;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(waiting_child("child"));
+    let act_on = |ctrl: &mut AgentController, parent: &str, action| {
+        ctrl.handle_intent(AgentIntent::GroupActivity {
+            parent: parent.into(),
+            group: "check".into(),
+            action,
+        })
+        .into_iter()
+        .filter_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(command) => Some(command),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    let command = |action| {
+        vec![AgentCommand::GroupActivity {
+            thread: "parent".into(),
+            group: "check".into(),
+            action,
+        }]
+    };
+    assert!(act_on(&mut ctrl, "parent", GroupAction::Pause).is_empty());
+    ctrl.handle_event(task_parent_reply("child", "parent"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished answer".into()));
+    assert!(act_on(&mut ctrl, "other", GroupAction::Pause).is_empty());
+    assert!(act_on(&mut ctrl, "parent", GroupAction::Resume).is_empty());
+    assert_eq!(
+        act_on(&mut ctrl, "parent", GroupAction::Pause),
+        command(GroupAction::Pause)
+    );
+    assert!(act_on(&mut ctrl, "parent", GroupAction::Resume).is_empty());
+    ctrl.handle_event(
+        parse_agent_event(&json!({"event":"task","thread":"parent","task":{
+            "access":"files-only","mode":"read-only+never","id":"child","group":"check","position":0,"turn":1,
+            "instance":"work","model":"example","state":"working","started":1,"child":{"thread":"child","turn":1},
+            "waiting":true,"pause":{"state":"waiting","revision":1}
+        }}))
+        .unwrap(),
+    );
+    assert!(act_on(&mut ctrl, "parent", GroupAction::Pause).is_empty());
+    assert_eq!(
+        act_on(&mut ctrl, "parent", GroupAction::Resume),
+        command(GroupAction::Resume)
+    );
+    assert_eq!(ctrl.state().thread(), Some("child"));
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Unfinished answer");
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(act_on(&mut ctrl, "parent", GroupAction::Resume).is_empty());
+}
+
+#[test]
 fn stop_beside_a_delegate_only_targets_its_displayed_parent_and_keeps_the_answer() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);

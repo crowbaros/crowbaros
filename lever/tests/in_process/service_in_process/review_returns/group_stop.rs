@@ -286,6 +286,27 @@ fn a_queued_follow_up_can_start_its_own_helper_after_the_stopped_assignment_repo
 }
 
 #[test]
+fn cancelling_one_task_stops_its_harness_continuation_once_and_keeps_the_follow_up() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode, false);
+    working_parent(&mut svc, &handle, &mut log);
+    queued_behind_continuation(&mut svc, &handle, &mut log, &child);
+    let before = queue_states(&db, &child);
+    assert_eq!(before.len(), 1);
+    let (auth, _) = mcp_credentials(&handle, "parent");
+    let request = json!({"op":"mcp-call","meta_session":"s-parent","auth":auth,
+                         "tool":"cancel_task","arguments":{"task":"check"}});
+    handle.take_calls();
+    let reply = svc.handle_request(2, false, true, &request, &mut log).reply.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    assert_eq!(queue_states(&db, &child), before);
+    finish_turn(&mut svc, &handle, &mut log, &child, 2);
+    check_personal_follow_up(&mut svc, &handle, &mut log, &child, 3);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn the_parent_stops_a_harness_continuation_and_keeps_the_persons_queued_follow_up() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode, false);

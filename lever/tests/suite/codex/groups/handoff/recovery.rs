@@ -461,11 +461,31 @@ fn a_personal_retry_waits_until_the_first_queued_message_can_be_read() {
 
 #[test]
 fn global_stop_retries_unreadable_queues_before_allowing_more_input() {
+    retry_unreadable_queue(true);
+}
+
+#[test]
+fn thread_stop_retries_unreadable_queues_before_allowing_more_input() {
+    retry_unreadable_queue(false);
+}
+
+fn retry_unreadable_queue(global: bool) {
     let dir = TempDir::new();
     let other = TempDir::new();
     let (_lever, mut peer, parent, db) = failed_move(&dir.0, &other.0);
-    db.execute_batch("ALTER TABLE queued RENAME TO offline_queue").unwrap();
-    let stop = call(&mut peer, json!({"op":"stop-all"}));
+    db.execute_batch(
+        "CREATE TABLE at_drop (delivery TEXT);
+         CREATE TRIGGER record_delivery AFTER UPDATE OF state ON queued WHEN NEW.state='dropped'
+         BEGIN INSERT INTO at_drop SELECT delivery FROM task_groups; END;
+         ALTER TABLE queued RENAME TO offline_queue",
+    )
+    .unwrap();
+    let request = if global {
+        json!({"op":"stop-all"})
+    } else {
+        json!({"op":"stop","thread":parent})
+    };
+    let stop = call(&mut peer, request);
     assert_eq!(stop["code"], "storage-error", "{stop}");
     let blocked = call(&mut peer, json!({"op":"send","thread":parent,"text":"Wait"}));
     assert_eq!(blocked["code"], "storage-error", "{blocked}");
@@ -474,6 +494,10 @@ fn global_stop_retries_unreadable_queues_before_allowing_more_input() {
         db.query_row("SELECT state='dropped' FROM queued", [], |row| row.get::<_, bool>(0))
             .unwrap()
     });
+    let delivery: String = db
+        .query_row("SELECT delivery FROM at_drop", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(delivery, "suppressed");
     assert_eq!(claims(&db), 0);
     expect_delivery(&db, "suppressed");
 }

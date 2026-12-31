@@ -72,7 +72,8 @@ impl Service {
         let Some((turn, session)) = self.steerable_prompt(thread) else {
             return;
         };
-        if !self.same_input_goal(thread, input.origin.turn, turn)
+        if self.recorded().request_paused(thread, turn) != Ok(false)
+            || !self.same_input_goal(thread, input.origin.turn, turn)
             || thread_access::writable_turn(self, thread, turn).is_none()
             || self
                 .thread_harness(thread)
@@ -113,7 +114,9 @@ impl Service {
                 self.secret_files().finish_input(&input.request, why);
                 continue;
             }
-            if self.session_change_pending(thread) {
+            if self.session_change_pending(thread)
+                || self.recorded().request_paused(thread, input.origin.turn) != Ok(false)
+            {
                 continue;
             }
             let steering = !self.ready_for_machine_turn(thread, false);

@@ -23,10 +23,10 @@ use super::serde_helpers::{
 use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
     ActWire, ChangeSummary, ChangedFile, CompactionWire, DelegateEvidence, DirListing, DocumentAttachmentWire,
-    ForkOrigin, ForkThread, HistoryLink, HistoryPage, HistoryPassage, HistoryQuery, ImageAttachmentWire, MessageSender,
-    NoteWire, PendingMoveWire, ProjectSummary, QueuedWire, RequestWire, ResumedWire, SendDocument, SendImage,
-    SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText,
-    TurnsWire, WaitWire, WorkingFolderIdentity,
+    ForkOrigin, ForkThread, GroupAction, HistoryLink, HistoryPage, HistoryPassage, HistoryQuery, ImageAttachmentWire,
+    MessageSender, NoteWire, PendingMoveWire, ProjectSummary, QueuedWire, RequestWire, ResumedWire, SendDocument,
+    SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary,
+    TurnText, TurnsWire, WaitWire, WorkingFolderIdentity,
 };
 use super::words::{ClosedWhy, ErrorCode, QueuedState, TaskReport, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -423,6 +423,14 @@ pub enum ClientRequest {
         thread: String,
         task: String,
     },
+    PauseGroup {
+        thread: String,
+        group: String,
+    },
+    ResumeGroup {
+        thread: String,
+        group: String,
+    },
     StopGroup {
         thread: String,
         group: String,
@@ -804,6 +812,15 @@ pub enum ClientRequest {
         #[serde(default)]
         arguments: Value,
     },
+}
+
+impl GroupAction {
+    pub fn request(self, thread: String, group: String) -> ClientRequest {
+        match self {
+            Self::Pause => ClientRequest::PauseGroup { thread, group },
+            Self::Resume => ClientRequest::ResumeGroup { thread, group },
+        }
+    }
 }
 
 impl ClientRequest {

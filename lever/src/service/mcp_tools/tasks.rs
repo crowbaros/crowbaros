@@ -484,10 +484,12 @@ impl Service {
             }
             _ => match serde_json::from_value(args).map_err(|_| bad_request("Give one task ID or one group ID."))? {
                 Cancel::Group(group) => {
+                    self.check_task_cancel(thread, &group, None)?;
                     TaskTool::StopGroup(self.plan_group_stop(thread, &group, self.agent_of(thread))?)
                 }
                 Cancel::Task(task) => {
                     let result = self.lookup_task_result(thread, &TaskResultPage { task, offset: 0 })?;
+                    self.check_task_cancel(thread, &result.task.group, Some(&result.task.id))?;
                     if result.task.independent {
                         return Err(bad_request("This thread is independent. Only the person can stop it."));
                     }
@@ -532,15 +534,25 @@ impl Service {
                         .child
                         .filter(|_| result.task.ended.is_none())
                         .ok_or_else(|| bad_request("This task has already ended."))?;
-                    let below = self.recorded().work_below(&result.task.id);
-                    TaskTool::Stop(TaskStop {
-                        child,
-                        below: below.map_err(|err| error_outcome(ErrorCode::StorageError, &err))?,
-                    })
+                    let stop = self.recorded().task_to_stop(&result.task.id, child);
+                    TaskTool::Stop(stop.map_err(|err| error_outcome(ErrorCode::StorageError, &err))?)
                 }
             },
         };
         Ok((caller, tool))
+    }
+
+    fn check_task_cancel(&self, parent: &str, group: &str, task: Option<&str>) -> Result<(), RequestOutcome> {
+        if self
+            .recorded()
+            .cancel_would_end_pause(parent, group, task)
+            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+        {
+            return Err(bad_request(
+                "The person paused this work. Only they can resume or stop it.",
+            ));
+        }
+        Ok(())
     }
 
     fn lookup_task_result(&self, thread: &str, page: &TaskResultPage) -> Result<TaskResult, RequestOutcome> {
@@ -578,6 +590,12 @@ impl Service {
             Ok(result) => result,
             Err(outcome) => return task_reply(outcome),
         };
+        if result.task.group_paused() && result.task.ended.is_some() {
+            return task_reply(error_outcome(
+                ErrorCode::Refused,
+                "This group is paused. Its results will be available after the person resumes it.",
+            ));
+        }
         let available = match &result.task.child {
             Some(child) => self.recorded().delegate_available(thread, &child.thread),
             None => {

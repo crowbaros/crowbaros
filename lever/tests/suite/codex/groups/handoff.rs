@@ -147,6 +147,52 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
 }
 
 #[test]
+fn group_pause_withholds_answers_and_progress_during_a_handoff() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let (_, receipt) = group(&mut peer, &dir.0, &parent, &["wait", "Review"]);
+    let tasks = &receipt["tasks"];
+    let busy = tasks[0]["child"].as_str().unwrap();
+    let db = store(&lever);
+    wait_until("a partial and a completed answer", || {
+        resume(&mut peer, busy)["turns"][0]["answer"] == "waiting"
+            && db
+                .query_row("SELECT COUNT(*) FROM tasks WHERE state='done'", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+                == 1
+    });
+    let action = |op: &str| json!({"op":op,"thread":parent,"group":receipt["group"]});
+    let mut drawer = handshake(&lever.surface);
+    assert_eq!(call(&mut drawer, action("pause-group"))["reply"], "ok");
+    let moved = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, moved)), "answered");
+    let input = &prompts(&other.0)[0];
+    let snapshot = input.lines().find(|line| line.starts_with("[{")).unwrap();
+    let live: Vec<Value> = serde_json::from_str(snapshot).unwrap();
+    assert_eq!(live.len(), 2);
+    for (i, task) in live.iter().enumerate() {
+        assert_eq!(task["id"], tasks[i]["task"]);
+        assert_eq!(task["pause"]["revision"], 1);
+        assert!(
+            task["answer"].is_null()
+                && task["partial"].is_null()
+                && task["progress"].is_null()
+                && task["activity"].is_null(),
+            "{live:?}"
+        );
+    }
+    assert_eq!(live[1]["state"], "done");
+    assert_eq!(call(&mut drawer, action("resume-group"))["reply"], "ok");
+    assert_eq!(call(&mut drawer, json!({"op":"stop","thread":busy}))["reply"], "ok");
+    let results = report(&mut peer, &parent, moved);
+    assert_eq!(results[1]["answer"], "answered");
+    expect_delivery(&db, "delivered");
+}
+
+#[test]
 fn a_move_keeps_full_assignment_conditions_separate_from_the_history_budget() {
     let dir = TempDir::new();
     let other = TempDir::new();

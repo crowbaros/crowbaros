@@ -86,6 +86,21 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn group_pause_shows_nested_work_that_may_still_be_running(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let mut waiting = task("one", &json!({"working":1,"awaited":true}));
+    waiting["pause"] = json!({"state":"paused","revision":1});
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[{
+        "turn":1,"message":"Split this","state":"done","tasks":[waiting]}]}));
+    let name = row(&mut drawer, "one");
+    assert!(name.contains("Waiting for 1 delegate"), "{name}");
+    assert!(drawer.win.debug_bounds("task-delegates").is_some());
+    for label in ["New starts paused", "Resume group work", "Stop group work"] {
+        assert!(drawer.shows(label), "{:?}", drawer.labels());
+    }
+}
+
+#[gpui::test]
 fn the_notice_above_a_thread_opens_whichever_delegate_asks(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 420.);
     drawer.hear(

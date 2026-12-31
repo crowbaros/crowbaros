@@ -359,15 +359,16 @@ impl Store {
     pub(crate) fn prompt_sent(&self, thread: &str, turn: u64) -> Result<(), String> {
         let refresh = self.conn.execute(
             "INSERT OR IGNORE INTO changed_waits SELECT t.id FROM tasks t
-             JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-             WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
-               AND c.origin IN ('assignment','task-result') AND NOT c.prompted",
+             JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=?2
+             WHERE t.child_thread=?1 AND t.ended_at IS NULL AND NOT c.prompted",
             params![thread, turn as i64],
         );
         self.conn
             .execute(
                 "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND
                  (sent_by IS NOT NULL OR origin='assignment' OR EXISTS(SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2)
+                  OR EXISTS(SELECT 1 FROM task_input_turns WHERE turn=turns.id)
+                  OR EXISTS(SELECT 1 FROM tasks WHERE child_thread=?1 AND ended_at IS NULL)
                   OR mode IN ('auto',?3) AND turn_number=1 AND EXISTS(SELECT 1 FROM thread_launches WHERE thread=?1)
                   OR from_person AND EXISTS(SELECT 1 FROM goal_handoffs d WHERE d.thread=?1
                             AND (d.delivery_turn=?2 OR d.delivery_turn IS NULL)))",

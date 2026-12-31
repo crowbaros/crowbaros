@@ -92,7 +92,7 @@ impl Store {
                      WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
                  )
                  INSERT INTO fleet_stop_branches(assignment,member,lost)
-                 SELECT t.id,a.member,CASE WHEN a.requested OR t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed'
+                 SELECT t.id,a.member,CASE WHEN a.requested OR t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed' AND NOT g.report_only_stop
                                            THEN 'stop-unconfirmed' ELSE 'closed' END
                    FROM above a JOIN tasks t ON t.id=a.assignment
                    JOIN task_groups g ON g.id=t.group_id

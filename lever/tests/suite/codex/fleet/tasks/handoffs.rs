@@ -763,6 +763,37 @@ fn a_paired_offer_cannot_silently_replace_a_local_role_or_team_on_the_same_model
 }
 
 #[test]
+fn group_pause_holds_a_handoff_report_while_the_assigned_machine_finishes() {
+    let mut origin = Machine::new();
+    let owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1")]));
+    let sent = origin.respond(turn, &card, "once");
+    let task = &sent[0]["tasks"][0];
+    assert_eq!(task["fleet"]["state"], "working", "{sent}");
+    let mut person = handshake(&origin.lever.person);
+    let thread = origin.thread.clone();
+    let control = |op: &str| json!({"op":op,"thread":thread,"group":sent[0]["group"]});
+    assert_eq!(call(&mut person, control("pause-group"))["reply"], "ok");
+    assert_eq!(origin.tasks()[0]["pause"]["state"], "unsupported");
+    owner.release(1);
+    origin.wait_for("done", 1);
+    assert_eq!(origin.tasks()[0]["pause"]["state"], "paused");
+    assert_eq!(
+        resume(&mut person, &origin.thread)["turns"].as_array().unwrap().len() as u64,
+        turn
+    );
+    assert_eq!(call(&mut person, control("resume-group"))["reply"], "ok");
+    let delivered = groups::report(&mut origin.person, &origin.thread, turn);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["id"], task["task"]);
+    assert_eq!(delivered[0]["answer"], "Finding 1");
+}
+
+#[test]
 fn a_handoff_needs_local_review_even_with_full_access_and_returns_one_attributed_answer() {
     let mut origin = Machine::new();
     let mut owner = Machine::new();

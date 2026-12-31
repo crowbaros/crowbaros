@@ -7,6 +7,7 @@ mod guide;
 mod order;
 mod ordinary;
 mod own_copy;
+mod pause;
 mod place;
 mod plan;
 mod project_queue;
@@ -43,6 +44,33 @@ pub(super) use order::{NoStart, PlannedStart};
 pub(super) use plan::DelegatePlans;
 pub(super) use recovery::NoRecovery;
 pub(super) use targets::{TargetsQuery, has_delegate_choice};
+
+#[derive(Clone, Copy)]
+pub(super) struct DelegateSession<'a> {
+    pub(super) turn: u64,
+    pub(super) cwd: &'a str,
+    pub(super) mode: &'a String,
+    pub(super) model: Option<&'a str>,
+    pub(super) effort: Option<&'a str>,
+    pub(super) from_person: bool,
+    pub(super) paused_assignment: Option<u64>,
+    recovery: Option<&'a super::turns::RecoveryBinding>,
+}
+
+impl<'a> From<&'a super::turns::WorkingTurn> for DelegateSession<'a> {
+    fn from(active: &'a super::turns::WorkingTurn) -> Self {
+        Self {
+            turn: active.turn,
+            cwd: &active.cwd,
+            mode: &active.mode,
+            model: active.desired_model.as_deref(),
+            effort: active.desired_effort.as_deref(),
+            from_person: active.from_person,
+            paused_assignment: active.parked_assignment(),
+            recovery: active.recovery.as_deref(),
+        }
+    }
+}
 
 pub(super) struct DelegateCheck<'a> {
     pub(super) thread: Option<&'a str>,
@@ -421,11 +449,16 @@ impl Service {
             Ok(broadcasts) if broadcasts.is_empty() => {
                 refused("Check the thread’s access and Stop status before making it independent.")
             }
-            Ok(broadcasts) => RequestOutcome {
-                reply: Some(Reply::Ok.into()),
-                subscribe: None,
-                broadcasts,
-            },
+            Ok(broadcasts) => {
+                if task.is_some() {
+                    self.release_promoted_prompt(child);
+                }
+                RequestOutcome {
+                    reply: Some(Reply::Ok.into()),
+                    subscribe: None,
+                    broadcasts,
+                }
+            }
             Err(err) => storage(err),
         }
     }
@@ -736,6 +769,7 @@ impl Service {
                 broadcasts: Vec::new(),
             });
         }
+        self.require_unpaused(&request.thread, None)?;
         if !record
             .goal_inputs_visible(&request.thread, request.turn)
             .map_err(storage)?
@@ -900,7 +934,7 @@ impl Service {
     pub(super) fn limited_prompt_ready(
         &self,
         child: &str,
-        active: &super::turns::WorkingTurn,
+        active: DelegateSession<'_>,
         instance: &str,
         session: &LimitedSession,
         folders: &FolderRules,
@@ -922,8 +956,17 @@ impl Service {
                 "The thread or its harness changed before the message was sent.",
             ));
         }
-        if active.recovery.is_none() && self.limited_verification(instance) == Some(factory::LimitedVerification::Store)
-        {
+        let continuing = active.paused_assignment.is_some() && active.recovery.is_none();
+        let verification = self.limited_verification(instance);
+        if continuing && verification.is_some() {
+            let saved = record
+                .meta(child)
+                .map_err(storage)?
+                .and_then(|meta| meta.session_continuation_key);
+            if saved.is_some() || verification == Some(factory::LimitedVerification::Store) {
+                self.confirm_child_binding(child, instance, saved.as_deref(), result)?;
+            }
+        } else if active.recovery.is_none() && verification == Some(factory::LimitedVerification::Store) {
             let key = self.session_store_key(&super::HarnessKey::Thread(child.into()));
             self.confirm_child_binding(child, instance, key, result)?;
         }
@@ -931,10 +974,9 @@ impl Service {
         let limits = if source.independent {
             self.delegate_project_limits(&session.cwd, folders, resolved)?
         } else {
-            let (parent, usage) = if record.recovering_assignment(child, active.turn).map_err(storage)? {
+            let (parent, usage) = if !continuing && record.recovering_assignment(child, active.turn).map_err(storage)? {
                 let owner = active
                     .recovery
-                    .as_ref()
                     .filter(|owner| owner.thread == source.thread)
                     .ok_or_else(|| refused("Check the parent before resuming this assignment."))?;
                 if self.limited_verification(instance).is_some() {
@@ -1087,19 +1129,16 @@ impl Service {
             let mut decisions = Vec::new();
             let mut decisions_truncated = false;
             if let Some(child) = &task.result.task.child {
+                let hide_text = task.used_goal_notes || task.result.task.group_paused();
                 let requests = record.task_decisions(child);
                 decisions_truncated = requests.len() > MAX_DECISION_ITEMS;
                 for request in requests.into_iter().take(MAX_DECISION_ITEMS) {
-                    let questions = if task.used_goal_notes {
-                        &[]
-                    } else {
-                        request.questions.as_slice()
-                    };
-                    decisions_truncated |= task.used_goal_notes || questions.len() > MAX_DECISION_ITEMS;
+                    let questions = if hide_text { &[] } else { request.questions.as_slice() };
+                    decisions_truncated |= hide_text || questions.len() > MAX_DECISION_ITEMS;
                     decisions.push(Decision {
                         request: &request.id,
                         kind: &request.kind,
-                        title: (!task.used_goal_notes).then(|| excerpt(&request.title, &mut decisions_truncated)),
+                        title: (!hide_text).then(|| excerpt(&request.title, &mut decisions_truncated)),
                         questions: questions
                             .iter()
                             .take(MAX_DECISION_ITEMS)

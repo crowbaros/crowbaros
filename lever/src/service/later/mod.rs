@@ -165,9 +165,13 @@ impl Service {
             && !self.recorded().waits_for_retry(thread_id)
     }
 
-    pub(super) fn rearm_queues_after_goal_stop(&mut self) {
+    pub(super) fn restore_queued_work(&mut self) {
         for thread in self.recorded().queued_threads().unwrap_or_default() {
-            self.rearm_queue_after_goal_stop(&thread, None);
+            if self.recorded().queue_held_by_pause(&thread) == Ok(true) {
+                self.rearm_thread_for_runnable_instance(&thread);
+            } else {
+                self.rearm_queue_after_goal_stop(&thread, None);
+            }
         }
     }
 
@@ -445,7 +449,7 @@ impl Service {
                 && *at > Instant::now()
             {
                 take(at.saturating_duration_since(Instant::now()));
-            } else if self.ready_for_machine_turn(&live.thread_id, live.retry) {
+            } else if self.ready_for_wait(id, &live.thread_id, live.retry) {
                 take(live.event_ready_at.saturating_duration_since(Instant::now()));
             }
         }
@@ -770,7 +774,35 @@ impl Service {
         } else {
             self.free_for_machine_turn(thread_id)
         }) && matches!(self.recorded().meta(thread_id), Ok(Some(meta)) if self.instance_ready_for_return(&meta))
+            && self.recorded().assignment_paused(thread_id) == Ok(false)
             && self.recorded().pending_task_move(thread_id) == Ok(false)
+    }
+
+    fn ready_for_wait(&self, id: &str, thread: &str, retry: bool) -> bool {
+        self.ready_for_machine_turn(thread, retry) && self.store.wait_paused(id) == Ok(false)
+    }
+
+    fn wait_start_delayed(&self, id: &str) -> bool {
+        let now = Instant::now();
+        self.later.start_retry.get(id).is_some_and(|at| now < *at)
+            || self
+                .later
+                .live
+                .get(id)
+                .is_some_and(|live| live.unsaved.is_some() || live.event_ready_at > now)
+    }
+
+    pub(super) fn assignments_with_ready_waits(&self) -> HashSet<String> {
+        self.later
+            .pending
+            .iter()
+            .filter(|id| !self.wait_start_delayed(id))
+            .filter_map(|id| {
+                let live = self.later.live.get(id)?;
+                (self.recorded().has_open_task(&live.thread_id) && self.ready_for_wait(id, &live.thread_id, live.retry))
+                    .then(|| live.thread_id.clone())
+            })
+            .collect()
     }
 
     pub(super) fn active_wait_ids(&self, thread: &str) -> Option<Vec<String>> {
@@ -852,13 +884,7 @@ impl Service {
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> Option<LaterTurn> {
-        if self.later.start_retry.get(id).is_some_and(|at| Instant::now() < *at)
-            || self
-                .later
-                .live
-                .get(id)
-                .is_some_and(|live| live.unsaved.is_some() || live.event_ready_at > Instant::now())
-        {
+        if self.wait_start_delayed(id) {
             return None;
         }
         let mut record = match self.store.wait(id) {
@@ -903,9 +929,7 @@ impl Service {
             return None;
         }
         let retry = retry::plan(&record);
-        if started_threads.contains(&record.thread_id)
-            || !self.ready_for_machine_turn(&record.thread_id, retry.is_some())
-        {
+        if started_threads.contains(&record.thread_id) || !self.ready_for_wait(id, &record.thread_id, retry.is_some()) {
             self.later.start_retry.remove(id);
             return None;
         }

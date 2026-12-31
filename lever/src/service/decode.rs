@@ -345,6 +345,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SteerSubagent { .. }
         | ClientRequest::StopCommand { .. }
         | ClientRequest::WithdrawTask { .. }
+        | ClientRequest::PauseGroup { .. }
+        | ClientRequest::ResumeGroup { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -1252,13 +1254,16 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 task: task.into(),
             }
         }
-        "stop-group" => {
+        "pause-group" | "resume-group" | "stop-group" => {
             let Some(group) = filled(value, "group").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
                 return refused("Choose one group ID and its parent thread.");
             };
-            ClientRequest::StopGroup {
-                thread: thread(value)?,
-                group: group.into(),
+            let thread = thread(value)?;
+            let group = group.into();
+            match op {
+                "pause-group" => ClientRequest::PauseGroup { thread, group },
+                "resume-group" => ClientRequest::ResumeGroup { thread, group },
+                _ => ClientRequest::StopGroup { thread, group },
             }
         }
         "stop" => ClientRequest::Stop {
@@ -2841,6 +2846,14 @@ mod tests {
             ClientRequest::WithdrawTask {
                 thread: thread(),
                 task: "task-missing".into(),
+            },
+            ClientRequest::PauseGroup {
+                thread: thread(),
+                group: "g-1".into(),
+            },
+            ClientRequest::ResumeGroup {
+                thread: thread(),
+                group: "g-1".into(),
             },
             ClientRequest::StopGroup {
                 thread: thread(),

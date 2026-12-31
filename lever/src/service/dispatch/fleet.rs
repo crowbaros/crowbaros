@@ -335,7 +335,7 @@ impl Service {
         }
         let record = self.recorded();
         let waiting = record.waiting_request(id)?;
-        if record.stop_caught(&route.thread, waiting.turn) {
+        if record.stop_caught(&route.thread, waiting.turn) || record.assignment_paused(&route.thread) != Ok(false) {
             return None;
         }
         if let Some(subagent) = &waiting.record.subagent {

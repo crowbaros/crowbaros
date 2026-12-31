@@ -95,6 +95,9 @@ crowbar-agent harnesses reset ID       # reset a built-in harness instance
 crowbar-agent modes [--harness ID]     # list access choices for this folder
 crowbar-agent models [--harness ID]    # list the Models a harness offers
 crowbar-agent tasks THREAD             # list a thread’s assignments and its parent
+crowbar-agent pause-group PARENT GROUP
+crowbar-agent resume-group PARENT GROUP
+crowbar-agent stop-group PARENT GROUP
 crowbar-agent promote THREAD           # make a child or Side independent
 crowbar-agent targets THREAD [--harness ID]
                                        # show who can take a task and the access each
@@ -651,6 +654,17 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `--stop CHILD` to stop that thread and the work it gave out, or
   `--stop PARENT` to stop the parent and all its attached work, even if the
   parent is idle.
+- **[Pause a group](../README.md#pause-group-and-resume-group).** Run
+  `crowbar-agent tasks PARENT` and use the printed
+  `crowbar-agent pause-group PARENT GROUP` command. New starts and reports
+  wait. Check the list again to see which operations are finishing and
+  which turns can’t pause. A task that ended can still show **Answer on
+  the desktop** or **Finishing an operation** beside its outcome.
+  Other groups keep working. Use
+  `crowbar-agent resume-group PARENT GROUP` to check access and release
+  the group. Answer pending requests in the child. Interrupted work stays
+  available for recovery. Use `crowbar-agent stop-group PARENT GROUP` to
+  stop attached work and cancel the report, even while paused.
 - **[Side](../README.md#ask-side).** Ask in the drawer. `crowbar-agent --list`
   shows the parent and marks a shared copy. `crowbar-agent --resume ID`
   shows the working folder and lets you follow up in the same copy.

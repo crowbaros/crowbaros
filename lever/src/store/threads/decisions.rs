@@ -31,7 +31,7 @@ impl Store {
                 "SELECT DISTINCT h.parent_turn,h.id,h.recovery_version,
                     EXISTS (SELECT 1 FROM tasks x WHERE x.group_id=h.id AND x.state IN ('interrupted','starting'))
                  FROM threads t CROSS JOIN {HELD_RESULTS}
-                   AND t.id=?1 AND NOT t.archived AND ({OWNER_ENDED}
+                   AND t.id=?1 AND NOT t.archived AND h.id NOT IN (SELECT id FROM paused_groups) AND ({OWNER_ENDED}
                        OR EXISTS (SELECT 1 FROM tasks_waiting_for_delegates w WHERE w.task=h.within_task))
                  ORDER BY h.seq"
             ))
@@ -58,7 +58,7 @@ impl Store {
                 "SELECT g.parent_turn,g.id,t.id,n.need FROM task_groups g
              JOIN tasks t ON t.group_id=g.id JOIN start_needs n ON n.task=t.id
              JOIN threads h ON h.id=g.parent_thread
-             WHERE g.parent_thread=?1 AND NOT h.archived AND NOT g.stopped AND t.state='starting'
+             WHERE g.parent_thread=?1 AND NOT h.archived AND NOT g.stopped AND t.state='starting' AND g.id NOT IN (SELECT id FROM paused_groups)
              ORDER BY g.seq,t.position",
             )
             .map_err(failed)?;

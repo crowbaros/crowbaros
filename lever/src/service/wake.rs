@@ -512,7 +512,19 @@ impl Service {
                     });
                     continue;
                 }
-                ProjectCheck::Prompt { child, turn, folders } => {
+                ProjectCheck::ReleaseGroup(resume) => {
+                    if peer_id.is_none() {
+                        continue;
+                    }
+                    self.release_group(*resume, result.resume_valid)
+                }
+                ProjectCheck::ResumeGroup { resume, folders, .. } => {
+                    let Some(peer) = peer_id else { continue };
+                    self.checked_group_resume(peer, *resume, folders, result)
+                }
+                ProjectCheck::Prompt {
+                    child, turn, folders, ..
+                } => {
                     effects
                         .broadcasts
                         .extend(self.checked_task_prompt(&child, turn, &folders, &result, log));
@@ -660,7 +672,10 @@ impl Service {
         effects.extend(self.kill_harnesses_overdue_to_change(log));
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.keep_sides_within_parents(log));
-        effects.broadcasts.extend(self.finish_tasks(log));
+        let (wait_events, due) = self.look_at_later_waits(log);
+        effects.broadcasts.extend(wait_events);
+        let (finished, deferred) = self.finish_tasks(&self.assignments_with_ready_waits(), log);
+        effects.broadcasts.extend(finished);
         self.start_background_readers(log);
         self.advance_preparing(log);
         effects
@@ -683,7 +698,16 @@ impl Service {
         effects
             .broadcasts
             .extend(self.drain_queues_after(&starts, had_delegate_drains, log));
-        effects.broadcasts.extend(self.run_machine_turns(&starts, log));
+        effects.broadcasts.extend(self.run_machine_turns(&starts, due, log));
+        if !deferred.is_empty() {
+            let ready = self.assignments_with_ready_waits();
+            if deferred
+                .iter()
+                .any(|thread| !self.recorded().starting_follow_up(thread) && !ready.contains(thread))
+            {
+                effects.broadcasts.extend(self.finish_tasks(&ready, log).0);
+            }
+        }
         effects.broadcasts.extend(self.private_receipts(log));
         effects.broadcasts.extend(self.record().changed_returns(log));
         let previous = effects.broadcasts.len();

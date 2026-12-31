@@ -1660,8 +1660,16 @@ exercise the choices and verify which prompts reach the harness.
   request, which takes up to half the room above the message box. A note says that a Model can receive the
   brief and the files it reads.
 - A [task](../../lever/README.md#tasks) the Agent gave out
-  appears on the parent turn under the group's purpose and ID. **Stop group**
-  (`stop-group:<id>`) stops unfinished attached assignments and cancels that
+  appears on the parent turn under the group's purpose and ID.
+  [**Pause group**](../../lever/README.md#pause-group-and-resume-group)
+  holds new starts and returns, including work given out under the group.
+  The rows distinguish **Paused**, a request that needs **Resume group**
+  before you can answer, an operation still finishing and a turn that
+  cannot pause. A task that ended can still show **Answer on the desktop**
+  or **Finishing an operation** beside its outcome.
+  **Resume group** leaves unanswered requests for you.
+  After a restart it also leaves interrupted work for recovery.
+  **Stop group** (`stop-group:<id>`) stops unfinished attached assignments and cancels that
   group's automatic return. While a group of several works, its heading
   says **Reports each result** or **Reports when all finish**. **Return
   pending** appears when a result waits for the parent, or the report waits
@@ -2061,7 +2069,8 @@ exercise the choices and verify which prompts reach the harness.
   `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,
   `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `task-workspace:<id>` (visit or return),
   `task-preview:<id>` (show or hide), `task-preview-visit:<id>` (a live picture),
-  `task-bring:<id>:<window>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
+  `task-bring:<id>:<window>`, `pause-group:<id>`, `resume-group:<id>`, `stop-group:<id>`,
+  `working-footer:<turn>`, `working-footer:<id>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and

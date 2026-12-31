@@ -351,7 +351,9 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         .purpose
         .as_deref()
         .map_or_else(String::new, |label| format!("{} · ", plain(label)));
-    let state = if let Some(state) = remote {
+    let state = if let Some(status) = task.pause_status() {
+        status.into()
+    } else if let Some(state) = remote {
         state.label().into()
     } else if task.waits_to_start() {
         "waiting to start".into()
@@ -370,7 +372,7 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         line.push_str(" · ");
         line.push_str(&plain(&fleet.details()));
     }
-    if let Some(waits) = task.wait_status() {
+    if let Some(waits) = task.wait_status().filter(|_| task.pause_status().is_none()) {
         line.push_str(" · ");
         line.push_str(&plain(&waits));
     }
@@ -393,16 +395,16 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
             line.push_str(place);
         }
     }
-    if task.waiting && remote.is_none() {
+    if task.waiting && remote.is_none() && task.pause_status().is_none() {
         line.push_str(" · Waiting for you");
     } else if let Some(delegates) = task.delegates_status() {
         line.push_str(" · ");
         line.push_str(&delegates);
     }
     let retry_reason = task.retry_reason();
-    let retry_status = task
-        .retry_status()
-        .filter(|_| warning.is_none() && (retry_reason.is_some() || !task.waits_to_retry()));
+    let retry_status = task.retry_status().filter(|_| {
+        task.pause_status().is_none() && warning.is_none() && (retry_reason.is_some() || !task.waits_to_retry())
+    });
     let running_or_done = task.state.is_active() || task.state == TaskState::Done;
     if let Some(status) = retry_status.as_ref().filter(|_| running_or_done) {
         line.push_str(" · ");
@@ -474,6 +476,12 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
 fn task_update(task: &TaskSummary) -> String {
     let (label, status) = if task.group_stopped {
         (" · Group Stop requested", Some(RecoveryState::Suppressed))
+    } else if task.group_paused() && !task.active_and_attached() {
+        if task.pause_status().is_some() {
+            (" · New starts paused", None)
+        } else {
+            (" · Group paused", None)
+        }
     } else if task.return_pending {
         (" · Return pending", Some(RecoveryState::Returning))
     } else {
@@ -2344,6 +2352,30 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_interruption_tracks_the_desktop_operation_to_its_end() {
+        use super::{Answer, TaskSummary, ThreadActivity, task_update};
+        use serde_json::json;
+        let mut activity = ThreadActivity::default();
+        let mut answer = Answer::new();
+        for state in ["paused", "unsupported", "finishing", "paused"] {
+            let task: TaskSummary = serde_json::from_value(json!({
+                "access":"parent","mode":"ask-first","id":"check","group":"group","turn":1,"position":0,
+                "state":"interrupted","instance":"work","model":"example","started":1,"ended":5,
+                "child":{"thread":"child","turn":1},"pause":{"revision":1,"state":state}
+            }))
+            .unwrap();
+            let line = task_update(&task);
+            assert!(line.to_lowercase().contains("interrupted"), "{line}");
+            assert_eq!(line.contains("This turn can’t pause"), state == "unsupported", "{line}");
+            assert_eq!(line.contains("Finishing an operation"), state == "finishing", "{line}");
+            assert_eq!(line.contains("New starts paused"), state != "paused", "{line}");
+            assert!(activity.should_print_task(&task), "{line}");
+            activity.show_task(&mut answer, "parent", &task).unwrap();
+            assert!(!activity.should_print_task(&task));
+        }
+    }
+
+    #[test]
     fn a_task_line_follows_a_child_that_waits_for_its_delegates_to_its_last_answer() {
         use super::{Answer, TaskSummary, ThreadActivity, task_line};
         use serde_json::json;
@@ -2536,6 +2568,8 @@ mod tests {
             waiting: false,
             delegates: None,
             group_stopped: false,
+            stopping: false,
+            pause: None,
             return_pending: false,
             report: Default::default(),
             id: "t-1".into(),

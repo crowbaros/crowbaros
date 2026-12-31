@@ -69,6 +69,12 @@ impl Service {
             Vec::new()
         });
         let threads = self.threads_to_stop(queued, log);
+        let inputs = self.recorded().inputs_to_stop(None, None, &threads);
+        let read = inputs.is_ok();
+        let input_turns = inputs.unwrap_or_else(|err| {
+            store_failed(log, &err);
+            Vec::new()
+        });
         broadcasts.extend(self.stop_action_steers(log));
         broadcasts.extend(self.cancel_suggestions(None));
         for tid in &threads {
@@ -82,13 +88,19 @@ impl Service {
                 turn: None,
                 returns_from: None,
                 children: Vec::new(),
+                input_turns,
             },
             log,
         ));
-        let reply = if !self.recorded().stop_pending(None) {
-            StoppedAll { stopped: threads }.into()
-        } else {
+        let reply = if self.recorded().stop_pending(None) {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
+        } else if !read {
+            error_reply(
+                ErrorCode::StorageError,
+                "Lever asked the work to stop but could not check all task replies.",
+            )
+        } else {
+            StoppedAll { stopped: threads }.into()
         };
         RequestOutcome {
             reply: Some(reply),
@@ -166,11 +178,7 @@ impl Service {
         broadcasts
     }
 
-    fn stop_assignment(&mut self, child: &TaskChild, by_person: bool, log: &mut Log) -> Vec<Broadcast> {
-        if by_person {
-            self.hold_assignment_continuation(&child.thread, child.turn);
-            return self.stop_attached(std::slice::from_ref(&child.thread), log);
-        }
+    fn cancel_assignment(&mut self, child: &TaskChild, input_turns: &[TaskChild], log: &mut Log) -> Vec<Broadcast> {
         let went_on = self.recorded().went_on_after(child).unwrap_or_else(|err| {
             store_failed(log, &err);
             false
@@ -179,6 +187,11 @@ impl Service {
             None
         } else {
             self.hold_assignment_continuation(&child.thread, child.turn)
+                .filter(|turn| {
+                    !input_turns
+                        .iter()
+                        .any(|input| input.thread == child.thread && input.turn == *turn)
+                })
         };
         let mut broadcasts = Vec::new();
         for turn in std::iter::once(child.turn).chain(continuation) {
@@ -189,13 +202,37 @@ impl Service {
         broadcasts
     }
 
+    fn stop_input_turns<'a>(
+        &mut self,
+        inputs: impl IntoIterator<Item = &'a TaskChild>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        for input in inputs {
+            let thread = input.thread.as_str();
+            let turn = Some(input.turn);
+            self.stop_steers_for_turn(thread, input.turn);
+            self.cancel_checks(Some(thread), turn);
+            self.cancel_launches(Some(thread), turn);
+            self.stop_project_actions(Some(thread), turn);
+            self.cancel_image_gen_for_thread(thread, turn, log);
+            broadcasts.extend(self.withdraw_messages(thread, turn, log));
+            broadcasts.extend(self.withdraw_stopped_work(thread, turn, false, log));
+            broadcasts.extend(self.stop_turn_work(thread, turn, false, false, log));
+        }
+        broadcasts
+    }
+
     pub(super) fn cancel_delegate(&mut self, stop: TaskStop, log: &mut Log) -> RequestOutcome {
         let mut broadcasts = self.save_stop(PendingStop::Delegate(stop.clone()), log);
-        let mut stopped = std::iter::once(&stop.child).chain(&stop.below);
-        for child in stopped.clone() {
-            broadcasts.extend(self.stop_assignment(child, false, log));
+        for child in std::iter::once(&stop.child).chain(&stop.below) {
+            broadcasts.extend(self.cancel_assignment(child, &stop.input_turns, log));
         }
-        let reply = if stopped.any(|child| self.recorded().work_stop_pending(&child.thread)) {
+        broadcasts.extend(self.stop_input_turns(&stop.input_turns, log));
+        let reply = if stop
+            .turns()
+            .any(|child| self.recorded().work_stop_pending(&child.thread))
+        {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else {
             ok_reply()
@@ -214,13 +251,23 @@ impl Service {
         self.cancel_saved_starts(Some(&stop.parent), Some(&stop.group));
         self.cancel_recoveries(Some(&stop.parent), Some(&stop.group));
         let mut broadcasts = self.save_stop(PendingStop::Group(stop.clone()), log);
-        for child in &stop.children {
-            broadcasts.extend(self.stop_assignment(child, stop.by_person, log));
+        if stop.by_person {
+            for child in &stop.children {
+                self.hold_assignment_continuation(&child.thread, child.turn);
+            }
+            for thread in stop.whole_threads() {
+                let group_inputs = stop.input_owners.iter().any(|(_, owner)| owner == thread);
+                broadcasts.extend(self.stop_attached_thread(thread, group_inputs, log));
+            }
+        } else {
+            for child in &stop.children {
+                broadcasts.extend(self.cancel_assignment(child, &stop.input_turns, log));
+            }
         }
-        broadcasts.extend(self.stop_attached(&stop.attached, log));
+        broadcasts.extend(self.stop_input_turns(&stop.input_turns, log));
         let record = self.recorded();
-        let mut threads = stop.children.iter().map(|child| &child.thread).chain(&stop.attached);
-        let reply = if record.group_stop_pending(&stop.group) || threads.any(|thread| record.work_stop_pending(thread))
+        let reply = if record.group_stop_pending(&stop.group)
+            || stop.threads().any(|thread| record.work_stop_pending(thread))
         {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else {
@@ -307,6 +354,21 @@ impl Service {
         self.cancel_launches(Some(thread_id), returns_from);
         self.stop_project_actions(Some(thread_id), returns_from);
         self.cancel_image_gen_for_thread(thread_id, requested_turn, log);
+        let (children, mut read) = match self.recorded().attached_children(thread_id, requested_turn) {
+            Ok(children) => (children, true),
+            Err(err) => {
+                store_failed(log, &err);
+                (known, false)
+            }
+        };
+        let input_turns = self
+            .recorded()
+            .inputs_to_stop(Some(thread_id), requested_turn, &children)
+            .unwrap_or_else(|err| {
+                store_failed(log, &err);
+                read = false;
+                Vec::new()
+            });
         let mut broadcasts = if scoped {
             let mut events = self.withdraw_messages(thread_id, requested_turn, log);
             events.extend(self.withdraw_stopped_work(thread_id, requested_turn, false, log));
@@ -315,25 +377,28 @@ impl Service {
         } else {
             Vec::new()
         };
-        let (children, read) = match self.recorded().attached_children(thread_id, requested_turn) {
-            Ok(children) => (children, true),
-            Err(err) => {
-                store_failed(log, &err);
-                (known, false)
-            }
-        };
         broadcasts.extend(self.stop_attached_in_scope(&children, reviewed, log));
+        if requested_turn.is_some() {
+            let separate = input_turns
+                .iter()
+                .filter(|input| input.thread != thread_id && !children.contains(&input.thread));
+            broadcasts.extend(self.stop_input_turns(separate, log));
+        }
         if !scoped {
             broadcasts.extend(self.cancel_suggestions(Some(thread_id)));
             broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
         }
-        let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));
+        let children_saved = !children
+            .iter()
+            .chain(input_turns.iter().map(|input| &input.thread))
+            .any(|id| self.recorded().stop_pending(Some(id)));
         broadcasts.extend(self.save_stop(
             PendingStop::Tasks {
                 thread: Some(thread_id.into()),
                 turn: requested_turn,
                 returns_from,
                 children,
+                input_turns,
             },
             log,
         ));
@@ -468,20 +533,35 @@ impl Service {
                 self.prevent_idle_compaction(child);
                 continue;
             }
-            self.cancel_checks(Some(child), None);
-            self.cancel_launches(Some(child), None);
-            self.stop_project_actions(Some(child), None);
-            self.cancel_image_gen_for_thread(child, None, log);
-            broadcasts.extend(self.cancel_suggestions(Some(child)));
-            broadcasts.extend(self.stop_thread(child, None, log));
+            broadcasts.extend(self.stop_attached_thread(child, false, log));
         }
         broadcasts
     }
 
+    fn stop_attached_thread(&mut self, child: &str, group_inputs: bool, log: &mut Log) -> Vec<Broadcast> {
+        self.cancel_checks(Some(child), None);
+        self.cancel_launches(Some(child), None);
+        self.stop_project_actions(Some(child), None);
+        self.cancel_image_gen_for_thread(child, None, log);
+        let mut broadcasts = self.cancel_suggestions(Some(child));
+        broadcasts.extend(self.stop_thread_work(child, None, group_inputs, log));
+        broadcasts
+    }
+
     fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        self.stop_thread_work(thread_id, requested_turn, false, log)
+    }
+
+    fn stop_thread_work(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        group_inputs: bool,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         self.cancel_compaction(&super::HarnessKey::Thread(thread_id.to_owned()));
         let mut broadcasts = self.withdraw_messages(thread_id, None, log);
-        broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, true, log));
+        broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, !group_inputs, log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
         if self.thread_harness(thread_id).is_some_and(Harness::scheduling) || self.stop_process_group(thread_id) {
             let ended = self.end_thread_processes(thread_id, ProcessEnd::Stop, log);
@@ -495,8 +575,10 @@ impl Service {
                 log,
             ));
         }
-        broadcasts.extend(self.drop_stopped_queue(thread_id, log));
-        broadcasts.extend(self.hold_archived_waits(thread_id, log));
+        if !group_inputs {
+            broadcasts.extend(self.drop_stopped_queue(thread_id, log));
+            broadcasts.extend(self.hold_archived_waits(thread_id, log));
+        }
         broadcasts
     }
 
@@ -523,7 +605,24 @@ impl Service {
 
     pub(super) fn retry_stops(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
-        for stop in self.record().take_stops() {
+        let (tasks, stops): (Vec<_>, Vec<_>) = self
+            .record()
+            .take_stops()
+            .into_iter()
+            .partition(|stop| matches!(stop, PendingStop::Tasks { .. }));
+        for stop in tasks {
+            events.extend(self.save_stop(stop, log));
+        }
+        for stop in stops {
+            let reports_pending = match &stop {
+                PendingStop::AllQueues => self.recorded().stop_pending(None),
+                PendingStop::Queue(thread) => self.recorded().stop_pending(Some(thread)),
+                _ => false,
+            };
+            if reports_pending {
+                self.record().retry_stop(stop);
+                continue;
+            }
             events.extend(self.save_stop(stop, log));
         }
         events
@@ -571,6 +670,7 @@ impl Service {
                 turn,
                 returns_from,
                 children,
+                input_turns,
             } => {
                 updates.extend(
                     self.recorded()
@@ -579,10 +679,26 @@ impl Service {
                         .map(|parent| thread_updated(parent, ThreadChange::default())),
                 );
                 self.record()
-                    .stop_tasks(thread.as_deref(), *turn, *returns_from, children)
+                    .stop_tasks(thread.as_deref(), *turn, *returns_from, children, input_turns)
                     .map(|()| Vec::new())
             }
         };
+        let result = result.and_then(|mut events| {
+            if matches!(
+                stop,
+                PendingStop::Group(_) | PendingStop::Tasks { .. } | PendingStop::Delegate(_)
+            ) {
+                let inputs = self.record().take_stopped_group_inputs()?;
+                events.extend(self.moved_waits(&inputs.waits));
+                for ask in inputs.asks {
+                    self.withdraw_root_asks_for(&ask.thread, Some(ask.turn), "The assignment was stopped.", log);
+                }
+                for (thread, dropped) in inputs.queued {
+                    events.extend(self.announce_dropped(&thread, dropped));
+                }
+            }
+            Ok(events)
+        });
         match result {
             Ok(events) => updates.extend(events),
             Err(err) => {

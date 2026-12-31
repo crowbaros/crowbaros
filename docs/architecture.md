@@ -4178,6 +4178,65 @@ from what [Lever supports today](../lever/README.md#delegate).
   unfinished replies separately from the single-line preview and mark
   any truncation. Leave questions and request details out of the report.
   A Stop that suppressed delivery or an existing claim closes recovery.
+- **Pause at a boundary Lever controls.** Save a [group pause](../lever/README.md#pause-group-and-resume-group)
+  with the parent and group ID. Follow attached assignments through their
+  nested groups until promotion. Keep the order, outstanding requests and
+  saved results. Hold new starts, retries, unsent messages, result reads
+  and automatic returns. Leave paused answers and progress out of a
+  handoff. A harness that already has the brief can finish its turn.
+  Show that limit even when another helper needs an answer. Resume checks
+  each request's own turn and the current session against the original
+  assignment. When a person must choose access, check live helpers against
+  the mode the harness confirms and the new prompt against the mode the
+  person chooses. A deferred private request can outlive an idle session
+  or a later turn. Check its saved recipient. Withdraw requests belonging
+  to an interrupted turn before offering recovery. Recheck the folders
+  together before releasing any request. Keep unsent messages, due waits
+  and submitted private input with the assignment when its turn ends.
+  Use the saved queue and waits even when the harness is unavailable
+  at restart. An ask that has reached Fulcrum stays with Fulcrum. Save the
+  asking turn and its assignment when the question opens. Keep its answer
+  or the operation's outcome with that task, even when a nested report
+  advances the assignment or the task ends before Pause. Check the asking
+  task even when a pause on a later assignment holds the answer.
+  A person's group Stop withdraws the question and drops its queued answer.
+  Use the assignment that owns each question, reply and reminder so a Stop
+  on a reused child leaves the other groups' inputs alone. An Agent's
+  cancellation withdraws that assignment's questions and keeps queued
+  answers. Record which assignment requested private input when the
+  request opens. Keep pending delivery in the scope of Stop and recheck
+  the assignment even after its turn ends. A person's own turn between
+  reports keeps its questions and reminders separate from the assignment.
+  Hold the task's reminders even if they fall due after it finishes.
+  Check the task that set the reminder, even if a later assignment on
+  the same child was interrupted while paused.
+  Keep the link to the task when a held input becomes a turn. Another
+  Pause or Stop still reaches it before the prompt goes out. After dispatch,
+  report the running turn and keep its unanswered requests with the group
+  even after that turn ends. Reminders set in that turn belong to the
+  same task. Follow a harness report back to the turn it names, even
+  when a nested result has moved the assignment to another turn. Check
+  saved and pending Stops up to the last attached parent. When a Stop
+  names the turn that gave the work, keep each stopped report with its
+  assignment even if the parent already has the result. Do the same
+  when stopping whole threads or the report turn in the child. Keep
+  the Stop with that turn when another turn in the child is working.
+  Ask each session to stop once and save the Stop without changing
+  the result or holding the child's next turn.
+  Check each request against its own turn once the assignment ends.
+  A command still running for the group leaves the person's next turn
+  free to receive answers. Stop the group's remaining work by turn.
+  Remember personal messages held by a pause for the startup queue check.
+  Keep their ownership separate from the assignment that held them.
+  Recheck the assignment at dispatch for these turns, goal waits and
+  nested reports, even if the turn begins after Resume. Promotion discards
+  outstanding assignment checks. Neither a restart nor Resume answers a
+  request or repeats an uncertain prompt. Refuse Agent cancellation that
+  would end a pause. Save when stopping another turn suppresses only the
+  report. Nested work still inherits a pause through a suppressed report.
+  Keep queued and unsent work for Resume, even through a restart.
+  Carry a revision on both pause and release so
+  a late event cannot reverse the person's choice.
 - **Stop one group by its ID and parent.** Save the [group Stop](../lever/README.md#stop-group),
   the scope on each unfinished attached assignment and suppression of
   the unsent report in one transaction. Promotion ends the parent's control

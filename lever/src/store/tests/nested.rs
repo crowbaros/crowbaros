@@ -1306,6 +1306,37 @@ fn a_stop_that_names_a_turn_reaches_what_works_and_waits_under_a_delegate_that_b
 }
 
 #[test]
+fn a_named_stop_follows_unfinished_work_through_interrupted_delegates_until_a_personal_turn() {
+    for personal in [false, true] {
+        let tree = Tree::new("nested-named-stop-chain");
+        tree.give("top", &["m"]);
+        tree.give("m", &["low"]);
+        let task = tree.give("low", &["one"]).remove(0);
+        tree.end("low", &TurnState::Interrupted);
+        tree.end("m", &TurnState::Interrupted);
+        let later = personal.then(|| {
+            tree.follow_up("m");
+            tree.give("m", &["personal"]).remove(0)
+        });
+        let mut reached = tree.store.attached_children("top", Some(1)).unwrap();
+        reached.sort();
+        let mut expected = vec!["low", "one"];
+        if !personal {
+            expected.insert(1, "m");
+        }
+        assert_eq!(reached, expected, "{personal}");
+        tree.store.stop_tasks(Some("top"), Some(1), None).unwrap();
+        tree.end("one", &TurnState::Done);
+        assert_eq!(tree.state(&task), "stopped");
+        if let Some(later) = later {
+            tree.end("personal", &TurnState::Done);
+            assert_eq!(tree.state(&later), "done");
+        }
+        tree.close();
+    }
+}
+
+#[test]
 fn a_stop_that_names_a_turn_spares_a_delegate_whose_task_is_over() {
     let tree = Tree::new("nested-named-stop-over");
     tree.give("top", &["m", "n"]);

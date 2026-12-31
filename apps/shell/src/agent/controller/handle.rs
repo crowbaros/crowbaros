@@ -2038,6 +2038,11 @@ impl AgentController {
                     self.withdraw_task(parent, task, &mut effects);
                 }
             }
+            AgentIntent::GroupActivity { parent, group, action } => {
+                if self.drawer_up && self.state.connected() && self.state.configured() && !self.state.list_view() {
+                    self.group_activity(parent, group, action, &mut effects);
+                }
+            }
             AgentIntent::StopGroup { parent, group } => {
                 if self.drawer_up && self.state.connected() && self.state.configured() && !self.state.list_view() {
                     self.stop_group(parent, group, &mut effects);

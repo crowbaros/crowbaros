@@ -98,6 +98,17 @@ impl Service {
         }
     }
 
+    pub(in crate::service) fn can_resume_private_input(&self, link: &crowbar_protocol::lever::RequestLink) -> bool {
+        !link.share
+            && self.private_request(&link.request).is_some_and(|(peer, held)| {
+                peer.is_none()
+                    && held.origin.thread == link.thread
+                    && held.origin.turn == link.turn
+                    && boottime() < held.expires
+                    && self.private_recipient_change(&held.origin, &held.recipient).is_none()
+            })
+    }
+
     pub(super) fn request_caller<'a>(
         &'a self,
         thread: &str,
@@ -428,6 +439,9 @@ impl Service {
                 broadcasts: self.finish_secret(request, Err("timed_out"), log),
                 ..missing()
             };
+        }
+        if let Err(outcome) = self.require_unpaused(thread, Some(held.origin.turn)) {
+            return outcome;
         }
         if let Some(peer) = peer
             && now >= held.deadline

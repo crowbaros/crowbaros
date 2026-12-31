@@ -952,6 +952,11 @@ pub(crate) enum AgentCommand {
         thread: String,
         group: String,
     },
+    GroupActivity {
+        thread: String,
+        group: String,
+        action: crowbar_protocol::lever::GroupAction,
+    },
     StopAll,
     Answer {
         thread: String,

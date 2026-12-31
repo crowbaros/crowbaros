@@ -1,0 +1,492 @@
+use super::*;
+
+#[test]
+fn group_pause_stopping_the_parent_turn_stops_an_interrupted_childs_reminder() {
+    stop_parent_turn(false, true);
+}
+
+#[test]
+fn group_pause_stopping_the_parent_turn_drops_a_held_message() {
+    stop_parent_turn(false, false);
+}
+
+#[test]
+fn group_pause_stopping_the_parent_later_keeps_an_interrupted_childs_reminder_paused() {
+    stop_parent_turn(true, true);
+}
+
+#[test]
+fn group_pause_stopping_the_parent_later_keeps_an_earlier_queued_message_paused() {
+    stop_parent_turn(true, false);
+}
+
+fn stop_parent_turn(later: bool, interrupted: bool) {
+    let (mut plan, child) = if interrupted {
+        let (mut plan, child) = reminder_during_turn();
+        plan.working.pair.harness.mark_exited(&child);
+        plan.until("the assigned turn was interrupted", |p| {
+            p.row(0)["state"] == "interrupted"
+        });
+        (plan, child)
+    } else {
+        paused_queue(false)
+    };
+    let parent = plan.working.parent.clone();
+    let turn = if later {
+        plan.end_parent(1);
+        plan.working.follows_up(&parent, 2);
+        2
+    } else {
+        1
+    };
+    let stop = json!({"op":"stop","thread":parent,"turn":turn});
+    let stopped = by_person(&mut plan.working.pair, &stop);
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    plan.rest();
+    let pair = &plan.working.pair;
+    assert_eq!(
+        pair.count("turns WHERE turn_number=2 AND thread_id IN (SELECT child_thread FROM tasks)"),
+        0
+    );
+    assert_eq!(pair.count("task_groups WHERE delivery='suppressed'"), 1);
+    if !later {
+        if interrupted {
+            assert_eq!(pair.count("waits WHERE held='stop'"), 1);
+        } else {
+            assert_eq!(pair.count("queued WHERE state='dropped'"), 1);
+        }
+        return;
+    }
+    assert_eq!(plan.row(0)["pause"]["state"], "paused");
+    let mut plan = waiting::again(plan);
+    plan.rest();
+    assert_eq!(plan.row(0)["pause"]["state"], "paused");
+    change(&mut plan, "resume-group");
+    let pair = &mut plan.working.pair;
+    drive_harness_start(&mut pair.service, &mut pair.log, &child);
+    open_on(&mut plan.working, &child, &child, FULL, MODEL);
+    assert!(plan.working.prompt_in(&child, 2).is_some());
+    assert_eq!(plan.working.pair.count("task_groups WHERE delivery='suppressed'"), 1);
+}
+
+#[test]
+fn group_pause_refuses_agent_cancellation_of_a_held_queue() {
+    for scope in ["task", "group"] {
+        let (plan, _) = paused_queue(false);
+        agent_cancel(plan, scope);
+    }
+}
+
+#[test]
+fn group_pause_refuses_agent_cancellation_of_an_interrupted_reminder() {
+    let (mut plan, child) = reminder_during_turn();
+    plan.working.pair.harness.mark_exited(&child);
+    plan.until("the assigned turn was interrupted", |p| {
+        p.row(0)["state"] == "interrupted"
+    });
+    agent_cancel(plan, "group");
+}
+
+fn agent_cancel(mut plan: Plan, scope: &str) {
+    let id = if scope == "group" {
+        plan.row(0)["group"].clone()
+    } else {
+        json!(plan.ids[0])
+    };
+    let parent = plan.working.parent.clone();
+    let reply = plan.working.calls_tool(&parent, "cancel_task", json!({scope:id}));
+    plan.rest();
+    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0, "{reply}");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["text"].as_str().unwrap().contains("paused"), "{reply}");
+    assert_eq!(plan.row(0)["pause"]["state"], "paused");
+    change(&mut plan, "stop-group");
+}
+
+#[test]
+fn group_pause_a_delayed_stop_reaches_an_interrupted_reminder() {
+    let (mut plan, child) = reminder_during_turn();
+    plan.working.pair.harness.mark_exited(&child);
+    plan.until("the assigned turn was interrupted", |p| {
+        p.row(0)["state"] == "interrupted"
+    });
+    let parent = plan.working.parent.clone();
+    plan.end_parent(1);
+    plan.working.follows_up(&parent, 2);
+    let stop = json!({"op":"stop","thread":parent,"turn":1});
+    let stopped = by_person(&mut plan.working.pair, &stop);
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    plan.rest();
+    assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
+    assert_eq!(plan.working.turn_state(&parent, 2), "working");
+}
+
+#[test]
+fn group_pause_cancelling_one_assignment_announces_its_nested_reminder_immediately() {
+    let (mut plan, middle, child) = nested_group();
+    set_reminder(&mut plan, &child);
+    plan.working.finishes(&child, 1);
+    assert_eq!(plan.working.row_of(&middle, &child)["state"], "done");
+    plan.working.follows_up(&child, 2);
+    change(&mut plan, "pause-group");
+    reminder_due(&mut plan, &child);
+    change(&mut plan, "resume-group");
+    let parent = plan.working.parent.clone();
+    let session = plan.working.turn_to(&parent);
+    let pair = &mut plan.working.pair;
+    let cancel = tool(pair, &session, "cancel_task", json!({"task":plan.ids[0]}));
+    let cancelled = pair
+        .service
+        .handle_request_from(TOOL, false, true, Some(pair.peer), &cancel, &mut pair.log);
+    let reply = cancelled.reply.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(pair.count("waits WHERE held='stop'"), 1);
+    assert_eq!(
+        cancelled
+            .broadcasts
+            .iter()
+            .filter(|event| event.message["event"] == "wait" && event.message["wait"]["held"] == "stop")
+            .count(),
+        1
+    );
+    let stop = json!({"op":"stop","thread":middle,"turn":1});
+    let later = pair.service.handle_request(PERSON, true, false, &stop, &mut pair.log);
+    assert!(later.broadcasts.iter().all(|event| event.message["event"] != "wait"));
+}
+
+#[test]
+fn group_pause_refuses_agent_cancellation_of_an_ancestor() {
+    let (mut plan, middle, child) = nested_group();
+    let nested = plan.working.row_of(&middle, &child);
+    let pause = json!({"op":"pause-group","thread":middle,"group":nested["group"]});
+    assert_eq!(by_person(&mut plan.working.pair, &pause)["reply"], "ok");
+    for target in [json!({"task":plan.ids[0]}), json!({"group":plan.row(0)["group"]})] {
+        let parent = plan.working.parent.clone();
+        let reply = plan.working.calls_tool(&parent, "cancel_task", target);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["text"].as_str().unwrap().contains("paused"), "{reply}");
+        assert_eq!(plan.working.row_of(&middle, &child)["pause"]["state"], "unsupported");
+    }
+    change(&mut plan, "stop-group");
+}
+
+#[test]
+fn group_pause_a_later_stop_leaves_an_earlier_request_for_resume() {
+    let mut plan = limited(&[assign("fake")]);
+    plan.open(0);
+    let answer = ask(&mut plan, 0);
+    change(&mut plan, "pause-group");
+    let parent = plan.working.parent.clone();
+    plan.end_parent(1);
+    plan.working.follows_up(&parent, 2);
+    let stop = json!({"op":"stop","thread":parent,"turn":2});
+    assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+    plan.working.stops(&parent, 2);
+    assert_eq!(plan.row(0)["pause"]["state"], "waiting");
+    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "refused");
+    let project = clear_project(&plan);
+    assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
+    assert_eq!(approvals(&plan), 0);
+    restore_project(&plan, &project);
+    change(&mut plan, "resume-group");
+    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
+    assert_eq!(approvals(&plan), 1);
+    assert_eq!(plan.working.pair.count("task_groups WHERE delivery='suppressed'"), 1);
+}
+
+#[test]
+fn group_pause_stop_still_reaches_a_group_with_a_suppressed_report() {
+    for whole in [true, false] {
+        let (mut plan, child) = reminder_during_turn();
+        plan.working.pair.harness.mark_exited(&child);
+        plan.until("the assignment was interrupted", |p| p.row(0)["state"] == "interrupted");
+        let parent = plan.working.parent.clone();
+        plan.end_parent(1);
+        plan.working.follows_up(&parent, 2);
+        let stop = json!({"op":"stop","thread":parent,"turn":2});
+        assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        let mut plan = waiting::again(plan);
+        assert_eq!(plan.row(0)["pause"]["state"], "paused");
+        if whole {
+            let stop = json!({"op":"stop","thread":parent});
+            assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        } else {
+            change(&mut plan, "stop-group");
+        }
+        let mut plan = waiting::again(plan);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
+        assert_eq!(plan.row(0)["pause"]["state"], "released");
+    }
+}
+
+fn stop_second_turn(plan: &mut Plan, thread: &str) {
+    let stop = json!({"op":"stop","thread":thread,"turn":2});
+    let stopped = by_person(&mut plan.working.pair, &stop);
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    plan.working.stops(thread, 2);
+}
+
+#[test]
+fn group_pause_holds_a_nested_message_when_a_later_turn_stops() {
+    nested_later_stop(false, false);
+}
+
+#[test]
+fn group_pause_holds_a_nested_message_after_a_later_turn_was_stopped() {
+    nested_later_stop(true, false);
+}
+
+#[test]
+fn group_pause_holds_a_nested_reminder_when_a_later_turn_stops() {
+    nested_later_stop(false, true);
+}
+
+#[test]
+fn group_pause_holds_a_nested_reminder_after_a_later_turn_was_stopped() {
+    nested_later_stop(true, true);
+}
+
+#[test]
+fn group_pause_stops_a_nested_reminder_under_an_already_suppressed_report() {
+    stop_nested_reminder(false, true);
+}
+
+#[test]
+fn group_pause_stops_a_future_nested_reminder_under_an_already_suppressed_report() {
+    stop_nested_reminder(false, false);
+}
+
+#[test]
+fn group_pause_parent_stop_reaches_a_nested_reminder_under_an_already_suppressed_report() {
+    stop_nested_reminder(true, true);
+}
+
+fn stop_nested_reminder(parent: bool, due: bool) {
+    let (mut plan, middle, child) = nested_after_crash();
+    set_reminder(&mut plan, &child);
+    stop_second_turn(&mut plan, &middle);
+    plan.working.finishes(&child, 1);
+    plan.rest();
+    change(&mut plan, "pause-group");
+    assert_eq!(plan.working.row_of(&middle, &child)["pause"]["inherited"], true);
+    if due {
+        reminder_due(&mut plan, &child);
+    }
+    plan.rest();
+    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
+    if parent {
+        let stop = json!({"op":"stop","thread":plan.working.parent,"turn":1});
+        assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+    } else {
+        change(&mut plan, "stop-group");
+    }
+    plan.rest();
+    assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
+}
+
+#[test]
+fn group_pause_promotion_releases_work_below_a_suppressed_report() {
+    let (mut plan, middle, child) = nested_after_crash();
+    stop_second_turn(&mut plan, &middle);
+    change(&mut plan, "pause-group");
+    let before = plan.working.row_of(&middle, &child);
+    assert_eq!(before["pause"]["inherited"], true, "{before}");
+    let promoted = plan.working.promote();
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    assert_eq!(
+        plan.working.row_of(&middle, &child)["pause"],
+        json!({"state":"released","revision":2})
+    );
+    change(&mut plan, "stop-group");
+    assert_eq!(plan.working.turn_state(&child, 1), "working");
+}
+
+fn nested_later_stop(before: bool, reminder: bool) {
+    let (mut plan, middle, child) = nested_after_crash();
+    if reminder {
+        set_reminder(&mut plan, &child);
+    } else {
+        queue(&mut plan, &child, "Check the next chapter.");
+    }
+    if before {
+        stop_second_turn(&mut plan, &middle);
+    }
+    change(&mut plan, "pause-group");
+    if reminder {
+        reminder_due(&mut plan, &child);
+    }
+    plan.working.finishes(&child, 1);
+    if !before {
+        stop_second_turn(&mut plan, &middle);
+    }
+    plan.rest();
+    assert_eq!(plan.working.pair.count("task_groups WHERE delivery='suppressed'"), 1);
+    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
+    let row = plan.working.row_of(&middle, &child);
+    assert_eq!(row["pause"]["inherited"], true, "{row}");
+    change(&mut plan, "resume-group");
+    assert_eq!(plan.working.row_of(&middle, &child)["pause"]["state"], "released");
+    assert!(plan.working.prompt_in(&child, 2).is_some());
+    assert_eq!(follow_up_prompts(&plan, &child), 1);
+}
+
+#[test]
+fn group_pause_a_later_stop_preserves_a_project_waiter() {
+    resume_waiter(later_stop_with_waiter(false));
+}
+
+#[test]
+fn group_pause_a_later_stop_preserves_a_dependency_waiter() {
+    resume_waiter(later_stop_with_waiter(true));
+}
+
+#[test]
+fn group_pause_a_later_stop_preserves_a_waiter_at_restart() {
+    let mut plan = waiting::again(later_stop_with_waiter(true));
+    plan.waits(1);
+    assert_eq!(plan.row(1)["pause"]["state"], "paused");
+    resume_waiter(plan);
+}
+
+#[test]
+fn group_pause_a_later_stop_preserves_a_waiter_until_group_stop() {
+    let mut plan = waiting::again(later_stop_with_waiter(false));
+    change(&mut plan, "stop-group");
+    let mut plan = waiting::again(plan);
+    plan.rest();
+    assert_eq!(plan.row(1)["state"], "stopped");
+    assert_eq!(plan.child(1), None);
+    assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
+}
+
+#[test]
+fn group_pause_a_later_stop_preserves_current_policy_checks_for_waiters() {
+    let mut plan = later_stop_with_waiter(false);
+    let pair = &mut plan.working.pair;
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":pair.project,"allowed":["codex"]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    change(&mut plan, "resume-group");
+    let row = waiting::ends_from(&mut plan, 1, "failed");
+    assert!(
+        row["error"].as_str().unwrap().contains("does not allow delegation"),
+        "{row}"
+    );
+    assert_eq!(plan.child(1), None);
+}
+
+fn later_stop_with_waiter(dependency: bool) -> Plan {
+    let mut plan = if dependency {
+        Plan::new(
+            FULL,
+            "group",
+            &[step("fake", "Index", &[]), step("fake", "Summary", &[1])],
+        )
+    } else {
+        limited(&[assign("fake"), assign("fake")])
+    };
+    plan.open(0);
+    plan.waits(1);
+    change(&mut plan, "pause-group");
+    let parent = plan.working.parent.clone();
+    plan.end_parent(1);
+    plan.working.follows_up(&parent, 2);
+    stop_second_turn(&mut plan, &parent);
+    plan.waits(1);
+    plan.ends(0, "Ready.", TurnOutcome::Done);
+    plan.waits(1);
+    plan
+}
+
+fn resume_waiter(mut plan: Plan) {
+    let pair = &mut plan.working.pair;
+    pair.harness.take_calls();
+    refresh(pair, "fake");
+    answer_models(pair, MODEL);
+    change(&mut plan, "resume-group");
+    plan.finish(1, "Done.");
+    plan.rest();
+    assert_eq!(plan.row(1)["state"], "done");
+    let child = plan.child(1).unwrap();
+    assert_eq!(
+        plan.working
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child))
+            .count(),
+        1
+    );
+    assert_eq!(plan.working.pair.count("tasks WHERE child_thread IS NOT NULL"), 2);
+    assert_eq!(plan.working.pair.count("task_groups WHERE delivery='suppressed'"), 1);
+    assert_eq!(plan.parent_turns(), "2");
+}
+
+#[test]
+fn group_pause_a_later_stop_keeps_a_resumed_reminder_behind_a_busy_child() {
+    for remove in [false, true] {
+        let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
+        let parent = plan.working.parent.clone();
+        let child = plan.child(0).unwrap();
+        plan.working.opens(&child, 1, MODEL);
+        plan.open(1);
+        set_reminder(&mut plan, &child);
+        plan.working.finishes(&child, 1);
+        assert_eq!(plan.row(0)["state"], "done");
+        plan.working.follows_up(&child, 2);
+        change(&mut plan, "pause-group");
+        reminder_due(&mut plan, &child);
+        change(&mut plan, "resume-group");
+        plan.end_parent(1);
+        plan.working.follows_up(&parent, 2);
+        stop_second_turn(&mut plan, &parent);
+        assert_eq!(plan.working.pair.count("task_groups WHERE delivery='suppressed'"), 1);
+        assert_eq!(
+            plan.working
+                .pair
+                .count("waits WHERE held IS NULL AND pending IS NOT NULL"),
+            1
+        );
+        if remove {
+            clear_project(&plan);
+        }
+        plan.working.finishes(&child, 2);
+        assert_eq!(plan.working.prompt_in(&child, 3).is_some(), !remove);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 1);
+        assert_eq!(plan.row(1)["state"], "working");
+    }
+}
+
+#[test]
+fn group_pause_cannot_pause_stopping_work_after_a_parent_stop() {
+    for whole in [false, true] {
+        let mut plan = limited(&[assign("fake")]);
+        plan.open(0);
+        let child = plan.child(0).unwrap();
+        change(&mut plan, "pause-group");
+        let parent = plan.working.parent.clone();
+        let mut stop = json!({"op":"stop","thread":parent});
+        if !whole {
+            stop["turn"] = json!(1);
+        }
+        assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+        plan.working.stops(&parent, 1);
+        let row: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
+        assert!(row.active_and_attached());
+        let action = crowbar_protocol::lever::TaskSummary::group_action([&row]);
+        let pause = control(&mut plan, "pause-group");
+        assert_eq!(pause["code"], "refused", "{pause} {action:?}");
+        assert_eq!(action, None);
+        plan.working.stops(&child, 1);
+        let mut plan = waiting::again(plan);
+        plan.rest();
+        assert_eq!(plan.row(0)["state"], "stopped");
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'task_pause:*'"), 0);
+    }
+}

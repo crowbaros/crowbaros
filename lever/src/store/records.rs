@@ -54,6 +54,22 @@ pub(crate) struct GoalPageOptions<'pending, 'data, F> {
 }
 
 #[derive(Default)]
+pub(crate) struct StoppedGroupInputs {
+    pub asks: Vec<TaskChild>,
+    pub queued: Vec<(String, Vec<(u64, QueuedRecord)>)>,
+    pub waits: Vec<super::WaitRecord>,
+}
+
+pub(crate) struct InputOwner {
+    pub group: String,
+    pub parent: TaskChild,
+    pub child: TaskChild,
+    pub stopped: bool,
+    pub open: bool,
+    pub interrupted_on_hold: bool,
+}
+
+#[derive(Default)]
 pub(crate) struct GoalStop {
     pub turns: Vec<TaskChild>,
     pub groups: Vec<(String, String)>,
@@ -796,6 +812,13 @@ pub(crate) struct DelegateThread {
 pub(crate) struct TaskStop {
     pub child: TaskChild,
     pub below: Vec<TaskChild>,
+    pub input_turns: Vec<TaskChild>,
+}
+
+impl TaskStop {
+    pub(crate) fn turns(&self) -> impl Iterator<Item = &TaskChild> {
+        std::iter::once(&self.child).chain(&self.below).chain(&self.input_turns)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -804,7 +827,20 @@ pub(crate) struct GroupStop {
     pub group: String,
     pub children: Vec<TaskChild>,
     pub attached: Vec<String>,
+    pub input_turns: Vec<TaskChild>,
+    pub input_owners: Vec<(String, String)>,
     pub by_person: bool,
+}
+
+impl GroupStop {
+    pub(crate) fn whole_threads(&self) -> impl Iterator<Item = &String> {
+        self.children.iter().map(|child| &child.thread).chain(&self.attached)
+    }
+
+    pub(crate) fn threads(&self) -> impl Iterator<Item = &String> {
+        self.whole_threads()
+            .chain(self.input_turns.iter().map(|input| &input.thread))
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -812,6 +848,14 @@ pub(crate) struct RecoveryPlan {
     pub project: Option<String>,
     pub target: TaskReturn,
     pub turns: Vec<RecoveryTurn>,
+}
+
+#[derive(Default)]
+pub(crate) struct HarnessTurnContext<'a> {
+    pub(crate) source: Option<u64>,
+    pub(crate) waiting: Option<u64>,
+    pub(crate) mode: Option<&'a str>,
+    pub(crate) stopping: bool,
 }
 
 #[derive(PartialEq, Eq)]

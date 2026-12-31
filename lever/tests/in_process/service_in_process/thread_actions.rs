@@ -479,9 +479,13 @@ fn auto_and_queue_start_idle_turns_and_steer_needs_a_running_turn() {
 }
 
 fn moved_command(thread: &str, state: &str) -> HarnessEvent {
+    named_command(thread, "check", state)
+}
+
+fn named_command(thread: &str, call: &str, state: &str) -> HarnessEvent {
     HarnessEvent::Act {
         thread_id: thread.to_owned(),
-        harness_call_id: "check".into(),
+        harness_call_id: call.into(),
         is_new: state == "working",
         kind: Some("command".into()),
         title: Some("cargo test".into()),

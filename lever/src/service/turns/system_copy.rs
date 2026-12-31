@@ -25,6 +25,12 @@ struct Selection {
     digest: String,
 }
 
+impl CopySession {
+    pub(super) fn invalidate(&mut self) {
+        self.isolation = Isolation::Invalidated;
+    }
+}
+
 impl Service {
     pub(in crate::service) fn save_copy(
         &mut self,
@@ -135,7 +141,7 @@ impl Service {
                 .working_turn_mut(&child)
                 .and_then(|turn| turn.system_copy.as_mut())
             {
-                session.isolation = Isolation::Invalidated;
+                session.invalidate();
             }
         }
     }

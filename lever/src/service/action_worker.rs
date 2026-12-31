@@ -312,16 +312,29 @@ impl PendingActions {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn wait_for_copy_result_for_test(&self, child: &str) -> bool {
+    pub(super) fn wait_for_copy_result_for_test(&self, child: &str, ok: bool) -> bool {
         let Ok(result) = self.rx.recv_timeout(Duration::from_secs(5)) else {
             return false;
         };
-        let found = result.1
+        let found = result.1 == ok
             && self
                 .active
                 .get(&result.0)
                 .is_some_and(|entry| entry.thread_id == child && matches!(entry.target, ActionTarget::Copy(_)));
         self.tx.send(result).is_ok() && found
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn expire_active_creation_for_test(&mut self, child: &str) -> bool {
+        for entry in self.active.values_mut() {
+            if entry.thread_id == child
+                && let ActionTarget::Copy(CopyStep::Create(Some(deadline))) = &mut entry.target
+            {
+                *deadline = Instant::now();
+                return true;
+            }
+        }
+        false
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -336,6 +349,27 @@ impl PendingActions {
         work.step = CopyStep::Create(Some(Instant::now()));
         self.create_after = None;
         true
+    }
+
+    pub(super) fn set_copy_creation_paused(&mut self, child: &str, turn: u64, paused: bool) {
+        let retry = (!paused).then(|| Instant::now() + crowbar_protocol::describe::ACTION_WAIT);
+        for work in &mut self.waiting_copies {
+            if work.thread == child
+                && work.turn == turn
+                && let CopyStep::Create(deadline) = &mut work.step
+                && (paused || matches!(work.progress, CopyProgress::Finished { .. }))
+            {
+                *deadline = retry;
+            }
+        }
+        for entry in self.active.values_mut() {
+            if entry.thread_id == child
+                && entry.turn == Some(turn)
+                && let ActionTarget::Copy(CopyStep::Create(deadline)) = &mut entry.target
+            {
+                *deadline = retry;
+            }
+        }
     }
 
     pub(super) fn delay_copy_creation(&mut self, until: Instant) {

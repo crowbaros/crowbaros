@@ -1329,6 +1329,11 @@ pub(crate) enum AgentIntent {
         parent: String,
         group: String,
     },
+    GroupActivity {
+        parent: String,
+        group: String,
+        action: crowbar_protocol::lever::GroupAction,
+    },
     /// Person clicked the stop control on the Agent mark (bar or fullscreen overlay).
     StopAllFromMark,
     /// Fulcrum reported the global stop key binding (`Super+Escape`), which already
