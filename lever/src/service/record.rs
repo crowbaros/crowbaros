@@ -1359,7 +1359,7 @@ impl<'a> Recorded<'a> {
             return Some(Instant::now());
         }
         if let Some(active) = self.turns.working_turn(thread_id) {
-            return active.stop_asked.filter(|_| active.turn == turn);
+            return active.stop_time().filter(|_| active.turn == turn);
         }
         match self.latest_turn(thread_id) {
             Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),

@@ -178,6 +178,26 @@ fn goal_overlap_a_follow_up_waits_for_both_the_report_and_the_preparing_prompt()
 }
 
 #[test]
+fn a_repeated_stop_reaches_the_waiting_prompt_report_and_whole_session_once_each() {
+    let (mut book, thread, [first, second]) = working();
+    compare(&mut book, &thread, &second);
+    begin(&mut book, &thread, Start::Report(2));
+    let prompt = json!({"op":"stop","thread":thread,"turn":3});
+    assert_eq!(book.call(prompt.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert_eq!(book.call(prompt.clone())["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
+    stop(&mut book, &thread, &first);
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    let whole = json!({"op":"stop","thread":thread});
+    assert_eq!(book.call(whole.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert_eq!(book.call(whole)["reply"], "ok");
+    assert_eq!(book.call(prompt)["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
+}
+
+#[test]
 fn goal_overlap_a_thread_stop_includes_the_prompt_on_the_wire_and_the_report() {
     for prompt_first in [true, false] {
         let (mut book, thread, [_, second]) = working();

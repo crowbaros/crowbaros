@@ -91,6 +91,11 @@ fn goal_continuation_a_scoped_helper_stop_does_not_interrupt_an_idle_main_sessio
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
     stop(&mut book, &thread, &first);
     assert_eq!(task_cancellations(&book.harness), ["helper"]);
+    let whole = json!({"op":"stop","thread":thread});
+    assert_eq!(book.call(whole.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert_eq!(book.call(whole)["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
     book.harness.push_event(task_helper(&thread, "done"));
     book.svc.on_harness_readable(&mut book.log);
     let history = book.call(json!({"op":"resume","thread":thread}));

@@ -3573,8 +3573,12 @@ Apply these rules at each step of a
   contents changed, ask for a new decision. Keep the root helper’s
   receipt even for a partial result.
 - **Recover the outcome separately from cleanup.** Record Stop for the
-  affected working turns and subagents before replying. A subagent can
-  outlive its turn. Keep each completed outcome. On harness loss,
+  affected working turns and subagents before replying. Each
+  [working turn](../lever/src/service/turns.rs) keeps the first Stop
+  deadline and the widest scope sent to its harness. Retry a failed
+  write without sending the same cancellation again. A Stop for the
+  whole session can still follow one for a single prompt. A subagent
+  can outlive its turn. Keep each completed outcome. On harness loss,
   shutdown or restart, a saved Stop means `stopped` and an unexpected
   loss means `interrupted`. Reconcile surviving processes separately.
   Finding one cannot reopen a turn. Losing sight of one cannot

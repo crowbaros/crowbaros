@@ -609,6 +609,30 @@ fn killing_lever_before_codex_confirms_stop_preserves_only_the_selected_stop() {
 }
 
 #[test]
+fn repeating_stop_before_codex_confirms_interrupts_the_turn_once() {
+    let dir = TempDir::new();
+    let hold = dir.0.join("hold-interrupt");
+    let interrupts = dir.0.join("interrupts");
+    std::fs::write(&hold, "").unwrap();
+    let lever = start(&dir.0);
+    let mut person = handshake(&lever.person);
+    let (thread, turn) = send(&mut person, None, "wait");
+    let event = read_until(&mut person, |v| v["event"] == "text" || v["event"] == "failed");
+    assert_eq!(event["text"], "waiting", "{event}");
+    let stop = json!({"op":"stop","thread":thread,"turn":turn});
+    assert_eq!(call(&mut person, stop.clone())["reply"], "ok");
+    crate::common::wait_until("Codex to receive the first Stop", || {
+        std::fs::read_to_string(&interrupts).is_ok_and(|log| !log.is_empty())
+    });
+    assert_eq!(call(&mut person, stop)["reply"], "ok");
+    std::fs::remove_file(hold).unwrap();
+    assert_eq!(read_until(&mut person, |v| v["event"] == "stopped")["thread"], thread);
+    let (_, next) = send(&mut person, Some(&thread), "hello");
+    assert_eq!(text_of(&turn_events(&mut person, &thread, next)), "answered");
+    assert_eq!(std::fs::read_to_string(&interrupts).unwrap(), "parent\n");
+}
+
+#[test]
 fn resume_busy_and_missing_sessions_never_silently_fork() {
     let dir = TempDir::new();
     let mut lever = start(&dir.0);

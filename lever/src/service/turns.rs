@@ -171,6 +171,12 @@ pub(super) struct RecoveryBinding {
     pub(super) child_key: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct TurnStop {
+    asked: Instant,
+    whole_thread: bool,
+}
+
 pub(super) struct WorkingTurn {
     pub(super) system_copy: Option<Box<system_copy::CopySession>>,
     pub(super) recovery: Option<Box<RecoveryBinding>>,
@@ -235,7 +241,7 @@ pub(super) struct WorkingTurn {
     /// Something of this turn did not reach the database.
     pub(super) unsaved: bool,
     /// When the person asked to stop this turn and the harness was told.
-    pub(super) stop_asked: Option<Instant>,
+    pub(super) stop_asked: Option<TurnStop>,
     /// The harness said something in this turn before its prompt went out:
     /// the person's message took over what it was doing.
     pub(super) heard_before_prompt: bool,
@@ -330,6 +336,27 @@ impl WorkingTurn {
 
     fn covered_by_stop(&self, requested: Option<u64>) -> bool {
         self.stop_asked.is_some() || requested.is_none_or(|turn| turn == self.turn)
+    }
+
+    pub(super) fn stop_time(&self) -> Option<Instant> {
+        self.stop_asked.map(|stop| stop.asked)
+    }
+
+    fn request_stop(&mut self, whole_thread: bool) -> bool {
+        match &mut self.stop_asked {
+            None => {
+                self.stop_asked = Some(TurnStop {
+                    asked: Instant::now(),
+                    whole_thread,
+                });
+                true
+            }
+            Some(stop) if whole_thread && !stop.whole_thread => {
+                stop.whole_thread = true;
+                true
+            }
+            Some(_) => false,
+        }
     }
 
     fn take_waiting_prompt(&mut self, requested: Option<u64>) -> Option<Box<WorkingTurn>> {
@@ -441,6 +468,22 @@ impl WorkingSubagent {
         match self.stop_asked {
             Some(HelperStop::Thread(when)) => Some(when),
             _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct HelperStops {
+    matched: bool,
+    sessions: Vec<String>,
+}
+
+impl HelperStops {
+    fn include(&mut self, sub: &mut WorkingSubagent, now: Instant) {
+        self.matched = true;
+        if sub.thread_stop().is_none() {
+            sub.stop_asked = Some(HelperStop::Thread(now));
+            self.sessions.push(sub.harness_session_id.clone());
         }
     }
 }
@@ -1303,7 +1346,7 @@ impl TurnTracker {
             let stop_asked = self
                 .working_turn(thread_id)
                 .filter(|active| active.turn == turn && !subagent.is_some_and(|id| self.launch_pending(thread_id, id)))
-                .and_then(|active| active.stop_asked);
+                .and_then(WorkingTurn::stop_time);
             let commands = self.moved_commands.entry(thread_id.to_owned()).or_default();
             if let hash_map::Entry::Vacant(slot) = commands.entry(call_id.to_owned()) {
                 slot.insert(MovedCommand {
@@ -1476,26 +1519,17 @@ impl TurnTracker {
     }
 
     /// Notes when a thread's working subagents were asked to stop: those of
-    /// `requested_turn`, or all of them when it names none. Gives the
-    /// harness's session of each, asked before or now.
-    pub(super) fn ask_subagents_to_stop(
-        &mut self,
-        thread_id: &str,
-        requested_turn: Option<u64>,
-        now: Instant,
-    ) -> Vec<String> {
+    /// `requested_turn`, or all of them when it names none.
+    fn ask_subagents_to_stop(&mut self, thread_id: &str, requested_turn: Option<u64>, now: Instant) -> HelperStops {
         self.launches.entry(thread_id.into()).or_default().stop(requested_turn);
-        let mut child_sessions_to_cancel = Vec::new();
+        let mut stops = HelperStops::default();
         let pending = self.pending_helpers.get(thread_id);
         for sub in self.working_subagents.values_mut() {
             if sub.thread_id == thread_id
                 && requested_turn
                     .is_none_or(|t| sub.turn == t && !pending.is_some_and(|ids| ids.contains_key(&sub.subagent_id)))
             {
-                if sub.thread_stop().is_none() {
-                    sub.stop_asked = Some(HelperStop::Thread(now));
-                }
-                child_sessions_to_cancel.push(sub.harness_session_id.clone());
+                stops.include(sub, now);
             }
         }
         if let Some(sessions) = self.harness_children.get_mut(thread_id) {
@@ -1507,7 +1541,7 @@ impl TurnTracker {
                 }
             }
         }
-        child_sessions_to_cancel
+        stops
     }
 
     pub(super) fn waiting_request(&self, request_id: &str) -> Option<&Waiting> {
@@ -3034,15 +3068,10 @@ impl Service {
         }
 
         let now = Instant::now();
-        let mut child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
+        let mut helpers = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
         for id in self.record().stop_launches(thread_id, requested_turn, now) {
             if let Some(sub) = self.turns.working_subagents.get_mut(&id) {
-                if sub.thread_stop().is_none() {
-                    sub.stop_asked = Some(HelperStop::Thread(now));
-                }
-                if requested_turn.is_some() && !child_sessions_to_cancel.contains(&sub.harness_session_id) {
-                    child_sessions_to_cancel.push(sub.harness_session_id.clone());
-                }
+                helpers.include(sub, now);
             }
         }
         let stopping: Vec<_> = self
@@ -3069,7 +3098,8 @@ impl Service {
                         .waiting_prompt()
                         .is_none_or(|prompt| prompt.covered_by_stop(of_turn))
             });
-        let stops_beside = !child_sessions_to_cancel.is_empty() || !commands_to_stop.is_empty();
+        let stops_beside = helpers.matched || !commands_to_stop.is_empty();
+        let already_held = self.turns.stop_held(thread_id);
         if hold && leaves_nothing && (current || stops_beside) {
             self.turns.hold_stop(thread_id.to_string());
         } else if current && let Some(turn) = requested_turn {
@@ -3083,14 +3113,15 @@ impl Service {
             covered.extend(waiting);
         }
         let has_working_turn = self.turns.has_working_turn(thread_id);
-        if !child_sessions_to_cancel.is_empty()
+        if helpers.matched
             && let Some(harness) = self.thread_harness_mut(thread_id)
         {
-            for child_sid in child_sessions_to_cancel {
-                harness.cancel_session(&child_sid);
+            for child_sid in &helpers.sessions {
+                harness.cancel_session(child_sid);
             }
             if (current || hold && leaves_nothing)
                 && !has_working_turn
+                && (!already_held || !helpers.sessions.is_empty())
                 && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string)
             {
                 cancel_running_prompt(harness.as_mut(), &parent_sid, current, None);
@@ -3266,9 +3297,12 @@ impl Service {
         {
             let session = session_id.clone();
             let turn = prompt.turn;
-            prompt.stop_asked.get_or_insert_with(Instant::now);
+            let cancel = prompt.request_stop(whole_thread);
             self.record().save_turn_stop(thread_id, turn, log);
-            if !whole_thread && let Some(harness) = self.thread_harness_mut(thread_id) {
+            if cancel
+                && !whole_thread
+                && let Some(harness) = self.thread_harness_mut(thread_id)
+            {
                 harness.cancel_prompt(&session, Some(turn));
             }
         } else if let Some(waiting) = self.turns.working_turn(thread_id).and_then(WorkingTurn::waiting_prompt)
@@ -3290,9 +3324,9 @@ impl Service {
                 let sid = session_id.clone();
                 let prompt = matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }).then_some(active.turn);
                 let turn = active.turn;
-                active.stop_asked.get_or_insert_with(Instant::now);
+                let cancel = active.request_stop(whole_thread);
                 self.record().save_turn_stop(thread_id, turn, log);
-                if let Some(harness) = self.thread_harness_mut(thread_id) {
+                if cancel && let Some(harness) = self.thread_harness_mut(thread_id) {
                     cancel_running_prompt(harness.as_mut(), &sid, whole_thread, prompt);
                 }
                 ended
@@ -4909,8 +4943,9 @@ impl Service {
             open_acts: HashSet::new(),
         };
         let mut active = WorkingTurn::harness(turn, meta, dispatch);
-        active.stop_asked = held.then(Instant::now);
-        if !held {
+        if held {
+            active.request_stop(thread_stopped);
+        } else {
             self.begin_process_tracking(thread_id, turn);
         }
         self.turns.begin_working_turn(thread_id.to_string(), active);
@@ -5264,11 +5299,7 @@ mod tests {
                 tracker.note_subagent_end("thread", &nested, &nested, 4, false, Some("session"));
                 assert!(tracker.may_resume_subagent("thread", &nested));
                 assert_eq!(tracker.launcher_stopped("thread", &nested), Some(false));
-                assert!(
-                    tracker
-                        .ask_subagents_to_stop("thread", scope, Instant::now())
-                        .is_empty()
-                );
+                assert!(!tracker.ask_subagents_to_stop("thread", scope, Instant::now()).matched);
                 assert_eq!(tracker.launcher_stopped("thread", "session"), Some(true));
                 assert_eq!(tracker.launcher_stopped("thread", &nested), Some(true));
                 assert!(!tracker.may_resume_subagent("thread", &nested));
@@ -6085,6 +6116,27 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_stop_keeps_the_first_deadline_even_when_the_scope_widens() {
+        let dir = TempDir::new();
+        let (mut service, _db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        report_over_prompt(&mut service);
+        let asked = |service: &Service| {
+            let report = service.turns.working_turn("thread").unwrap();
+            (report.stop_time(), report.waiting_prompt().unwrap().stop_time())
+        };
+        service.stop_turn("thread", Some(2), false, &mut log);
+        let (report, prompt) = asked(&service);
+        assert!(report.is_none() && prompt.is_some());
+        service.stop_turn("thread", Some(3), false, &mut log);
+        let (report, _) = asked(&service);
+        assert!(report.is_some());
+        service.stop_turn("thread", None, true, &mut log);
+        service.stop_turn("thread", None, true, &mut log);
+        assert_eq!(asked(&service), (report, prompt));
+    }
+
+    #[test]
     fn goal_shutdown_stopping_a_report_keeps_the_waiting_prompts_deadline() {
         let dir = TempDir::new();
         let (mut service, _db) = stopped_launcher(&dir);
@@ -6214,7 +6266,7 @@ mod tests {
             session_id: "root".into(),
         };
         let mut active = WorkingTurn::harness(1, meta, dispatch);
-        active.stop_asked = Some(Instant::now());
+        active.request_stop(true);
         service.turns.begin_working_turn("thread".into(), active);
         assert!(stopped(&service));
         service.turns.take_working_turn("thread");

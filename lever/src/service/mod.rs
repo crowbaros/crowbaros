@@ -2244,7 +2244,7 @@ impl Service {
                     return false;
                 };
                 // Scope hold checks to `t.turn` so work on older turns (with their own stop timers) does not block.
-                t.stop_asked
+                t.stop_time()
                     .is_some_and(|asked| asked.elapsed() >= self.stop_timeout && *last_heard <= asked)
                     && open_acts.is_empty()
                     && !self.harnesses.ends_its_own_turns(tid)
@@ -2299,7 +2299,7 @@ impl Service {
         let mut overdue: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked) == Some(Duration::ZERO))
+            .filter(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_time()) == Some(Duration::ZERO))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
@@ -2368,7 +2368,7 @@ impl Service {
         let stop = self
             .turns
             .working_turns()
-            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked))
+            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_time()))
             .chain(
                 self.turns
                     .working_subagents()
