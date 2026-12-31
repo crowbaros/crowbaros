@@ -445,13 +445,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          UNION ALL SELECT thread_id,group_id FROM assigned_desktop_work;
          CREATE TEMP VIEW group_input_owners AS
          SELECT t.id,t.group_id,t.child_thread FROM tasks t
-         WHERE (t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop))
-           AND (EXISTS (SELECT 1 FROM tasks a JOIN meta p ON p.key='pause_revision:'||a.group_id
-                        WHERE a.child_thread=t.child_thread)
-                OR EXISTS (SELECT 1 FROM group_inputs i WHERE i.thread_id=t.child_thread)
-                OR EXISTS (SELECT 1 FROM waits WHERE thread_id=t.child_thread)
-                OR EXISTS (SELECT 1 FROM root_asks WHERE thread_id=t.child_thread)
-                OR EXISTS (SELECT 1 FROM queued WHERE thread_id=t.child_thread AND state='queued' AND return_from IS NOT NULL))
+         WHERE (t.id IN (SELECT id FROM assignment_inputs_to_stop) OR t.ended_at IS NULL AND EXISTS (
+                    SELECT 1 FROM waits WHERE thread_id=t.child_thread
+                    UNION ALL SELECT 1 FROM root_asks WHERE thread_id=t.child_thread
+                    UNION ALL SELECT 1 FROM queued WHERE thread_id=t.child_thread AND state='queued'
+                    UNION ALL SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread
+                      AND desktop_running(c.thread_id||':'||c.turn_number)))
            AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread);
          CREATE TEMP TRIGGER withdraw_stopped_question AFTER INSERT ON stopped_group_inputs
          WHEN NEW.queued_id IS NULL

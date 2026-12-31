@@ -1195,3 +1195,39 @@ fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
         assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
     }
 }
+
+#[test]
+fn ownership_group_stop_keeps_a_personal_desktop_operation_between_reports() {
+    let (mut plan, middle, child) = direct_turn_between_reports();
+    let answer = park_desktop_ask(&mut plan, &middle);
+    carry_report(&mut plan, &middle, &child);
+    let (finish, active) = std::sync::mpsc::channel();
+    answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
+    plan.until("the simulated operation starts", |p| {
+        p.working.pair.count("root_asks") == 0
+    });
+    change(&mut plan, "stop-group");
+    finish.send(unavailable()).unwrap();
+    plan.until("the person's outcome waits behind the report", |p| {
+        p.working.pair.count("queued WHERE state='queued' AND return_from=2") == 1
+    });
+}
+
+#[test]
+fn ownership_a_past_pause_does_not_change_stop_for_an_assignment_without_other_inputs() {
+    for paused in [false, true] {
+        let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+        plan.open(0);
+        if paused {
+            change(&mut plan, "pause-group");
+            change(&mut plan, "resume-group");
+        }
+        change(&mut plan, "stop-group");
+        assert_eq!(
+            plan.working
+                .pair
+                .count("threads WHERE waits_stopped AND id IN (SELECT child_thread FROM tasks)"),
+            1
+        );
+    }
+}
