@@ -288,9 +288,10 @@ impl WriteBehindJournal {
             if let PendingStop::SubagentLaunch(launch) = stop
                 && launch.thread == thread
                 && (turn.is_none() || turn == launch.owner)
-                && matches!(launch.scope, HelperStop::Individual)
             {
-                launch.scope = HelperStop::Thread(now);
+                if matches!(launch.scope, HelperStop::Individual) {
+                    launch.scope = HelperStop::Thread(now);
+                }
                 stopping.extend(launch.helpers.iter().cloned());
             }
         }

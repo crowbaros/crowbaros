@@ -2901,12 +2901,15 @@ impl Service {
         }
 
         let now = Instant::now();
-        let child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
+        let mut child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
         for id in self.record().stop_launches(thread_id, requested_turn, now) {
-            if let Some(sub) = self.turns.working_subagents.get_mut(&id)
-                && sub.thread_stop().is_none()
-            {
-                sub.stop_asked = Some(HelperStop::Thread(now));
+            if let Some(sub) = self.turns.working_subagents.get_mut(&id) {
+                if sub.thread_stop().is_none() {
+                    sub.stop_asked = Some(HelperStop::Thread(now));
+                }
+                if requested_turn.is_some() && !child_sessions_to_cancel.contains(&sub.harness_session_id) {
+                    child_sessions_to_cancel.push(sub.harness_session_id.clone());
+                }
             }
         }
         let stopping: Vec<_> = self
@@ -5539,7 +5542,14 @@ mod tests {
         assert_eq!(reply.refusal_code(), Some(&ErrorCode::StorageError));
         service.turns.take_working_turn("thread");
         assert!(!service.recorded().subagent_stop_asked("old"));
-        assert!(service.recorded().working_subagent(&id).unwrap().thread_stop().is_some());
+        assert!(
+            service
+                .recorded()
+                .working_subagent(&id)
+                .unwrap()
+                .thread_stop()
+                .is_some()
+        );
         assert_eq!(service.threads_overdue_to_stop_a_subagent(), ["thread"]);
         assert_eq!(service.own_next_wait(), Some(Duration::ZERO));
         db.execute_batch("DROP TRIGGER full").unwrap();
@@ -5566,7 +5576,10 @@ mod tests {
             let before = service.recorded().working_subagent(&id).unwrap().thread_stop();
             let reply = service.handle_stop("thread", Some(2), &mut log).reply.unwrap();
             assert_eq!(reply.refusal_code(), Some(&ErrorCode::StorageError));
-            assert!(service.turns.stop_held("thread"), "already stopping = {already_stopping}");
+            assert!(
+                service.turns.stop_held("thread"),
+                "already stopping = {already_stopping}"
+            );
             let asked = service.recorded().working_subagent(&id).unwrap().thread_stop().unwrap();
             if let Some(earlier) = before {
                 assert_eq!(asked, earlier);

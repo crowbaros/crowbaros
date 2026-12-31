@@ -1364,6 +1364,12 @@ impl<'a> Recorded<'a> {
         !self.turns.may_resume_subagent(thread_id, child) && self.turn_stopped(thread_id, turn)
     }
 
+    pub(super) fn helper_turn(&self, helper: &WorkingSubagent) -> u64 {
+        self.journal
+            .stopped_launch(&helper.thread_id, &helper.subagent_id)
+            .map_or(helper.turn, |(owner, _)| owner)
+    }
+
     pub(super) fn unsaved_launch_stop(&self, thread: &str, session: &str) -> Option<(u64, HelperStop)> {
         self.journal
             .stopped_launch(thread, self.turns.latest_helper_id(thread, session)?)
