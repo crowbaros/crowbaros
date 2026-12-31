@@ -3542,7 +3542,14 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn retry_background_commands(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn retry_deferred_background(&mut self, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+        let pending: Vec<_> = self.turns.threads_with_deferred_background().cloned().collect();
+        for thread in pending {
+            broadcasts.extend(self.retry_background_commands(&thread, log));
+        }
+    }
+
+    fn retry_background_commands(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
         let Some(session) = self.turns.launches.get_mut(thread) else {
             return Vec::new();
         };

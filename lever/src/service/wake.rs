@@ -636,10 +636,7 @@ impl Service {
             .broadcasts
             .extend(self.start_again(std::time::Instant::now(), log));
         effects.broadcasts.extend(self.check_prompt_folders(log));
-        let pending: Vec<_> = self.turns.threads_with_deferred_background().cloned().collect();
-        for thread in pending {
-            effects.broadcasts.extend(self.retry_background_commands(&thread, log));
-        }
+        self.retry_deferred_background(&mut effects.broadcasts, log);
         self.note_quiet_reports();
         for (thread_id, turn) in self.harness_turns_stopped_and_quiet() {
             effects
