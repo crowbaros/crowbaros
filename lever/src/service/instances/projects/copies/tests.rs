@@ -3537,6 +3537,20 @@ fn copy_review_retains_a_nested_destination_if_recovery_was_interrupted() {
 }
 
 #[test]
+fn copy_review_waits_only_for_the_action_after_deleting_its_thread() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let (mut desk, group, child) = draining_copy_action(desk_in_copy(), false, Some(ORIGINAL));
+    let root = desk.dir.join("groups");
+    desk.sql("UPDATE meta SET value=json_set(value,'$.recovering',1) WHERE key='process_group:t-original'");
+    recover_actions(&mut desk, Some(root));
+    let reply = desk.ask(&json!({"op":"delete","thread":ORIGINAL}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    check_review_while_busy(desk, |_| finish_action(&group, child));
+}
+
+#[test]
 fn copy_review_does_not_revive_a_nested_reservation_after_confirming_vacancy() {
     if !crate::sys::in_reaper_test() {
         return;
@@ -3740,6 +3754,31 @@ fn prepare_copy_command(
 }
 
 #[test]
+fn copy_review_keeps_the_reservation_if_the_saved_copy_differs_or_cannot_be_updated() {
+    use crate::cgroup::CopyRelease;
+    let (mut desk, copy, _) = action_in_managed_copy();
+    let id = copy.id.clone();
+    drop(prepare_copy_command(&mut desk, copy).ok().unwrap());
+    let release = |copy| {
+        desk.service
+            .store
+            .release_group_copy(ORIGINAL, copy, CopyRelease::Thread)
+    };
+    assert!(!release("another-copy"));
+    for refusal in ["IGNORE", "ABORT,'full'"] {
+        desk.sql(&format!(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON meta WHEN OLD.key='process_group:t-original'
+             BEGIN SELECT RAISE({refusal}); END"
+        ));
+        assert!(!release(&id));
+        assert_eq!(placement_copy(&desk), id);
+        desk.sql("DROP TRIGGER refuse");
+    }
+    assert!(release(&id));
+    assert_eq!(placement_copy(&desk), Value::Null);
+}
+
+#[test]
 fn copy_review_never_records_the_destination_of_an_aborted_placement() {
     let (mut desk, copy, _) = action_in_managed_copy();
     desk.sql("CREATE TRIGGER skip_placement BEFORE INSERT ON meta WHEN NEW.key='process_group:t-original' BEGIN SELECT RAISE(IGNORE); END");
@@ -3815,14 +3854,68 @@ fn occupy_group(group: &Path) {
     fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
 }
 
+fn displaced_copy_group() -> (Desk, PathBuf) {
+    let (mut desk, root, group) = prepared_copy_group();
+    fs::rename(&group, desk.dir.join("prior")).unwrap();
+    occupy_group(&group);
+    recover_actions(&mut desk, Some(root));
+    assert!(desk.service.cgroups.project_action_running(PARENT));
+    (desk, group)
+}
+
+#[test]
+fn copy_review_goals_check_vacancy_without_an_activity_request() {
+    let (mut desk, group) = displaced_copy_group();
+    desk.sql(&format!(
+        "INSERT INTO project_conversations(project,thread) VALUES('{}','{PARENT}')",
+        desk.project
+    ));
+    let goals = json!({"op":"project-goals","version":crowbar_protocol::lever::GOAL_VERSION,"project":desk.project,"thread":PARENT});
+    assert_eq!(desk.ask(&goals)["idle"], false);
+    fs::rename(&group, desk.dir.join("other")).unwrap();
+    assert_eq!(desk.ask(&goals)["idle"], true);
+}
+
+#[test]
+fn copy_review_moves_check_vacancy_without_an_activity_request() {
+    for recovering in [false, true] {
+        let (mut desk, group) = displaced_copy_group();
+        assert!(desk.service.idle_for_move(PARENT, recovering, &mut desk.log).is_err());
+        fs::rename(&group, desk.dir.join("other")).unwrap();
+        desk.service.idle_for_move(PARENT, recovering, &mut desk.log).unwrap();
+    }
+}
+
+#[test]
+fn copy_review_departure_checks_vacancy_without_an_activity_request() {
+    let (mut desk, group) = displaced_copy_group();
+    assert!(desk.service.check_departure(PARENT, &mut desk.log).is_err());
+    fs::rename(&group, desk.dir.join("other")).unwrap();
+    desk.service.check_departure(PARENT, &mut desk.log).unwrap();
+}
+
+#[test]
+fn copy_review_first_message_checks_vacancy_without_an_activity_request() {
+    let (mut desk, group) = displaced_copy_group();
+    desk.sql(
+        "UPDATE thread_launches SET receipt=(
+             SELECT json_object('thread_id',id,'title',title,'link','','project_id',project_id,'cwd',cwd,
+                'copy_id',copy_id,'copy_path',cwd,'copy_source','','instance',harness_instance,
+                'harness_name',harness_name,'model','example','mode',mode,'state','idle')
+             FROM threads WHERE id=thread_launches.thread)",
+    );
+    let send = json!({"op":"send","thread":PARENT,"text":"Read the page."});
+    let busy = desk.ask(&send);
+    assert_eq!(busy["code"], "working", "{busy}");
+    fs::rename(&group, desk.dir.join("other")).unwrap();
+    let ready = desk.ask(&send);
+    assert_eq!(ready["code"], "invalid-model", "{ready}");
+}
+
 #[test]
 fn copy_review_finish_and_archive_check_vacancy_without_an_activity_request() {
     for archive in [false, true] {
-        let (mut desk, root, group) = prepared_copy_group();
-        fs::rename(&group, desk.dir.join("prior")).unwrap();
-        occupy_group(&group);
-        recover_actions(&mut desk, Some(root));
-        assert!(desk.service.cgroups.project_action_running(PARENT));
+        let (mut desk, group) = displaced_copy_group();
         fs::rename(&group, desk.dir.join("other")).unwrap();
         if archive {
             let reply = desk.ask(&json!({"op":"preview-project-archive","project":desk.project}));

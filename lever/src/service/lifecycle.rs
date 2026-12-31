@@ -89,7 +89,8 @@ impl Service {
         Ok(None)
     }
 
-    fn conversation_idle(&self, thread: &str) -> Result<bool, ProjectError> {
+    fn conversation_idle(&mut self, thread: &str) -> Result<bool, ProjectError> {
+        self.confirm_group_vacancies();
         self.finish_blocker(thread)
             .map(|reason| reason.is_none())
             .map_err(ProjectError::Storage)

@@ -105,21 +105,24 @@ impl Store {
         status
     }
 
+    fn group_updated_or_absent(&self, key: &str, written: rusqlite::Result<usize>) -> bool {
+        match written {
+            Ok(1) => true,
+            Ok(0) => self
+                .conn
+                .query_row("SELECT NOT EXISTS(SELECT 1 FROM meta WHERE key=?1)", [key], |row| {
+                    row.get(0)
+                })
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
     pub(crate) fn save_vacant_group(&self, owner: &str, group: &SavedGroup) -> bool {
         let key = format!("process_group:{owner}");
-        match self.conn.execute(MARK_GROUPS, [&key]) {
-            Ok(1) => {}
-            Ok(0)
-                if self
-                    .conn
-                    .query_row("SELECT NOT EXISTS(SELECT 1 FROM meta WHERE key=?1)", [&key], |row| {
-                        row.get::<_, bool>(0)
-                    })
-                    .unwrap_or(false) => {}
-            _ => {
-                let _ = self.conn.execute(REPLACE_GROUP_MARKS, [&key]);
-                return false;
-            }
+        if !self.group_updated_or_absent(&key, self.conn.execute(MARK_GROUPS, [&key])) {
+            let _ = self.conn.execute(REPLACE_GROUP_MARKS, [&key]);
+            return false;
         }
         self.save_group(owner, Some(group)).is_ok()
     }
@@ -156,9 +159,8 @@ impl Store {
                  WHERE key=?1 AND json_extract(value,'$.copy')=?2 AND NOT json_extract(value,'$.standalone')"
             }
         };
-        self.conn
-            .execute(sql, params![format!("process_group:{owner}"), copy])
-            .is_ok_and(|written| written == 1)
+        let key = format!("process_group:{owner}");
+        self.group_updated_or_absent(&key, self.conn.execute(sql, params![key, copy]))
     }
 
     pub(crate) fn saved_groups(&self) -> Result<HashMap<String, SavedGroup>, String> {
