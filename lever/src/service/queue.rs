@@ -10,7 +10,7 @@ use super::wire::{
 };
 use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::log::Log;
-use crate::store::{QueuedFolder, QueuedRecord, SteerAcceptance};
+use crate::store::{QueuedFolder, QueuedRecord, SteerAcceptance, WaitLift};
 use crowbar_protocol::lever::{
     DocumentAttachmentWire, ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply,
     SteerWire, TurnDelegate, share_kind_is_use,
@@ -64,9 +64,28 @@ impl Service {
         if caller != SendCaller::Person {
             return Vec::new();
         }
+        self.accept_personal_message(thread_id, WaitLift::Message, log)
+    }
+
+    pub(super) fn apply_settled_steers(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        match self.recorded().settled_steers() {
+            Ok(threads) => {
+                for thread in threads {
+                    if !self.recorded().stop_pending(Some(&thread)) {
+                        events.extend(self.accept_personal_message(&thread, WaitLift::DeferredSteer, log));
+                    }
+                }
+            }
+            Err(error) => store_failed(log, &error),
+        }
+        events
+    }
+
+    fn accept_personal_message(&mut self, thread_id: &str, lift: WaitLift, log: &mut Log) -> Vec<Broadcast> {
         self.turns.personal_message_accepted(thread_id);
-        let mut events = self.end_scheduled_retries(thread_id, log);
-        events.extend(self.lift_waits(thread_id, log));
+        let mut events = self.end_selected_retries(thread_id, lift, log);
+        events.extend(self.lift_waits(thread_id, lift, log));
         events
     }
 

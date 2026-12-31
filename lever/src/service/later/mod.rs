@@ -1383,11 +1383,7 @@ impl Service {
     /// The person's next message to a thread lifts the hold on its waits.
     /// A wait for once whose time passed, or whose process ended, while it
     /// was held stays held as `passed`: what came then starts no turn.
-    pub(super) fn lift_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
-        self.lift_selected_waits(thread_id, WaitLift::Message, log)
-    }
-
-    pub(super) fn lift_selected_waits(&mut self, thread_id: &str, lift: WaitLift, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn lift_waits(&mut self, thread_id: &str, lift: WaitLift, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         let now = unix_now();
         let mut broadcasts = self.refresh_wait_clock(now, log);

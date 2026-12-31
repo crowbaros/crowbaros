@@ -228,19 +228,7 @@ impl Service {
         effects.broadcasts.extend(self.retry_stops(log));
         effects.broadcasts.extend(self.record().retry_withdrawals(log));
         self.record().save_endings();
-        match self.recorded().settled_steers() {
-            Ok(threads) => {
-                for thread in threads {
-                    if !self.recorded().stop_pending(Some(&thread)) {
-                        let lift = crate::store::WaitLift::DeferredSteer;
-                        self.turns.personal_message_accepted(&thread);
-                        effects.broadcasts.extend(self.end_selected_retries(&thread, lift, log));
-                        effects.broadcasts.extend(self.lift_selected_waits(&thread, lift, log));
-                    }
-                }
-            }
-            Err(error) => wire::store_failed(log, &error),
-        }
+        effects.broadcasts.extend(self.apply_settled_steers(log));
         let pending_recoveries = self.record().take_recorded_recoveries();
         for thread_id in pending_recoveries {
             effects.broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
