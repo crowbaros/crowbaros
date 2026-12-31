@@ -634,15 +634,8 @@ impl Service {
                 harness_call_id,
                 pid,
             } => {
-                if key.thread_id() == Some(&thread_id)
-                    && self.turns.command_process_ready(
-                        &thread_id,
-                        harness_subagent_id.as_deref(),
-                        &harness_call_id,
-                        pid,
-                    )
-                {
-                    self.watch_command(&thread_id, harness_call_id, pid);
+                if key.thread_id() == Some(&thread_id) {
+                    self.on_command_process(&thread_id, harness_subagent_id.as_deref(), &harness_call_id, pid);
                 }
                 Effects::default()
             }

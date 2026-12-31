@@ -4294,6 +4294,131 @@ mod tests {
     }
 
     #[test]
+    fn a_held_report_stops_a_process_reported_before_the_turn_can_be_saved() {
+        held_report_stops_process(ProcessArrival::Deferred, libc::SIGTERM);
+    }
+
+    #[test]
+    fn a_held_report_stops_a_process_reported_after_the_turn_is_saved() {
+        held_report_stops_process(ProcessArrival::Recovered, libc::SIGTERM);
+    }
+
+    #[test]
+    fn a_held_report_stops_a_process_first_reported_after_its_stop_deadline() {
+        held_report_stops_process(ProcessArrival::Overdue, libc::SIGKILL);
+    }
+
+    enum ProcessArrival {
+        Deferred,
+        Recovered,
+        Overdue,
+    }
+
+    fn held_report_stops_process(arrival: ProcessArrival, signal: i32) {
+        use crate::service::TurnDispatch;
+        use crate::service::turns::WorkingTurn;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        use std::process::{Command, Stdio};
+
+        let (mut service, dir) = test_service("held-process");
+        service.stop_timeout = Duration::from_secs(30);
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let thread = "t-held";
+        service
+            .store
+            .create_discovered_thread(thread, "Book", "/tmp", "inst", "OpenCode", "book", "ask-first", 1, 1)
+            .unwrap();
+        service.store.begin_turn(thread, None, "First", None, 1).unwrap();
+        service
+            .store
+            .finish_turn(thread, 1, &crowbar_protocol::lever::TurnState::Stopped, None, 2)
+            .unwrap();
+        service.turns.note_subagent_thread(thread.into());
+        let key = HarnessKey::Thread(thread.into());
+        let (mut harness, _) = StubHarness::new(Some("store:a"));
+        let cat = |group| {
+            Command::new("cat")
+                .stdin(Stdio::piped())
+                .process_group(group)
+                .spawn()
+                .unwrap()
+        };
+        let mut leader = cat(0);
+        let pid = leader.id();
+        harness.pid = Some(pid);
+        harness.session = Some("book".into());
+        service
+            .cgroups
+            .record_fallback_process(thread, pid, crate::sys::start_time(pid).unwrap());
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("inst", harness, false, false));
+        service.begin_process_tracking(thread, 1);
+        service.turns.session_ran(thread, 1);
+        service.stop_turn(thread, None, true, &mut log);
+        let meta = service.recorded().meta(thread).unwrap().unwrap();
+        service.turns.begin_working_turn(
+            thread.into(),
+            WorkingTurn::harness(2, meta, TurnDispatch::WaitingForSession),
+        );
+        service.turns.take_working_turn(thread);
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+        service.apply_harness_event(
+            &key,
+            HarnessEvent::Act {
+                thread_id: thread.into(),
+                harness_call_id: "check".into(),
+                is_new: true,
+                kind: Some("command".into()),
+                title: None,
+                state: Some("background".into()),
+                detail: None,
+            },
+            &mut log,
+        );
+        assert!(service.turns.has_unrecorded_report(thread));
+        let mut child = cat(pid.try_into().unwrap());
+        let event = HarnessEvent::CommandProcess {
+            thread_id: thread.into(),
+            harness_subagent_id: None,
+            harness_call_id: "check".into(),
+            pid: child.id(),
+        };
+        if matches!(arrival, ProcessArrival::Deferred) {
+            service.apply_harness_event(&key, event.clone(), &mut log);
+        }
+        db.execute_batch("DROP TRIGGER fail_insert;").unwrap();
+        assert_eq!(
+            service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
+            Some(2)
+        );
+        if matches!(arrival, ProcessArrival::Overdue) {
+            assert_eq!(
+                service.turns.overdue_commands(Duration::ZERO),
+                [(thread.into(), Some("check".into()))]
+            );
+            service.escalate_command_stop(thread, "check", &mut log);
+        }
+        if !matches!(arrival, ProcessArrival::Deferred) {
+            service.apply_harness_event(&key, event, &mut log);
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            service.process_changes();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let exit = child.wait().unwrap();
+        assert!(leader.wait().unwrap().success());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(exit.signal(), Some(signal));
+    }
+
+    #[test]
     fn an_access_change_retires_an_idle_probe_and_marks_a_busy_one_for_replacement() {
         let (mut service, dir) = test_service("access-probe");
         let mut log = Log::open(dir.join("lever.log")).unwrap();

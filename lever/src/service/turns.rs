@@ -1505,18 +1505,22 @@ impl TurnTracker {
             .or_insert(owner);
     }
 
-    pub(super) fn command_process_ready(&mut self, thread: &str, helper: Option<&str>, call: &str, pid: u32) -> bool {
+    fn command_for_process(
+        &mut self,
+        thread: &str,
+        helper: Option<&str>,
+        call: &str,
+        pid: u32,
+    ) -> Option<&MovedCommand> {
         if self
             .launches
             .get_mut(thread)
             .is_some_and(|session| session.defer_process(helper, call, pid))
         {
-            return false;
+            return None;
         }
-        let Some(command) = self.moved_commands.get(thread).and_then(|calls| calls.get(call)) else {
-            return false;
-        };
-        match (helper, &command.subagent) {
+        let command = self.moved_commands.get(thread)?.get(call)?;
+        let matches = match (helper, &command.subagent) {
             (None, None) => true,
             (Some(session), Some(id)) => self
                 .harness_children
@@ -1524,7 +1528,8 @@ impl TurnTracker {
                 .and_then(|sessions| sessions.get(session))
                 .is_some_and(|runs| runs.iter().any(|run| &run.subagent_id == id)),
             _ => false,
-        }
+        };
+        matches.then_some(command)
     }
 
     pub(super) fn clear_deferred_background(&mut self, thread: &str, call: &str) {
@@ -3761,11 +3766,30 @@ impl Service {
             } else {
                 CommandStop::Scoped(asked)
             });
-            if !recovered.cancelled {
+            if recovered.cancelled {
+                self.stop_process(thread, call, CommandScope::Related);
+            } else {
                 self.stop_command(thread, call, CommandScope::Related);
             }
         }
         changed
+    }
+
+    pub(super) fn on_command_process(&mut self, thread: &str, helper: Option<&str>, call: &str, pid: u32) {
+        let Some(command) = self.turns.command_for_process(thread, helper, call, pid) else {
+            return;
+        };
+        let stop = command.stop_asked;
+        self.watch_command(thread, call.into(), pid);
+        match stop {
+            Some(CommandStop::Scoped(_) | CommandStop::Thread(_)) => {
+                self.stop_process(thread, call, CommandScope::Related);
+            }
+            Some(CommandStop::ScopedTimeout(_) | CommandStop::ThreadTimeout) => {
+                self.force_stop_process(thread, call);
+            }
+            None => {}
+        }
     }
 
     pub(super) fn stop_helper_commands(&mut self, thread: &str, helper: &str, scope: HelperStop) {
