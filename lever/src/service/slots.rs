@@ -2850,6 +2850,18 @@ impl Service {
             if self.cgroups.superseded(group) || !crate::sys::original_group_remains(pgid, started, &keep) {
                 continue;
             }
+            match self.cgroups.group_current(group) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => {
+                    if stop.delay < Duration::from_secs(1) {
+                        stop.next = Some(began + stop.delay);
+                        stop.delay *= 2;
+                        self.harnesses.retired_stops.insert(group, stop);
+                    }
+                    continue;
+                }
+            }
             let commands = crate::cgroup::has_commands(|| {
                 let mut children = crate::sys::live_of_harness(pgid, started, &keep);
                 children.retain(|&pid| pid != pgid);

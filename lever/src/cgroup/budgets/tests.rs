@@ -2776,6 +2776,73 @@ sys.stdin.read()
 }
 
 #[test]
+fn machine_activity_only_a_foreign_unverified_group_blocks_a_moved_command() {
+    use crate::cgroup::tests::{finish_pending, group_child};
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for conflict in [true, false] {
+        let mut groups = CgroupManager::disabled();
+        groups.prepare_work("review", Some("book"), None).unwrap();
+        let mut leader = group_child(0);
+        let group = (leader.id(), sys::start_time(leader.id()).unwrap());
+        let pgid = i32::try_from(group.0).unwrap();
+        let mut worker = Command::new("sh")
+            .args(["-c", "read line; sh -c 'echo $$; exec cat'; :"])
+            .process_group(pgid)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut peer = group_child(pgid);
+        let pid = worker.id();
+        groups.record_fallback_process("review", group.0, group.1);
+        groups.group_handles.remove(&group);
+        assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(pid)));
+        groups.retire("review", Some(group.0));
+        assert!(leader.wait().unwrap().success());
+        groups.prune_fallback_groups("review", &[]);
+        if conflict {
+            groups.record_fallback_process("other", group.0, group.1);
+        }
+        assert!(groups.group_current(group).is_err());
+        writeln!(worker.stdin.as_mut().unwrap()).unwrap();
+        let mut output = BufReader::new(worker.stdout.take().unwrap()).lines();
+        let child = output.next().unwrap().unwrap().parse::<u32>().unwrap();
+        let owner = groups.identified_thread(pid);
+        let child_owner = groups.identified_thread(child);
+        let visible = inspect_workers(&groups, "trip");
+        let belongs = groups.pid_belongs_to_thread("review", pid, None, &[]);
+        let member = sys::LiveProcess::read(pid).unwrap().member();
+        let exit = groups.owner_at_exit(pid, Some(member), None);
+        let pending = {
+            let _pass = sys::cleanup_pass();
+            groups.kill_thread_group("review", &[])
+        };
+        finish_pending(&mut groups, pending);
+        let status = worker.wait().unwrap();
+        reap_workers(&[child], &[peer.id()]);
+        assert!(peer.wait().unwrap().success());
+        let expected = (!conflict).then_some("review");
+        assert_eq!(owner.is_err(), conflict);
+        assert_eq!(child_owner.is_err(), conflict);
+        assert_eq!(owner.ok().flatten().as_deref(), expected);
+        assert_eq!(child_owner.ok().flatten().as_deref(), expected);
+        assert_eq!(exit.as_ref().map(|(owner, _)| owner.as_str()), expected);
+        assert_eq!(belongs, !conflict);
+        assert_eq!(visible.len(), if conflict { 0 } else { 2 });
+        for process in visible {
+            assert!([pid, child].contains(&process.pid));
+            assert_eq!(process.project.as_deref(), Some("book"));
+        }
+        assert_eq!(status.signal(), (!conflict).then_some(libc::SIGKILL));
+    }
+}
+
+#[test]
 fn project_budgets_keep_a_moved_workers_group_after_the_private_harness_exits() {
     use std::io::{BufRead, BufReader};
 

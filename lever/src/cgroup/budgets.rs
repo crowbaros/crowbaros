@@ -813,7 +813,7 @@ impl CgroupManager {
                     .is_some_and(|owner| owner != thread)
                 || self.pid_cgroup_owner(process.pid)?.is_some()
                 || self
-                    .registered_owner(process.member())?
+                    .registered_owner(process.member(), Some(thread))?
                     .is_some_and(|owner| owner != thread)
             {
                 return Ok(false);

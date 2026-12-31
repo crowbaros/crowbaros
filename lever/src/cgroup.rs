@@ -395,7 +395,7 @@ impl CgroupManager {
             .flatten()
             .copied()
             .filter(|&(pgid, started)| {
-                !self.group_expired((pgid, started)) && sys::group_needs_recheck(pgid, started, keep)
+                self.group_current((pgid, started)).unwrap_or(false) && sys::group_needs_recheck(pgid, started, keep)
             })
             .collect()
     }
@@ -896,11 +896,14 @@ impl CgroupManager {
             return Ok(None);
         }
         let process = sys::LiveProcess::read(pid).ok_or_else(|| io::Error::other("Could not identify the process."))?;
-        let owner = self.fallback_owner(process.member())?;
-        if owner.is_some() || !moved {
-            return Ok(owner);
+        let owner = self.fallback_owner(process.member());
+        if moved
+            && !matches!(owner, Ok(Some(_)))
+            && let Some(thread) = self.command_ancestor(process)?
+        {
+            return Ok(Some(thread));
         }
-        self.command_ancestor(process)
+        owner
     }
 
     fn command_ancestor(&self, mut process: sys::LiveProcess) -> io::Result<Option<String>> {
@@ -954,9 +957,8 @@ impl CgroupManager {
     }
 
     fn fallback_owner(&self, member: sys::GroupMember) -> io::Result<Option<String>> {
-        Ok(self
-            .registered_owner(member)?
-            .or_else(|| self.command_owner((member.pid, member.started)).map(str::to_owned)))
+        let command = self.command_owner((member.pid, member.started));
+        Ok(self.registered_owner(member, command)?.or(command).map(str::to_owned))
     }
 
     /// Lists live PIDs belonging to `thread_id` (excluding Lever itself,

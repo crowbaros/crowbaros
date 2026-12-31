@@ -102,6 +102,52 @@ fn group_child(group: u32) -> std::process::Child {
 }
 
 #[test]
+fn machine_activity_a_pending_stop_defers_an_unverified_group() {
+    use std::os::unix::process::ExitStatusExt;
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("unverified-stop");
+    let pass = sys::cleanup_pass();
+    sys::descendants(std::process::id());
+    let mut leader = group_child(0);
+    let group = (leader.id(), sys::start_time(leader.id()).unwrap());
+    let mut worker = group_child(group.0);
+    let handle = sys::GroupHandle::capture(group.0, group.1).unwrap();
+    assert!(leader.wait().unwrap().success());
+    service.cgroups.record_fallback_process("thread", group.0, group.1);
+    service.cgroups.retire("thread", None);
+    assert!(service.cgroups.group_current(group).is_err());
+    assert!(sys::group_needs_recheck(group.0, group.1, &[]));
+    let candidates = service.cgroups.groups_to_recheck("thread", &[]);
+    drop(pass);
+    service.harnesses.retired_stops.insert(
+        group,
+        RetiredStop {
+            thread: "thread".into(),
+            next: Some(Instant::now()),
+            delay: Duration::from_millis(10),
+        },
+    );
+    let now = Instant::now();
+    service.recheck_retired_stops(now);
+    let retained = service.cgroups.tracks_fallback("thread", group);
+    let ending = service.cgroups.ending_processes_for("thread");
+    let retry = service.harnesses.retired_stops.get(&group).and_then(|stop| stop.next);
+    let alive = worker.try_wait().unwrap().is_none();
+    service.cgroups.remember_group(group, Some(handle));
+    service.recheck_retired_stops(now + Duration::from_secs(1));
+    let status = worker.wait().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(candidates.is_empty());
+    assert!(retained && !ending);
+    assert!(alive && retry.is_some_and(|at| at > now));
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert!(service.harnesses.retired_stops.is_empty());
+}
+
+#[test]
 fn machine_activity_a_reused_group_cannot_inherit_a_pending_stop_after_the_leader_exits() {
     if !sys::in_reaper_test() {
         return;

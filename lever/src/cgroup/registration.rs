@@ -115,16 +115,23 @@ impl CgroupManager {
         })
     }
 
-    pub(super) fn registered_owner(&self, member: sys::GroupMember) -> io::Result<Option<String>> {
+    pub(super) fn registered_owner(
+        &self,
+        member: sys::GroupMember,
+        command_thread: Option<&str>,
+    ) -> io::Result<Option<&str>> {
         if let Some(child) = self.ending_children.get(&(member.pid, member.started)) {
-            return Ok(child.thread.clone());
+            return Ok(child.thread.as_deref());
         }
         if let Some((_, thread)) = self.registered_session(member) {
-            return Ok(Some(thread.clone()));
+            return Ok(Some(thread));
         }
         for (group, thread) in self.registered_groups() {
-            if member.belongs_to(group)? && self.group_session_matches(member, group)? {
-                return Ok(Some(thread.clone()));
+            if command_thread != Some(thread.as_str())
+                && member.belongs_to(group)?
+                && self.group_session_matches(member, group)?
+            {
+                return Ok(Some(thread));
             }
         }
         Ok(None)
