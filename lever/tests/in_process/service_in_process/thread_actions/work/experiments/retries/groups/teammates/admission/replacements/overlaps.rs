@@ -1,5 +1,7 @@
 use super::*;
 
+mod readers;
+
 #[test]
 fn each_reviewer_replaces_only_its_own_predecessor() {
     for role in [Some("reviewer"), Some("researcher"), None] {
@@ -533,12 +535,15 @@ fn check_standing_reader(work: &Working, refused: &str) {
 }
 
 fn check_reader_limit(work: &Working, refused: &str, reader: &str) {
-    let source = work.text(
+    assert_eq!(limit_source(work, refused), reader);
+}
+
+fn limit_source(work: &Working, refused: &str) -> String {
+    work.text(
         "SELECT value->>'$.kept' FROM meta WHERE key='message_member:'||?1 AND value->>'$.claim'='limit'
          AND value->>'$.access'='files-only'",
         refused,
-    );
-    assert_eq!(source, reader);
+    )
 }
 
 fn missing_reviewer(has_role: bool) -> Value {

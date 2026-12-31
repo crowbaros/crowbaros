@@ -3668,11 +3668,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   chain of its own, use the limit of a matching reader that still
   stands. Use a displaced reader only when none remains. When a
   teammate displaces the reader, keep the limit with an identical
-  ordinary choice that still stands. If the refusal is already saved,
-  move its link when the teammate starts. Match the target, role
-  and access in effect. A sibling can narrow that access without
-  changing the choice’s identity. Using a wider original grant still
-  requires the person’s approval. Retire the choice and its linked
+  ordinary choice that stands after this card takes effect. Move
+  saved links to that reader even if every teammate starts. Match
+  the target, role and access in effect. A sibling can narrow that
+  access without changing the choice’s identity. Using a wider original
+  grant still requires the person’s approval. Retire the choice and its linked
   limits when a card names that choice and the person approves its
   replacement for the same member and placement.
   A replacement at the same access carries that limit in its own
@@ -3680,9 +3680,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   retrying a failed assignment with wider access.
   Two approvals can overlap on one turn. At confirmation and admission,
   retire a newly saved limit only if it names the same choice.
-  Reject a change to a limit the card already covered. A choice already
-  replaced on that turn can still identify a limit. It cannot authorize
-  another retry. Record the replacement task in `task_replaced_by:`
+  Reject a change to a limit the card already covered. A choice
+  displaced by another role can still identify a limit. A choice
+  replaced in place cannot. Neither can authorize another retry.
+  Record the replacement task in `task_replaced_by:`
   when the same member starts in the same placement. Only that
   replacement retires the member’s limit. A start can replace only
   one such chain, even when two members are identical. If a folder

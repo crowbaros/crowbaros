@@ -356,8 +356,13 @@ fn keep_unassigned_choices(
     refused: &[usize],
 ) {
     let chosen = &choices.saved;
+    let already_replaced = |item: &StandingChoice| reviewed.is_some_and(|review| review.replaced.contains(&item.task));
     let mut remaining = choices.retry_candidates();
-    remaining.retain(|item| item.remote.is_none() && request.replaces.contains(&item.task));
+    remaining.retain(|item| {
+        item.remote.is_none()
+            && request.replaces.contains(&item.task)
+            && !(item.replaced_in_place && already_replaced(item))
+    });
     let matching =
         |item: &StandingChoice, index: usize| choice_match(item, &request.assignments[index], &members[index]);
     let same_role = |item: &StandingChoice, index: usize| {
@@ -456,7 +461,7 @@ fn keep_unassigned_choices(
     for &index in refused {
         let standing = remaining
             .iter()
-            .filter(|item| !item.replaced && protected.contains(item.task.as_str()))
+            .filter(|item| (!item.replaced || already_replaced(item)) && protected.contains(item.task.as_str()))
             .map(|&item| (None, item));
         let shared = started
             .iter()
@@ -468,10 +473,7 @@ fn keep_unassigned_choices(
             .chain(standing)
             .chain(shared)
             .filter(|(_, item)| same_role(item, index) && item.target.access.limited())
-            .min_by_key(|(owner, item)| {
-                let replaced = reviewed.is_some_and(|review| review.replaced.contains(&item.task));
-                (replaced, *owner != Some(index), item.replaced)
-            })
+            .min_by_key(|(owner, item)| (already_replaced(item), *owner != Some(index), item.replaced))
         {
             request.unapproved.insert(
                 index,
@@ -561,18 +563,24 @@ impl AssignmentChoices {
             if let Some(source) = self.kept_choice(limit, &request.replaces)
                 && !source.replaced
                 && let Some(Replacement { in_place: false, .. }) = request.replacements.get(&source.task)
-                && let Some(held) = request.unapproved.values().flatten().find(|held| {
-                    held.target == limit.target
-                        && held
-                            .kept
-                            .as_ref()
-                            .is_some_and(|reader| !request.replaces.contains(reader))
-                })
+                && let Some(reader) = self.remaining_reader(source, &request.replaces)
             {
-                request.reassigned_limits.push((task.clone(), held.clone()));
+                let mut moved = limit.clone();
+                moved.kept = Some(reader.task.clone());
+                request.reassigned_limits.push((task.clone(), moved));
             }
         }
         true
+    }
+
+    fn remaining_reader(&self, source: &StandingChoice, replaces: &[String]) -> Option<&StandingChoice> {
+        self.saved.iter().find(|choice| {
+            !choice.replaced
+                && !choice.system_copy
+                && choice.remote.is_none()
+                && !replaces.contains(&choice.task)
+                && choice.target == source.target
+        })
     }
 
     fn check_refused_limits(&self, request: &mut DelegateGroup, reviewed: Option<&ReviewedChoices>) -> bool {
@@ -595,12 +603,7 @@ impl AssignmentChoices {
                 if source.replaced_in_place {
                     *held = None;
                 } else if !source.system_copy
-                    && let Some(reader) = self.saved.iter().find(|choice| {
-                        !choice.replaced
-                            && !choice.system_copy
-                            && choice.remote.is_none()
-                            && choice.target == source.target
-                    })
+                    && let Some(reader) = self.remaining_reader(source, &request.replaces)
                 {
                     task.clone_from(&reader.task);
                 }
