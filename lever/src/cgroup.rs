@@ -866,7 +866,9 @@ impl CgroupManager {
         if member.pid == member.group && self.ending_groups.contains_key(&(member.group, member.started)) {
             return None;
         }
-        self.fallback_owner(member).ok()?.map(|thread| (thread, Some(member)))
+        let owner = self.fallback_owner(member).ok()??;
+        self.observe_exiting_command(&owner, member);
+        Some((owner, Some(member)))
     }
 
     /// The thread a running process belongs to: by its control group, or,
@@ -896,8 +898,8 @@ impl CgroupManager {
     fn command_ancestor(&self, mut process: sys::LiveProcess) -> io::Result<Option<String>> {
         let pid = process.pid;
         let mut seen = HashSet::new();
-        while process.parent > 1 && process.parent != std::process::id() && seen.insert(process.pid) {
-            let Some(parent) = process.verified_parent() else {
+        while process.parent > 1 && seen.insert(process.pid) {
+            let Some(parent) = process.command_parent(|id| self.command_owner(id).is_some()) else {
                 break;
             };
             let root = (parent.pid, parent.started);
@@ -1045,6 +1047,7 @@ impl CgroupManager {
             }
         }
         if matches!(scope, Members::All) || matches!(scope, Members::Earlier) && retirement.is_some() {
+            uncounted |= self.unresolved_commands(thread_id);
             let commands = self.moved_commands(thread_id);
             if !commands.is_empty() {
                 for &pid in pids.as_slice() {

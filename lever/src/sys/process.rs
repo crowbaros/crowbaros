@@ -1147,6 +1147,39 @@ impl GroupMember {
         })
     }
 
+    pub(crate) fn survivors_before_reap(self) -> Option<(Vec<LiveProcess>, bool)> {
+        let (leader, false) = LiveProcess::identity(self.pid)? else {
+            return None;
+        };
+        if self.pid != self.group
+            || leader.started != self.started
+            || leader.group != self.group
+            || leader.session != self.session
+        {
+            return None;
+        }
+        let tree = ProcessTree::for_harness(self.pid, &[], &[]);
+        let mut incomplete = tree.incomplete.get();
+        let mut found = Vec::new();
+        for &(pid, birth) in tree.groups.values().flatten() {
+            if pid == self.pid || birth < self.started {
+                continue;
+            }
+            let Some((process, live)) = LiveProcess::identity(pid) else {
+                incomplete |= !pid_is_dead(pid);
+                continue;
+            };
+            if live
+                && process.started == birth
+                && process.session == self.session
+                && (self.session == self.pid || process.group == self.group)
+            {
+                found.push(process);
+            }
+        }
+        Some((found, incomplete))
+    }
+
     fn matches_birth(pid: u32, started: u64, (leader, birth): (u32, u64)) -> bool {
         birth != 0
             && if pid == leader {
@@ -1256,6 +1289,15 @@ impl LiveProcess {
             && live_session(session) == Some((session, leader.started))
             && Self::read(self.pid) == Some(self))
         .then_some(leader)
+    }
+
+    pub(crate) fn command_parent(self, recorded: impl FnOnce((u32, u64)) -> bool) -> Option<Self> {
+        if self.parent == std::process::id() {
+            self.verified_session_leader()
+                .filter(|leader| recorded((leader.pid, leader.started)))
+        } else {
+            self.verified_parent()
+        }
     }
 
     pub(crate) fn verified_parent(self) -> Option<Self> {

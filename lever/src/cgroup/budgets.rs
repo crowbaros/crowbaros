@@ -104,6 +104,12 @@ struct History {
     earlier: HashMap<Identity, EarlierProcess>,
     observed: Mutex<HashMap<Identity, Origin>>,
     commands: Mutex<HashMap<Identity, Identity>>,
+    unresolved: Mutex<HashMap<Identity, UnresolvedGroup>>,
+}
+
+struct UnresolvedGroup {
+    source: Identity,
+    handle: Option<Arc<sys::GroupHandle>>,
 }
 
 struct EarlierProcess {
@@ -125,6 +131,12 @@ impl History {
 
     fn commands(&self) -> MutexGuard<'_, HashMap<Identity, Identity>> {
         self.commands.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unresolved_sources(&self) -> Vec<Identity> {
+        let mut groups = self.unresolved.lock().unwrap_or_else(PoisonError::into_inner);
+        groups.retain(|&id, group| sys::GroupHandle::current(group.handle.as_deref(), id).unwrap_or(true));
+        groups.values().map(|group| group.source).collect()
     }
 
     fn forget_exits(&self) {
@@ -814,29 +826,70 @@ impl CgroupManager {
                     return Ok(true);
                 }
             }
-            if process.parent <= 1
-                || process.parent == std::process::id()
-                || root.is_some_and(|root| process.started < root.1)
-            {
+            if process.parent <= 1 || root.is_some_and(|root| process.started < root.1) {
                 return Ok(false);
             }
-            let Some(parent) = process.verified_parent() else {
+            let Some(parent) = process.command_parent(|id| history.worker(id)) else {
                 return Ok(false);
             };
             process = parent;
         }
     }
 
+    pub(super) fn observe_exiting_command(&self, thread: &str, member: sys::GroupMember) {
+        let root = (member.pid, member.started);
+        if member.pid != member.group || self.command_owner(root) != Some(thread) {
+            return;
+        }
+        let Some(history) = self.command_history(thread) else {
+            return;
+        };
+        let Some(source) = history.commands().get(&root).copied() else {
+            return;
+        };
+        let Some((survivors, mut unresolved)) = member.survivors_before_reap() else {
+            return;
+        };
+        for process in survivors {
+            let id = (process.pid, process.started);
+            if self.command_owner(id).is_some()
+                || matches!(self.pid_cgroup_owner(id.0), Ok(Some(_)))
+                || matches!(self.registered_owner(process.member()), Ok(Some(owner)) if owner != thread)
+            {
+                continue;
+            }
+            if member.session == member.pid {
+                history.commands().entry(id).or_insert(source);
+            } else if !history.earlier.contains_key(&id) {
+                unresolved = true;
+            }
+        }
+        if unresolved {
+            let handle = sys::GroupHandle::capture(root.0, root.1);
+            history
+                .unresolved
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(root, UnresolvedGroup { source, handle });
+        }
+    }
+
+    pub(super) fn unresolved_commands(&self, thread: &str) -> bool {
+        self.command_history(thread)
+            .is_some_and(|history| !history.unresolved_sources().is_empty())
+    }
+
     fn surviving_commands(&self, thread: &str) -> impl Iterator<Item = &Origin> {
         let history = self.command_history(thread);
-        self.moved_commands(thread).into_iter().filter_map(move |id| {
+        let known = self.moved_commands(thread).into_iter().filter_map(move |id| {
             if !self.command_member(thread, id, id.0).unwrap_or(true) {
                 return None;
             }
-            let history = history?;
-            let source = *history.commands().get(&id)?;
-            Some(&history.earlier.get(&source)?.origin)
-        })
+            history?.commands().get(&id).copied()
+        });
+        known
+            .chain(history.into_iter().flat_map(History::unresolved_sources))
+            .filter_map(move |source| Some(&history?.earlier.get(&source)?.origin))
     }
 
     pub(super) fn fallback_projects(&self) -> impl Iterator<Item = (&str, &str)> {
