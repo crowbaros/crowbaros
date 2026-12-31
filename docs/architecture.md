@@ -3663,10 +3663,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   with the limit. Retire both when a card names that choice and the
   person approves its replacement for the same member and placement.
   A replacement at the same access carries that limit in its own
-  assignment. Widening it still requires a fresh decision.
-  Two approvals can overlap on one turn. A choice already replaced
-  on that turn can still identify the limit the person reviewed.
-  It cannot authorize another retry.
+  assignment. Ask again before widening access on that turn or
+  retrying a failed assignment with wider access.
+  Two approvals can overlap on one turn. Retire a limit saved while
+  the card was open only if it names the same choice. Reject a change
+  to a limit the card already covered. A choice already replaced on
+  that turn can still identify the limit. It cannot authorize another
+  retry.
   Approval for a teammate or a one-time grant that names no
   replacement leaves the limit in place.
   A member shown as refused keeps its retry and its access limit even

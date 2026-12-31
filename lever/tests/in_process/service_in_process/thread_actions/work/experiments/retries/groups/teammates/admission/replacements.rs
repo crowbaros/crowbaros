@@ -895,3 +895,42 @@ fn replacing_one_kept_reader_clears_the_limits_of_both_refused_members() {
         }
     }
 }
+
+#[test]
+fn replacing_a_reader_also_retires_its_limit_saved_while_the_card_was_open() {
+    for has_role in [false, true] {
+        for access in ["files-only", "parent"] {
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let copy = as_reviewer(experiment(), has_role);
+            let mut work = failed_group(&[reader, copy]);
+            let replacement = as_reviewer(asking::asks("opencode", access), has_role);
+            let first = group_card(&mut work, "reader", &[replacement, asking::assign("fake")]);
+            let other = named(asking::asks("opencode", "files-only"), "researcher");
+            let missing = as_reviewer(
+                with("opencode", &json!({"access":"parent","workspace":{"type":"copy"}})),
+                has_role,
+            );
+            let pair = &mut work.pair;
+            let mut request = asking::request("partial", &[other, missing]);
+            request["report"] = json!("group");
+            let call = tool(pair, "main", "delegate", request);
+            let peer = TOOL + 1;
+            let outcome = pair
+                .service
+                .handle_request_from(peer, false, true, Some(pair.peer), &call, &mut pair.log);
+            assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+            let second = pair.wait_for_request_card();
+            assert_eq!(pair.answer(&second, "once")["reply"], "ok");
+            let given = asking::receipt(&project_reply(&mut pair.service, &mut pair.log, peer));
+            assert!(given["tasks"][0]["child"].is_string(), "{given}");
+            assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
+            let limits = "tasks t JOIN meta m ON m.key='message_member:'||t.id
+                WHERE m.value->>'$.claim'='limit' AND t.replaced_turn IS NULL";
+            assert_eq!(work.pair.count(limits), 1);
+            let given = allow_group(&mut work, &first);
+            assert!(given["tasks"][0]["child"].is_string(), "{given}");
+            assert_eq!(given["tasks"][0]["access"], access, "{given}");
+            assert_eq!(work.pair.count(limits), 0);
+        }
+    }
+}

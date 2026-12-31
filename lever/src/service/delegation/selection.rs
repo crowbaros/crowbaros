@@ -38,7 +38,7 @@ impl AssignmentChoices {
                 self.saved.iter().any(|choice| &choice.task == id)
                     || self.limits.ordinary.iter().any(|entry| {
                         &entry.0 == id
-                            && review.ordinary.contains(entry)
+                            && review.ordinary.iter().all(|seen| seen.0 != entry.0 || seen == entry)
                             && self.kept_choice(&entry.1, replaces).is_some()
                     })
             })
