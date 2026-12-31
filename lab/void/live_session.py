@@ -158,6 +158,17 @@ def ask_shell(path, about):
     return json.loads(data)
 
 
+def ask_launcher(request):
+    """What Base's launcher answers the shell."""
+    with socket.socket(socket.AF_UNIX) as link, link.makefile('r') as lines:
+        link.connect(str(LAUNCHER_SOCKET))
+        link.sendall(json.dumps(request).encode() + b'\n')
+        answer = json.loads(lines.readline())
+    if not answer.get('ok'):
+        raise RuntimeError(f"The launcher refused it: {answer.get('error')}")
+    return answer
+
+
 def shortened(text, limit):
     text = ' ⏎ '.join(line for line in text.splitlines() if line.strip())
     return text if len(text) <= limit else text[:limit] + f'… ({len(text)} characters)'
@@ -401,6 +412,8 @@ class Session:
                                   'Close the others, or use click with a point from a shot')
             until = time.monotonic() + APPEAR_LIMIT
             while not (place := self.window_that_holds(view['controls'])):
+                if time.monotonic() > until - APPEAR_LIMIT / 2:
+                    self.leave_the_window()
                 if time.monotonic() > until:
                     raise LookupError('The drawer is a window, and its frame is not in view. '
                                       'Use click with a point from a shot')
@@ -409,6 +422,10 @@ class Session:
         edge = next((entry for entry in view['controls'] if entry['id'] == 'resize'), None)
         left = round(edge['x'] + edge['w']) if edge else width * 2 // 3
         return left, 0, width - left, height
+
+    def leave_the_window(self):
+        """Puts the pointer in a corner of the desktop, since over a window's frame it hides part of it."""
+        self.input.move(1, self.input.size[1] - 1)
 
     def window_that_holds(self, controls):
         """Where the picture shows a window, if it is large enough for these controls."""
@@ -456,15 +473,15 @@ class Session:
     def do_look(self, name=None):
         self.settled()
         try:
-            place = self.drawer(self.view())
-        except LookupError:
-            place = None
+            place, whole = self.drawer(self.view()), []
+        except LookupError as error:
+            place, whole = None, [f'The picture is the whole display: {error}']
         area = ('-g', '{},{} {}x{}'.format(*place)) if place else ()
         path = self.take(name, *area)
         view = self.view()
         controls = [control['id'] for control in view['controls']]
         lines = [*summary(view), 'controls: ' + (
-            'as before' if controls and controls == self.listed else ' '.join(controls) or 'none'), path]
+            'as before' if controls and controls == self.listed else ' '.join(controls) or 'none'), *whole, path]
         self.listed = controls
         return lines
 
@@ -505,6 +522,8 @@ class Session:
         self.input.click(*place)
         if control in ('dock', 'pop-out'):
             self.drawn_since(before)
+            if control == 'pop-out':
+                self.leave_the_window()
             self.settled()
         if control == 'close':
             while self.view()['drawer_up']:
@@ -513,17 +532,25 @@ class Session:
     def do_hover(self, control):
         self.input.move(*self.find(control))
 
+    def points(self, *given):
+        """The places on the display that these numbers name, all checked before anything moves."""
+        found = list(map(float, given))
+        for at, end in zip(found, itertools.cycle(self.input.size)):
+            if not 0 <= at < end:
+                raise ValueError('That point is not on the display, which is {}x{}'.format(*self.input.size))
+        return found
+
     def do_click(self, x, y):
-        self.input.click(float(x), float(y))
+        self.input.click(*self.points(x, y))
 
     def do_move(self, x, y):
-        self.input.move(float(x), float(y))
+        self.input.move(*self.points(x, y))
 
     def do_drag(self, *points):
-        self.input.drag(*map(float, points))
+        self.input.drag(*self.points(*points))
 
     def do_scroll(self, x, y, notches):
-        self.input.scroll(float(x), float(y), int(notches))
+        self.input.scroll(*self.points(x, y), int(notches))
 
     def do_key(self, *chords):
         for chord in chords:
@@ -659,25 +686,23 @@ class Session:
         return [*said, *live_picture.report(read), *full, f'{samples} samples. Every frame is in {folder}',
                 f"{path} shows {', '.join(map(str, shown))} ms"]
 
-    def ask_launcher(self, request):
+    def choose(self, request):
         """Saves a choice of the person's as the shell does, and waits until the shell draws with it."""
         before = self.times_logged('shell', THEMED)
-        with socket.socket(socket.AF_UNIX) as link, link.makefile('r') as lines:
-            link.connect(str(LAUNCHER_SOCKET))
-            link.sendall(json.dumps(request).encode() + b'\n')
-            answer = json.loads(lines.readline())
-        if not answer.pop('ok', False):
-            raise RuntimeError(f"The launcher refused it: {answer.get('error')}")
+        saved = ask_launcher(dict(op='appearance'))['revision']
+        answer = ask_launcher(request)
+        if answer['revision'] == saved:
+            return [f"It was so already: {answer['theme_id']}"]
         while self.times_logged('shell', THEMED) == before:
             time.sleep(0.02)
         self.settled()
-        return [json.dumps(answer)]
+        return [f"Saved with {answer['theme_id']}", *([answer['notice']] if answer.get('notice') else [])]
 
     def do_theme(self, name):
-        return self.ask_launcher(dict(op='apply_theme', id=name))
+        return self.choose(dict(op='apply_theme', id=name))
 
     def do_text_size(self, px):
-        return self.ask_launcher(dict(op='set_text_size', px=int(px)))
+        return self.choose(dict(op='set_text_size', px=int(px)))
 
     def redraw(self):
         """Has the pointer cross the bar and a control and come back, since each writes the time anew only as it draws."""
@@ -743,6 +768,8 @@ class Session:
         self.read.pop(log.name, None)
         self.spawn('app', shlex.split(command), env, lambda: True)
         while time.monotonic() - began < APP_STARTS:
+            if self.children['app'].poll() == 0:
+                return ['It ended with 0. An app that is already open does so once it has told the first one']
             if self.children['app'].poll() is not None:
                 said = log.read_text(errors='replace')[-1000:]
                 raise RuntimeError(f"It ended with {self.children['app'].returncode} as it started. {said}".strip())
@@ -1113,6 +1140,15 @@ def out_of_reach(folder):
     return unused(folder.parent / '.harness' / f"{folder.name}-{time.strftime('%Y%m%dT%H%M%S')}")
 
 
+def write_entry(folder, clock):
+    """Writes the entry the launcher starts Lever Settings by, on the session's clock if it has one."""
+    entry = LEVER_SETTINGS.read_text()
+    if clock:
+        preload = f"env LD_PRELOAD={INSIDE / 'clock.so'} LIVE_CLOCK={INSIDE / 'clock'} "
+        entry = re.sub('^Exec=', f'Exec={preload}', entry, flags=re.MULTILINE)
+    (folder / 'lever-settings.desktop').write_text(entry)
+
+
 def leave_keyring():
     """Moves this process to an empty kernel session keyring, which the sandboxes inherit in place of the person's."""
     libc = ctypes.CDLL(None, use_errno=True)
@@ -1131,10 +1167,11 @@ def keep(request):
     try:
         for name, login in logins.items():
             live_accounts.keep_only_login(name, login, history / 'before' / name)
+        write_entry(folder, clock=not request['network'])
         children.append(show_display(folder, request['window'], request['size']))
         binds = [('bind', folder, INSIDE), ('ro-bind', folder / 'display', DISPLAY)]
         binds += [('ro-bind', PROGRAMS, '/usr/local/bin'), ('tmpfs', APPS),
-                  ('ro-bind', LEVER_SETTINGS, APPS / LEVER_SETTINGS.name)]
+                  ('ro-bind', folder / 'lever-settings.desktop', APPS / LEVER_SETTINGS.name)]
         binds += [('ro-bind', path, path) for path in (PROGRAMS, FULCRUM, Path(__file__).resolve().parent, *ASSETS)]
         binds += [('bind', login, HOME / live_accounts.HARNESSES[name].folder) for name, login in logins.items()]
         files = [(HOME / path, text.encode()) for path, text in request['files'].items()]
@@ -1195,6 +1232,7 @@ def up(folder, options):
     if not options.no_build:
         build()
     fresh(folder)
+    folder.with_name(f'.{folder.name}.settings').unlink(missing_ok=True)
     shutil.copyfile(options.script or SCRIPT, folder / 'script.json')
     for name in set(HOLDS) - set(options.held or ()):
         (folder / 'released' / name).touch()
@@ -1245,14 +1283,14 @@ def reload(folder, limit):
     changed = [name for name, path in WATCHED.items() if digest(path) != started.get(name)]
     if 'fulcrum' in changed:
         raise SystemExit('Fulcrum changed, so the session has to start again: down, then up')
-    settings = digest(SETTINGS) != started.get('settings')
-    if settings:
+    noted = folder.with_name(f'.{folder.name}.settings')
+    settings = digest(SETTINGS)
+    if settings != (noted.read_text() if noted.exists() else started['settings']):
         print('Lever Settings changed. Close it and open it again to see how')
-    if not changed:
-        print(f"The session already runs {'the rest' if settings else 'these programs'}")
-        return
-    drive(folder, ['restart', *changed], limit)
-    print(f"Restarted {' and '.join(changed)}")
+        noted.write_text(settings)
+    if changed:
+        drive(folder, ['restart', *changed], limit)
+    print(f"Restarted {' and '.join(changed)}" if changed else 'The drawer, Lever, the launcher and Fulcrum are unchanged')
     show(drive(folder, ['look'], limit))
 
 

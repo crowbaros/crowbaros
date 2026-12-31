@@ -450,7 +450,7 @@ class Sandbox(unittest.TestCase):
     def test_a_session_binds_its_own_folder_and_the_programs_alone(self):
         folder, (_, session) = self.kept()
         bound = {session[at + 1] for at, word in enumerate(session) if word in ('--bind', '--ro-bind', '--ro-bind-try')}
-        ours = ('/dev/null', str(live_session.LEVER_SETTINGS), folder, str(live_session.PROGRAMS), str(live_session.FULCRUM), str(live_session.SCRIPT.parent),
+        ours = ('/dev/null', folder, str(live_session.PROGRAMS), str(live_session.FULCRUM), str(live_session.SCRIPT.parent),
                 *map(str, live_session.ASSETS), '/usr', '/etc', '/opt', '/var/cache/fontconfig', '/run/systemd/resolve',
                 '/bin', '/sbin', '/lib')
         self.assertEqual([source for source in bound if not source.startswith(ours)], [])
@@ -618,24 +618,41 @@ class Steps(unittest.TestCase):
         build.assert_not_called()
 
     def test_a_reload_restarts_what_differs_from_the_running_programs(self):
-        for changed, expected in ((['shell'], ['shell']), (['lever', 'shell'], ['lever', 'shell']), ([], None),
+        for changed, expected in ((['shell'], ['shell']), (['lever', 'shell'], ['lever', 'shell']), ([], []),
                                   (['fulcrum'], SystemExit)):
-            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as root:
-                watched = {name: Path(root) / name for name in live_session.WATCHED}
-                for path in watched.values():
-                    path.write_text('new')
-                started = {name: 'old' if name in changed else live_session.digest(path) for name, path in watched.items()}
-                Path(root, 'programs.json').write_text(json.dumps(started))
-                with patch.object(live_session, 'WATCHED', watched), patch.object(live_session, 'build'), \
-                        patch.object(live_session, 'drive', return_value=[]) as drive, \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    if expected is SystemExit:
-                        with self.assertRaisesRegex(SystemExit, 'Fulcrum'):
-                            live_session.reload(Path(root), 20)
-                    else:
-                        live_session.reload(Path(root), 20)
+            with self.subTest(changed=changed), self.reloading(changed) as (folder, drive):
+                if expected is SystemExit:
+                    with self.assertRaisesRegex(SystemExit, 'Fulcrum'):
+                        live_session.reload(folder, 20)
+                    drive.assert_not_called()
+                else:
+                    live_session.reload(folder, 20)
                     self.assertEqual([call.args[1] for call in drive.call_args_list],
-                                     [['restart', *expected], ['look']] if isinstance(expected, list) else [])
+                                     [*([['restart', *expected]] if expected else []), ['look']])
+
+    def test_a_change_to_lever_settings_is_said_once(self):
+        with self.reloading([]) as (folder, _):
+            for text, said in (('new', False), ('newer', True), ('newer', False), ('newest', True)):
+                live_session.SETTINGS.write_text(text)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    live_session.reload(folder, 20)
+                self.assertEqual('Lever Settings changed' in out.getvalue(), said)
+
+    @contextlib.contextmanager
+    def reloading(self, changed):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / 'one'
+            folder.mkdir()
+            paths = {name: Path(root) / name for name in (*live_session.WATCHED, 'settings')}
+            for path in paths.values():
+                path.write_text('new')
+            (folder / 'programs.json').write_text(json.dumps(
+                {name: 'old' if name in changed else live_session.digest(path) for name, path in paths.items()}))
+            settings = paths.pop('settings')
+            with patch.object(live_session, 'WATCHED', paths), patch.object(live_session, 'SETTINGS', settings), \
+                    patch.object(live_session, 'build'), patch.object(live_session, 'drive', return_value=[]) as drive, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                yield folder, drive
 
 
 class Requests(unittest.TestCase):
@@ -840,27 +857,49 @@ class Driving(unittest.TestCase):
             session.children, session.env, session.trusted = {}, dict(PATH=os.environ['PATH']), Path('/run')
             with self.assertRaisesRegex(RuntimeError, '(?s)ended with 4 .*no display'):
                 session.do_app("sh -c 'echo no display; exit 4'")
+            self.assertIn('already open', session.do_app('true')[0])
             session.do_app('sleep 30')
             self.assertEqual(session.read, {'lever.log': 5})
             session.stop('app')
 
-    def test_a_theme_is_a_success_once_the_shell_draws_with_it(self):
-        for answer, themed, expected in ((dict(ok=True, theme_id='light'), [1, 1, 1, 2], None),
-                                         (dict(ok=False, error='Theme not found.'), [1], 'Theme not found')):
+    def test_a_theme_is_a_success_once_the_shell_draws_with_it_or_had_it(self):
+        for revision, themed, said in ((8, [1, 1, 1, 2], 'Saved with light'), (7, [1], 'It was so already: light')):
             session = self.session(drawer())
             session.settled = Mock()
             session.times_logged = lambda *_, themed=themed: themed.pop(0) if len(themed) > 1 else themed[0]
-            link = MagicMock()
-            link.__enter__.return_value = link
-            link.makefile.return_value = contextlib.nullcontext(io.StringIO(json.dumps(answer) + '\n'))
-            with self.subTest(answer=answer), patch.object(live_session.socket, 'socket', return_value=link):
-                if expected:
-                    with self.assertRaisesRegex(RuntimeError, expected):
-                        session.do_theme('light')
-                else:
-                    self.assertEqual(session.do_theme('light'), ['{"theme_id": "light"}'])
-                self.assertEqual((session.settled.called, themed), (not expected, [themed[-1]]))
-                self.assertEqual(json.loads(link.sendall.call_args.args[0]), dict(op='apply_theme', id='light'))
+            answers = [dict(ok=True, revision=7), dict(ok=True, revision=revision, theme_id='light')]
+            with self.subTest(revision=revision), live_session.time_limit(2, 'theme'), \
+                    patch.object(live_session, 'ask_launcher', side_effect=answers) as asked:
+                self.assertEqual(session.do_theme('light'), [said])
+                self.assertEqual(asked.call_args.args[0], dict(op='apply_theme', id='light'))
+                self.assertEqual((session.settled.called, themed), (revision == 8, [themed[-1]]))
+
+    def test_what_the_launcher_refuses_is_an_error(self):
+        link = MagicMock()
+        link.__enter__.return_value = link
+        link.makefile.return_value = contextlib.nullcontext(io.StringIO('{"ok": false, "error": "Theme not found."}\n'))
+        with patch.object(live_session.socket, 'socket', return_value=link), \
+                self.assertRaisesRegex(RuntimeError, 'Theme not found'):
+            live_session.ask_launcher(dict(op='apply_theme', id='nope'))
+
+    def test_a_pointer_over_the_frame_is_moved_away(self):
+        session = self.session(drawer() | dict(popped_out=True))
+        session.input.size = 900, 700
+        session.window_that_holds = lambda _: (10, 56, 880, 600) if session.input.move.called else None
+        with patch.object(live_session, 'APPEAR_LIMIT', 0.4):
+            self.assertEqual(session.drawer(session.view()), (10, 56, 880, 600))
+        session.input.move.assert_called_with(1, 699)
+
+    def test_a_point_off_the_display_moves_nothing(self):
+        session = self.session(drawer())
+        session.input.size = 900, 700
+        for step, given in ((session.do_drag, (500, 400, 5000, 50)), (session.do_drag, (500, 400, 50, -1)),
+                            (session.do_click, (900, 10)), (session.do_move, (10, 700)), (session.do_scroll, (-1, 10, 3))):
+            with self.subTest(given), self.assertRaisesRegex(ValueError, '900x700'):
+                step(*map(str, given))
+        self.assertEqual(session.input.method_calls, [])
+        session.do_drag('0', '0', '899', '699')
+        session.input.drag.assert_called_once_with(0, 0, 899, 699)
 
     def test_wait_ends_when_the_window_it_names_is_in_view(self):
         session = self.session(drawer())
@@ -1149,6 +1188,17 @@ class Clock(unittest.TestCase):
 
 
 class Launcher(unittest.TestCase):
+    def test_lever_settings_starts_on_the_clock_of_a_session_that_has_one(self):
+        with tempfile.TemporaryDirectory() as root:
+            for clock in (True, False):
+                live_session.write_entry(Path(root), clock)
+                lines = (Path(root) / 'lever-settings.desktop').read_text().splitlines()
+                starts = [line for line in lines if line.startswith('Exec=')]
+                self.assertTrue(starts)
+                for line in starts:
+                    self.assertEqual('LIVE_CLOCK=/session/clock' in line, clock)
+                    self.assertIn('crowbaros-lever-settings', line)
+
     def test_its_library_answers_the_calls_only_root_may_make(self):
         with tempfile.TemporaryDirectory() as folder:
             library, file = Path(folder) / 'launcher.so', Path(folder) / 'file'

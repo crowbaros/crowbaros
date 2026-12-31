@@ -123,7 +123,7 @@ what changed and shows the same thread again. `--help` lists every step.
 | The list of threads and back | `do 'press threads' look 'press list-back'` |
 | The drawer as a window and back | `do 'press pop-out' look 'press dock' look` |
 | Light, and larger text | `do 'theme nullkeel-light' look 'text-size 20' look` |
-| A wider drawer | `do 'drag 854 400 500 400' look` |
+| A wider drawer, on the usual display | `do new 'drag 854 400 500 400' look` |
 | Lever Settings | `do 'press threads' 'press list-settings' 'wait window com.crowbaros.LeverSettings' 'shot settings'` |
 
 `send` types a message, presses Enter and says whether it started a turn,
