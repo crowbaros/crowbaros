@@ -266,7 +266,11 @@ fn start_steer(h: &mut ClaudeHarness, uuid: &str) {
 }
 
 fn steering_result(h: &mut ClaudeHarness, uuid: &str, expected: TurnOutcome) {
-    let events = heard(h, finish(uuid, json!([]))[1].clone());
+    end_steer(h, finish(uuid, json!([]))[1].clone(), expected);
+}
+
+fn end_steer(h: &mut ClaudeHarness, result: Value, expected: TurnOutcome) {
+    let events = heard(h, result);
     let [HarnessEvent::PromptFinished { turn: 7, outcome, .. }] = events.as_slice() else {
         panic!("{events:?}");
     };
@@ -576,5 +580,110 @@ fn exit_during_a_late_steer_keeps_the_original_failure_unless_stopped() {
                 .iter()
                 .any(|e| matches!(e, HarnessEvent::PromptFinished { .. }))
         );
+    }
+}
+
+#[test]
+fn a_late_steer_can_initialize_before_either_acknowledgement_without_losing_stop() {
+    for echo in [false, true] {
+        for stop in ["never", "before", "after"] {
+            let (mut h, command, uuid) = steering();
+            assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+            if stop == "before" {
+                h.cancel_prompt("s", Some(7));
+            }
+            let mut begin = init();
+            if echo {
+                begin["user_message_uuid"] = json!(uuid);
+            } else {
+                begin["user_message_uuids"] = json!([uuid]);
+            }
+            for (key, value) in [
+                ("session_id", json!("other")),
+                ("parent_tool_use_id", json!("child")),
+                ("isReplay", json!(true)),
+            ] {
+                let mut other = begin.clone();
+                other[key] = value;
+                assert!(heard(&mut h, other).is_empty());
+                assert!(heard(&mut h, crate::claude::tests::spoken()).is_empty());
+            }
+            assert!(heard(&mut h, begin).is_empty());
+            if stop == "after" {
+                h.cancel_prompt("s", Some(7));
+            }
+            if stop == "never" {
+                let text = heard(&mut h, crate::claude::tests::spoken());
+                assert!(matches!(text.as_slice(), [HarnessEvent::TextChunk { .. }]), "{text:?}");
+            }
+            let accepted = if echo {
+                user_steer(&uuid)
+            } else {
+                lifecycle(&uuid, "started")
+            };
+            accept_steer(&mut h, accepted);
+            assert_eq!(h.stop_requested, stop != "never");
+            let outcome = if stop == "never" {
+                TurnOutcome::Done
+            } else {
+                TurnOutcome::Stopped
+            };
+            steering_result(&mut h, &uuid, outcome);
+            next_prompt(&mut h);
+        }
+    }
+}
+
+#[test]
+fn only_a_result_for_the_late_steer_can_release_its_turn() {
+    for ids in ["scalar", "array", "none", "bare"] {
+        let (mut h, command, uuid) = steering();
+        assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+        start_steer(&mut h, &uuid);
+        for (key, value) in [
+            ("session_id", json!("other")),
+            ("parent_tool_use_id", json!("child")),
+            ("is_replay", json!(true)),
+            ("origin", json!({"kind":"task-notification"})),
+            ("user_message_uuid", json!(command)),
+            ("user_message_uuids", json!([command])),
+            ("user_message_uuids", json!([uuid, command])),
+        ] {
+            let mut unrelated = finish(&uuid, json!([]))[1].clone();
+            unrelated[key] = value;
+            let events = heard(&mut h, unrelated);
+            assert!(events.is_empty(), "{key}: {events:?}");
+        }
+        reply_to_steer(&mut h, &uuid);
+        let mut result = json!({"type":"result","subtype":"success","session_id":"s"});
+        match ids {
+            "scalar" => result["user_message_uuid"] = json!(uuid),
+            "array" => result["user_message_uuids"] = json!([uuid]),
+            "bare" => result = json!({"type":"result","subtype":"success"}),
+            _ => {}
+        }
+        end_steer(&mut h, result, TurnOutcome::Done);
+        next_prompt(&mut h);
+    }
+}
+
+#[test]
+fn stop_for_another_session_cannot_interrupt_a_late_steer() {
+    for whole_thread in [true, false] {
+        let (mut h, command, uuid) = steering();
+        assert!(heard(&mut h, finish(&command, json!([]))[1].clone()).is_empty());
+        let stop = |h: &mut ClaudeHarness| {
+            if whole_thread {
+                h.cancel_session("other");
+            } else {
+                h.cancel_prompt("other", Some(7));
+            }
+            assert!(!h.stop_requested);
+        };
+        stop(&mut h);
+        start_steer(&mut h, &uuid);
+        assert!(!h.stop_requested);
+        stop(&mut h);
+        steering_result(&mut h, &uuid, TurnOutcome::Done);
     }
 }

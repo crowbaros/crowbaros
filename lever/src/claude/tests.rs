@@ -1599,6 +1599,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
         h.pending_steers.push(PendingSteer {
             steer_id: 7,
             uuid: "u-7".into(),
+            initialized: false,
             cancel_sent: true,
             hurried: false,
         });
@@ -2894,6 +2895,7 @@ fn a_report_is_not_repeated_when_claude_lets_a_waiting_message_go() {
             harness.pending_steers.push(super::PendingSteer {
                 steer_id: 9,
                 uuid: "steer".into(),
+                initialized: false,
                 cancel_sent: false,
                 hurried: false,
             });
@@ -3008,6 +3010,7 @@ fn a_run_begins_its_own_turn_only_after_the_turn_of_a_message_let_go_has_ended()
     harness.pending_steers.push(super::PendingSteer {
         steer_id: 9,
         uuid: "steer".into(),
+        initialized: false,
         cancel_sent: false,
         hurried: false,
     });

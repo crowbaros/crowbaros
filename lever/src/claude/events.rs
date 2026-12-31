@@ -32,6 +32,14 @@ pub(super) fn usable_task_title(value: Option<&str>) -> Option<String> {
     Some(first.to_string())
 }
 
+fn names_command(value: &Value, command: &str) -> bool {
+    let id = value.get("user_message_uuid");
+    let ids = value.get("user_message_uuids");
+    (id.is_some() || ids.is_some())
+        && id.is_none_or(|id| id == command)
+        && ids.is_none_or(|ids| caller::one_command(ids, command))
+}
+
 fn result_usage(value: &Value) -> Option<crowbar_protocol::lever::ActivityUsage> {
     use crowbar_protocol::lever::{ActivityUsage, ReportedTokens, UsageAmount};
     let usage = &value["usage"];
@@ -218,6 +226,12 @@ impl ClaudeHarness {
             return;
         }
         if msg_type == "result" && !self.session_initialized && self.startup_result(&value, events) {
+            return;
+        }
+        if msg_type == "result"
+            && self.pending_prompt.before_steer.is_some()
+            && (!self.matches_steer_session(&value) || !self.matches_pending_prompt(&value))
+        {
             return;
         }
         self.observe_schedule(&value);
@@ -1878,13 +1892,25 @@ impl ClaudeHarness {
                 self.interrupt(self.pending_prompt.behind_report.is_none());
             }
             "init" => {
-                let prompted = self.active_turn.is_some() && self.prompt_taken;
+                let mut prompted = self.active_turn.is_some() && self.prompt_taken;
                 let prompt = self
                     .active_turn
                     .as_ref()
                     .filter(|_| prompted)
                     .map(|(turn, _)| *turn)
                     .zip(self.prompt_uuid.as_deref());
+                if self.deferred_turn_finish.is_some()
+                    && let Some(pos) = self
+                        .pending_steers
+                        .iter()
+                        .position(|steer| names_command(value, &steer.uuid))
+                {
+                    if !self.matches_steer_session(value) {
+                        return;
+                    }
+                    self.pending_steers[pos].initialized = true;
+                    prompted = true;
+                }
                 self.caller.init(value, prompt);
                 if !prompted && self.own_turn == OwnTurn::None && self.options.limited.is_none() && !self.is_probe_slot
                 {
@@ -2215,34 +2241,41 @@ impl ClaudeHarness {
         }
     }
 
-    pub(super) fn stop_deferred_prompt(&mut self, session: &str, turn: Option<u64>) {
-        if let Some((id, thread, outcome)) = &mut self.deferred_turn_finish
+    pub(super) fn stop_deferred_prompt(&mut self, turn: Option<u64>) {
+        if let Some((id, _, outcome)) = &mut self.deferred_turn_finish
             && turn.is_none_or(|turn| turn == *id)
-            && self.session_to_thread.get(session) == Some(thread)
         {
             *outcome = TurnOutcome::Stopped;
         }
     }
 
-    fn matching_steer(&self, value: &Value, uuid: &str) -> Option<usize> {
-        let pos = self.pending_steers.iter().position(|steer| steer.uuid == uuid)?;
-        if !caller::main_steer(value) {
-            return None;
-        }
+    pub(super) fn main_session_id(&self) -> Option<&str> {
         let thread = self
             .deferred_turn_finish
             .as_ref()
             .map(|(_, thread, _)| thread.as_str())
             .or_else(|| self.active_thread_id())?;
-        let session = self.thread_to_session.get(thread)?;
-        let matches = match value.get("session_id") {
-            Some(id) => id == session,
-            None => {
-                value["type"] == "command_lifecycle"
-                    && matches!(value["state"].as_str(), Some("cancelled" | "discarded" | "refused"))
-            }
+        self.session_for_thread(thread)
+    }
+
+    fn matches_steer_session(&self, value: &Value) -> bool {
+        let Some(session) = self.main_session_id() else {
+            return false;
         };
-        matches.then_some(pos)
+        caller::main_steer(value)
+            && match value.get("session_id") {
+                Some(id) => id == session,
+                None => {
+                    value["type"] == "result"
+                        || (value["type"] == "command_lifecycle"
+                            && matches!(value["state"].as_str(), Some("cancelled" | "discarded" | "refused")))
+                }
+            }
+    }
+
+    fn matching_steer(&self, value: &Value, uuid: &str) -> Option<usize> {
+        let pos = self.pending_steers.iter().position(|steer| steer.uuid == uuid)?;
+        self.matches_steer_session(value).then_some(pos)
     }
 
     fn accept_steer(&mut self, pos: usize, events: &mut Vec<HarnessEvent>) {
@@ -2457,12 +2490,10 @@ impl ClaudeHarness {
         let Some(command) = self.prompt_uuid.as_deref() else {
             return true;
         };
-        let id = value.get("user_message_uuid");
-        let ids = value.get("user_message_uuids");
-        if id.is_none() && ids.is_none() {
-            return self.own_turn != OwnTurn::Starting;
-        }
-        id.is_none_or(|id| id == command) && ids.is_none_or(|ids| caller::one_command(ids, command))
+        names_command(value, command)
+            || (value.get("user_message_uuid").is_none()
+                && value.get("user_message_uuids").is_none()
+                && self.own_turn != OwnTurn::Starting)
     }
 
     pub(super) fn take_stop_or_failure(&mut self) -> Option<TurnOutcome> {
@@ -2618,7 +2649,9 @@ impl ClaudeHarness {
     }
 
     fn main_session_heard(&self) -> bool {
-        self.main_session_works() || (self.own_turn == OwnTurn::Starting && self.deferred_turn_finish.is_some())
+        self.main_session_works()
+            || (self.deferred_turn_finish.is_some()
+                && (self.own_turn == OwnTurn::Starting || self.pending_steers.iter().any(|steer| steer.initialized)))
     }
 
     fn begin_own_turn(&mut self, events: &mut Vec<HarnessEvent>) {

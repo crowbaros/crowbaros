@@ -338,6 +338,7 @@ enum OwnTurn {
 struct PendingSteer {
     steer_id: u64,
     uuid: String,
+    initialized: bool,
     cancel_sent: bool,
     hurried: bool,
 }
@@ -1284,6 +1285,7 @@ impl Harness for ClaudeHarness {
         self.pending_steers.push(PendingSteer {
             steer_id: steer,
             uuid: steer_uuid.clone(),
+            initialized: false,
             cancel_sent: false,
             hurried: false,
         });
@@ -1299,8 +1301,11 @@ impl Harness for ClaudeHarness {
     }
 
     fn cancel_prompt(&mut self, session_id: &str, turn: Option<u64>) {
+        if self.main_session_id() != Some(session_id) {
+            return;
+        }
         if let Some(turn) = turn {
-            self.stop_deferred_prompt(session_id, Some(turn));
+            self.stop_deferred_prompt(Some(turn));
             let pending = self
                 .pending_prompt
                 .behind_report
@@ -1386,7 +1391,10 @@ impl Harness for ClaudeHarness {
 
     fn cancel_session(&mut self, session_id: &str) {
         let Some(owner) = self.task_to_thread.get_mut(session_id) else {
-            self.stop_deferred_prompt(session_id, None);
+            if self.main_session_id() != Some(session_id) {
+                return;
+            }
+            self.stop_deferred_prompt(None);
             self.revoke_background_request(None);
             self.stop_main_run(true);
             self.stop_moved_tasks(None);
