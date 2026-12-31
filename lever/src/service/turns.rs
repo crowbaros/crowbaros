@@ -2831,6 +2831,7 @@ impl Service {
         let mut broadcasts = Vec::new();
         for (parent, turn) in unprompted {
             broadcasts.extend(self.stop_working_turn(&parent, Some(turn), false, log));
+            self.record().withdrawn_turn(&parent, turn, sender);
             self.turns.want_drain(parent);
         }
         broadcasts

@@ -2866,11 +2866,18 @@ impl<'a> Recorder<'a> {
             self.journal.retry_stop(PendingStop::Turn {
                 thread: thread.into(),
                 turn,
+                sender: None,
             });
+        } else {
+            self.journal.turn_stop_saved(thread, turn);
         }
     }
 
-    pub(super) fn retry_turn_stop(&mut self, thread: &str, turn: u64, log: &mut Log) {
+    pub(super) fn withdrawn_turn(&mut self, parent: &str, turn: u64, side: &str) {
+        self.journal.withdrawn_turn(parent, turn, side);
+    }
+
+    pub(super) fn retry_turn_stop(&self, thread: &str, turn: u64) -> Result<(), String> {
         if self
             .turns
             .working_turn(thread)
@@ -2881,8 +2888,9 @@ impl<'a> Recorder<'a> {
                 .is_some_and(|prompt| prompt.stop_asked.is_some())
             || self.journal.turn_ending(thread, turn) == Some(&TurnState::Stopped)
         {
-            self.save_turn_stop(thread, turn, log);
+            self.store.mark_turn_stopping(thread, turn)?;
         }
+        Ok(())
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
@@ -3685,10 +3693,6 @@ impl<'a> Recorder<'a> {
         self.store.begin_private_input_turn(thread, source, message, now)
     }
 
-    /// Opens the turn that work a harness began on its own is recorded in:
-    /// the thread's newest, when the harness began it and it ended done,
-    /// unless `afresh`, and a new one otherwise. Err when the store begins
-    /// none, which the log says.
     pub(super) fn harness_turn_opened(
         &mut self,
         thread_id: &str,
@@ -4613,6 +4617,8 @@ impl<'a> Recorder<'a> {
                 self.save_turn_stop(thread_id, turn, log);
             }
             self.journal.push_turn_ending(thread_id, turn, state, error);
+        } else {
+            self.journal.turn_stop_saved(thread_id, turn);
         }
         match self.store.is_assigned_turn(thread_id, turn) {
             Ok(false) if self.turns.has_open_task(thread_id) => self.turns.check_row_of(thread_id),

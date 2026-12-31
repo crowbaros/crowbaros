@@ -1124,13 +1124,16 @@ takes it, clears the surface and person sockets left behind, and logs the
 restart.
 
 Told to stop (`SIGTERM` or `SIGINT`), Lever closes its peer connections, stops
-any running harness child and waits for it to be gone, marks any turn still
-working `interrupted`, removes its sockets and `running` marker, closes its
-database cleanly, logs the stop, and exits with status `0`.
+any running harness child and waits for it to be gone. It records how unfinished
+turns ended, removes its sockets and `running` marker, closes its database,
+logs the stop and exits with status `0`.
 
-After a crash, opening the database marks unfinished turns interrupted and
-withdraws their waiting requests. Reading those threads starts no harness and
-repeats no work. The next message starts the harness on demand and loads the
+On shutdown, or when opening the database after a crash, Lever marks a turn
+with a saved [Stop](#stop) `stopped`. Other unfinished turns become
+`interrupted`. Lever withdraws their waiting requests. A pending access
+choice can survive a restart unless the person stopped its turn. A Share
+that needs to be attached again makes that turn fail instead.
+Reading those threads starts no harness and repeats no work. The next message starts the harness on demand and loads the
 thread's saved session. The socket tests kill both Lever and its harness while
 text is being recorded, reopen all threads, and verify the next messages load
 the original sessions. The desktop check exercises the pinned OpenCode build,
@@ -2542,8 +2545,8 @@ ACP today:
   `"origin":"wait"` and the wait's ID (`"wait"`). One transaction saves
   the turn with its origin and ends the wait or sets it to wait again.
   If the write fails, the event stays pending through a restart. After
-  the write, a restart marks an unfinished turn interrupted and never
-  sends the event again. The turn starts the thread's harness when none
+  the write, a restart never sends the event again. An unfinished turn
+  becomes `stopped` if Lever saved a Stop and `interrupted` otherwise. The turn starts the thread's harness when none
   runs, shows in the mark and uses the thread's mode, Model and effort.
   Before sleeping, Lever checks for
   events it read after it last checked the waits. A wait can then start a
@@ -2767,7 +2770,7 @@ ACP today:
 - **Lever reads at most 256 KiB from the harness each time it wakes**, so a
   harness that never stops writing holds back neither Lever's peers nor a stop
   signal. A harness that writes more than 16 MiB with no line end is stopped,
-  and its working turns are `interrupted`.
+  and its working turns are `interrupted` unless Lever saved a Stop for them.
 - **Sessions started outside Lever.** Lever discovers sessions the person starts
   by hand in a terminal (or another client of the harness) through a
   harness-agnostic discovery layer (`SessionDiscoverer`, `StoreWatcher`, and
@@ -11221,9 +11224,10 @@ commands from earlier turns and holds the thread’s waits. Use
 Lever saves the Stop for each affected working turn before acknowledging
 it. If Lever shuts down or crashes before the harness confirms, the turn
 shows as `stopped` when Lever starts again. A working turn that lost its
-harness without a Stop shows as `interrupted`. A turn that already ended
-keeps its outcome. If Lever cannot save the Stop, it replies
-`storage-error` and retries the write while it runs.
+harness without a Stop shows as `interrupted`. A turn whose end was saved
+keeps its outcome. If the database refuses that end and Lever crashes
+before it can retry, the saved Stop still stands. If Lever cannot save
+the Stop, it replies `storage-error` and retries the write while it runs.
 
 While Stop is ending the thread's processes, a new message gets `working`. Send it
 again when they have ended. A turn the harness had not begun is
@@ -11977,9 +11981,9 @@ in a resumed thread. The person's messages omit it.
   {"event":"failed","thread":"t-01a2b3c4d5e6","turn":1,"message":"ECONNREFUSED: Unable to connect.","failure":{"cause":"unreachable","instance":"opencode","harness":"OpenCode"},"retry":{}}
   ```
 
-- **`interrupted`** — the harness exited unexpectedly mid-turn, or Lever
-  stopped or restarted with the turn still working. It carries `failure` and
-  `retry` as `failed` does:
+- **`interrupted`** — Lever lost a working turn without a saved Stop
+  when the harness exited unexpectedly or Lever shut down or restarted.
+  It carries `failure` and `retry` as `failed` does:
 
   ```json
   {"event":"interrupted","thread":"t-01a2b3c4d5e6","turn":1,"failure":{"cause":"harness-stopped","instance":"opencode","harness":"OpenCode"},"retry":{"ask":"This turn ran “make install”. Retry may repeat that work."}}
@@ -12103,7 +12107,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   ever written to `lever.log`.
 - `running` (mode `0600`): holds Lever's PID while running and is removed on a
   clean stop. If present at the next start, Lever logs a `restart` entry naming
-  the previous PID and marks any still-working turns and subagents `interrupted`.
+  the previous PID. Recovery distinguishes a saved [Stop](#stop) from an
+  interruption for both turns and subagents.
 
 ### How much of a streamed reply survives a restart
 

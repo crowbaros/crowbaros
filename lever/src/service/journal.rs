@@ -47,6 +47,7 @@ pub(super) enum PendingStop {
     Turn {
         thread: String,
         turn: u64,
+        sender: Option<String>,
     },
     FindDesktopAsks(Option<String>),
     DesktopAsks {
@@ -66,10 +67,15 @@ pub(super) enum PendingStop {
 }
 
 impl PendingStop {
+    fn is_turn(&self, id: &str, number: u64) -> bool {
+        matches!(self, Self::Turn {thread, turn, ..} if thread == id && *turn == number)
+    }
+
     fn covers(&self, id: &str) -> bool {
         match self {
             Self::AllQueues => true,
-            Self::Queue(thread) | Self::Turn { thread, .. } | Self::DesktopAsks { thread, .. } => thread == id,
+            Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
+            Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
@@ -218,6 +224,16 @@ impl WriteBehindJournal {
 
     pub(super) fn take_withdrawals(&mut self) -> HashMap<String, HashSet<String>> {
         std::mem::take(&mut self.withdrawals)
+    }
+
+    pub(super) fn turn_stop_saved(&mut self, thread: &str, turn: u64) {
+        self.stops.retain(|stop| !stop.is_turn(thread, turn));
+    }
+
+    pub(super) fn withdrawn_turn(&mut self, parent: &str, turn: u64, side: &str) {
+        if let Some(PendingStop::Turn { sender, .. }) = self.stops.iter_mut().find(|stop| stop.is_turn(parent, turn)) {
+            *sender = Some(side.into());
+        }
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
@@ -397,7 +413,7 @@ impl WriteBehindJournal {
                 return true;
             }
             ending.retried = true;
-            store
+            if store
                 .finish_turn(
                     &ending.thread_id,
                     ending.turn,
@@ -406,6 +422,11 @@ impl WriteBehindJournal {
                     now,
                 )
                 .is_err()
+            {
+                return true;
+            }
+            self.stops.retain(|stop| !stop.is_turn(&ending.thread_id, ending.turn));
+            false
         });
     }
 
