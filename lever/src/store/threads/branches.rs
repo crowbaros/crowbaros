@@ -489,7 +489,7 @@ impl Store {
                 &format!(
                     "SELECT t.id,t.stop_scope IS NOT NULL OR g.stopped
                      FROM assignment_inputs i JOIN tasks t ON t.id=i.task JOIN task_groups g ON g.id=i.group_id
-                     WHERE i.thread_id=?1 AND i.turn_number=?2 AND g.delivery<>'delivered'
+                     WHERE i.thread_id=?1 AND i.turn_number=?2
                      UNION ALL
                      SELECT t.id,t.stop_scope IS NOT NULL FROM tasks t WHERE {OPEN_TASK} LIMIT 1"
                 ),
@@ -810,7 +810,7 @@ impl Store {
                 "SELECT t.child_turn FROM task_groups g JOIN assignment_inputs i
                    ON i.task=g.within_task AND i.thread_id=g.parent_thread AND i.turn_number=g.parent_turn
                  JOIN tasks t ON t.id=i.task JOIN task_groups owner ON owner.id=t.group_id
-                 WHERE g.id=?1 AND t.ended_at IS NOT NULL AND NOT owner.stopped AND owner.delivery<>'delivered'",
+                 WHERE g.id=?1 AND t.ended_at IS NOT NULL AND NOT owner.stopped",
             )
             .and_then(|mut query| {
                 query
