@@ -479,35 +479,58 @@ fn ownership_agent_cancellation_holds_only_the_selected_assignments_due_reminder
 
 #[test]
 fn ownership_a_person_releasing_a_reminder_does_not_restart_the_stopped_assignment() {
-    for changed in [false, true] {
-        let (mut plan, child) = reminder_with_sibling();
-        let sibling = plan.child(1).unwrap();
-        change(&mut plan, "stop-group");
-        plan.working.stops(&child, 1);
-        plan.working.stops(&sibling, 1);
-        plan.rest();
-        assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
-        plan.working.follows_up(&child, 2);
-        plan.working.finishes(&child, 2);
-        assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
-        if changed {
-            clear_project(&plan);
-        }
-        plan.working
-            .pair
-            .db
-            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
-            .unwrap();
-        assert!(plan.working.prompt_in(&child, 3).is_some());
-        assert_eq!(
+    for scope in ["person", "task", "group"] {
+        for changed in [false, true] {
+            let (mut plan, child) = reminder_with_sibling();
+            let sibling = plan.child(1).unwrap();
+            if scope == "person" {
+                change(&mut plan, "stop-group");
+            } else {
+                let parent = plan.working.parent.clone();
+                plan.working.cancels_the(scope, &parent, &child);
+            }
+            plan.working.stops(&child, 1);
+            if scope != "task" {
+                plan.working.stops(&sibling, 1);
+            }
+            plan.rest();
+            assert_eq!(
+                plan.working.pair.count("waits WHERE held='stop'"),
+                i64::from(scope == "person")
+            );
+            plan.working.follows_up(&child, 2);
+            plan.working.finishes(&child, 2);
+            assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+            if changed {
+                clear_project(&plan);
+            }
             plan.working
                 .pair
-                .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=3"),
-            0
-        );
-        if !changed {
-            let given = plan.working.passes_on(&child, "more", &assign("fake"));
-            assert_eq!(given["ok"], true, "{given}");
+                .db
+                .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
+                .unwrap();
+            assert!(plan.working.prompt_in(&child, 3).is_some());
+            assert_eq!(
+                plan.working
+                    .pair
+                    .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=3"),
+                0
+            );
+            if !changed {
+                let given = plan.working.passes_on(&child, "more", &assign("fake"));
+                assert_eq!(given["ok"], true, "{given}");
+            }
         }
     }
+}
+
+#[test]
+fn ownership_a_future_reminder_preserves_group_stop_when_queue_cleanup_fails() {
+    let (mut plan, child) = reminder_with_sibling();
+    queue(&mut plan, &child, "Please continue.");
+    failed_group_queue_drop(&mut plan, &child, &["dropped"]);
+    assert_eq!(
+        plan.working.pair.count("waits WHERE held='stop' AND pending IS NULL"),
+        1
+    );
 }

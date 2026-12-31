@@ -296,3 +296,70 @@ fn cancel_open_reply(scope: &str) {
     assert_eq!(plan.row(0)["state"], "stopped");
     assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
 }
+
+#[test]
+fn ownership_a_desktop_question_or_reply_preserves_group_stop_when_queue_cleanup_fails() {
+    for answered in [false, true] {
+        let (mut plan, child, answer) = open_desktop_question();
+        queue(&mut plan, &child, "Please continue.");
+        if answered {
+            answer.send(Answer::No).unwrap();
+            plan.until("the desktop reply waits behind the message", |p| {
+                p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+            });
+        }
+        let expected: &[&str] = if answered {
+            &["dropped", "dropped"]
+        } else {
+            &["dropped"]
+        };
+        failed_group_queue_drop(&mut plan, &child, expected);
+        assert_eq!(plan.working.pair.count("root_asks"), 0);
+    }
+}
+
+#[test]
+fn ownership_an_earlier_assignments_reply_survives_when_queue_cleanup_fails() {
+    let (mut plan, child, answer) = outstanding_desktop_ask(false);
+    plan.ids[0] = continue_in_new_group(&mut plan, &child, false);
+    assert!(plan.working.prompt_in(&child, 2).is_some());
+    answer.send(Answer::No).unwrap();
+    plan.until("the earlier reply waits for the later assignment", |p| {
+        p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+    });
+    queue(&mut plan, &child, "Please continue.");
+    failed_group_queue_drop(&mut plan, &child, &["queued", "dropped"]);
+}
+
+#[test]
+fn ownership_a_person_releasing_a_queued_answer_does_not_restart_the_stopped_assignment() {
+    for (scope, changed) in [("task", false), ("group", false), ("task", true), ("group", true)] {
+        let (mut plan, child, answer) = open_desktop_question();
+        answer.send(Answer::No).unwrap();
+        plan.until("the desktop reply waits for the assignment", |p| {
+            p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+        });
+        let parent = plan.working.parent.clone();
+        plan.working.cancels_the(scope, &parent, &child);
+        plan.working.stops(&child, 1);
+        plan.rest();
+        let reply = plan
+            .working
+            .text("SELECT text FROM queued WHERE thread_id=?1 AND state='queued'", &child);
+        if changed {
+            continuations::clear_project(&plan);
+        }
+        wake_reply_queue(&mut plan, &child);
+        assert!(plan.working.prompt_in(&child, 2).unwrap().contains(&reply));
+        if !changed {
+            let given = plan.working.passes_on(&child, "more", &assign("fake"));
+            assert_eq!(given["ok"], true, "{given}");
+        }
+        assert_eq!(
+            plan.working
+                .pair
+                .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=2"),
+            0
+        );
+    }
+}

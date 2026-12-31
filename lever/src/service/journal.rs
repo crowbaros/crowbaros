@@ -60,6 +60,10 @@ pub(super) struct StoppedLaunch {
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
+    GroupQueue {
+        thread: String,
+        group: Option<String>,
+    },
     Turn {
         thread: String,
         turn: u64,
@@ -100,7 +104,7 @@ impl PendingStop {
     fn covers(&self, id: &str) -> bool {
         match self {
             Self::AllQueues => true,
-            Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
+            Self::Queue(thread) | Self::GroupQueue { thread, .. } | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Turn { thread, sender, .. } => thread == id || sender.as_deref() == Some(id),
             Self::Subagent { thread, .. } => thread.as_deref() == Some(id),
             Self::SubagentLaunch(launch) => launch.thread == id && matches!(launch.scope, HelperStop::Thread(_)),
@@ -246,9 +250,11 @@ impl WriteBehindJournal {
     }
 
     pub(super) fn group_stop_pending(&self, group: &str) -> bool {
-        self.stops
-            .iter()
-            .any(|s| matches!(s, PendingStop::Group(stop) if stop.group == group))
+        self.stops.iter().any(|stop| match stop {
+            PendingStop::Group(stop) => stop.group == group,
+            PendingStop::GroupQueue { group: Some(id), .. } => id == group,
+            _ => false,
+        })
     }
 
     pub(super) fn input_stop_pending(&self, store: &Store, owner: &InputOwner) -> bool {

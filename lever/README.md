@@ -11526,10 +11526,11 @@ When a child works for another group, stopping that group leaves the
 first assignment’s desktop questions, queued replies and reminders with
 the first assignment. Cancelling an assignment withdraws its open
 desktop questions and holds reminders already due. Your next message
-to the child can release a held reminder without restarting the stopped
-assignment. If a reply has ended with a command still running or a
-permission unanswered, stopping the group or the parent turn reaches
-that work and leaves your later turn and its queued messages alone.
+to the child lets it handle the remaining replies and reminders without
+restarting the stopped assignment. If a reply has ended with a command
+still running or a permission unanswered, stopping the group or the
+parent turn reaches that work and leaves your later turn and its
+queued messages alone.
 
 Repeating Stop is safe. Repeating the original assignment request returns
 the same receipt. A late confirmation or restart cannot launch it again.

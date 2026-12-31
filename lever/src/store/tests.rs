@@ -3510,6 +3510,47 @@ fn three_assignments_with_queued_questions() -> Store {
 }
 
 #[test]
+fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.conn.execute_batch(
+        "WITH reasons(held) AS (VALUES (NULL),('moved'),('too-often'),('stop'),('passed'),('goal-note'))
+         INSERT INTO waits (id,thread_id,kind,spec,what,held,created_at)
+         SELECT id||coalesce(held,'later'), child_thread, 'time','{}','Read again',held,11
+         FROM tasks CROSS JOIN reasons;
+         INSERT INTO meta(key,value) SELECT 'wait_source:'||w.id,t.id FROM waits w JOIN tasks t ON t.child_thread=w.thread_id;",
+    ).unwrap();
+    store
+        .cancel_task(&crowbar_protocol::lever::TaskChild {
+            thread: "one".into(),
+            turn: 1,
+        })
+        .unwrap();
+    for thread in ["one", "two"] {
+        assert_eq!(store.lift_waits(thread, 13).unwrap().len(), 3);
+        for wait in store.waits(Some(thread)).unwrap() {
+            store.set_wait_pending(&wait.id, Some("{}")).unwrap();
+            let assignment = store.parked_assignment(thread, None, Some(&wait.id)).unwrap();
+            if wait.held.is_none() {
+                assert_eq!(assignment, (thread == "two").then_some(1), "{}", wait.id);
+            } else {
+                let retained: bool = store
+                    .conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM meta WHERE key='wait_source:'||?1)",
+                        [&wait.id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(retained, "{}", wait.id);
+            }
+        }
+    }
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn group_pause_agent_cancellation_keeps_the_queue_after_resume_and_a_repeated_person_stop() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
@@ -3522,7 +3563,7 @@ fn group_pause_agent_cancellation_keeps_the_queue_after_resume_and_a_repeated_pe
         let stop = store.group_to_stop("parent", "group", by_person).unwrap().unwrap();
         store.stop_group(&stop, 13).unwrap();
         assert_eq!(store.queued_of("one", true).unwrap()[0].1.state.as_str(), "queued");
-        assert!(store.take_stopped_group_inputs().unwrap().queued.is_empty());
+        assert!(store.take_stopped_group_inputs().unwrap().queues.is_empty());
     }
     store.close().unwrap();
     let store = Store::open(&path, 14).unwrap();
@@ -3533,6 +3574,8 @@ fn group_pause_agent_cancellation_keeps_the_queue_after_resume_and_a_repeated_pe
 
 #[test]
 fn group_pause_stop_survives_a_restart_before_the_child_is_notified() {
+    use crowbar_protocol::lever::QueuedState;
+
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     store.set_group_pause("parent", "group", true).unwrap().unwrap();
@@ -3554,9 +3597,26 @@ fn group_pause_stop_survives_a_restart_before_the_child_is_notified() {
     let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
     assert_eq!(stop.children.len(), 3);
     store.stop_group(&stop, 13).unwrap();
+    assert!(
+        !store
+            .set_queued_state("one", "first", &QueuedState::Queued, &QueuedState::Going)
+            .unwrap()
+    );
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
+         VALUES ('next','one',1,'After Stop','queued',14);
+         CREATE TEMP TRIGGER skip_drop BEFORE UPDATE OF state ON main.queued
+         WHEN NEW.state='dropped' BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    assert!(store.drop_stopped_group_queue("one").is_err());
     store.close().unwrap();
     let store = Store::open(&path, 14).unwrap();
-    assert_eq!(store.queued_of("one", true).unwrap()[0].1.state.as_str(), "dropped");
+    let messages = store.queued_of("one", true).unwrap();
+    assert_eq!(messages[0].1.state, QueuedState::Dropped);
+    assert_eq!(messages[1].1.state, QueuedState::Queued);
     assert_eq!(store.wait("later").unwrap().unwrap().held.as_deref(), Some("stop"));
     assert!(store.wait("personal").unwrap().unwrap().held.is_none());
     assert!(store.root_asks().unwrap().is_empty());

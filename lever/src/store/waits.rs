@@ -330,6 +330,7 @@ impl Store {
                     )
                     .map_err(|e| format!("could not lift the wait: {e}"))?;
             }
+            self.release_stopped_inputs(thread_id)?;
             held.iter()
                 .map(|w| self.wait(&w.id))
                 .collect::<Result<Vec<_>, _>>()

@@ -295,10 +295,11 @@ impl Store {
         by_person: bool,
     ) -> Result<Option<GroupStop>, String> {
         let failed = |e| format!("could not check the task group: {e}");
+        let groups = super::branches::attached_groups("SELECT ?2");
         let mut query = self
             .conn
-            .prepare(
-                "SELECT CASE WHEN t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread)
+            .prepare(&format!(
+                "{groups} SELECT CASE WHEN t.ended_at IS NULL OR t.id IN (SELECT id FROM assignment_inputs_to_stop WHERE whole_thread)
                              THEN t.child_thread END,t.child_turn
              FROM task_groups g JOIN threads p ON p.id=g.parent_thread
              LEFT JOIN tasks t ON t.group_id=g.id AND NOT g.stopped
@@ -307,10 +308,11 @@ impl Store {
              WHERE g.parent_thread=?1 AND g.id=?2 AND g.delivery<>'delivered'
                AND (g.stopped OR g.delivery IN ('collecting','ready','held') OR t.id IS NOT NULL
                     OR g.id IN (SELECT id FROM paused_groups)
-                    OR g.report_only_stop AND EXISTS (SELECT 1 FROM group_inputs i WHERE i.group_id=g.id))
+                    OR g.report_only_stop AND EXISTS (
+                        SELECT 1 FROM group_inputs WHERE group_id IN (SELECT id FROM attached)))
                AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
-             ORDER BY t.position",
-            )
+             ORDER BY t.position"
+            ))
             .map_err(failed)?;
         let members = query
             .query_map(params![parent, group, by_person], |r| {

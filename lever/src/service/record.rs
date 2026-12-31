@@ -3735,6 +3735,10 @@ impl<'a> Recorder<'a> {
         self.store.set_group_pause(parent, group, pause)
     }
 
+    pub(super) fn drop_stopped_group_queue(&mut self, thread: &str) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.store.drop_stopped_group_queue(thread)
+    }
+
     pub(super) fn take_stopped_group_inputs(&mut self) -> Result<StoppedGroupInputs, String> {
         self.store.take_stopped_group_inputs()
     }

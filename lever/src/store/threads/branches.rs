@@ -43,7 +43,7 @@ const WORK_BELOW: &str = "WITH RECURSIVE below(id,depth) AS (
      WHERE w.depth<?2 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=b.child_thread)
 )";
 
-fn attached_groups(roots: &str) -> String {
+pub(super) fn attached_groups(roots: &str) -> String {
     format!(
         "WITH RECURSIVE roots(id) AS ({roots}), attached(id,origin) AS (
              SELECT id,id FROM roots

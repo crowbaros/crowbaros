@@ -490,3 +490,28 @@ fn group_pause_cannot_pause_stopping_work_after_a_parent_stop() {
         assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'task_pause:*'"), 0);
     }
 }
+
+#[test]
+fn ownership_group_stop_reaches_a_nested_reminder_after_both_reports_were_suppressed() {
+    let (mut plan, middle, child) = nested_after_crash();
+    set_reminder(&mut plan, &child);
+    stop_second_turn(&mut plan, &middle);
+    plan.working.finishes(&child, 1);
+    plan.end_parent(1);
+    let parent = plan.working.parent.clone();
+    plan.working.follows_up(&parent, 2);
+    stop_second_turn(&mut plan, &parent);
+    plan.ends(1, "Ready.", TurnOutcome::Done);
+    plan.rest();
+    assert_eq!(
+        plan.working
+            .pair
+            .count("task_groups WHERE delivery='suppressed' AND report_only_stop AND NOT stopped"),
+        2
+    );
+    assert_eq!(plan.working.pair.count("tasks WHERE ended_at IS NULL"), 0);
+    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+    change(&mut plan, "stop-group");
+    let plan = waiting::again(plan);
+    assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+}

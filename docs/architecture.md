@@ -4213,8 +4213,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   cancellation withdraws that assignment's questions and keeps queued
   answers and future reminders. Hold a reminder already due when its
   assignment or group is cancelled. Suppressing a report leaves the
-  group's remaining inputs open to Stop. When a person's message lifts
-  the Stop on a reminder, drop the link to the stopped assignment.
+  group's remaining inputs open to Stop, including those of attached
+  groups. When the person sends another message to the child, release
+  surviving replies and reminders from the stopped assignment.
   Record which assignment requested private input when the request opens.
   Keep pending delivery in the scope of Stop and recheck the assignment
   even after its turn ends. A person's own turn between
@@ -4257,9 +4258,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   began while the assignment remained open. A parent's cancellation
   keeps the person's queued messages.
   A person's group Stop drops only messages already queued behind the
-  stopped assignments. The first group Stop sets that boundary even
-  across a retry or restart. A held report can still be stopped after
-  all assignments have ended.
+  stopped assignments. The first Stop sets that boundary. On a shared
+  queue, save the selected message IDs with the Stop so a retry or
+  restart drops only those messages. A held report can still be stopped
+  after all assignments have ended.
   Keep the receipt, completed outcomes and links to the assigned turns.
 - **Clients read the same record.** Parent events and history carry
   bounded task summaries keyed by task ID, including at most a single-line live

@@ -643,6 +643,10 @@ impl Service {
                     .collect()
             }),
             PendingStop::Queue(thread) => self.drop_queued(thread),
+            PendingStop::GroupQueue { thread, .. } => self
+                .record()
+                .drop_stopped_group_queue(thread)
+                .map(|dropped| self.announce_dropped(thread, dropped)),
             PendingStop::Turn { thread, turn, .. } => self.record().retry_turn_stop(thread, *turn).map(|()| Vec::new()),
             PendingStop::Subagent { id, .. } => self.record().retry_subagent_stop(id, log).map(|()| Vec::new()),
             PendingStop::SubagentLaunch(launch) => self.retry_stopped_launch(launch, log),
@@ -693,8 +697,12 @@ impl Service {
                 for ask in inputs.asks {
                     self.withdraw_root_asks_for(&ask.thread, Some(ask.turn), "The assignment was stopped.", log);
                 }
-                for (thread, dropped) in inputs.queued {
-                    events.extend(self.announce_dropped(&thread, dropped));
+                for thread in inputs.queues {
+                    let group = match &stop {
+                        PendingStop::Group(stop) => Some(stop.group.clone()),
+                        _ => None,
+                    };
+                    events.extend(self.save_stop(PendingStop::GroupQueue { thread, group }, log));
                 }
             }
             Ok(events)

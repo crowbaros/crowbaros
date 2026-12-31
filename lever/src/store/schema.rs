@@ -263,7 +263,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              JOIN meta m ON m.key='queued_assignment:'||q.id
              JOIN tasks t ON t.id=m.value AND t.child_thread=q.thread_id
          WHERE q.state='queued' AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=q.thread_id);
+         CREATE TEMP VIEW stopping_messages AS
+         SELECT id,thread_id FROM queued WHERE id IN (SELECT value FROM meta WHERE key GLOB 'stopping_queued:*');
          CREATE TEMP TABLE stopped_group_inputs (thread_id TEXT NOT NULL, turn_number INTEGER NOT NULL, queued_id TEXT);
+         CREATE TEMP TRIGGER remember_stopped_message AFTER INSERT ON stopped_group_inputs
+         WHEN NEW.queued_id IS NOT NULL BEGIN
+             INSERT OR IGNORE INTO meta(key,value) VALUES ('stopping_queued:'||NEW.queued_id,NEW.queued_id);
+             SELECT RAISE(ABORT,'Could not record the message Stop') WHERE NOT EXISTS (
+                 SELECT 1 FROM meta WHERE key='stopping_queued:'||NEW.queued_id AND value=NEW.queued_id);
+         END;
          CREATE TEMP TABLE stopped_group_waits (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE stopping_groups (
              id TEXT PRIMARY KEY, by_person INTEGER NOT NULL
@@ -288,25 +296,20 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              SELECT 'paused_reply:'||id,task FROM messages_held_by_pause WHERE id=NEW.id;
          END;
          CREATE TEMP TRIGGER queued_metadata_removed AFTER DELETE ON main.queued BEGIN
-             DELETE FROM meta WHERE key IN ('queued_quotes:'||OLD.id,'queued_assignment:'||OLD.id,'paused_reply:'||OLD.id);
+             DELETE FROM meta WHERE key IN ('queued_quotes:'||OLD.id,'queued_assignment:'||OLD.id,
+                                          'paused_reply:'||OLD.id,'stopping_queued:'||OLD.id);
          END;
          CREATE TEMP TRIGGER parked_message_dropped AFTER UPDATE OF state ON main.queued
          WHEN NEW.state='dropped' BEGIN
-             DELETE FROM meta WHERE key IN ('queued_assignment:'||OLD.id,'paused_reply:'||OLD.id);
+             DELETE FROM meta WHERE key IN ('queued_assignment:'||OLD.id,'paused_reply:'||OLD.id,'stopping_queued:'||OLD.id);
          END;
          CREATE TEMP TRIGGER wait_removed AFTER DELETE ON main.waits BEGIN
-             DELETE FROM meta WHERE key IN ('wait_assignment:'||OLD.id, 'wait_source:'||OLD.id);
+             DELETE FROM meta WHERE key='wait_source:'||OLD.id;
              DELETE FROM stopped_group_waits WHERE id=OLD.id;
          END;
          CREATE TEMP TRIGGER group_wait_released AFTER UPDATE OF held ON main.waits
          WHEN OLD.held='stop' AND NEW.held IS NOT 'stop' BEGIN
-             DELETE FROM meta WHERE key='wait_source:'||OLD.id AND NEW.held IS NULL
-               AND EXISTS (SELECT 1 FROM stopped_assignments WHERE id=meta.value);
              DELETE FROM stopped_group_waits WHERE id=OLD.id;
-         END;
-         CREATE TEMP TRIGGER wait_consumed AFTER UPDATE OF pending ON main.waits
-         WHEN NEW.pending IS NULL BEGIN
-             DELETE FROM meta WHERE key='wait_assignment:'||OLD.id;
          END;
          CREATE TEMP TRIGGER stopping_subagent_ended AFTER UPDATE OF state ON main.subagents
          WHEN NEW.state<>'working' BEGIN
@@ -469,9 +472,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT INTO stopped_group_inputs
              SELECT thread_id,turn_number,id FROM assignment_messages
              WHERE group_id=OLD.id AND OLD.id IN (SELECT id FROM stopping_groups WHERE by_person);
-             UPDATE queued SET state='dropped' WHERE id IN (SELECT queued_id FROM stopped_group_inputs);
-             SELECT RAISE(ABORT,'Could not withdraw the group inputs') WHERE EXISTS (
-                 SELECT 1 FROM queued WHERE id IN (SELECT queued_id FROM stopped_group_inputs) AND state='queued');
              INSERT OR IGNORE INTO stopped_group_waits SELECT id FROM assignment_waits
              WHERE group_id=OLD.id AND held IS NULL AND (due OR OLD.id IN (SELECT id FROM stopping_groups WHERE by_person));
          END;
@@ -843,9 +843,32 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     Ok(())
 }
 
+pub(super) fn drop_stopped_messages(
+    conn: &Connection,
+    thread: Option<&str>,
+) -> Result<std::collections::HashSet<String>, String> {
+    let failed = |e| format!("could not drop the group's queued messages: {e}");
+    let dropped = conn
+        .prepare_cached(
+            "UPDATE queued SET state='dropped' WHERE state='queued' AND id IN (
+                 SELECT id FROM stopping_messages WHERE ?1 IS NULL OR thread_id=?1) RETURNING id",
+        )
+        .and_then(|mut q| q.query_map([thread], |row| row.get(0))?.collect())
+        .map_err(failed)?;
+    if conn
+        .prepare_cached("SELECT 1 FROM stopping_messages WHERE ?1 IS NULL OR thread_id=?1")
+        .and_then(|mut q| q.exists([thread]))
+        .map_err(failed)?
+    {
+        return Err("Could not withdraw the group's queued messages.".into());
+    }
+    Ok(dropped)
+}
+
 pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     let failed = |e| format!("could not recover tasks: {e}");
     let tx = conn.unchecked_transaction().map_err(failed)?;
+    drop_stopped_messages(&tx, None)?;
     tx.execute(
         "DELETE FROM waits WHERE retry_after_stop IS NOT NULL AND EXISTS (
             SELECT 1 FROM turns WHERE thread_id=waits.thread_id AND turn_number>json_extract(waits.spec,'$.retry.retry.turn'))",

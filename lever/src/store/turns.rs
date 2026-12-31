@@ -1983,7 +1983,8 @@ impl Store {
         let moved = self
             .conn
             .execute(
-                "UPDATE queued SET state = ?4 WHERE thread_id=?1 AND id=?2 AND state=?3",
+                "UPDATE queued SET state = ?4 WHERE thread_id=?1 AND id=?2 AND state=?3
+                   AND (?4='dropped' OR NOT EXISTS (SELECT 1 FROM meta WHERE key='stopping_queued:'||?2))",
                 params![thread_id, id, from.as_str(), to.as_str()],
             )
             .map_err(|e| format!("could not change the queued message: {e}"))?;
@@ -1993,6 +1994,18 @@ impl Store {
     /// Takes a message that went as its own turn out of the record.
     pub fn forget_queued(&self, id: &str) -> Result<(), String> {
         self.all_or_none("forget the queued message", || self.delete_queued(id).map(|_| ()))
+    }
+
+    pub(crate) fn drop_stopped_group_queue(&self, thread: &str) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.all_or_none("drop the group's queued messages", || {
+            let mut waiting = self.queued_of(thread, false)?;
+            let dropped = super::schema::drop_stopped_messages(&self.conn, Some(thread))?;
+            waiting.retain(|(_, message)| dropped.contains(&message.id));
+            for (_, message) in &mut waiting {
+                message.state = QueuedState::Dropped;
+            }
+            Ok(waiting)
+        })
     }
 
     /// Drops what waits behind a thread's turn (or, with none, all it has

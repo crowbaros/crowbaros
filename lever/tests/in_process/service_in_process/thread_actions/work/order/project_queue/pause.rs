@@ -821,3 +821,55 @@ fn saved_input_after_restart(plan: Plan, child: &str, pending: &str, revoke: boo
         );
     }
 }
+
+fn failed_group_queue_drop(plan: &mut Plan, child: &str, expected: &[&str]) {
+    let group = plan.row(0)["group"].as_str().unwrap().to_owned();
+    let stop = json!({"op":"stop-group","thread":plan.working.parent,"group":group});
+    let pair = &mut plan.working.pair;
+    pair.db
+        .execute_batch(
+            "CREATE TRIGGER refuse_drop BEFORE UPDATE OF state ON queued WHEN NEW.state='dropped'
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let failed = pair.service.handle_request(PERSON, true, false, &stop, &mut pair.log);
+    assert_eq!(failed.reply.unwrap()["code"], "storage-error");
+    let dropped = |event: &crowbar_lever::service::Broadcast| {
+        event.thread_id == child && event.message["event"] == "queued" && event.message["state"] == "dropped"
+    };
+    assert!(!failed.broadcasts.iter().any(dropped));
+    assert_eq!(pair.count("queued WHERE state='queued'"), expected.len() as i64);
+    let send = json!({"op":"send","thread":child,"text":"A new question."});
+    assert_eq!(by_person(pair, &send)["code"], "storage-error");
+    pair.db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
+    let path = pair._dir.0.join("restart.sqlite");
+    pair.db.execute("VACUUM INTO ?1", [path.to_str().unwrap()]).unwrap();
+    let check = |db: &rusqlite::Connection| {
+        let stopped = db
+            .query_row(
+                "SELECT stopped AND delivery='suppressed' FROM task_groups WHERE id=?1",
+                [&group],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap();
+        assert!(stopped);
+        let states = db
+            .prepare("SELECT state FROM queued WHERE thread_id=?1 ORDER BY seq")
+            .unwrap()
+            .query_map([child], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(states, expected);
+    };
+    let restarted = Store::open(&path, unix_now()).unwrap();
+    check(&rusqlite::Connection::open(&path).unwrap());
+    restarted.close().unwrap();
+    let wake = pair.service.on_wake(&mut pair.log);
+    assert_eq!(
+        wake.broadcasts.iter().filter(|event| dropped(event)).count(),
+        expected.iter().filter(|state| **state == "dropped").count()
+    );
+    check(&pair.db);
+    assert!(!pair.service.on_wake(&mut pair.log).broadcasts.iter().any(dropped));
+}

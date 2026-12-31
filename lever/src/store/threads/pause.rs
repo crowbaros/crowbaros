@@ -108,16 +108,16 @@ impl Store {
             let mut stopped = StoppedGroupInputs::default();
             let mut query = self
                 .conn
-                .prepare_cached("DELETE FROM stopped_group_inputs RETURNING thread_id,turn_number,queued_id")
+                .prepare_cached(
+                    "DELETE FROM stopped_group_inputs RETURNING thread_id,turn_number,queued_id IS NOT NULL",
+                )
                 .map_err(failed)?;
             let mut rows = query.query([]).map_err(failed)?;
             while let Some(row) = rows.next().map_err(failed)? {
                 let thread: String = row.get(0).map_err(failed)?;
                 let turn: i64 = row.get(1).map_err(failed)?;
-                if let Some(id) = row.get::<_, Option<String>>(2).map_err(failed)? {
-                    let mut dropped = self.queued_in(&thread, true, turn, turn)?;
-                    dropped.retain(|(_, item)| item.id == id);
-                    stopped.queued.push((thread, dropped));
+                if row.get::<_, bool>(2).map_err(failed)? {
+                    stopped.queues.insert(thread);
                 } else {
                     stopped.asks.push(TaskChild {
                         thread,
@@ -137,6 +137,20 @@ impl Store {
             }
             Ok(stopped)
         })
+    }
+
+    pub(in crate::store) fn release_stopped_inputs(&self, thread: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM meta WHERE key IN (
+                     SELECT 'wait_source:'||id FROM waits WHERE thread_id=?1 AND held IS NULL
+                     UNION ALL SELECT 'queued_assignment:'||id FROM queued q WHERE thread_id=?1 AND state='queued'
+                       AND NOT EXISTS (SELECT 1 FROM meta WHERE key='stopping_queued:'||q.id))
+                   AND EXISTS (SELECT 1 FROM stopped_assignments WHERE id=meta.value)",
+                [thread],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not release the stopped assignment’s inputs: {e}"))
     }
 
     pub(super) fn stage_unassigned_messages(&self, task: &str, thread: &str) -> Result<(), String> {
