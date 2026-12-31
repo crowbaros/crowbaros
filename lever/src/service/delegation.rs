@@ -22,7 +22,7 @@ use super::Service;
 use super::catalog::CatalogDirectory;
 use super::decode::MainCaller;
 use super::instances::{AssignmentCheck, FolderRules, ProjectCheck, ProjectResult};
-use super::proposed::Proposed;
+use super::proposed::{Proposed, ReviewedChoices};
 use super::thread_access::within;
 use super::wire::{RequestOutcome, ThreadChange, default_cwd, error_outcome, thread_updated};
 use crate::factory;
@@ -658,7 +658,7 @@ impl Service {
         peer: u64,
         request: DelegateGroup,
         proposed: Vec<Proposed>,
-        reviewed: Option<Box<super::record::ReviewedChoices>>,
+        reviewed: Option<Box<ReviewedChoices>>,
         cwd: String,
         caller: Option<Box<MainCaller>>,
     ) -> RequestOutcome {

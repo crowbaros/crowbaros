@@ -11,7 +11,7 @@ pub(super) use copies::{PendingCopy, UnusedCopies};
 pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
-use super::super::proposed::Proposed;
+use super::super::proposed::{Proposed, ReviewedChoices};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, mcp_result};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
@@ -269,7 +269,7 @@ pub(in super::super) struct AssignmentCheck {
     pub(in super::super) caller: Option<Box<MainCaller>>,
     pub(in super::super) request: Box<DelegateGroup>,
     pub(in super::super) proposed: Vec<Proposed>,
-    pub(in super::super) reviewed: Option<Box<super::super::record::ReviewedChoices>>,
+    pub(in super::super) reviewed: Option<Box<ReviewedChoices>>,
     pub(in super::super) allowed: bool,
     pub(in super::super) folders: FolderRules,
     pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,

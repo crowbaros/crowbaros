@@ -1,5 +1,5 @@
-use super::super::proposed::{Given, OfferedPlacement, Place, Proposed};
-use super::super::record::{AssignmentChoices, ReviewedChoices};
+use super::super::proposed::{Given, OfferedPlacement, Place, Proposed, ReviewedChoices};
+use super::super::record::AssignmentChoices;
 use super::super::thread_access::{acts_freely, has_auto};
 use super::choice::Elsewhere;
 use super::selection::matches_choice;

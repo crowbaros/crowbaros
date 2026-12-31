@@ -1,5 +1,10 @@
 use crate::project::copies::launch_start;
-use crowbar_protocol::lever::{CopyStart, DelegateAccess, LaunchCopy, ProjectCopy, mode_can_write};
+use crowbar_protocol::lever::{CopyStart, DelegateAccess, LaunchCopy, ProjectCopy, TurnDelegate, mode_can_write};
+
+pub(super) struct ReviewedChoices {
+    pub(super) current: Option<(u64, Box<TurnDelegate>)>,
+    pub(super) pending: super::journal::PendingChoices,
+}
 
 pub(super) struct OfferedPlacement {
     pub(super) members: Vec<Proposed>,
@@ -8,7 +13,7 @@ pub(super) struct OfferedPlacement {
 }
 
 pub(super) struct AllowedWork {
-    pub(super) choices: Box<super::record::ReviewedChoices>,
+    pub(super) choices: Box<ReviewedChoices>,
     pub(super) inherited_goal: bool,
     pub(super) goal: Option<crowbar_protocol::lever::GoalWork>,
     pub(super) text: String,

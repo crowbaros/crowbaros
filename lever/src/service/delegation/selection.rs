@@ -1,5 +1,5 @@
-use super::super::proposed::{Given, Place, Proposed};
-use super::super::record::{AssignmentChoices, ReviewedChoices};
+use super::super::proposed::{Given, Place, Proposed, ReviewedChoices};
+use super::super::record::AssignmentChoices;
 use super::super::wire::RequestOutcome;
 use super::{Service, storage};
 use crate::store::{DelegateGroup, StandingChoice};
@@ -18,6 +18,21 @@ pub(super) struct ChosenTargets<'a> {
 }
 
 impl AssignmentChoices {
+    pub(in crate::service) fn review(&self) -> Box<ReviewedChoices> {
+        Box::new(ReviewedChoices {
+            current: self.current.clone(),
+            pending: self.pending.clone(),
+        })
+    }
+
+    pub(in crate::service) fn matches_review(&self, review: &ReviewedChoices, replaces: &[String]) -> bool {
+        self.current == review.current
+            && review.pending.covers(&self.pending)
+            && replaces
+                .iter()
+                .all(|id| self.saved.iter().any(|choice| &choice.task == id))
+    }
+
     pub(super) fn targets(&self) -> ChosenTargets<'_> {
         let limits = match &self.current {
             Some((_, target)) => std::slice::from_ref(target.as_ref()),

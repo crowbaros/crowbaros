@@ -65,28 +65,6 @@ pub(super) struct AssignmentChoices {
     pub(super) pending: PendingChoices,
 }
 
-pub(super) struct ReviewedChoices {
-    current: Option<(u64, Box<TurnDelegate>)>,
-    pending: PendingChoices,
-}
-
-impl AssignmentChoices {
-    pub(super) fn review(&self) -> Box<ReviewedChoices> {
-        Box::new(ReviewedChoices {
-            current: self.current.clone(),
-            pending: self.pending.clone(),
-        })
-    }
-
-    pub(super) fn matches_review(&self, review: &ReviewedChoices, replaces: &[String]) -> bool {
-        self.current == review.current
-            && review.pending.covers(&self.pending)
-            && replaces
-                .iter()
-                .all(|id| self.saved.iter().any(|choice| &choice.task == id))
-    }
-}
-
 pub(super) struct ProjectCatalog {
     pub(super) projects: Vec<ProjectSummary>,
     pub(super) hidden: Vec<ProjectSummary>,
