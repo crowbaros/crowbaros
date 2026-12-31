@@ -257,6 +257,54 @@ fn choice_match(item: &StandingChoice, assignment: &Assignment, member: &Propose
     })
 }
 
+fn reserve_for_refusals<'a>(
+    remaining: &[&'a StandingChoice],
+    request: &DelegateGroup,
+    members: &[Proposed],
+    refused: &[usize],
+    start: ChoiceMatch,
+) -> BTreeMap<&'a str, ChoiceMatch> {
+    let mut reserved = BTreeMap::new();
+    let mut available = remaining.to_vec();
+    let mut reserve = |available: &mut Vec<&'a StandingChoice>, item: &'a StandingChoice, by| {
+        let mut chain = BTreeSet::new();
+        take_chain(available, item, &mut chain);
+        reserved.extend(chain.into_iter().map(|task| (task, by)));
+    };
+    let mut unmatched = Vec::new();
+    for &index in refused {
+        if let Some(item) = take_retry(&mut available, request, index, Some(&members[index])) {
+            reserve(&mut available, item, ChoiceMatch::Placement);
+        } else {
+            unmatched.push(index);
+        }
+    }
+    for by in [ChoiceMatch::Placement, ChoiceMatch::Role] {
+        if by <= start || unmatched.is_empty() {
+            break;
+        }
+        unmatched.retain(|&index| {
+            let member = &members[index];
+            let best = available
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| choice_match(item, &request.assignments[index], member) == Some(by))
+                .min_by_key(|(_, item)| {
+                    (
+                        !item.retry_available(),
+                        !item.target.access.limited(),
+                        item.task.as_str(),
+                    )
+                });
+            let Some((at, _)) = best else { return true };
+            let item = available.swap_remove(at);
+            reserve(&mut available, item, by);
+            false
+        });
+    }
+    reserved
+}
+
 fn keep_unassigned_choices(
     request: &mut DelegateGroup,
     members: &[Proposed],
@@ -273,13 +321,6 @@ fn keep_unassigned_choices(
     let same_role = |item: &StandingChoice, index: usize| {
         matches!(matching(item, index), Some(ChoiceMatch::Role | ChoiceMatch::Placement))
     };
-    let reserved: BTreeMap<_, _> = remaining
-        .iter()
-        .filter_map(|item| {
-            let strongest = refused.iter().filter_map(|&index| matching(item, index)).max()?;
-            Some((item.task.as_str(), strongest))
-        })
-        .collect();
     let repeats_copy = starts.iter().any(|&index| {
         members[index].place() == Some(&Place::SystemCopy)
             && remaining
@@ -304,6 +345,11 @@ fn keep_unassigned_choices(
             if changed.is_empty() || was_refused && !spare {
                 break;
             }
+            let reserved = if was_refused || refused.is_empty() || by == ChoiceMatch::Placement {
+                BTreeMap::new()
+            } else {
+                reserve_for_refusals(&remaining, request, members, refused, by)
+            };
             changed.retain(|&index| {
                 let assignment = &request.assignments[index];
                 let system_copy = in_system_copy(assignment, members[index].place());
@@ -322,9 +368,7 @@ fn keep_unassigned_choices(
                     .filter(|(_, item)| {
                         (was_refused || by == ChoiceMatch::Placement || !ordinary_limit(item))
                             && matching(item, index) == Some(by)
-                            && (was_refused
-                                || !spare
-                                || reserved.get(item.task.as_str()).is_none_or(|kept| *kept <= by))
+                            && (!spare || !reserved.contains_key(item.task.as_str()))
                     })
                     .min_by_key(|(_, item)| {
                         (

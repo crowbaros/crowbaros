@@ -3651,8 +3651,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   each group. On the same target, match the role and placement before
   a change of placement, then consider a different role. Two unnamed
   members match each other. Leave a closer match for a refused member
-  when another choice can cover the start. When all the choices have
-  closer matches, use the same order to cover the start.
+  when another choice can cover the start. Reserve at most one chain
+  for each refusal. Two identical assignments can cover two refusals,
+  but an assignment and its retry can cover only one. When every chain
+  has a closer match, use the same order to cover the start.
   When a new role takes a refused member’s place, keep the member’s
   ordinary access limit in `message_member:`. Only an exact, available
   system-copy retry can set that limit aside. The limit still applies
