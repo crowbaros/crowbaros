@@ -381,8 +381,18 @@ fn queued_side_messages_in_a_managed_copy_check_the_original_limits_at_dispatch(
     );
     wait_until("the Side prompt", || !prompts(&dir.0).is_empty());
     assert!(prompts(&dir.0)[0][0].contains("You share the parent’s managed copy."));
-    let queued = follow(&mut peer, &side, "Do not send");
-    assert_eq!(queued["reply"], "queued", "{queued}");
+    let queue = |peer: &mut UnixStream, text: &str| {
+        let saved = follow(peer, &side, text);
+        assert_eq!(saved["reply"], "queued", "{saved}");
+        if saved["state"] != "queued" {
+            let settled = read_until(peer, |event| {
+                event["queued"] == saved["queued"]
+                    && !matches!(event["state"].as_str(), Some("steering" | "confirming"))
+            });
+            assert_eq!(settled["state"], "queued", "{settled}");
+        }
+    };
+    queue(&mut peer, "Do not send");
     let denied = json!([{"folder":root,"allowed":["desk"]}]);
     set_limits(&mut peer, &json!([]), &denied);
     let release = dir.0.join(format!("release-{side}"));
@@ -393,7 +403,7 @@ fn queued_side_messages_in_a_managed_copy_check_the_original_limits_at_dispatch(
     set_limits(&mut peer, &denied, &json!([]));
     assert_eq!(follow(&mut peer, &side, "until released again")["turn"], 3);
     wait_until("the next Side prompt", || prompts(&dir.0).len() == 2);
-    assert_eq!(follow(&mut peer, &side, "Continue")["reply"], "queued");
+    queue(&mut peer, "Continue");
     fs::write(release, "").unwrap();
     assert_eq!(turn_done(&mut peer, &side, 4)["state"], "done");
     assert_eq!(prompts(&dir.0)[2], ["Continue"]);
