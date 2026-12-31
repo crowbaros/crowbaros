@@ -649,6 +649,7 @@ impl CommandStop {
 
 enum StopUntil {
     PersonalMessage(Instant),
+    EarlierTurns { asked: Instant, before: u64 },
     NextTurn(Instant),
 }
 
@@ -1147,10 +1148,18 @@ impl TurnTracker {
                     }
                 }
             }
-        } else if !matches!(turn.dispatch, TurnDispatch::HarnessStarted { .. })
-            && (self.stop_held_for_assignment(&thread_id) || turn.scheduled_retry && self.stop_held(&thread_id))
-        {
-            self.lift_held_stop(&thread_id);
+        } else if !matches!(turn.dispatch, TurnDispatch::HarnessStarted { .. }) {
+            if self.stop_held_for_assignment(&thread_id) || turn.scheduled_retry && self.stop_held(&thread_id) {
+                self.lift_held_stop(&thread_id);
+            } else if let Some(hold) = self.held_stops.get_mut(&thread_id)
+                && let StopUntil::PersonalMessage(asked) = *hold
+            {
+                *hold = StopUntil::EarlierTurns {
+                    asked,
+                    before: turn.turn,
+                };
+                self.release_harness_stop(&thread_id);
+            }
         }
         let mut replaced = self.working_turns.insert(thread_id, turn);
         if let Some(delivery) = replaced.as_mut().and_then(|turn| turn.delivery.as_mut()) {
@@ -2055,7 +2064,10 @@ impl TurnTracker {
 
     pub(super) fn inherited_stop(&self, thread: &str, turn: u64) -> Option<Instant> {
         self.launch_stop_time(thread, turn)
-            .or_else(|| self.held_stop_time(thread))
+            .or_else(|| match self.held_stops.get(thread)? {
+                StopUntil::EarlierTurns { asked, before } => (turn < *before).then_some(*asked),
+                StopUntil::NextTurn(asked) | StopUntil::PersonalMessage(asked) => Some(*asked),
+            })
     }
 
     pub(super) fn run_owner(&self, thread: &str, run: u64) -> Option<Source> {
@@ -2101,7 +2113,7 @@ impl TurnTracker {
     }
 
     pub(super) fn stop_deadline_ends_harness(&self, thread: &str, turn: u64, helper: Option<&str>) -> bool {
-        self.stop_held(thread)
+        self.harness_stop_time(thread).is_some()
             || self.working_turn(thread).is_some_and(|active| {
                 std::iter::once(active)
                     .chain(active.waiting_prompt())
@@ -2114,20 +2126,21 @@ impl TurnTracker {
             })
     }
 
-    pub(super) fn held_stop_time(&self, thread_id: &str) -> Option<Instant> {
+    fn harness_stop_time(&self, thread_id: &str) -> Option<Instant> {
         match self.held_stops.get(thread_id)? {
             StopUntil::PersonalMessage(asked) | StopUntil::NextTurn(asked) => Some(*asked),
+            StopUntil::EarlierTurns { .. } => None,
         }
     }
 
     fn hold_stop(&mut self, thread_id: String, asked: Instant) {
-        self.held_stops
-            .entry(thread_id)
-            .or_insert(StopUntil::PersonalMessage(asked));
+        if self.harness_stop_time(&thread_id).is_none() {
+            self.held_stops.insert(thread_id, StopUntil::PersonalMessage(asked));
+        }
     }
 
     fn hold_assignment_stop(&mut self, thread_id: &str) {
-        let asked = self.held_stop_time(thread_id).unwrap_or_else(Instant::now);
+        let asked = self.harness_stop_time(thread_id).unwrap_or_else(Instant::now);
         self.held_stops.insert(thread_id.into(), StopUntil::NextTurn(asked));
     }
 
@@ -2136,13 +2149,20 @@ impl TurnTracker {
     }
 
     pub(super) fn personal_message_accepted(&mut self, thread_id: &str) {
-        if matches!(self.held_stops.get(thread_id), Some(StopUntil::PersonalMessage(_))) {
+        if matches!(
+            self.held_stops.get(thread_id),
+            Some(StopUntil::PersonalMessage(_) | StopUntil::EarlierTurns { .. })
+        ) {
             self.lift_held_stop(thread_id);
         }
     }
 
     pub(super) fn lift_held_stop(&mut self, thread_id: &str) {
         self.held_stops.remove(thread_id);
+        self.release_harness_stop(thread_id);
+    }
+
+    fn release_harness_stop(&mut self, thread_id: &str) {
         self.current_helper_stops.remove(thread_id);
         if let Some(commands) = self.moved_commands.get_mut(thread_id) {
             for command in commands.values_mut() {
@@ -6762,6 +6782,35 @@ mod tests {
             Some(first)
         );
         assert_eq!(service.turns.working_turn("thread").unwrap().stop_time(), None);
+    }
+
+    #[test]
+    fn a_message_from_another_thread_leaves_the_hold_on_earlier_work_and_reports() {
+        let dir = TempDir::new();
+        let (mut service, _db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        let first = Instant::now().checked_sub(service.stop_timeout).unwrap();
+        service.turns.hold_stop("thread".into(), first);
+        start_prompt(&mut service, 2);
+        assert!(service.turns.stop_held("thread"));
+        for (owner, name, expected) in [(1, "earlier", Some(first)), (2, "fresh", None)] {
+            launch_reader(&mut service, name, Some(owner), &mut log);
+            let helper = service.recorded().working_subagent_of_session("thread", name).unwrap();
+            assert_eq!(helper.thread_stop(), expected);
+            let id = helper.subagent_id.clone();
+            assert!(service.track_command("thread", owner, Some(&id), name, &ActState::Background));
+            let command = &service.turns.moved_commands["thread"][name];
+            assert_eq!(command.stop_asked.and_then(CommandStop::asked), expected);
+            let nested = service.recorded().stop_over_launcher("thread", name, "nested", owner);
+            assert_eq!(nested.and_then(HelperStop::thread_time), expected);
+        }
+        assert!(service.threads_overdue_to_stop_a_subagent().is_empty());
+        assert_eq!(
+            service.commands_overdue_to_stop(),
+            [("thread".into(), Some("earlier".into()))]
+        );
+        service.turns.personal_message_accepted("thread");
+        assert!(!service.turns.stop_held("thread"));
     }
 
     #[test]

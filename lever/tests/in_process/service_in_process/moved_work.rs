@@ -306,9 +306,24 @@ fn a_new_message_from_another_thread_gets_time_to_stop_after_a_held_stop_expires
         .unwrap();
     assert_eq!(sent["reply"], "sent", "{sent}");
     rig.harness.take_calls();
+    rig.harness.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: thread.clone(),
+        harness_subagent_id: "fresh".into(),
+        title: Some("Reader".into()),
+        state: Some("working".into()),
+        error: None,
+        launch: None,
+    });
+    rig.act("working");
+    rig.act("background");
+    rig.svc.on_wake(&mut rig.log);
+    assert!(task_cancellations(&rig.harness).is_empty());
+    assert!(rig.harness.take_stopped_commands().is_empty());
+    assert_eq!(rig.record()["turns"][1]["state"], "working");
     assert_eq!(rig.ask(&json!({"op":"stop","thread":thread}))["reply"], "ok");
     rig.svc.on_wake(&mut rig.log);
-    assert_eq!(task_cancellations(&rig.harness), ["s-1"]);
+    assert_eq!(task_cancellations(&rig.harness), ["fresh", "s-1"]);
+    assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
     assert_eq!(rig.ask(&json!({"op":"status"}))["harness_started"], true);
     assert_eq!(rig.record()["turns"][1]["state"], "working");
 }

@@ -1358,8 +1358,17 @@ impl<'a> Recorded<'a> {
         self.turns.inherited_stop(thread, turn).unwrap_or_else(Instant::now)
     }
 
+    pub(super) fn held_launch_stop(&self, thread: &str, turn: u64) -> Option<Instant> {
+        self.turns
+            .inherited_stop(thread, turn)
+            .filter(|_| self.turns.stop_held(thread))
+    }
+
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
-        if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
+        if let Some(asked) = self.held_launch_stop(thread_id, turn) {
+            return Some(asked);
+        }
+        if self.goal_closed(thread_id, turn) {
             return Some(self.helper_stop_time(thread_id, turn));
         }
         if let Some(active) = self.turns.working_turn(thread_id) {
@@ -1407,7 +1416,10 @@ impl<'a> Recorded<'a> {
         child: &str,
         turn: u64,
     ) -> Option<HelperStop> {
-        if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
+        if let Some(asked) = self.held_launch_stop(thread_id, turn) {
+            return Some(HelperStop::Thread(asked));
+        }
+        if self.goal_closed(thread_id, turn) {
             return Some(HelperStop::Thread(self.helper_stop_time(thread_id, turn)));
         }
         if let Some((owner, scope)) = self.unsaved_launch_stop(thread_id, session) {

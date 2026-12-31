@@ -172,8 +172,8 @@ impl Service {
             if self.recorded().launch_pending(thread_id, &record.id) {
                 return self
                     .recorded()
-                    .stop_held(thread_id)
-                    .then(|| HelperStop::Thread(self.recorded().helper_stop_time(thread_id, recorded_turn)));
+                    .held_launch_stop(thread_id, recorded_turn)
+                    .map(HelperStop::Thread);
             }
             self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn, launch)
         });
@@ -216,8 +216,8 @@ impl Service {
             if launch.pending.is_some() {
                 return self
                     .recorded()
-                    .stop_held(thread_id)
-                    .then(|| HelperStop::Thread(self.recorded().helper_stop_time(thread_id, recorded_turn)));
+                    .held_launch_stop(thread_id, recorded_turn)
+                    .map(HelperStop::Thread);
             }
             if let Some(asked) = launch.run.and_then(|run| self.recorded().stopped_run(thread_id, run)) {
                 return Some(HelperStop::Thread(asked));
