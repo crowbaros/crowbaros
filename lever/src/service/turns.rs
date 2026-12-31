@@ -34,7 +34,8 @@ use crowbar_protocol::lever::{
     TurnState,
 };
 pub(super) use instructions::{Given, SessionStart};
-use launches::{ParentStop, ReportActivity, SessionLaunches, Source, UnrecordedReport};
+pub(super) use launches::Source;
+use launches::{ParentStop, ReportActivity, SessionLaunches, UnrecordedReport};
 use retries::AfterFailure;
 pub(super) use retries::{Missing, NextRead};
 pub(super) use search::{SearchAccess, SearchHits, SearchPage, SearchRecipient};
@@ -1592,7 +1593,10 @@ impl TurnTracker {
     pub(super) fn has_work_beside_a_turn(&self, thread_id: &str) -> bool {
         self.has_working_subagent(thread_id)
             || self.has_moved_command(thread_id)
-            || self.has_unrecorded_report(thread_id)
+            || self
+                .launches
+                .get(thread_id)
+                .is_some_and(|launches| launches.unrecorded().is_some() || launches.unrecorded_work().next().is_some())
     }
 
     pub(super) fn threads_at_work(&self) -> impl Iterator<Item = &String> {
@@ -2083,17 +2087,44 @@ impl TurnTracker {
         self.launches.get(thread)?.source(call)
     }
 
-    fn has_unrecorded_report(&self, thread: &str) -> bool {
+    pub(super) fn unrecorded_report(&self, thread: &str) -> Option<Source> {
+        self.launches.get(thread)?.unrecorded().map(Source::Unrecorded)
+    }
+
+    pub(super) fn report_helper(&self, thread: &str, session: &str) -> Option<Source> {
+        self.launches.get(thread)?.helpers.get(session).copied()
+    }
+
+    pub(super) fn keep_report_helper(&mut self, thread: &str, session: &str, source: Source) -> bool {
+        self.session_launches(thread)
+            .helpers
+            .insert(session.into(), source)
+            .is_none()
+    }
+
+    pub(super) fn release_report_helper(&mut self, thread: &str, session: &str) -> bool {
         self.launches
-            .get(thread)
-            .and_then(|launches| launches.parent_stop.as_ref())
-            .is_some_and(|stop| stop.unrecorded.is_some())
+            .get_mut(thread)
+            .is_some_and(|launches| launches.helpers.remove(session).is_some())
+    }
+
+    pub(super) fn report_command(&self, thread: &str, call: &str) -> Option<Source> {
+        self.launches.get(thread)?.report_command(call)
+    }
+
+    pub(super) fn has_unrecorded_report(&self, thread: &str) -> bool {
+        self.unrecorded_report(thread).is_some()
     }
 
     pub(super) fn unrecorded_report_stops(&self) -> impl Iterator<Item = (&String, Instant)> {
-        self.launches
-            .iter()
-            .filter_map(|(thread, launches)| Some((thread, launches.parent_stop.as_ref()?.unrecorded.as_ref()?.asked)))
+        self.launches.iter().filter_map(|(thread, launches)| {
+            let asked = launches
+                .unrecorded()
+                .into_iter()
+                .chain(launches.unrecorded_work())
+                .min()?;
+            Some((thread, asked))
+        })
     }
 
     pub(super) fn note_quiet_reports(&mut self, timeout: Duration, reports_end: impl Fn(&str) -> bool) {
@@ -2139,8 +2170,7 @@ impl TurnTracker {
             .filter(|stop| stop.session == session)
             .and_then(|stop| stop.unrecorded.take())
         {
-            launches.root = Some(turn);
-            launches.stop_held_report(turn, report.asked);
+            launches.record_report(turn, report.asked);
         } else {
             self.session_ran(thread, turn);
         }
@@ -3376,6 +3406,16 @@ impl Service {
         broadcasts
     }
 
+    pub(super) fn hold_report_command(&mut self, thread: &str, call: &str, state: Option<&ActState>, source: Source) {
+        if self
+            .turns
+            .session_launches(thread)
+            .stop_report_command(call, source, state)
+        {
+            self.stop_command(thread, call, CommandScope::Related);
+        }
+    }
+
     pub(super) fn track_command(
         &mut self,
         thread: &str,
@@ -3384,6 +3424,11 @@ impl Service {
         call: &str,
         state: &ActState,
     ) -> bool {
+        let already_cancelled = self
+            .turns
+            .launches
+            .get_mut(thread)
+            .is_some_and(|session| session.command_was_cancelled(call, turn, state));
         let changed = self.turns.note_moved_command(thread, turn, helper, call, state);
         if changed {
             self.turns.goal_work_changed(thread, turn);
@@ -3417,7 +3462,9 @@ impl Service {
             } else {
                 CommandStop::Scoped(asked)
             });
-            self.stop_command(thread, call, CommandScope::Related);
+            if !already_cancelled {
+                self.stop_command(thread, call, CommandScope::Related);
+            }
         }
         changed
     }
@@ -6896,7 +6943,7 @@ mod tests {
         service
             .turns
             .launch_event("thread", LaunchEvent::Started { run: 8, calls: vec![7] });
-        assert_eq!(service.turns.run_owner("thread", 8).unwrap().turn(), 1);
+        assert_eq!(service.turns.run_owner("thread", 8).unwrap().turn(), Some(1));
         launch_reader(&mut service, "reader", Some(1), &mut log);
         assert_eq!(
             service

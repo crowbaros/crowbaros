@@ -1,4 +1,5 @@
 use crate::harness::{LaunchEvent, LaunchSender, OwnTurnSource};
+use crowbar_protocol::lever::ActState;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -9,6 +10,8 @@ pub(super) struct SessionLaunches {
     runs: HashMap<u64, Source>,
     candidates: HashMap<u64, Vec<Candidate>>,
     stopped: HashMap<u64, LaunchStop>,
+    pub(super) helpers: HashMap<String, Source>,
+    commands: HashMap<String, (Source, bool)>,
     pub(super) parent_stop: Option<ParentStop>,
 }
 
@@ -55,27 +58,29 @@ struct Candidate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::service) enum Source {
     Known(u64),
+    Unrecorded(Instant),
     Stopped { turn: u64, asked: Instant },
     Pending { display: u64, run: u64 },
 }
 
 impl Source {
-    pub(in crate::service) fn turn(self) -> u64 {
+    pub(in crate::service) fn turn(self) -> Option<u64> {
         match self {
-            Self::Known(turn) | Self::Stopped { turn, .. } | Self::Pending { display: turn, .. } => turn,
+            Self::Known(turn) | Self::Stopped { turn, .. } | Self::Pending { display: turn, .. } => Some(turn),
+            Self::Unrecorded(_) => None,
         }
     }
 
     pub(in crate::service) fn pending(self) -> Option<u64> {
         match self {
-            Self::Known(_) | Self::Stopped { .. } => None,
+            Self::Known(_) | Self::Stopped { .. } | Self::Unrecorded(_) => None,
             Self::Pending { run, .. } => Some(run),
         }
     }
 
     pub(in crate::service) fn stopped(self) -> Option<Instant> {
         match self {
-            Self::Stopped { asked, .. } => Some(asked),
+            Self::Stopped { asked, .. } | Self::Unrecorded(asked) => Some(asked),
             _ => None,
         }
     }
@@ -87,6 +92,70 @@ impl SessionLaunches {
         let Some(asked) = self.stopped.remove(&turn).map(LaunchStop::asked) else {
             return false;
         };
+        self.replace_source(Source::Known(turn), Source::Stopped { turn, asked });
+        true
+    }
+
+    pub(super) fn unrecorded(&self) -> Option<Instant> {
+        Some(self.parent_stop.as_ref()?.unrecorded.as_ref()?.asked)
+    }
+
+    pub(super) fn unrecorded_work(&self) -> impl Iterator<Item = Instant> {
+        self.helpers
+            .values()
+            .chain(
+                self.commands
+                    .values()
+                    .filter_map(|(source, background)| background.then_some(source)),
+            )
+            .filter_map(|source| source.stopped())
+    }
+
+    pub(super) fn report_command(&self, call: &str) -> Option<Source> {
+        self.commands.get(call).map(|(source, _)| *source)
+    }
+
+    pub(super) fn stop_report_command(&mut self, call: &str, source: Source, state: Option<&ActState>) -> bool {
+        if matches!(state, Some(ActState::Stopped | ActState::Done | ActState::Failed)) {
+            self.commands.remove(call);
+            return false;
+        }
+        let (_, background) = self.commands.entry(call.into()).or_insert((source, false));
+        state == Some(&ActState::Background) && !std::mem::replace(background, true)
+    }
+
+    pub(super) fn command_was_cancelled(&mut self, call: &str, turn: u64, state: &ActState) -> bool {
+        let Some(&(source, background)) = self.commands.get(call) else {
+            return false;
+        };
+        let belongs = source.turn() == Some(turn);
+        if !belongs
+            || matches!(
+                state,
+                ActState::Background | ActState::Done | ActState::Failed | ActState::Stopped
+            )
+        {
+            self.commands.remove(call);
+        }
+        belongs && background
+    }
+
+    pub(super) fn record_report(&mut self, turn: u64, asked: Instant) {
+        self.root = Some(turn);
+        self.stop_held_report(turn, asked);
+        self.replace_source(Source::Unrecorded(asked), Source::Known(turn));
+        for source in self
+            .helpers
+            .values_mut()
+            .chain(self.commands.values_mut().map(|(source, _)| source))
+        {
+            if *source == Source::Unrecorded(asked) {
+                *source = Source::Stopped { turn, asked };
+            }
+        }
+    }
+
+    fn replace_source(&mut self, old: Source, new: Source) {
         for source in self
             .calls
             .values_mut()
@@ -99,11 +168,10 @@ impl SessionLaunches {
             )
             .chain(self.runs.values_mut())
         {
-            if *source == Source::Known(turn) {
-                *source = Source::Stopped { turn, asked };
+            if *source == old {
+                *source = new;
             }
         }
-        true
     }
 
     pub(super) fn knows_turn(&self, turn: u64) -> bool {
@@ -120,7 +188,7 @@ impl SessionLaunches {
                         .flatten()
                         .filter_map(|candidate| candidate.sender.as_ref()),
                 )
-                .any(|source| source.pending().is_none() && source.turn() == turn)
+                .any(|source| source.pending().is_none() && source.turn() == Some(turn))
     }
 
     pub(super) fn stop_time(&self, turn: u64) -> Option<Instant> {
@@ -215,7 +283,7 @@ impl SessionLaunches {
             && calls.iter().all(|call| *call < run && self.source(*call) == latest)
         {
             source
-        } else if let Some(display) = latest.map(Source::turn).or(self.root) {
+        } else if let Some(display) = latest.and_then(Source::turn).or(self.root) {
             self.candidates.insert(
                 run,
                 calls
@@ -257,7 +325,8 @@ impl SessionLaunches {
             if candidates.len() < 2 {
                 continue;
             }
-            let Some(source @ (Source::Known(_) | Source::Stopped { .. })) = self.sender_source(candidates[0].sender)
+            let Some(source @ (Source::Known(_) | Source::Stopped { .. } | Source::Unrecorded(_))) =
+                self.sender_source(candidates[0].sender)
             else {
                 continue;
             };
@@ -277,7 +346,10 @@ impl SessionLaunches {
         match event {
             LaunchEvent::Sent { call, sender } => {
                 let source = match sender {
-                    LaunchSender::Session => self.root.map(Source::Known),
+                    LaunchSender::Session => self
+                        .unrecorded()
+                        .map(Source::Unrecorded)
+                        .or_else(|| self.root.map(Source::Known)),
                     LaunchSender::Turn(turn) => Some(Source::Known(turn)),
                     LaunchSender::Helper(parent) if parent < call => self.owner(parent),
                     _ => None,
@@ -328,6 +400,68 @@ mod tests {
     use LaunchEvent::{Finished, Matched, Sent, Started};
 
     #[test]
+    fn an_unrecorded_report_owns_its_session_calls_across_recording_and_matching() {
+        for winner in [1, 2] {
+            let mut launches = SessionLaunches {
+                root: Some(7),
+                ..Default::default()
+            };
+            let asked = Instant::now();
+            launches.observe(Sent {
+                call: 1,
+                sender: LaunchSender::Session,
+            });
+            launches.parent_stop = Some(ParentStop {
+                session: "parent".into(),
+                whole_thread: false,
+                unrecorded: Some(UnrecordedReport {
+                    asked,
+                    activity: ReportActivity::AwaitingEnd,
+                    source: OwnTurnSource::Callback,
+                }),
+            });
+            launches.observe(Sent {
+                call: 2,
+                sender: LaunchSender::Session,
+            });
+            launches.observe(Started { run: 3, calls: vec![2] });
+            launches.observe(Started {
+                run: 4,
+                calls: vec![1, 2],
+            });
+            launches.observe(Sent {
+                call: 5,
+                sender: LaunchSender::Helper(4),
+            });
+            launches.observe(Started { run: 6, calls: vec![5] });
+            assert_eq!(launches.owner(3), Some(Source::Unrecorded(asked)));
+            assert!(!launches.all_senders(4, |_| true));
+            launches.parent_stop = None;
+            launches.record_report(9, asked);
+            launches.observe(Sent {
+                call: 7,
+                sender: LaunchSender::Session,
+            });
+            launches.observe(Started {
+                run: 8,
+                calls: vec![2, 7],
+            });
+            launches.observe(Matched { run: 4, call: winner });
+            for run in [3, 8] {
+                assert_eq!(launches.owner(run), Some(Source::Known(9)));
+            }
+            for run in [4, 6] {
+                assert_eq!(
+                    launches.owner(run),
+                    Some(Source::Known(if winner == 1 { 7 } else { 9 }))
+                );
+            }
+            assert_eq!(launches.stop_time(7), None);
+            assert_eq!(launches.stop_time(9), Some(asked));
+        }
+    }
+
+    #[test]
     fn a_reopened_turn_preserves_the_prior_senders_deadline_through_an_uncertain_launch() {
         for winner in [1, 2] {
             let mut launches = SessionLaunches {
@@ -363,7 +497,7 @@ mod tests {
             let expected = if winner == 1 { first } else { second };
             for run in [3, 5] {
                 let owner = launches.owner(run).unwrap();
-                assert_eq!(owner.turn(), 7);
+                assert_eq!(owner.turn(), Some(7));
                 assert_eq!(owner.stopped(), Some(expected));
             }
         }

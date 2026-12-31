@@ -1,7 +1,7 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
 use super::journal::{HelperStop, PendingStop, StoppedLaunch};
-use super::turns::WorkingSubagent;
+use super::turns::{Source, WorkingSubagent};
 use super::wire::{
     Broadcast, Effects, RequestOutcome, STOP_UNSAVED, UNFOLLOWED_MESSAGE, error_outcome, error_reply, ok_reply,
     store_failed, subagent_event, unix_now,
@@ -181,7 +181,9 @@ impl Service {
             if first_turn {
                 self.stop_helper_commands(thread_id, &record.id, stop);
             }
-            self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
+            if !self.turns.release_report_helper(thread_id, harness_subagent_id) {
+                self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
+            }
         }
         record.controls = self.offered_controls(thread_id, &record.id, harness_subagent_id, stop_asked);
         let changed = self
@@ -212,6 +214,11 @@ impl Service {
         recorded_turn: u64,
         launch: Option<SubagentLaunch>,
     ) -> Option<HelperStop> {
+        if let Some(Source::Stopped { turn, asked }) = self.turns.report_helper(thread_id, harness_subagent_id)
+            && turn == recorded_turn
+        {
+            return Some(HelperStop::Thread(asked));
+        }
         if let Some(launch) = launch {
             if launch.pending.is_some() {
                 return self
@@ -254,6 +261,48 @@ impl Service {
         }
     }
 
+    fn hold_report_helper(
+        &mut self,
+        thread: &str,
+        session: &str,
+        launch: Option<SubagentLaunch>,
+        state: Option<&SubagentState>,
+    ) -> bool {
+        if self.recorded().working_subagent_of_session(thread, session).is_some() {
+            return false;
+        }
+        let source = if let Some(run) = launch.and_then(|launch| launch.run) {
+            self.turns.run_owner(thread, run)
+        } else if launch.is_some_and(|launch| launch.turn.is_some() || launch.pending.is_some()) {
+            None
+        } else if let Some(source) = self.turns.report_helper(thread, session) {
+            Some(source)
+        } else if let Some(parent) = self.launcher_session(thread, session) {
+            self.turns.report_helper(thread, parent)
+        } else if self.turns.has_unrecorded_report(thread)
+            && self
+                .thread_harness(thread)
+                .and_then(|h| h.retired_turn_of(session))
+                .is_none()
+            && (launch.is_some() || self.recorded().subagent_turn(thread, session).ok().flatten().is_none())
+        {
+            self.turns.unrecorded_report(thread)
+        } else {
+            None
+        };
+        let Some(source @ Source::Unrecorded(_)) = source else {
+            return false;
+        };
+        if state.is_some_and(|state| *state != SubagentState::Working) {
+            self.turns.release_report_helper(thread, session);
+        } else if self.turns.keep_report_helper(thread, session, source)
+            && let Some(harness) = self.thread_harness_mut(thread)
+        {
+            harness.cancel_session(session);
+        }
+        true
+    }
+
     /// Ensures a subagent row exists in the store for `(thread_id, harness_subagent_id)`.
     /// If this creates or marks a working subagent for the first time, tracks it
     /// in `working_subagents` and pushes a `subagent` event to `broadcasts`.
@@ -269,6 +318,9 @@ impl Service {
         if self.recorded().being_deleted(thread_id)
             || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id)
         {
+            return None;
+        }
+        if self.hold_report_helper(thread_id, harness_subagent_id, None, None) {
             return None;
         }
         let turn = self.turn_for_subagent(thread_id, harness_subagent_id)?;
@@ -536,6 +588,9 @@ impl Service {
         {
             return Effects::default();
         }
+        if self.hold_report_helper(thread_id, harness_subagent_id, launch, state.as_ref()) {
+            return Effects::default();
+        }
         // Snapshot prior DB state so duplicate terminal updates emit no redundant broadcast.
         let before = self
             .recorded()
@@ -739,6 +794,7 @@ impl Service {
             self.record().save_subagent_stop(&record.id, log);
             changed
         } else {
+            self.turns.release_report_helper(thread_id, harness_subagent_id);
             let launcher = if launch.is_none() {
                 self.launcher_session(thread_id, harness_subagent_id).map(str::to_owned)
             } else {
@@ -827,6 +883,7 @@ impl Service {
         self.recorded()
             .working_subagent_of_session(thread_id, harness_subagent_id)
             .map(|s| s.turn)
+            .or_else(|| self.turns.report_helper(thread_id, harness_subagent_id)?.turn())
             .or_else(|| {
                 let launcher = self.launcher_session(thread_id, harness_subagent_id)?;
                 let record = self.recorded();

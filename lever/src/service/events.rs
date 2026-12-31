@@ -426,7 +426,7 @@ impl Service {
                         let Some(owner) = launch.run.and_then(|run| self.turns.run_owner(&thread_id, run)) else {
                             return Effects::default();
                         };
-                        launch.turn = Some(owner.turn());
+                        launch.turn = owner.turn();
                         launch.pending = owner.pending();
                         Some(launch)
                     }
@@ -455,7 +455,7 @@ impl Service {
                         &thread_id,
                         pending,
                         owner.pending(),
-                        Some(owner.turn()),
+                        owner.turn(),
                         Default::default(),
                         log,
                     ));
@@ -511,7 +511,9 @@ impl Service {
                 let Some(source) = self.turns.call_owner(&thread_id, call) else {
                     return Effects::default();
                 };
-                let turn = source.turn();
+                let Some(turn) = source.turn() else {
+                    return Effects::default();
+                };
                 if let Some((session, title)) = refused
                     && self
                         .recorded()
@@ -2050,6 +2052,12 @@ impl Service {
         let (turn, sub_id) = match source {
             SubagentActSource::Recorded(turn, id) => (turn, id),
             SubagentActSource::Session(subagent_title) => {
+                if let Some(owner) = self.turns.report_command(thread_id, harness_call_id)
+                    && owner.turn().is_none()
+                {
+                    self.hold_report_command(thread_id, harness_call_id, state, owner);
+                    return Effects::default();
+                }
                 let Some((turn, sub)) = self.ensure_subagent(
                     thread_id,
                     harness_subagent_id,
@@ -2058,6 +2066,9 @@ impl Service {
                     &mut broadcasts,
                     log,
                 ) else {
+                    if let Some(owner) = self.turns.report_helper(thread_id, harness_subagent_id) {
+                        self.hold_report_command(thread_id, harness_call_id, state, owner);
+                    }
                     return Effects::default();
                 };
                 (turn, sub.id)
@@ -2257,9 +2268,15 @@ impl Service {
             launch_turn
         } else if is_new {
             None
+        } else if let Some(owner) = self.turns.report_command(thread_id, harness_call_id) {
+            let Some(turn) = owner.turn() else {
+                self.hold_report_command(thread_id, harness_call_id, state, owner);
+                return Effects::default();
+            };
+            Some(turn)
         } else {
             self.turns.command_turn(thread_id, harness_call_id, None).or_else(|| {
-                if state == Some(&ActState::Background) {
+                if state == Some(&ActState::Background) || self.turns.has_unrecorded_report(thread_id) {
                     self.recorded()
                         .act_of_call(thread_id, None, harness_call_id)
                         .map(|act| act.turn)
@@ -2271,7 +2288,16 @@ impl Service {
         let turn = if let Some(turn) = background {
             turn
         } else {
+            if !is_new && let Some(owner) = self.turns.unrecorded_report(thread_id) {
+                self.hold_report_command(thread_id, harness_call_id, state, owner);
+                return Effects::default();
+            }
             let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
+                if (kind == Some("command") || state == Some(&ActState::Background))
+                    && let Some(owner) = self.turns.unrecorded_report(thread_id)
+                {
+                    self.hold_report_command(thread_id, harness_call_id, state, owner);
+                }
                 return Effects::default();
             };
             broadcasts.extend(self.prompt_activity(thread_id, log));
