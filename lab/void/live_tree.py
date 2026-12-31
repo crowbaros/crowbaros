@@ -17,6 +17,7 @@ MOST_DESCRIPTORS = 253
 CHOICES = {'list_box_option', 'menu_item', 'menu_item_check_box', 'menu_item_radio', 'menu_list_option'}
 QUESTIONS = {'alert_dialog', 'dialog'}
 MENU_EDGE = 6
+FULLSCREEN = 3
 MOST_OF_A_VALUE = 100
 TOP, BOTTOM, LEFT, RIGHT = 1, 2, 4, 8
 OPPOSITE = {TOP: BOTTOM, BOTTOM: TOP, LEFT: RIGHT, RIGHT: LEFT}
@@ -355,6 +356,7 @@ class Place:
     title: str = ''
     top: int = 0
     bottom: int = 0
+    fullscreen: bool = False
 
     def inside(self, root):
         """The left and top of what the frame holds, whose size the root of its controls has."""
@@ -384,10 +386,10 @@ def focused_window(path):
                 if given.number():
                     focused, title = window, name
             elif event == 5:
-                window, _ = given.text(), given.number()
+                window, state = given.text(), given.number()
                 x, y, width, height, *usable = (given.number(signed=True) for _ in range(6))
                 if window == focused:
-                    place = Place(x, y, width, height, title), tuple(usable)
+                    place = Place(x, y, width, height, title, fullscreen=state == FULLSCREEN), tuple(usable)
             elif event in (1, 2):
                 return place
     finally:

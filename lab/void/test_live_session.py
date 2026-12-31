@@ -756,7 +756,7 @@ class Driving(unittest.TestCase):
         session.view = lambda: waiting.pop(0) if len(waiting) > 1 else waiting[0]
         session.windows = lambda: ('', [])
         session.apps = Mock(**{'open_windows.return_value': []})
-        session.input.size, session.input.used = (1280, 800), 0
+        session.input.size, session.input.used, session.unread = (1280, 800), 0, ''
         session.focus_drawer = Mock()
         session.times_shown = lambda: 0
         return session
@@ -1021,6 +1021,35 @@ class Driving(unittest.TestCase):
         expected = {name['id']: None for name in shown} | {'burst:1': 'thread-menu:copy'}
         self.assertEqual({control['id']: live_session.covering(shown, control) for control in shown}, expected)
 
+    def test_windows_that_cannot_be_told_apart_leave_the_drawer_and_the_whole_display(self):
+        session = self.session(drawer(controls=['threads', 'close']))
+        session.windows, session.trusted = lambda: ('org.example.App', ['org.example.App']), Path('trusted')
+        session.apps.controls.side_effect = LookupError("2 windows called 'One'")
+        session.settled, session.take, session.listed = Mock(), Mock(return_value='shot.png'), None
+        with patch.object(live_tree, 'focused_window', return_value=(live_tree.Place(0, 0, 9, 9, 'One'), (9, 9))), \
+                patch.object(live_session, 'APPEAR_LIMIT', 0.1):
+            self.assertEqual(session.find('threads'), (910, 20))
+            self.assertTrue(session.reached('control', 'close'))
+            self.assertEqual(session.do_look()[-2:], ["The picture is the whole display: 2 windows called 'One'", 'shot.png'])
+            session.take.assert_called_once_with(None)
+            with self.assertRaisesRegex(LookupError, "No control 'Save'.*2 windows called 'One'"):
+                session.find('Save')
+
+    def test_an_apps_own_close_is_not_the_drawers(self):
+        session = self.app('close', 'dock')
+        session.drawn_since = Mock()
+        for name in ('close', 'dock'):
+            self.assertEqual(session.do_press(name), [])
+        session.drawn_since.assert_not_called()
+
+    def test_the_strip_that_resizes_the_drawer_is_the_drawers(self):
+        session = self.app('Open')
+        view = drawer() | dict(controls=[dict(id='resize', x=72, y=0, w=8, h=800)])
+        session.view = lambda: view
+        self.assertEqual(session.drawer_edge(view), 71)
+        with self.assertRaisesRegex(LookupError, 'under the drawer'):
+            session.do_press('Open')
+
     def test_a_heading_takes_no_press(self):
         session = self.app('Open')
         session.in_front()[1:] = [replace(session.in_front()[1], role='heading', clicks=False)]
@@ -1037,7 +1066,10 @@ class Driving(unittest.TestCase):
         with patch.object(live_tree, 'focused_window', return_value=(place, (1270, 728))) as asked:
             self.assertEqual(session.frame(), live_tree.Place(158, 20, 984, 726, 'Mine', top=24, bottom=752))
             self.assertEqual(asked.call_count, 2)
-            session.apps.room.side_effect, session.apps.room.return_value = None, (0, 0, 0, 0)
+            session.apps.room.side_effect, session.apps.room.return_value = None, (24, 48, 10, 0)
+            asked.return_value = live_tree.Place(-10, -24, 1280, 800, fullscreen=True), (1270, 728)
+            self.assertEqual(session.frame(), live_tree.Place(0, 0, 1280, 800, top=0, bottom=800, fullscreen=True))
+            session.apps.room.return_value = 0, 0, 0, 0
             with patch.object(live_session, 'APPEAR_LIMIT', 0.1), self.assertRaisesRegex(LookupError, 'not what Fulcrum leaves out'):
                 session.frame()
 

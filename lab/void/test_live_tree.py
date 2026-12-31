@@ -317,7 +317,7 @@ class Placing(unittest.TestCase):
         events = [(5, 3, text('w1') + number(0)), (5, 0, text('w1') + text('a') + text('Other') + number(1) + text('D') + number(0)),
                   (5, 5, text('w1') + b''.join(map(number, (0, 9, 9, 9, 9, 1280, 728, 0, 0, 0, 0)))),
                   (7, 0, b''), (5, 0, text('w2') + text('b') + text('Mine') + number(1) + text('D') + number(1)),
-                  (5, 5, text('w2') + b''.join(map(number, (0, 148, -4, 984, 726, 1280, 728, 0, 0, 0, 0)))), (5, 4, text('w2')),
+                  (5, 5, text('w2') + b''.join(map(number, (3, 148, -4, 984, 726, 1280, 728, 0, 0, 0, 0)))), (5, 4, text('w2')),
                   (5, 1, number(1))]
 
         class Fake:
@@ -329,7 +329,7 @@ class Placing(unittest.TestCase):
 
         with patch.object(live_tree, 'Connection', Fake):
             place, usable = live_tree.focused_window('path')
-        self.assertEqual((place, usable), (live_tree.Place(148, -4, 984, 726, 'Mine'), (1280, 728)))
+        self.assertEqual((place, usable), (live_tree.Place(148, -4, 984, 726, 'Mine', fullscreen=True), (1280, 728)))
         root = live_tree.Control(1, 0, 0, 'window', '', '', frozenset(), False, 0, 0, 980, 694)
         self.assertEqual(place.inside(root), (150, -4 + 726 - 2 - 694))
 

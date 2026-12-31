@@ -269,6 +269,7 @@ class Session:
         self.children = {}
         self.shots = 0
         self.listed = None
+        self.unread = ''
         self.read = {}
         self.started = dict(settings=digest(SETTINGS))
         self.input = None
@@ -441,6 +442,11 @@ class Session:
         left = round(edge['x'] + edge['w']) if edge else width * 2 // 3
         return left, 0, width - left, height
 
+    def drawer_edge(self, view):
+        """Where the docked drawer begins, with its line and the strip that resizes it."""
+        strip = next((entry for entry in view['controls'] if entry['id'] == 'resize'), None)
+        return round(strip['x']) - 1 if strip else self.drawer(view)[0]
+
     def leave_the_window(self):
         """Puts the pointer in a corner of the desktop, since over a window's frame it hides part of it."""
         self.input.move(1, self.input.size[1] - 1)
@@ -476,12 +482,20 @@ class Session:
             time.sleep(0.02)
 
     def in_front(self):
-        """The controls of the app window that has the keyboard, from its root down, if it tells of any."""
+        """The controls of the app window that has the keyboard, from its root down, if it tells of any.
+
+        `unread` says why when they cannot be told apart from another window's.
+        """
+        self.unread = ''
         front = self.windows()[0]
         if front in ('', AGENT_WINDOW):
             return []
         place, _ = live_tree.focused_window(self.trusted / 'person-actions')
-        return self.apps.controls(front, place.title) if place else []
+        try:
+            return self.apps.controls(front, place.title) if place else []
+        except LookupError as error:
+            self.unread = str(error)
+            return []
 
     def frame(self):
         """Where the frame of the app window that has the keyboard is.
@@ -496,7 +510,8 @@ class Session:
                 raise LookupError('Fulcrum does not say where the window in front is')
             top, bottom, left, right = self.apps.room()
             if usable == (self.input.size[0] - left - right, self.input.size[1] - top - bottom):
-                return replace(place, x=place.x + left, y=place.y + top, top=top, bottom=top + usable[1])
+                rows = (0, self.input.size[1]) if place.fullscreen else (top, top + usable[1])
+                return replace(place, x=place.x + left, y=place.y + top, top=rows[0], bottom=rows[1])
             time.sleep(0.05)
         raise LookupError('The room the bar and the dock keep is not what Fulcrum leaves out. '
                           'Use click with a point from a shot')
@@ -532,7 +547,8 @@ class Session:
             last = spot
             time.sleep(0.04)
         else:
-            raise LookupError(f"No control {name!r} in view. In view: {' '.join(map(repr, self.controls()))}")
+            raise LookupError(f"No control {name!r} in view. In view: {' '.join(map(repr, self.controls()))}"
+                              + (f'. {self.unread}' if self.unread else ''))
         app = self.in_front()
         control = live_tree.named(app).get(name)
         if why := self.unseen(*spot, self.frame() if control else None):
@@ -542,7 +558,7 @@ class Session:
         cover = live_tree.over(app, control) if control else covering(view['controls'], entry) if entry else None
         if cover:
             raise LookupError(f'{name!r} is under {cover!r}. Close what is over it first, as with: key escape')
-        if control and view['drawer_up'] and not view.get('popped_out') and spot[0] >= self.drawer(view)[0]:
+        if control and view['drawer_up'] and not view.get('popped_out') and spot[0] >= self.drawer_edge(view):
             raise LookupError(f'{name!r} is under the drawer. Close it first, with: press close')
         return spot
 
@@ -572,6 +588,8 @@ class Session:
         app = self.in_front()
         frame = None
         try:
+            if self.unread:
+                raise LookupError(self.unread)
             frame = self.frame() if app else None
             place, whole = self.clipped(frame) if app else self.drawer(self.view()), []
         except LookupError as error:
@@ -639,12 +657,12 @@ class Session:
             raise LookupError(f'{control!r} is a {found.role}, which takes no press. Use click with a point from a shot')
         before, said = self.times_shown(), self.disabled(control)
         self.input.click(*place)
-        if control in ('dock', 'pop-out'):
+        if not found and control in ('dock', 'pop-out'):
             self.drawn_since(before)
             if control == 'pop-out':
                 self.leave_the_window()
             self.settled()
-        if control == 'close':
+        if not found and control == 'close':
             while self.view()['drawer_up']:
                 time.sleep(0.02)
         return said
