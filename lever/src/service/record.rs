@@ -14,7 +14,7 @@ pub(super) enum ReadScope {
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
-use super::turns::{HarnessStart, HelperStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
+use super::turns::{HarnessStart, HelperStop, PendingHelper, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
     queued_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event,
@@ -1181,7 +1181,7 @@ impl<'a> Recorded<'a> {
         self.turns.session_turn(thread)
     }
 
-    pub(super) fn awaiting_launch(&self, thread: &str, pending: u64) -> impl Iterator<Item = &WorkingSubagent> {
+    pub(super) fn awaiting_launch(&self, thread: &str, pending: u64) -> Vec<PendingHelper<'a>> {
         self.turns.awaiting_launch(thread, pending)
     }
 

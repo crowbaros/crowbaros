@@ -386,6 +386,13 @@ impl WorkingSubagent {
     }
 }
 
+pub(super) struct PendingHelper<'a> {
+    pub(super) id: &'a str,
+    pub(super) current_session: Option<&'a str>,
+    pub(super) turn: u64,
+    pub(super) stop: Option<HelperStop>,
+}
+
 struct SubagentRun {
     subagent_id: String,
     launches: Vec<u64>,
@@ -1073,18 +1080,32 @@ impl TurnTracker {
             .insert(id.into(), run);
     }
 
-    pub(super) fn awaiting_launch(&self, thread: &str, pending: u64) -> impl Iterator<Item = &WorkingSubagent> {
-        self.pending_helpers
-            .get(thread)
-            .into_iter()
-            .flatten()
-            .filter_map(move |(id, run)| {
-                if *run == pending {
-                    self.working_subagents.get(id)
-                } else {
-                    None
+    pub(super) fn awaiting_launch(&self, thread: &str, pending: u64) -> Vec<PendingHelper<'_>> {
+        let mut helpers = Vec::new();
+        let Some(ids) = self.pending_helpers.get(thread) else {
+            return helpers;
+        };
+        for (session, runs) in self.harness_children.get(thread).into_iter().flatten() {
+            for (age, run) in runs.iter().rev().enumerate() {
+                if ids.get(&run.subagent_id) != Some(&pending) {
+                    continue;
                 }
-            })
+                let stop = self
+                    .working_subagent(&run.subagent_id)
+                    .and_then(WorkingSubagent::requested_stop)
+                    .or_else(|| {
+                        matches!(run.stop, SubagentStop::Asked | SubagentStop::Released)
+                            .then_some(HelperStop::Individual)
+                    });
+                helpers.push(PendingHelper {
+                    id: &run.subagent_id,
+                    current_session: (age == 0).then_some(session.as_str()),
+                    turn: run.turn,
+                    stop,
+                });
+            }
+        }
+        helpers
     }
 
     pub(super) fn launch_pending(&self, thread: &str, id: &str) -> bool {
@@ -5168,6 +5189,30 @@ mod tests {
             stop_asked: None,
             stop_saved: None,
         }
+    }
+
+    #[test]
+    fn native_controls_a_late_launch_never_borrows_a_replacement_runs_stop() {
+        let mut tracker = TurnTracker::default();
+        tracker.insert_harness_child("thread", "reader");
+        tracker.hold_working_subagent("reader".into(), worker("reader", 1));
+        tracker.await_launcher("thread", "reader", 11);
+        tracker.take_working_subagent("reader");
+        let mut replacement = worker("replacement", 2);
+        replacement.harness_session_id = "reader".into();
+        replacement.stop_asked = Some(HelperStop::Individual);
+        tracker.hold_working_subagent("replacement".into(), replacement);
+        tracker.await_launcher("thread", "replacement", 12);
+        let earlier = tracker.awaiting_launch("thread", 11);
+        assert_eq!(earlier.len(), 1);
+        assert_eq!(earlier[0].id, "reader");
+        assert!(earlier[0].current_session.is_none());
+        assert!(earlier[0].stop.is_none());
+        let later = tracker.awaiting_launch("thread", 12);
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].id, "replacement");
+        assert_eq!(later[0].current_session, Some("reader"));
+        assert!(matches!(later[0].stop, Some(HelperStop::Individual)));
     }
 
     fn stopping_reader(dir: &TempDir) -> (Service, String, Log) {

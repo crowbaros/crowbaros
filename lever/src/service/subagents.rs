@@ -10,6 +10,7 @@ use crate::harness::SubagentLaunch;
 use crate::log::Log;
 use crate::store::{SubagentOrigin, SubagentPatch, SubagentRecord};
 use crowbar_protocol::lever::{ErrorCode, SubagentControls, SubagentState};
+use std::collections::HashMap;
 use std::time::Instant;
 
 pub(super) struct SubagentUpdate<'a> {
@@ -309,6 +310,45 @@ impl Service {
         record.stop_over_launcher(thread, launcher, session, turn)
     }
 
+    fn stops_for_launch(&self, thread: &str, pending: u64, owner: Option<u64>) -> HashMap<String, HelperStop> {
+        let record = self.recorded();
+        let helpers = record.awaiting_launch(thread, pending);
+        let by_session: HashMap<_, _> = helpers.iter().filter_map(|h| Some((h.current_session?, h))).collect();
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut stops = HashMap::new();
+        let mut stopped = Vec::new();
+        for helper in &helpers {
+            let turn = owner.unwrap_or(helper.turn);
+            let launcher = helper
+                .current_session
+                .and_then(|session| self.launcher_session(thread, session))
+                .and_then(|session| by_session.get(session));
+            let stop = if let Some(parent) = launcher {
+                if owner.unwrap_or(parent.turn) == turn {
+                    children.entry(parent.id).or_default().push(helper.id);
+                }
+                record.stop_for_launch(thread, turn).map(HelperStop::Thread)
+            } else if let Some(session) = helper.current_session {
+                self.stop_for_identified_launch(thread, session, turn)
+            } else {
+                record.stop_for_launch(thread, turn).map(HelperStop::Thread)
+            };
+            if let Some(stop) = stop.or(helper.stop) {
+                stops.insert(helper.id.to_owned(), stop);
+                stopped.push((helper.id, stop));
+            }
+        }
+        while let Some((id, stop)) = stopped.pop() {
+            for child in children.remove(id).into_iter().flatten() {
+                if !stops.contains_key(child) {
+                    stops.insert(child.to_owned(), stop);
+                    stopped.push((child, stop));
+                }
+            }
+        }
+        stops
+    }
+
     pub(super) fn identify_launch(
         &mut self,
         thread: &str,
@@ -318,16 +358,11 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut effects = Effects::default();
-        let mut stops = std::collections::HashMap::new();
-        if parent.is_none() {
-            for sub in self.recorded().awaiting_launch(thread, pending) {
-                if let Some(stop) =
-                    self.stop_for_identified_launch(thread, &sub.harness_session_id, owner.unwrap_or(sub.turn))
-                {
-                    stops.insert(sub.subagent_id.clone(), stop);
-                }
-            }
-        }
+        let stops = if parent.is_none() {
+            self.stops_for_launch(thread, pending, owner)
+        } else {
+            HashMap::new()
+        };
         let records = match self
             .record()
             .identify_launch(thread, pending, parent, owner, |id| stops.contains_key(id))
@@ -340,13 +375,7 @@ impl Service {
             }
         };
         for (session, turn, mut record) in records {
-            let stop = if record.state == SubagentState::Working {
-                stops.get(&record.id).copied()
-            } else if parent.is_none() {
-                self.stop_for_identified_launch(thread, &session, turn)
-            } else {
-                None
-            };
+            let stop = stops.get(&record.id).copied();
             if let Some(scope) = stop {
                 self.stop_helper_commands(thread, &record.id, scope.command_stop_time());
             }
