@@ -4219,8 +4219,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   final guards, immediately before the call. Only then mark the turn's
   event baseline, update context usage and begin tracking the prompt.
   On return, save the prompted receipt separately. If that write fails,
-  the journal retries only the receipt. At startup, recheck a working claim with no intent or
-  Stop. Explain a delay if the harness is unavailable.
+  the journal retries only the receipt. At startup, recheck a working
+  claim with no intent or Stop. Explain a delay if the harness is unavailable.
   Intent without a receipt puts a note about uncertain delivery in the
   thread. Keep the turn's ending separate. Neither that attempt nor a
   recorded dispatch sends again on restart. A receipt establishes a call

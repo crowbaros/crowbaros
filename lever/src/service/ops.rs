@@ -4757,7 +4757,30 @@ impl Service {
         events
     }
 
-    pub(super) fn folder_check_wait(&self, thread: &str, active: &WorkingTurn) -> Option<std::time::Duration> {
+    pub(super) fn next_authorized_prompt(&self) -> Option<std::time::Duration> {
+        self.turns
+            .working_turns()
+            .filter_map(|(thread, active)| match active.dispatch {
+                TurnDispatch::ReadyForFolderCheck => self.folder_check_wait(thread, active),
+                TurnDispatch::WaitingForReport if self.recorded().assignment_paused(thread) == Ok(false) => {
+                    self.own_turn_wait(thread)
+                }
+                TurnDispatch::WaitingForAuthorization { .. }
+                    if self.recorded().assignment_paused(thread) == Ok(false) =>
+                {
+                    let wait = self.own_turn_wait(thread)?;
+                    if wait.is_zero() {
+                        active.delivery.as_ref()?.check.wait(self)
+                    } else {
+                        Some(wait)
+                    }
+                }
+                _ => None,
+            })
+            .min()
+    }
+
+    fn folder_check_wait(&self, thread: &str, active: &WorkingTurn) -> Option<std::time::Duration> {
         use std::time::{Duration, Instant};
         if active.system_copy.is_some() && self.has_pending_act(thread, active.turn)
             || self.parent_starting(thread, active)

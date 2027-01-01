@@ -444,19 +444,10 @@ impl Service {
             Ok(Some(link)) => (link.mode.clone(), self.mode_alone(&link)),
             _ => Default::default(),
         };
-        let access = if mode != before
-            && self.turns.working_turn(child).is_some_and(|active| {
-                let prompt = active.waiting_prompt().unwrap_or(active);
-                prompt.reminder.is_some() && prompt.access.is_some()
-            }) {
-            match record.saved_access(child) {
-                Ok(saved) => {
-                    let Some(request) = saved.next_request(&mode, false) else {
-                        return refused("Check the thread’s access before making it independent.");
-                    };
-                    Some(request)
-                }
-                Err(err) => return storage(err),
+        let access = if mode != before {
+            match record.promoted_reminder_access(child, &mode) {
+                Ok(access) => access,
+                Err(error) => return session_error(error),
             }
         } else {
             None

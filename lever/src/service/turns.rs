@@ -4125,29 +4125,6 @@ impl Service {
         }
     }
 
-    pub(super) fn next_authorized_prompt(&self) -> Option<Duration> {
-        self.turns
-            .working_turns()
-            .filter_map(|(thread, active)| match active.dispatch {
-                TurnDispatch::ReadyForFolderCheck => self.folder_check_wait(thread, active),
-                TurnDispatch::WaitingForReport if self.recorded().assignment_paused(thread) == Ok(false) => {
-                    self.own_turn_wait(thread)
-                }
-                TurnDispatch::WaitingForAuthorization { .. }
-                    if self.recorded().assignment_paused(thread) == Ok(false) =>
-                {
-                    let wait = self.own_turn_wait(thread)?;
-                    if wait.is_zero() {
-                        active.delivery.as_ref()?.check.wait(self)
-                    } else {
-                        Some(wait)
-                    }
-                }
-                _ => None,
-            })
-            .min()
-    }
-
     fn background_request(&self, thread: &str) -> Option<crate::harness::BackgroundRequest> {
         let active = self.turns.working_turn(thread)?;
         if !active.from_person
@@ -4203,7 +4180,7 @@ impl Service {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn expire_reminder_retry_for_test(&mut self, child: &str) {
-        let elapsed = Instant::now() - Duration::from_millis(1);
+        let elapsed = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
         assert!(
             self.turns
                 .working_turn_mut(child)

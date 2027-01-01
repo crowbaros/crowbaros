@@ -1905,6 +1905,23 @@ impl<'a> Recorded<'a> {
                     .any(|parent| self.stop_pending(Some(parent))))
     }
 
+    pub(super) fn promoted_reminder_access(&self, thread: &str, mode: &str) -> Result<Option<String>, ProjectError> {
+        let Some(active) = self.turns.working_turn(thread) else {
+            return Ok(None);
+        };
+        let prompt = active.waiting_prompt().unwrap_or(active);
+        if prompt.reminder.is_none() || prompt.access.is_none() {
+            return Ok(None);
+        }
+        self.saved_access(thread)
+            .map_err(ProjectError::Storage)?
+            .next_request(mode, false)
+            .map(Some)
+            .ok_or(ProjectError::Refused(
+                "Check the thread’s access before making it independent.",
+            ))
+    }
+
     pub(super) fn reminder_authority(
         &self,
         thread: &str,
