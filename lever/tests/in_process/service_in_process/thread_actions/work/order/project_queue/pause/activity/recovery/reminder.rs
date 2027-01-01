@@ -403,6 +403,48 @@ fn an_admission_timeout_keeps_the_wait_pending_for_a_fresh_check() {
 }
 
 #[test]
+fn a_pending_group_stop_keeps_a_finished_members_reminder_unclaimed() {
+    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
+    let child = plan.child(0).unwrap();
+    plan.working.opens(&child, 1, MODEL);
+    plan.open(1);
+    due(&mut plan, &child);
+    let admission = hold_admission(&mut plan, &child);
+    assert_eq!(plan.row(0)["state"], "done");
+    let pending = "SELECT id FROM waits WHERE thread_id=?1 AND pending IS NOT NULL AND held IS NULL";
+    let wait = plan.working.text(pending, &child);
+
+    fail_write(&plan, "UPDATE OF held ON waits WHEN NEW.held='stop'");
+    let reply = control(&mut plan, "stop-group");
+    assert_eq!(reply["code"], "storage-error", "{reply}");
+    assert!(
+        std::fs::read_to_string(plan.working.pair._dir.0.join("lever.log"))
+            .unwrap()
+            .contains("reminder write fault")
+    );
+    admission(&mut plan.working.pair.service);
+    plan.wake();
+    let unclaimed = |plan: &Plan, query: &str| {
+        assert!(recipients(plan).is_empty());
+        assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+        assert_eq!(plan.working.text(query, &child), wait);
+    };
+    unclaimed(&plan, pending);
+
+    restore_writes(&plan);
+    drive(&mut plan, "the group Stop commits", |p| {
+        p.working.pair.count("task_groups WHERE stopped") == 1
+    });
+    let held = "SELECT id FROM waits WHERE thread_id=?1 AND pending IS NULL AND held='stop'";
+    unclaimed(&plan, held);
+    for _ in 0..2 {
+        plan = crash(plan);
+        plan.wake();
+        unclaimed(&plan, held);
+    }
+}
+
+#[test]
 fn a_failed_claim_leaves_the_same_occurrence_pending() {
     let (mut plan, _, child) = nested_group();
     due(&mut plan, &child);
