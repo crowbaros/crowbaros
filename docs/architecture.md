@@ -3652,6 +3652,9 @@ Apply these rules at each step of a
   The [session](../lever/src/service/turns/launches.rs) remembers the
   scope of each cancellation by turn. Record a numbered request
   covered by an earlier Stop even while the parent is still finishing.
+  A whole-thread Stop also covers the confirmed turns of the helpers
+  it stops, even if the person selected one of them first. A Stop of
+  the latest turn alone cannot cover a helper it spares.
   An unrelated prompt with no Stop cannot supply that coverage.
   Stopping a single prompt or report still allows a later Stop of the
   whole session. A session Stop covers both the report and its waiting

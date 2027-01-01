@@ -3458,7 +3458,19 @@ impl Service {
             .and_then(WorkingTurn::waiting_prompt)
             .map(|prompt| prompt.turn);
         let launches = self.turns.launches.entry(thread.into()).or_default();
-        if let Some(stop) = launches.cancel_parent(whole_thread, turn, waiting)
+        let stop = launches.cancel_parent(whole_thread, turn, waiting);
+        if whole_thread && turn.is_none() {
+            let pending = self.turns.pending_helpers.get(thread);
+            for helper in self.turns.working_subagents.values() {
+                if helper.thread_id == thread
+                    && helper.thread_stop().is_some()
+                    && !pending.is_some_and(|ids| ids.contains_key(&helper.subagent_id))
+                {
+                    launches.remember_coverage(helper.turn);
+                }
+            }
+        }
+        if let Some(stop) = stop
             && let Some(harness) = self.thread_harness_mut(thread)
         {
             match stop {
