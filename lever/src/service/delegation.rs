@@ -1083,6 +1083,7 @@ impl Service {
         evidence: TaskEvidence<'_>,
     ) -> Result<(), ProjectError> {
         let record = self.recorded();
+        let handoff = matches!(evidence, TaskEvidence::Handoff(_));
         let invalid = || {
             ProjectError::Refused("The parent session, folder or access changed before the tasks could be handed over.")
         };
@@ -1122,7 +1123,7 @@ impl Service {
         {
             return Err(invalid());
         }
-        if let Some(saved) = &active.reminder_handoff {
+        if handoff && let Some(saved) = &active.reminder_handoff {
             if saved.folder_id != folder.identity {
                 return Err(ProjectError::Refused(super::reminder::Facts::Moved.message()));
             }
