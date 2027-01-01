@@ -3649,12 +3649,15 @@ Apply these rules at each step of a
   leaves a later thread Stop free to drop the queue. Before replying,
   retry any pending turn Stop writes for that thread, including the
   write for a prompt restored after a report.
-  A [session cancellation](../lever/src/service/turns/launches.rs)
-  covers the current report, its waiting prompt and the replies held
-  back by that Stop. Either turn can finish first. The session remembers
-  both turn numbers even if another report runs before the retry.
-  A new run gets its own cancellation. When a run ends without a hold,
-  another turn can still ask the idle parent to stop.
+  The [session](../lever/src/service/turns/launches.rs) remembers the
+  scope of each cancellation by turn. Stopping a single prompt or report
+  still allows a later Stop of the whole session. A session Stop covers
+  both the report and its waiting prompt. Either can finish first.
+  A hold on replies during the report cannot narrow the Stop that
+  already reached the prompt. A retry spares the idle parent even if
+  another report or message ran in between. A new run gets its own
+  cancellation. When a run ends without a hold, another turn can still
+  ask the idle parent to stop.
 - **Recover the outcome separately from cleanup.** Record Stop for the
   affected working turns and subagents before replying. A subagent can
   outlive its turn. Keep each completed outcome. On harness loss,

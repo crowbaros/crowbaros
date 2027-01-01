@@ -3434,6 +3434,17 @@ impl Service {
         events
     }
 
+    fn cancel_parent_prompt(&mut self, thread: &str, session: &str, turn: u64) {
+        if let Some(harness) = self.thread_harness_mut(thread) {
+            harness.cancel_prompt(session, Some(turn));
+            self.turns
+                .launches
+                .entry(thread.into())
+                .or_default()
+                .prompt_cancelled(turn);
+        }
+    }
+
     fn cancel_parent(&mut self, thread: &str, session: &str, whole_thread: bool, turn: Option<u64>) {
         if self.thread_harness(thread).is_none() {
             return;
@@ -3449,7 +3460,7 @@ impl Service {
         {
             match stop {
                 ParentStop::Session => harness.cancel_session(session),
-                ParentStop::Report => harness.cancel_prompt(session, None),
+                ParentStop::Turn => harness.cancel_prompt(session, None),
             }
         }
     }
@@ -3477,8 +3488,8 @@ impl Service {
                 let session = session_id.clone();
                 if prompt.ask_stop() {
                     self.record().save_turn_stop(thread_id, turn, log);
-                    if !whole_thread && let Some(harness) = self.thread_harness_mut(thread_id) {
-                        harness.cancel_prompt(&session, Some(turn));
+                    if !whole_thread {
+                        self.cancel_parent_prompt(thread_id, &session, turn);
                     }
                 }
             } else {
@@ -3504,8 +3515,8 @@ impl Service {
                 }
                 if whole_thread || !prompt {
                     self.cancel_parent(thread_id, &sid, whole_thread, requested_turn);
-                } else if first && let Some(harness) = self.thread_harness_mut(thread_id) {
-                    harness.cancel_prompt(&sid, Some(turn));
+                } else if first {
+                    self.cancel_parent_prompt(thread_id, &sid, turn);
                 }
                 ended
             }

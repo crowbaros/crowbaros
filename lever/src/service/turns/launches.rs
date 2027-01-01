@@ -3,14 +3,14 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ParentStop {
-    Report,
+    Turn,
     Session,
 }
 
 #[derive(Default)]
 pub(super) struct SessionLaunches {
     cancelled: Option<ParentStop>,
-    cancelled_turns: HashSet<u64>,
+    cancelled_turns: HashMap<u64, ParentStop>,
     pub(super) root: Option<u64>,
     calls: HashMap<u64, LaunchSender>,
     runs: HashMap<u64, Source>,
@@ -60,11 +60,15 @@ impl SessionLaunches {
         if let Some(prompt) = restored {
             self.root = Some(prompt);
         }
-        if !held {
-            self.cancelled = restored
-                .is_some_and(|turn| self.cancelled_turns.contains(&turn))
-                .then_some(ParentStop::Session);
+        if restored.is_some_and(|turn| self.cancelled_turns.get(&turn) == Some(&ParentStop::Session)) {
+            self.cancelled = Some(ParentStop::Session);
+        } else if !held {
+            self.cancelled = None;
         }
+    }
+
+    pub(super) fn prompt_cancelled(&mut self, turn: u64) {
+        self.cancelled_turns.entry(turn).or_insert(ParentStop::Turn);
     }
 
     pub(super) fn cancel_parent(
@@ -73,17 +77,24 @@ impl SessionLaunches {
         turn: Option<u64>,
         waiting: Option<u64>,
     ) -> Option<ParentStop> {
-        if turn.is_some_and(|turn| self.cancelled_turns.contains(&turn)) {
+        let covered = |stop: &ParentStop| *stop == ParentStop::Session || !whole_thread;
+        if self.cancelled.as_ref().is_some_and(covered)
+            || turn
+                .and_then(|turn| self.cancelled_turns.get(&turn))
+                .is_some_and(covered)
+        {
             return None;
         }
-        let next = match (self.cancelled, whole_thread) {
-            (Some(ParentStop::Session), _) | (Some(ParentStop::Report), false) => return None,
-            (_, true) => ParentStop::Session,
-            (None, false) => ParentStop::Report,
+        let next = if whole_thread {
+            for recipient in self.root.into_iter().chain(waiting) {
+                self.cancelled_turns.insert(recipient, ParentStop::Session);
+            }
+            ParentStop::Session
+        } else {
+            ParentStop::Turn
         };
-        if next == ParentStop::Session {
-            self.cancelled_turns.extend(self.root);
-            self.cancelled_turns.extend(waiting);
+        if let Some(turn) = turn {
+            self.cancelled_turns.insert(turn, next);
         }
         self.cancelled = Some(next);
         Some(next)
@@ -280,6 +291,26 @@ mod tests {
     use LaunchEvent::{Finished, Matched, Sent, Started};
 
     #[test]
+    fn a_restored_prompt_keeps_its_original_stop_scope_even_under_a_hold() {
+        for session in [false, true] {
+            for held in [false, true] {
+                let mut launches = SessionLaunches::default();
+                launches.reset_parent(Some(3));
+                if session {
+                    assert!(launches.cancel_parent(true, Some(3), None).is_some());
+                } else {
+                    launches.prompt_cancelled(3);
+                }
+                launches.reset_parent(Some(4));
+                assert!(launches.cancel_parent(false, Some(4), Some(3)).is_some());
+                launches.parent_finished(Some(3), held);
+                assert!(launches.cancel_parent(false, Some(3), None).is_none());
+                assert_eq!(launches.cancel_parent(true, None, None).is_some(), !session);
+            }
+        }
+    }
+
+    #[test]
     fn a_session_stop_follows_the_covered_turns_until_detach_or_reuse() {
         for held in [false, true] {
             for restored in [None, Some(3)] {
@@ -287,7 +318,7 @@ mod tests {
                 launches.reset_parent(Some(4));
                 assert!(matches!(
                     launches.cancel_parent(false, Some(4), Some(3)),
-                    Some(ParentStop::Report)
+                    Some(ParentStop::Turn)
                 ));
                 assert!(launches.cancel_parent(false, Some(4), Some(3)).is_none());
                 assert!(matches!(

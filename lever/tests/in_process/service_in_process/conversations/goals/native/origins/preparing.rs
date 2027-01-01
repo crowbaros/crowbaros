@@ -898,8 +898,16 @@ fn an_idle_parent_stop_retry_spares_a_later_turn_and_the_idle_session_after_it()
     assert_eq!(sent["turn"], 4, "{sent}");
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
     let calls = book.harness.take_calls();
-    assert!(calls.iter().any(|call| matches!(call, RecordedCall::SendPrompt { turn: 4, .. })));
-    assert!(!calls.iter().any(|call| matches!(call, RecordedCall::CancelSession { .. })));
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { turn: 4, .. }))
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
+    );
     assert_eq!(book.call(request.clone())["reply"], "ok");
     assert_eq!(parent_cancellations(&book), 0);
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
