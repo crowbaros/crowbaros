@@ -472,8 +472,10 @@ impl Store {
             self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             let assignment = self.parked_assignment(&wait.thread_id, None, Some(&wait.id))?;
             let claim = if let Some((target, folder)) = reminder {
-                let ReminderTarget::Assigned { owner, independent, .. } = target else {
-                    return Err("The reminder’s assignment changed.".into());
+                let (owner, independent) = match target {
+                    ReminderTarget::Assigned { owner, independent, .. } => (owner, *independent),
+                    ReminderTarget::Handoff { owner, .. } if folder.is_some() => (owner, true),
+                    _ => return Err("The reminder’s assignment changed.".into()),
                 };
                 if self.reminder_assignment(wait)?.as_ref() != Some(target)
                     || assignment != (!independent).then_some(owner.child.turn)
@@ -482,7 +484,7 @@ impl Store {
                 {
                     return Err("The reminder is no longer ready for this assignment.".into());
                 }
-                Some((owner, folder))
+                Some(&owner.task)
             } else {
                 None
             };
@@ -531,7 +533,7 @@ impl Store {
                         wait.thread_id,
                         wait.pending,
                         wait.turns as i64,
-                        claim.map(|(owner, _)| &owner.task)
+                        claim
                     ],
                 )
             }
@@ -543,7 +545,7 @@ impl Store {
             if let Some(assigned) = assignment {
                 self.bind_input_turn(&wait.thread_id, turn, assigned)?;
             }
-            if let Some((owner, folder)) = claim {
+            if let Some((ReminderTarget::Assigned { owner, .. }, folder)) = reminder {
                 self.conn
                     .query_row(
                         "INSERT INTO reminder_attempts(turn,wait_id,task,assigned,folder)

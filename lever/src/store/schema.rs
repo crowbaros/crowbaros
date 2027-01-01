@@ -434,7 +434,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM fleet_inbox WHERE task=t.id)
            AND NOT EXISTS (SELECT 1 FROM fleet_outbox WHERE task=t.id);
          CREATE TEMP VIEW reminder_promotions AS
-         SELECT p.child_thread,p.task_id,p.child_turn,
+         SELECT p.child_thread,p.task_id,p.child_turn,p.folder_id AS promotion_folder,
                 h.needs_handoff OR (h.session_instance IS NOT NULL AND h.session_instance<>h.harness_instance) AS needs_handoff,
                 p.limited_to='parent' AND p.fleet IS NULL AND p.cwd=h.cwd AND NOT h.archived AS current
          FROM promotions p JOIN threads h ON h.id=p.child_thread;
@@ -446,14 +446,14 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                              CASE WHEN p.current AND p.task_id=w.reminder_task THEN p.child_turn END
                          WHEN t.replaced_turn IS NULL AND NOT EXISTS (
                              SELECT 1 FROM meta WHERE key='task_retry:'||t.id) THEN t.child_turn END AS child_turn,
-                    p.child_thread IS NOT NULL AS independent,
+                    p.child_thread IS NOT NULL AS independent,p.promotion_folder,
                     (SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_revision:'||t.group_id) AS pause_revision,
                     coalesce(p.needs_handoff,t.needs_handoff) AS handoff
              FROM waits w LEFT JOIN meta m ON m.key='wait_source:'||w.id
              LEFT JOIN reminder_promotions p ON p.child_thread=w.thread_id
              LEFT JOIN local_reminder_tasks t ON t.id=w.reminder_task AND t.child_thread=w.thread_id AND p.child_thread IS NULL
              WHERE w.reminder_task IS NOT NULL
-         ) WHERE child_turn IS NULL OR NOT handoff;
+         ) WHERE child_turn IS NULL OR independent OR NOT handoff;
          CREATE TEMP VIEW unsent_reminders AS
          SELECT a.*,t.thread_id,t.turn_number,t.message,
                 EXISTS (SELECT 1 FROM reminder_promotions p WHERE p.current AND NOT p.needs_handoff AND p.child_thread=t.thread_id

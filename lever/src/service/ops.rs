@@ -71,7 +71,7 @@ pub(super) enum AutomaticWork<'a> {
     Queued(&'a str),
     Results(Option<&'a str>),
     Wait(Option<FolderFingerprint>),
-    Reminder(super::reminder::Check),
+    Reminder(Check, Option<&'a str>),
     Delivery { steering: bool },
 }
 
@@ -812,20 +812,23 @@ impl Service {
                 (Some(id), None, folder)
             }
             AutomaticWork::Results(group) => (None, group, None),
-            AutomaticWork::Delivery { .. } => (None, None, None),
-            AutomaticWork::Reminder(_) => (None, None, None),
+            AutomaticWork::Delivery { .. } | AutomaticWork::Reminder(..) => (None, None, None),
             AutomaticWork::Wait(folder) => (None, None, folder.map(QueuedFolder::Checked)),
         };
-        let home =
-            copy.is_none() && expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
+        let (reminder, handoff_folder) = match work {
+            AutomaticWork::Reminder(check, folder) => (Some(check), folder),
+            _ => (None, None),
+        };
+        let home = copy.is_none()
+            && expected.is_none()
+            && handoff_folder.is_none()
+            && meta.cwd == default_cwd()
+            && !self.has_project_capabilities();
         if home && recovery_group.is_none() {
             return StartFolder::Ready(None);
         }
         let start = AutomaticStart {
-            reminder: match work {
-                AutomaticWork::Reminder(check) => Some(check),
-                _ => None,
-            },
+            reminder,
             thread: thread.to_owned(),
             instance: meta.harness_instance.clone(),
             cwd: meta.cwd.clone(),
@@ -843,6 +846,15 @@ impl Service {
                 return StartFolder::Retry;
             }
             if copy.is_some() && (result.checked_copy.is_none() || result.matches().is_none()) {
+                return StartFolder::Changed;
+            }
+            if let Some(identity) = handoff_folder
+                && let Some(Ok(checked)) = &result.destination
+                && !checked
+                    .session
+                    .first()
+                    .is_some_and(|folder| folder.is(&start.cwd, identity))
+            {
                 return StartFolder::Changed;
             }
             let folder = (recovery_group.is_none() || result.destination.is_some())
@@ -868,6 +880,7 @@ impl Service {
                 return StartFolder::Retry;
             };
             (copy.is_some()
+                || handoff_folder.is_some()
                 || !roots.is_empty()
                 || self.has_project_capabilities()
                 || matches!(expected, Some(QueuedFolder::Checked(_))))
@@ -1468,10 +1481,14 @@ impl Service {
         let State::Checking(check) = state else {
             return None;
         };
+        let handoff_folder = match &key.target {
+            ReminderTarget::Handoff { folder_id, .. } => Some(folder_id.as_str()),
+            _ => None,
+        };
         let start_folder = self
             .recorded()
             .reminder_admission(&key.target)
-            .map(|()| self.automatic_folder(child, AutomaticWork::Reminder(check), checked));
+            .map(|()| self.automatic_folder(child, AutomaticWork::Reminder(check, handoff_folder), checked));
         let (folder, facts) = match start_folder {
             Err(facts) => (None, facts),
             Ok(StartFolder::Checking) => {
@@ -1551,6 +1568,9 @@ impl Service {
                     owner,
                     state,
                 }));
+                self.launch_recorded_turn(recorded, log)
+            }
+            (Effect::StartSession, Ok(recorded), ReminderTarget::Handoff { .. }) => {
                 self.launch_recorded_turn(recorded, log)
             }
             (_, Err(outcome), _) => outcome,

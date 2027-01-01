@@ -1873,7 +1873,8 @@ impl<'a> Recorded<'a> {
         use super::reminder::Facts;
         match target {
             ReminderTarget::Withdrawn => Err(Facts::Withdrawn),
-            ReminderTarget::Assigned {
+            ReminderTarget::Handoff { owner, .. }
+            | ReminderTarget::Assigned {
                 owner,
                 independent: true,
                 ..

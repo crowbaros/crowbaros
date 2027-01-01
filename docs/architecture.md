@@ -4202,8 +4202,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   the claim read the same `reminder_admissions` view. A retired session
   that needs a handoff or a pending harness move on an independent thread
   uses the existing handoff path. Missing or mismatched assignment evidence
-  cannot release the wait to that path. When the reminder itself moves
-  an independent thread, record the call only after the adapter returns.
+  cannot release the wait to that path. Verify a refusal is saved before
+  taking the wait off the pending list. Before claiming a handoff for an
+  independent teammate, check the folder identity saved on the promotion,
+  even outside a project. When the reminder itself moves an independent
+  thread, record the call only after the adapter returns.
   For a completed move, the promotion identifies the task and child.
   The thread and its live session identify the current harness.
 
@@ -4234,8 +4237,10 @@ from what [Lever supports today](../lever/README.md#delegate).
 
   Only a successful [conditional write](../lever/src/store/waits/reminders.rs)
   of intent lets the service call the harness. Make that write after the
-  final guards, immediately before the call. Only then mark the turn's
-  event baseline, update context usage and begin tracking the prompt.
+  final guards, immediately before the call. If the write skips a still
+  eligible turn, repeat the checks before trying again. Only a saved
+  intent lets Lever mark the turn's event baseline, update context usage
+  and begin tracking the prompt.
   On return, save the prompted receipt separately. If that write fails,
   the journal retries only the receipt. At startup, recheck a working
   claim with no intent or Stop. Explain a delay if the harness is unavailable.

@@ -10,6 +10,10 @@ pub(crate) enum ReminderTarget {
         independent: bool,
         pause_revision: Option<i64>,
     },
+    Handoff {
+        owner: AssignedTurn,
+        folder_id: String,
+    },
     Withdrawn,
 }
 
@@ -30,7 +34,7 @@ impl Store {
         }
         self.conn
             .query_row(
-                "SELECT a.task,a.child_turn,a.independent,a.pause_revision
+                "SELECT a.task,a.child_turn,a.independent,a.pause_revision,a.handoff,a.promotion_folder
                  FROM waits w JOIN reminder_admissions a ON a.id=w.id
                  WHERE w.id=?1 AND w.thread_id=?2
                    AND w.pending IS NOT NULL AND w.held IS NULL
@@ -40,14 +44,21 @@ impl Store {
                     let Some(turn) = row.get::<_, Option<i64>>(1)? else {
                         return Ok(ReminderTarget::Withdrawn);
                     };
-                    Ok(ReminderTarget::Assigned {
-                        owner: AssignedTurn {
-                            task: row.get(0)?,
-                            child: TaskChild {
-                                thread: wait.thread_id.clone(),
-                                turn: turn as u64,
-                            },
+                    let owner = AssignedTurn {
+                        task: row.get(0)?,
+                        child: TaskChild {
+                            thread: wait.thread_id.clone(),
+                            turn: turn as u64,
                         },
+                    };
+                    if row.get::<_, bool>(4)? {
+                        return Ok(ReminderTarget::Handoff {
+                            owner,
+                            folder_id: row.get(5)?,
+                        });
+                    }
+                    Ok(ReminderTarget::Assigned {
+                        owner,
                         independent: row.get(2)?,
                         pause_revision: row.get(3)?,
                     })

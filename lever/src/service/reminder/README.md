@@ -8,7 +8,7 @@ reopening the same database. A call says nothing about what a provider did.
 | What happens | What to observe |
 | --- | --- |
 | The reminder comes due | A pending wait survives a slow or timed-out admission check and a failed claim. Only that occurrence can start a turn. |
-| The assignment disappears or changes during admission | Hold the occurrence with the reason `assignment-changed`. The drawer and terminal explain why the reminder will not be sent. A later message cannot lift that hold. Even if Lever restarts before the reply or fails to save the hold, two restarts leave no reminder turn or prompt. |
+| The assignment disappears or changes during admission | Hold the occurrence with the reason `assignment-changed`. The drawer and terminal explain why the reminder will not be sent. A later message cannot lift that hold. A skipped hold write leaves the wait pending for retry. Even if Lever restarts before the reply or fails to save the hold, two restarts leave no reminder turn or prompt. |
 | A personal message releases a usable wait from a finished, stopped assignment | Clear the task ID and assignment link together. If the write fails, retain both until it succeeds. The released wait can start an ordinary turn after restart. |
 | The group pauses and resumes during admission | A reply from before Pause can neither claim the wait nor hold it for a folder change. Require a fresh check even if the same folder is back. |
 | Group Stop cannot save the hold for a finished member | The wait stays pending and no turn starts. Once the write succeeds the same wait stays held through two restarts. |
@@ -16,7 +16,7 @@ reopening the same database. A call says nothing about what a provider did.
 | The parent starts another turn, including a personal message | With the same assignment and current access, finish checking the current folders and send once to the original child. |
 | The person makes the teammate independent during admission or after claim | Discard the old check. Keep the wait or the same turn only for the matching promotion. Verify the child's own access and the promotion's folder before sending once, even after restart. |
 | The assignment changes, an attached ancestor is retried or replaced, or access is withdrawn | Refuse the original attempt with a reason. No child receives it. The replacement keeps its own retry. |
-| The person switches an independent teammate to another harness | Keep the reminder with that child. A pending move uses the handoff path. After a completed move, check the new session and the original promotion. Send once on the selected harness and retain the receipt across two restarts. |
+| The person switches an independent teammate to another harness | Keep the reminder with that child. A pending move uses the handoff path only after checking the promotion’s folder. A different folder at the same path leaves the wait held, even outside a project. After a completed move, check the new session and the original promotion. Send once on the selected harness and retain the receipt across two restarts. |
 | The harness starts its own turn during a check | Discard that check. When the harness finishes, require a fresh reply before sending once. |
 | All folder workers are busy, or Lever cannot read the reserved folders or a note’s access | Keep the same turn unsent. Once the check can run, verify again and deliver once. |
 | Lever cannot read the session during a folder check or restart | Keep the unsent turn. Verify it again and deliver once when the record is readable. |
@@ -25,7 +25,7 @@ reopening the same database. A call says nothing about what a provider did.
 | A check arrives late or twice, even during another check on the same turn | It cannot release, cancel or consume the new check. |
 | The assignment pauses | Wait for resume and fresh checks. A retry already due wakes the service on resume. Missing evidence, a timeout and a failed write each have their own reason. None permits a send. |
 | Stop covers this run | Block delivery even while saving Stop. Acknowledge only a saved Stop. Retain the stopped reason. Stop for an earlier run leaves this one alone. |
-| A final guard defers or refuses, or saving intent fails | No prompt, no receipt and no new event baseline for the turn. Context usage stays fresh. A temporary problem can clear without losing the reminder. |
+| A final guard defers or refuses, or saving intent fails | No prompt, no receipt and no new event baseline for the turn. Context usage stays fresh. If SQLite skips the write on an eligible turn, check again before sending. |
 | Restart before intent | Recheck the same unsent turn. With successful checks and writes it reaches the original teammate once. |
 | Restart after intent, before or after the call, without a receipt | Show that delivery is uncertain, even if the turn was stopped. Never send it again automatically. |
 | The call returns but saving the receipt fails | While running, retry the receipt alone. A recorded send stays recorded. |
