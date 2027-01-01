@@ -866,6 +866,55 @@ fn losing_the_original_assignment_during_admission_holds_the_occurrence() {
     }
 }
 
+fn lost_assignment_after_restart(failed_hold: bool) {
+    let (mut plan, _, child) = nested_group();
+    due(&mut plan, &child);
+    let release = hold_admission(&mut plan, &child);
+    let pair = &mut plan.working.pair;
+    assert_eq!(
+        pair.db
+            .execute("DELETE FROM meta WHERE key GLOB 'wait_source:*'", [])
+            .unwrap(),
+        1
+    );
+    if failed_hold {
+        fail_write(&plan, "UPDATE OF held ON waits WHEN NEW.held='assignment-changed'");
+        release(&mut plan.working.pair.service);
+        let log = plan.working.pair._dir.0.join("lever.log");
+        drive(&mut plan, "the refusal write fails", |_| {
+            std::fs::read_to_string(&log).unwrap().contains("reminder write fault")
+        });
+        restore_writes(&plan);
+    }
+    assert_eq!(
+        plan.working
+            .pair
+            .count("waits WHERE held IS NULL AND pending IS NOT NULL"),
+        1
+    );
+    assert!(recipients(&plan).is_empty());
+    for _ in 0..2 {
+        plan = crash(plan);
+        drive(&mut plan, "the original occurrence is held", |p| {
+            p.working.pair.count("waits WHERE held IS NULL") == 0
+        });
+        assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+        assert!(recipients(&plan).is_empty());
+        let waits = by_person(&mut plan.working.pair, &json!({"op":"waits","thread":child}));
+        assert_eq!(waits["waits"][0]["held"], "assignment-changed", "{waits}");
+    }
+}
+
+#[test]
+fn a_missing_assignment_cannot_become_a_personal_wait_after_restart_during_admission() {
+    lost_assignment_after_restart(false);
+}
+
+#[test]
+fn a_missing_assignment_cannot_become_a_personal_wait_after_a_failed_hold_write() {
+    lost_assignment_after_restart(true);
+}
+
 #[test]
 fn replacing_an_ancestor_withdraws_authority_for_the_held_reminder() {
     for retry in [false, true] {
