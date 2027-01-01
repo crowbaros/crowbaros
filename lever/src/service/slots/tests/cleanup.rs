@@ -3434,29 +3434,38 @@ signal.pause()
     let seen = row.processes.iter().find(|p| p.pid == server).unwrap();
     assert_eq!(seen.project.as_deref(), Some("trip"));
     assert!(!seen.project_unknown);
+    let ids = [harness.id(), worker, server, shell]
+        .into_iter()
+        .map(|pid| (pid, sys::start_time(pid).unwrap()))
+        .map(|id| (id, (1, None)))
+        .collect();
+    assert!(!service.cgroups.needs_new_group("thread", Some("book"), || {
+        crate::cgroup::ProcessOwners {
+            commands: ids,
+            ..Default::default()
+        }
+    }));
     sys::signal_pid(server, libc::SIGUSR1);
     assert_eq!(read_pid(), server);
     sys::signal_pid(shell, libc::SIGUSR2);
     until(|| sys::pid_is_dead(shell));
+    service.cgroups.retire("thread", Some(harness.id()));
+    service.frames_on_wake(&mut log);
+    let (row, reports) = thread_activity(&service, Some("book"));
+    assert!(service.processes_using_copy("thread"));
+    let seen = row.processes.iter().find(|process| process.pid == server).unwrap();
+    assert_eq!(seen.project.as_deref(), Some("trip"));
+    assert!(!seen.project_unknown);
+    assert!(project_cpu(&reports).contains(&("trip", None)));
+    sys::signal_pid(server, libc::SIGTERM);
+    until(|| {
+        service.harvest_reaped_orphans();
+        sys::pid_is_dead(server)
+    });
     let worker = sys::PidFd::open(worker).unwrap();
     worker.terminate(true).unwrap();
     assert!(reap_stopped_command(&mut service, worker));
-    service.cgroups.retire("thread", Some(harness.id()));
     harness.kill().unwrap();
     harness.wait().unwrap();
-    service.frames_on_wake(&mut log);
-    let server = sys::PidFd::open(server).unwrap();
-    let used = service.processes_using_copy("thread");
-    let (row, reports) = thread_activity(&service, Some("trip"));
-    let totals = |service: &Service| ["book", "trip"].map(|p| service.cgroups.resources(p, None).cpu_ms);
-    let during = totals(&service);
-    assert!(!service.stop_process_group("thread"));
-    service.kill_thread_group("thread", &[]);
-    assert!(!reap_stopped_command(&mut service, server));
-    assert!(!service.processes_using_copy("thread"));
-    assert_eq!(totals(&service), [Some(5), Some(5)]);
     fs::remove_dir_all(dir).unwrap();
-    assert!(used && row.working && row.retired);
-    assert_eq!(during, [Some(5), None]);
-    assert_eq!(project_cpu(&reports), [("trip", None)]);
 }

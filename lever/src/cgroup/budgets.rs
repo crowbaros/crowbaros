@@ -1048,11 +1048,20 @@ impl CgroupManager {
             }
             if let Some((_, source)) = private.filter(|(session, _)| process.session == *session) {
                 history.commands().entry(id).or_insert(source);
-            } else if !self
-                .record_command_branch(thread, history, process, None)
-                .is_ok_and(|branch| matches!(branch, CommandBranch::Recorded | CommandBranch::EarlierPeer))
-            {
-                unresolved.entry(process.group).or_default().push(process.member());
+            } else {
+                let recorded = self
+                    .record_command_branch(thread, history, process, None)
+                    .is_ok_and(|branch| match branch {
+                        CommandBranch::Recorded => true,
+                        CommandBranch::EarlierPeer => matches!(
+                            self.registered_owner(process.member(), None),
+                            Ok(Some(owner)) if owner == thread
+                        ),
+                        CommandBranch::Unresolved => false,
+                    });
+                if !recorded {
+                    unresolved.entry(process.group).or_default().push(process.member());
+                }
             }
         }
         for (pid, observed) in unresolved {
@@ -1083,7 +1092,10 @@ impl CgroupManager {
             for seen in observed {
                 let identity = (seen.pid, seen.started);
                 group.members.insert(identity);
-                if let Some(origin) = origins.get(&identity) {
+                if let Some(origin) = origins
+                    .get(&identity)
+                    .or_else(|| history.earlier.get(&identity).map(|process| &process.origin))
+                {
                     group.sources.insert(CommandSource {
                         root: identity,
                         session: seen.session,
