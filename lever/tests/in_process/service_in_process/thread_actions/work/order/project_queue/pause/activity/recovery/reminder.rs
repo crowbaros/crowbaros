@@ -398,12 +398,79 @@ fn making_the_recipient_independent_requires_a_fresh_check_on_the_same_turn() {
     }
 }
 
-#[test]
-fn a_late_access_report_cannot_widen_the_promoted_reminder() {
+fn codex_reminder() -> (Plan, String) {
     let mut plan = Plan::new(FULL, "group", &[assign("codex")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, "gpt");
     due(&mut plan, &child);
+    (plan, child)
+}
+
+#[test]
+fn withdrawing_access_blocks_the_reminder_and_requires_a_new_choice() {
+    for independent in [false, true] {
+        for opening in [false, true] {
+            let (mut plan, child) = codex_reminder();
+            let mut check = hold(&mut plan, &child);
+            if independent {
+                promote_reminder(&mut plan, &child);
+                check(&mut plan);
+                check = hold(&mut plan, &child);
+            }
+            let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
+            if opening {
+                plan = crash(plan);
+                let pair = &mut plan.working.pair;
+                drive_harness_start(&mut pair.service, &mut pair.log, &child);
+                pair.harness.push_event(HarnessEvent::Initialized);
+                pair.service.on_harness_readable_for(&key, &mut pair.log);
+            }
+            let configured = plan.working.text("SELECT mode FROM threads WHERE id=?1", &child);
+            assert_eq!(configured, "unrestricted");
+            let pair = &mut plan.working.pair;
+            pair.harness.push_event(HarnessEvent::AccessChanged {
+                source: None,
+                thread_id: child.clone(),
+                session_id: (!opening).then(|| child.clone()),
+                mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),
+                configured,
+            });
+            if opening {
+                pair.harness.push_event(HarnessEvent::SessionFailed {
+                    thread_id: child.clone(),
+                    turn: 2,
+                    failure: "Codex could not confirm access.".into(),
+                    no_models: false,
+                });
+            }
+            pair.service.on_harness_readable_for(&key, &mut pair.log);
+            if !opening {
+                check(&mut plan);
+                check(&mut plan);
+            }
+            let pair = &mut plan.working.pair;
+            pair.harness.push_event(HarnessEvent::Exited);
+            pair.service.on_harness_readable_for(&key, &mut pair.log);
+            for restart in 0..=2 {
+                if restart > 0 {
+                    plan = crash(plan);
+                    plan.wake();
+                }
+                let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
+                assert_eq!(history["mode"], "choose-access", "{independent} {opening}");
+                assert!(recipients(&plan).is_empty());
+                evidence(&plan, &child, Unsent);
+                let message = json!({"op":"send","thread":child,"text":"Carry on."});
+                let reply = person(&mut plan.working.pair, &message);
+                assert_eq!(reply["code"], "invalid-mode", "{reply}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_late_access_report_cannot_widen_the_promoted_reminder() {
+    let (mut plan, child) = codex_reminder();
     let mut old = hold(&mut plan, &child);
     let mode = "SELECT mode FROM threads WHERE id=?1";
     let before = plan.working.text(mode, &child);

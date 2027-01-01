@@ -22,6 +22,7 @@ reopening the same database. A call says nothing about what a provider did.
 | All folder workers are busy, or Lever cannot read the reserved folders or a note’s access | Keep the same turn unsent. Once the check can run, verify again and deliver once. |
 | Lever cannot read the session during a folder check or restart | Keep the unsent turn. Verify it again and deliver once when the record is readable. |
 | The saved and live sessions disagree, or the harness cannot confirm access or Model | Preserve the reason and send nothing. |
+| Codex withdraws access during startup or a live folder check | For an attached or independent teammate, record `choose-access`. Duplicate replies cannot send the reminder. A message without a new choice is refused, including after two restarts. |
 | The harness is switched off during recovery | Explain the delay once on that turn. Leave it unsent until the harness is available and the checks pass. |
 | A check arrives late or twice, even during another check on the same turn | It cannot release, cancel or consume the new check. |
 | The assignment pauses | Wait for resume and fresh checks. A retry already due wakes the service on resume. Missing evidence, a timeout and a failed write each have their own reason. None permits a send. |
