@@ -4,17 +4,17 @@ const NOTE: &str = "Check the chapter.";
 const UNCERTAIN: &str = "Lever couldn’t confirm whether this reminder was sent. It won’t be sent again automatically.";
 
 fn crash(plan: Plan) -> Plan {
-    reopen(plan, |_| {})
+    reopen(plan, HarnessKind::OpenCode, |_| {})
 }
 
-fn reopen(mut plan: Plan, before_restore: impl FnOnce(&rusqlite::Connection)) -> Plan {
+fn reopen(mut plan: Plan, kind: HarnessKind, before_restore: impl FnOnce(&rusqlite::Connection)) -> Plan {
     let mut pair = plan.working.pair;
     drop(pair.service);
     let store = Store::open(std::path::Path::new(pair.db.path().unwrap()), unix_now()).unwrap();
     before_restore(&pair.db);
     pair.harness = FakeHarnessHandle::new(full_capabilities());
     pair.service = serve_fleet(
-        HarnessKind::OpenCode,
+        kind,
         store,
         &pair.harness,
         pair.fulcrum.sock.clone(),
@@ -1547,6 +1547,19 @@ fn an_independent_reminder_needs_confirmation_of_its_narrower_access() {
     }
 }
 
+fn schedule_job(plan: &mut Plan, child: &str) {
+    let pair = &mut plan.working.pair;
+    pair.harness.set_pending_schedule(Some(child.to_owned()));
+    pair.harness.buffer_events(
+        child,
+        [HarnessEvent::TextChunk {
+            thread_id: child.to_owned(),
+            text: String::new(),
+        }],
+    );
+    pair.service.on_harness_readable(&mut pair.log);
+}
+
 fn scheduled_claim(independent: bool, before_claim: bool) -> (Plan, String) {
     let (mut plan, _, child) = nested_group();
     if before_claim {
@@ -1555,16 +1568,7 @@ fn scheduled_claim(independent: bool, before_claim: bool) -> (Plan, String) {
     due(&mut plan, &child);
     let _held = hold(&mut plan, &child);
     if !before_claim {
-        let pair = &mut plan.working.pair;
-        pair.harness.set_pending_schedule(Some(child.clone()));
-        pair.harness.buffer_events(
-            &child,
-            [HarnessEvent::TextChunk {
-                thread_id: child.clone(),
-                text: String::new(),
-            }],
-        );
-        pair.service.on_harness_readable(&mut pair.log);
+        schedule_job(&mut plan, &child);
     }
     assert_eq!(plan.working.pair.count("ignored_sessions WHERE reason='scheduled'"), 1);
     if independent {
@@ -1621,7 +1625,7 @@ fn an_independent_claim_outlives_a_session_with_a_job() {
 #[test]
 fn an_unreadable_history_cannot_lose_the_retired_session_claim() {
     let (plan, child) = scheduled_claim(false, false);
-    let mut plan = reopen(plan, |db| {
+    let mut plan = reopen(plan, HarnessKind::OpenCode, |db| {
         db.execute_batch("ALTER TABLE notes RENAME COLUMN plain_text TO unavailable")
             .unwrap();
     });
@@ -1697,4 +1701,62 @@ fn a_skipped_handoff_cannot_retire_the_session_of_an_unsent_reminder() {
 #[test]
 fn a_skipped_session_reset_cannot_retire_the_session_of_an_unsent_reminder() {
     skipped_retirement("UPDATE OF harness_session_id ON threads WHEN NEW.harness_session_id IS NULL");
+}
+
+#[test]
+fn a_retired_session_needs_its_history_when_the_person_chooses_access() {
+    let mut plan = Plan::on(parent_on(HarnessKind::ClaudeCode, FULL), "group", &[assign("fake")]);
+    let child = plan.child(0).unwrap();
+    plan.working.opens(&child, 1, MODEL);
+    set_reminder(&mut plan, &child);
+    plan.working.finishes(&child, 1);
+    plan.working
+        .pair
+        .db
+        .execute("UPDATE threads SET mode='auto' WHERE id=?1", [&child])
+        .unwrap();
+    make_due(&plan, &child);
+    let mut plan = reopen(plan, HarnessKind::ClaudeCode, |_| {});
+    drive(&mut plan, "the reminder claims its turn", |p| {
+        p.working.pair.count("turns WHERE origin='wait' AND state='working'") == 1
+    });
+    open_on(&mut plan.working, &child, &child, "auto", MODEL);
+    plan.working.pair.selected(HarnessEvent::ModeSetFailed {
+        thread_id: child.clone(),
+        turn: Some(2),
+        message: "Auto is unavailable.".into(),
+    });
+    let request = plan.working.text(
+        "SELECT id FROM requests WHERE thread_id=?1 AND kind='choose-access' AND state='waiting'",
+        &child,
+    );
+    schedule_job(&mut plan, &child);
+    assert_eq!(plan.working.pair.count("ignored_sessions WHERE reason='scheduled'"), 1);
+    let mut plan = reopen(plan, HarnessKind::ClaudeCode, |db| {
+        assert_eq!(
+            db.execute(
+                "UPDATE turns SET message=CAST(message AS BLOB) WHERE thread_id=?1 AND turn_number=1",
+                [&child],
+            )
+            .unwrap(),
+            1
+        );
+    });
+    evidence(&plan, &child, Unsent);
+    assert!(recipients(&plan).is_empty());
+    let pair = &mut plan.working.pair;
+    pair.db
+        .execute(
+            "UPDATE turns SET message=CAST(message AS TEXT) WHERE thread_id=?1 AND turn_number=1",
+            [&child],
+        )
+        .unwrap();
+    pair.service.start_again_after(Duration::from_secs(3), &mut pair.log);
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"ask-first"});
+    let chosen = person(pair, &answer);
+    assert_eq!(chosen["reply"], "ok", "{chosen}");
+    open_on(&mut plan.working, &child, "fresh", "ask-first", MODEL);
+    sent(&mut plan, &child);
+    assert!(plan.working.prompt_in(&child, 2).unwrap().contains("<thread-history"));
+    survives(plan, &child, "interrupted", Recorded);
 }
