@@ -191,8 +191,50 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
                 .unwrap();
         }
         let chosen = store.standing_choices("parent", 1).unwrap();
-        let found: Vec<_> = chosen.iter().map(|choice| choice.target.access).collect();
+        let found: Vec<_> = chosen
+            .iter()
+            .map(|choice| choice.effective(&chosen).target.access)
+            .collect();
+        assert!(chosen.iter().any(|choice| choice.target.access.exceeds(lower)));
         assert_eq!(found, [lower; 2], "{one} {two}");
+    }
+}
+
+#[test]
+fn a_selection_changed_before_the_transaction_cannot_overwrite_a_retry_or_replacement() {
+    for retry in [false, true] {
+        let store = store_in_temp("choice-admission");
+        begin_thread(&store, "parent", "Check");
+        let prior = launch(&store, &task(), "reader");
+        store.finish_turn("reader", 1, &TurnState::Failed, None, 13).unwrap();
+        store.finish_task("reader", 1, 13).unwrap();
+        let mut request = task();
+        request.key = "again".into();
+        let evidence = store.assignment_evidence("parent", 1, 1).unwrap();
+        assert_eq!(evidence.saved[0].task, prior);
+        request.evidence = Some(Box::new(evidence));
+        if retry {
+            request.retries.insert(0, prior.clone());
+        } else {
+            request.replaces.push(prior.clone());
+        }
+        assert_eq!(
+            store
+                .conn
+                .execute("UPDATE tasks SET limited_to='files-only' WHERE id=?1", [&prior])
+                .unwrap(),
+            1
+        );
+        let plan = limited("next", DelegateAccess::Commands);
+        assert!(
+            store
+                .begin_group(&request, &folder(), &[plan], admission(false, 14))
+                .is_err()
+        );
+        let choices = store.standing_choices("parent", 1).unwrap();
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].retry_available());
+        assert!(store.prior_group(&request).unwrap().is_none());
     }
 }
 

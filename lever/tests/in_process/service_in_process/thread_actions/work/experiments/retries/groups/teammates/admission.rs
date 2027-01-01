@@ -99,6 +99,34 @@ fn a_retry_or_replacement_requires_the_original_task_to_stand_at_admission() {
     }
 }
 
+#[test]
+fn an_unchanged_access_label_cannot_cover_a_different_grant() {
+    for during_checks in [false, true] {
+        let reader = asking::asks("opencode", "files-only");
+        let writer = asking::asks("opencode", "parent");
+        let mut work = failed_group(&[reader, writer.clone()]);
+        let card = group_card(&mut work, "replace", &[writer.clone(), writer]);
+        if during_checks {
+            assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+        }
+        assert_eq!(
+            work.pair
+                .db
+                .execute(
+                    "UPDATE tasks SET limited_to='commands' WHERE state='failed' AND limited_to='parent'",
+                    [],
+                )
+                .unwrap(),
+            1
+        );
+        if !during_checks {
+            assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+        }
+        nothing_admitted(&mut work, 2);
+        assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 0);
+    }
+}
+
 fn working_reader() -> (Working, String) {
     let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
     let choice = asking::asks("opencode", "files-only");

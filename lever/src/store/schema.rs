@@ -606,7 +606,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TRIGGER forget_task_choices AFTER DELETE ON main.tasks
          BEGIN
              DELETE FROM meta WHERE key IN ('task_role:'||OLD.id,'task_retry:'||OLD.id,'refused_system_copy:'||OLD.id,
-                                          'message_member:'||OLD.id);
+                                          'message_member:'||OLD.id,'task_replaced_by:'||OLD.id);
          END;
          CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
          BEGIN

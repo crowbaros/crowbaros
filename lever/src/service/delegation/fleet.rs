@@ -1,7 +1,7 @@
 use super::super::delegate_access::exceeds_giver;
 use super::{
-    AssignmentCheck, DelegateGroup, DelegatePlan, DelegatePlans, DelegateRequester, DelegateUse, FolderRules,
-    ProjectCheck, ProjectResult, RequestOutcome, Service, ThreadMeta, refused,
+    AssignmentCheck, DelegateGroup, DelegatePlan, DelegatePlans, DelegateUse, FolderRules, ProjectCheck, ProjectResult,
+    RequestOutcome, Service, ThreadMeta, refused,
 };
 use crate::fleet::IncomingTask;
 use crate::store::{FleetGroup, OutgoingTask};
@@ -74,7 +74,7 @@ impl Service {
             }
             let proposed = match &request.fleet {
                 Some(FleetGroup::Incoming { work, .. }) if incoming.is_some() && work.access.limited() => {
-                    self.propose(&DelegateRequester::Person, &parent, &request, None)?
+                    self.propose_for_person(&parent, &request)?
                 }
                 Some(FleetGroup::Outgoing(_)) if incoming.is_none() => Vec::new(),
                 _ => return Err(refused("Choose a read-only target on a paired machine.")),
@@ -92,6 +92,7 @@ impl Service {
                 caller: None,
                 request: Box::new(request),
                 proposed,
+                reviewed: None,
                 allowed: true,
                 folders: self.folder_rules(cwd),
                 targets: None,

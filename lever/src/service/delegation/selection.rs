@@ -1,43 +1,104 @@
-use super::super::proposed::{Given, Place, Proposed};
+mod replacements;
+
+use super::super::proposed::{Given, Place, Proposed, ReviewedChoices};
+use super::super::record::AssignmentChoices;
 use super::super::wire::RequestOutcome;
 use super::{Service, storage};
-use crate::store::{DelegateGroup, StandingChoice};
+use crate::store::{DelegateGroup, RefusedLimit, StandingChoice};
 use crowbar_protocol::lever::{Assignment, DelegateAccess, LaunchWorkspace, SavedChoice, SavedMember, TurnDelegate};
+use std::collections::BTreeMap;
 
 pub(super) fn in_system_copy(choice: &Assignment, shown: Option<&Place>) -> bool {
     matches!(choice.workspace, Some(LaunchWorkspace::SystemCopy {})) || shown == Some(&Place::SystemCopy)
 }
 
-pub(super) enum Selection {
-    Current(u64, Box<TurnDelegate>),
-    Earlier(Vec<StandingChoice>),
-}
-
 #[derive(Default)]
-pub(super) struct ChosenTargets {
-    limits: Vec<TurnDelegate>,
-    standing: Vec<StandingChoice>,
+pub(super) struct ChosenTargets<'a> {
+    limits: &'a [TurnDelegate],
+    ordinary_limits: &'a [(String, RefusedLimit)],
+    standing: &'a [StandingChoice],
+    available: Vec<&'a StandingChoice>,
 }
 
-impl ChosenTargets {
-    pub(super) fn take_access(
-        &mut self,
+impl AssignmentChoices {
+    pub(in crate::service) fn review(&self) -> Box<ReviewedChoices> {
+        Box::new(self.clone())
+    }
+
+    fn was_replaced(&self, id: &str) -> bool {
+        self.saved.iter().any(|item| item.task == id && item.replaced)
+    }
+
+    pub(super) fn same_grant(&self, review: &ReviewedChoices, id: &str) -> bool {
+        let current = self.evidence.saved.iter().find(|item| item.task == id);
+        let earlier = review.evidence.saved.iter().find(|item| item.task == id);
+        current.zip(earlier).is_some_and(|(a, b)| a.same_grant(b))
+    }
+
+    pub(in crate::service) fn matches_review(&self, review: &ReviewedChoices, replaces: &[String]) -> bool {
+        self.evidence.source == review.evidence.source
+            && self.evidence.current == review.evidence.current
+            && review.pending.covers(&self.pending)
+            && review.evidence.limits.ordinary.iter().all(|entry| {
+                entry.1.kept.as_ref().is_none_or(|task| !replaces.contains(task))
+                    || self.evidence.limits.ordinary.contains(entry)
+            })
+            && replaces.iter().all(|id| {
+                self.same_grant(review, id)
+                    || self.evidence.limits.ordinary.iter().any(|entry| {
+                        &entry.0 == id
+                            && review
+                                .evidence
+                                .limits
+                                .ordinary
+                                .iter()
+                                .all(|seen| seen.0 != entry.0 || seen == entry)
+                            && self.kept_choice(&entry.1, replaces).is_some()
+                    })
+            })
+    }
+
+    fn kept_choice(&self, limit: &RefusedLimit, replaces: &[String]) -> Option<&StandingChoice> {
+        let kept = limit.kept.as_ref()?;
+        self.saved.iter().find(|choice| {
+            &choice.task == kept
+                && replaces.contains(kept)
+                && !choice.system_copy
+                && choice.remote.is_none()
+                && choice.matches_limit(&limit.target)
+        })
+    }
+
+    pub(super) fn targets(&self) -> ChosenTargets<'_> {
+        let limits = match &self.evidence.current {
+            Some((_, target)) => std::slice::from_ref(target.as_ref()),
+            None => self.evidence.limits.report.as_slice(),
+        };
+        ChosenTargets {
+            limits,
+            ordinary_limits: &self.evidence.limits.ordinary,
+            standing: &self.evidence.saved,
+            available: self
+                .saved
+                .iter()
+                .filter(|item| item.remote.is_none() && !self.in_use.contains(&item.task))
+                .collect(),
+        }
+    }
+}
+
+impl ChosenTargets<'_> {
+    pub(super) fn access(
+        &self,
         request: &DelegateGroup,
         index: usize,
-        place: Option<&Place>,
-    ) -> Option<DelegateAccess> {
+        shown: Option<&Proposed>,
+    ) -> (Option<DelegateAccess>, Option<usize>) {
         let choice = &request.assignments[index];
-        let retry = if in_system_copy(choice, place)
-            && let Some(item) = self
-                .standing
-                .iter_mut()
-                .find(|item| item.system_copy && !item.retried && matches_retry(request, &item.target, index, None))
-        {
-            item.retried = true;
-            true
-        } else {
-            false
-        };
+        let candidate = retry_index(&self.available, request, index, shown);
+        let source = candidate.map(|at| self.available[at]);
+        let copy_retry = source.is_some_and(|item| item.system_copy);
+        let applies = |item: &StandingChoice| source.is_none_or(|next| item.applies_to(next));
         let same_role = |target: &TurnDelegate| {
             target.saved.as_ref().is_some_and(|saved| {
                 saved.members.iter().any(|member| {
@@ -46,8 +107,22 @@ impl ChosenTargets {
                 })
             })
         };
-        let standing = self.standing.iter().filter(|item| !retry || item.system_copy);
-        let targets = self.limits.iter().chain(
+        let standing = self
+            .standing
+            .iter()
+            .filter(|item| item.remote.is_none() && (!copy_retry || item.system_copy) && applies(item));
+        let ordinary = self
+            .ordinary_limits
+            .iter()
+            .filter(|_| !copy_retry)
+            .filter(|(_, limit)| {
+                self.standing
+                    .iter()
+                    .find(|item| limit.kept.as_ref() == Some(&item.task))
+                    .is_none_or(|item| applies(item))
+            })
+            .map(|(_, limit)| &limit.target);
+        let targets = self.limits.iter().chain(ordinary).chain(
             standing
                 .clone()
                 .filter(|item| {
@@ -60,28 +135,79 @@ impl ChosenTargets {
                 .map(|item| &item.target),
         );
         let named = targets.clone().any(same_role);
-        targets
+        let access = targets
             .filter(|target| !named || target.saved.is_none() || same_role(target))
             .filter_map(|target| target.chosen_access(choice))
-            .reduce(|one, other| if one.exceeds(other) { other } else { one })
+            .reduce(|one, other| if one.exceeds(other) { other } else { one });
+        (access, candidate)
+    }
+
+    pub(super) fn start(&mut self, candidate: Option<usize>) {
+        if let Some(index) = candidate {
+            self.available.remove(index);
+        }
+    }
+}
+
+impl AssignmentChoices {
+    pub(super) fn pending_retry(&self, retries: &BTreeMap<usize, String>) -> bool {
+        retries.values().any(|task| self.in_use.contains(task))
+    }
+
+    pub(super) fn can_retry(&self, request: &DelegateGroup, retries: &BTreeMap<usize, String>) -> bool {
+        !request.is_outgoing() && !retries.is_empty() && !self.pending_retry(retries)
+    }
+
+    pub(super) fn selection_current(
+        &self,
+        request: &mut DelegateGroup,
+        proposed: &[Proposed],
+        reviewed: Option<&ReviewedChoices>,
+    ) -> bool {
+        if request.message_choice != self.evidence.current {
+            return false;
+        }
+        if let Some(review) = reviewed {
+            if !self.check_refused_limits(request, reviewed) {
+                return false;
+            }
+            self.reconcile_limits(request);
+            if !self.matches_review(review, &request.replaces) {
+                return false;
+            }
+        } else if !self.pending.is_empty() {
+            return false;
+        }
+        if let Some((_, requested)) = &self.evidence.current {
+            return reviewed.is_some() || !request.is_outgoing() && matches_choice(request, proposed, requested);
+        }
+        let retries = self.retries(request, proposed);
+        if !request.retries.is_empty() {
+            return request.retries == retries
+                && self.can_retry(request, &retries)
+                && request.evidence.as_ref().is_some_and(|expected| {
+                    retries.values().all(|id| {
+                        let current = self.evidence.saved.iter().find(|item| &item.task == id);
+                        let earlier = expected.saved.iter().find(|item| &item.task == id);
+                        current.is_some() && current == earlier
+                    })
+                });
+        }
+        if reviewed.is_none() {
+            return self.saved.is_empty();
+        }
+        retries.values().all(|task| request.replaces.contains(task))
     }
 }
 
 impl Service {
-    pub(super) fn chosen_targets(&self, request: &DelegateGroup) -> Result<ChosenTargets, RequestOutcome> {
-        let record = self.recorded();
-        if let Some((_, target)) = record.turn_delegate(&request.thread, request.turn).map_err(storage)? {
-            return Ok(ChosenTargets {
-                limits: vec![target],
-                standing: Vec::new(),
-            });
-        }
-        let limits = record.report_limits(&request.thread, request.turn).map_err(storage)?;
-        let mut standing = record
-            .standing_choices(&request.thread, request.turn)
-            .unwrap_or_default();
-        standing.retain(|item| item.remote.is_none());
-        Ok(ChosenTargets { limits, standing })
+    pub(super) fn assignment_selection(&self, request: &DelegateGroup) -> Result<AssignmentChoices, RequestOutcome> {
+        let mut choices = self
+            .recorded()
+            .assignment_choices(&request.thread, request.turn)
+            .map_err(storage)?;
+        choices.in_use.extend(self.pending_choices_for(request).cloned());
+        Ok(choices)
     }
 }
 
@@ -100,13 +226,21 @@ fn matches_team(saved: &SavedChoice, request: &DelegateGroup) -> bool {
 fn matches_member(request: &DelegateGroup, pick: &SavedMember, index: usize, proposed: Option<&Proposed>) -> bool {
     let choice = &request.assignments[index];
     pick.matches(choice)
-        && pick.mode.as_ref().is_none_or(
-            |mode| matches!(proposed, Some(Proposed::Start {given: Given::Parent(actual), ..}) if actual == mode),
-        )
+        && pick.mode.as_ref().is_none_or(|mode| {
+            proposed.is_none_or(
+                |member| matches!(member, Proposed::Start {given: Given::Parent(actual), ..} if actual == mode),
+            )
+        })
         && request.role(choice).is_some_and(|role| {
             role.offer.source.as_ref().map(|source| &source.selected) == pick.source.as_ref()
                 && pick.blob == role.offer.blob
         })
+}
+
+fn matches_unnamed(request: &DelegateGroup, target: &TurnDelegate, choice: &Assignment) -> bool {
+    request.team.is_none()
+        && choice.role.is_none()
+        && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
 
 fn matches_retry(request: &DelegateGroup, target: &TurnDelegate, index: usize, proposed: Option<&Proposed>) -> bool {
@@ -121,126 +255,92 @@ fn matches_retry(request: &DelegateGroup, target: &TurnDelegate, index: usize, p
                         && matches_member(request, pick, index, proposed))
         }
         None => {
-            request.team.is_none()
-                && choice.role.is_none()
-                && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
+            matches_unnamed(request, target, choice)
+                && choice.access.is_none_or(|access| access == target.access)
+                && match proposed {
+                    Some(Proposed::Start { given, place, .. }) => given.chosen_access(place) == target.access,
+                    Some(Proposed::Refused { access, .. }) => *access == target.access,
+                    None => true,
+                }
         }
     }
+}
+
+fn retry_index(
+    remaining: &[&StandingChoice],
+    request: &DelegateGroup,
+    index: usize,
+    member: Option<&Proposed>,
+) -> Option<usize> {
+    let system_copy = in_system_copy(&request.assignments[index], member.and_then(Proposed::place));
+    let matches = |item: &&StandingChoice| {
+        item.retry_available() && item.system_copy == system_copy && matches_retry(request, &item.target, index, member)
+    };
+    if let Some(expected) = request.retries.get(&index)
+        && let Some(at) = remaining
+            .iter()
+            .position(|item| &item.task == expected && matches(item))
+    {
+        return Some(at);
+    }
+    remaining.iter().position(matches)
 }
 
 fn take_retry<'a>(
     remaining: &mut Vec<&'a StandingChoice>,
     request: &DelegateGroup,
     index: usize,
-    member: &Proposed,
+    member: Option<&Proposed>,
 ) -> Option<&'a StandingChoice> {
-    let system_copy = in_system_copy(&request.assignments[index], member.place());
-    let matched = remaining.iter().position(|item| {
-        !item.retried && item.system_copy == system_copy && matches_retry(request, &item.target, index, Some(member))
-    })?;
-    Some(remaining.swap_remove(matched))
+    let matched = retry_index(remaining, request, index, member)?;
+    Some(remaining.remove(matched))
 }
 
-fn keep_refused(
-    request: &mut DelegateGroup,
-    members: &[Proposed],
-    chosen: &[StandingChoice],
-    starts: &[usize],
-    refused: &[usize],
-) {
-    let mut remaining: Vec<_> = chosen
-        .iter()
-        .filter(|item| item.remote.is_none() && request.replaces.contains(&item.task))
-        .collect();
-    let names = |item: &StandingChoice, assignment: &Assignment| {
-        assignment.role.is_some()
-            && item.role() == assignment.role.as_deref()
-            && item.target.chosen_access(assignment).is_some()
-    };
-    let mut claim = |indices: &[usize]| {
-        let mut claimed = Vec::new();
-        let mut changed = Vec::new();
-        for &index in indices {
-            if let Some(item) = take_retry(&mut remaining, request, index, &members[index]) {
-                claimed.push((index, item));
-            } else {
-                changed.push(index);
-            }
+fn starts_and_refusals(members: &[Proposed]) -> (Vec<usize>, Vec<usize>) {
+    (0..members.len()).partition(|&index| members[index].place().is_some())
+}
+
+impl AssignmentChoices {
+    fn retry_candidates(&self) -> Vec<&StandingChoice> {
+        let mut remaining: Vec<_> = self.saved.iter().collect();
+        if !self.in_use.is_empty() {
+            remaining.sort_by_key(|choice| self.in_use.contains(&choice.task));
         }
-        for index in changed {
-            let assignment = &request.assignments[index];
-            let was_refused = refused.contains(&index);
-            let keep_role = was_refused
-                && chosen
-                    .iter()
-                    .any(|item| item.remote.is_none() && names(item, assignment));
-            let matching = remaining
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| {
-                    item.target.chosen_access(assignment).is_some() && (!keep_role || names(item, assignment))
-                })
-                .min_by_key(|(_, item)| {
-                    let reserved = request.assignments.iter().any(|other| names(item, other));
-                    (
-                        item.role() != assignment.role.as_deref(),
-                        reserved,
-                        item.retried,
-                        item.target.access.limited() != was_refused,
-                    )
-                });
-            if let Some((at, _)) = matching {
-                claimed.push((index, remaining.swap_remove(at)));
-            }
-        }
-        claimed
-    };
-    let started = claim(starts);
-    let kept = claim(refused);
-    request
-        .replaces
-        .retain(|task| kept.iter().all(|(_, item)| task != &item.task));
-    for &index in refused {
-        let choice = &request.assignments[index];
-        let mut shared = started
-            .iter()
-            .filter(|(start, item)| names(item, choice) && !names(item, &request.assignments[*start]))
-            .peekable();
-        if shared.peek().is_some()
-            && let Some((_, limit)) = shared
-                .chain(&kept)
-                .find(|(_, item)| names(item, choice) && item.target.access.limited())
-        {
-            request.unapproved.insert(index, Some(limit.target.clone()));
-        }
+        remaining
     }
-}
 
-impl Selection {
-    pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed]) {
-        if let Self::Earlier(chosen) = self
-            && request.replaces.is_empty()
-        {
-            if chosen.iter().all(|item| item.remote.is_none()) {
-                let mut remaining: Vec<_> = chosen.iter().collect();
-                request.retries = members
-                    .iter()
-                    .enumerate()
-                    .map(|(index, member)| {
-                        take_retry(&mut remaining, request, index, member).map(|item| item.task.clone())
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .unwrap_or_default();
-            }
-            return;
+    pub(super) fn retries(&self, request: &DelegateGroup, members: &[Proposed]) -> BTreeMap<usize, String> {
+        if self.saved.is_empty() || self.saved.iter().any(|item| item.remote.is_some()) {
+            return BTreeMap::new();
         }
-        let (starts, refused): (Vec<_>, Vec<_>) =
-            (0..members.len()).partition(|&index| members[index].place().is_some());
+        let mut remaining = self.retry_candidates();
+        if !request.replaces.is_empty() {
+            remaining.sort_by_key(|choice| !request.replaces.contains(&choice.task));
+        }
+        let mut retries = BTreeMap::new();
+        let (starts, refused) = starts_and_refusals(members);
+        for index in starts.into_iter().chain(refused) {
+            let member = &members[index];
+            let Some(choice) = take_retry(&mut remaining, request, index, Some(member)) else {
+                return BTreeMap::new();
+            };
+            if member.place().is_some() {
+                retries.insert(index, choice.task.clone());
+            }
+        }
+        retries
+    }
+
+    pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed], reviewed: Option<&ReviewedChoices>) {
+        let (starts, refused) = starts_and_refusals(members);
         request.unapproved = refused.iter().map(|&index| (index, None)).collect();
-        match self {
-            Self::Current(turn, target) => request.message_choice = Some((*turn, target.clone())),
-            Self::Earlier(chosen) if !refused.is_empty() => keep_refused(request, members, chosen, &starts, &refused),
-            Self::Earlier(_) => {}
+        if self.evidence.current.is_some() {
+            request.message_choice.clone_from(&self.evidence.current);
+        } else if request.replaces.is_empty() {
+            request.retries = self.retries(request, members);
+        } else {
+            replacements::bind(request, members, self, reviewed, &starts, &refused);
+            self.reconcile_limits(request);
         }
     }
 }
@@ -250,12 +350,14 @@ pub(super) fn matches_choice(request: &DelegateGroup, members: &[Proposed], targ
         Some(saved) => {
             matches_team(saved, request)
                 && saved.members.len() == request.assignments.len()
+                && saved.members.len() == members.len()
                 && saved
                     .members
                     .iter()
                     .enumerate()
                     .all(|(index, pick)| matches_member(request, pick, index, members.get(index)))
         }
-        None => request.assignments.len() == 1 && matches_retry(request, target, 0, members.first()),
+        None => matches!(request.assignments.as_slice(), [choice] if matches_unnamed(request, target, choice)
+            && choice.access.is_none_or(|access| !access.exceeds(target.access))),
     }
 }

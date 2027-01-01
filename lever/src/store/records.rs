@@ -221,10 +221,33 @@ pub(crate) enum TaskEvidence<'a> {
     Discussion(&'a str),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RefusedLimit {
+    pub target: TurnDelegate,
+    pub kept: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AssignmentEvidence {
+    pub source: u64,
+    pub current: Option<(u64, Box<TurnDelegate>)>,
+    pub saved: Vec<StandingChoice>,
+    pub limits: AssignmentLimits,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct AssignmentLimits {
+    pub report: Vec<TurnDelegate>,
+    pub ordinary: Vec<(String, RefusedLimit)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
-    pub retried: bool,
+    pub replaced: bool,
+    pub(super) admission: i64,
+    pub(super) replacement: Option<i64>,
+    pub retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,
     pub target: TurnDelegate,
@@ -232,6 +255,64 @@ pub(crate) struct StandingChoice {
 }
 
 impl StandingChoice {
+    fn set_access(target: &mut TurnDelegate, access: DelegateAccess) {
+        target.access = access;
+        if let Some(saved) = &mut target.saved {
+            for member in &mut saved.members {
+                member.access = access;
+                if access.limited() {
+                    member.mode = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn matches_limit(&self, limit: &TurnDelegate) -> bool {
+        if !limit.access.limited() {
+            return false;
+        }
+        let mut target = self.target.clone();
+        Self::set_access(&mut target, limit.access);
+        target == *limit
+    }
+
+    pub(crate) fn replaced_in_place(&self) -> bool {
+        self.replacement.is_some()
+    }
+
+    pub(crate) fn same_grant(&self, other: &Self) -> bool {
+        self.task == other.task
+            && self.message_member == other.message_member
+            && self.admission == other.admission
+            && self.system_copy == other.system_copy
+            && self.target == other.target
+            && self.machine() == other.machine()
+            && self.retry == other.retry
+    }
+
+    pub(crate) fn applies_to(&self, other: &Self) -> bool {
+        self.replacement
+            .is_none_or(|end| other.admission < end || !self.same_target(other))
+    }
+
+    pub(crate) fn effective(&self, choices: &[Self]) -> Self {
+        let mut choice = self.clone();
+        for limit in choices {
+            if choice.target.access.exceeds(limit.target.access) && self.same_target(limit) && limit.applies_to(self) {
+                Self::set_access(&mut choice.target, limit.target.access);
+            }
+        }
+        choice
+    }
+
+    pub(crate) fn retry_available(&self) -> bool {
+        !self.replaced && self.retry.is_none()
+    }
+
+    pub(crate) fn retried_by(&self, other: &Self) -> bool {
+        self.retry.as_deref() == Some(&other.task) && self.same_target(other)
+    }
+
     fn machine(&self) -> Option<&MachineId> {
         self.remote.as_ref().map(|view| &view.machine().id)
     }
@@ -303,6 +384,11 @@ pub(crate) struct ResolvedRole {
     pub text: String,
 }
 
+pub(crate) struct Replacement {
+    pub index: usize,
+    pub in_place: bool,
+}
+
 #[derive(serde::Serialize)]
 pub(crate) struct DelegateGroup {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -337,9 +423,15 @@ pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub replaces: Vec<String>,
     #[serde(skip)]
-    pub retries: Vec<String>,
+    pub replacements: BTreeMap<String, Replacement>,
     #[serde(skip)]
-    pub unapproved: BTreeMap<usize, Option<TurnDelegate>>,
+    pub retries: BTreeMap<usize, String>,
+    #[serde(skip)]
+    pub unapproved: BTreeMap<usize, Option<RefusedLimit>>,
+    #[serde(skip)]
+    pub reassigned_limits: Vec<(String, RefusedLimit)>,
+    #[serde(skip)]
+    pub evidence: Option<Box<AssignmentEvidence>>,
     #[serde(skip)]
     pub message_choice: Option<(u64, Box<TurnDelegate>)>,
 }
@@ -365,8 +457,11 @@ impl From<DelegateRequest> for DelegateGroup {
             report: request.report,
             assignments: request.assignments,
             replaces: Vec::new(),
-            retries: Vec::new(),
+            replacements: BTreeMap::new(),
+            retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
+            reassigned_limits: Vec::new(),
+            evidence: None,
             message_choice: None,
         }
     }
@@ -453,8 +548,11 @@ impl DelegateGroup {
             alternatives: false,
             history: None,
             replaces: Vec::new(),
-            retries: Vec::new(),
+            replacements: BTreeMap::new(),
+            retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
+            reassigned_limits: Vec::new(),
+            evidence: None,
             message_choice: None,
         }
     }

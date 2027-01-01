@@ -2862,9 +2862,12 @@ fn group(key: &str) -> DelegateGroup {
         report: crowbar_protocol::lever::TaskReport::Each,
         assignments: Vec::new(),
         replaces: Vec::new(),
-        retries: Vec::new(),
+        replacements: Default::default(),
+        retries: Default::default(),
         unapproved: Default::default(),
+        reassigned_limits: Default::default(),
         message_choice: None,
+        evidence: None,
     }
 }
 
@@ -2874,6 +2877,7 @@ fn checking(key: &str) -> AssignmentCheck {
         caller: None,
         request: Box::new(group(key)),
         proposed: Vec::new(),
+        reviewed: None,
         allowed: true,
         folders: FolderRules {
             cwd: "/work/Notes".into(),
@@ -3104,22 +3108,55 @@ fn retention_waits_for_the_returning_teammate_through_each_assignment_check() {
 fn a_pending_retry_only_holds_the_failed_member_it_uses() {
     let mut desk = Desk::new();
     let mut pending = checking("work");
-    pending.request.retries.push("reviewer-task".into());
+    pending.request.retries.insert(0, "reviewer-task".into());
     let digest = pending.request.digest().unwrap();
     let slots = [(0, ordered("one"))].into_iter().collect();
     desk.service
         .prepare(Preparing::new(1, pending, digest, (1, Vec::new()), slots));
+    let held =
+        |desk: &Desk, request: &DelegateGroup| desk.service.pending_choices_for(request).cloned().collect::<Vec<_>>();
     let mut separate = group("another");
-    separate.retries.push("researcher-task".into());
-    assert!(!desk.service.has_pending_retry(&separate));
-    separate.retries.push("reviewer-task".into());
-    assert!(desk.service.has_pending_retry(&separate));
+    assert_eq!(held(&desk, &separate), ["reviewer-task"]);
+    separate.thread = "other".into();
+    assert!(held(&desk, &separate).is_empty());
+    separate.thread = PARENT.into();
     separate.key = "work".into();
-    assert!(!desk.service.has_pending_retry(&separate));
+    assert!(held(&desk, &separate).is_empty());
     separate.turn += 1;
-    assert!(desk.service.has_pending_retry(&separate));
+    assert_eq!(held(&desk, &separate), ["reviewer-task"]);
     desk.service.instances.on_peer_gone(1);
-    assert!(!desk.service.has_pending_retry(&separate));
+    assert!(held(&desk, &separate).is_empty());
+}
+
+#[test]
+fn a_checked_replacement_holds_its_choice_until_the_service_takes_the_result() {
+    let mut desk = Desk::new();
+    let mut pending = checking("replacement");
+    pending.request.replaces.push("reader-task".into());
+    let (send, result) = mpsc::channel();
+    desk.service.instances.projects.push(PendingProject {
+        activity_id: Default::default(),
+        publication: None,
+        moving: None,
+        evidence: false,
+        request: Some((Some(1), ProjectCheck::Assign(pending))),
+        deadline: Instant::now() + LIMIT,
+        wake: UnixStream::pair().unwrap().0,
+        result,
+    });
+    let request = group("retry");
+    let held = |desk: &Desk| desk.service.pending_choices_for(&request).any(|id| id == "reader-task");
+    assert!(held(&desk));
+    send.send(ProjectResult::default()).unwrap();
+    desk.service.collect_project_results();
+    assert!(held(&desk));
+    assert!(desk.service.has_pending_assign(PARENT, 1, "retry"));
+    assert!(matches!(
+        desk.service.next_project_result(),
+        Some((Some(1), ProjectCheck::Assign(_), _))
+    ));
+    assert!(!held(&desk));
+    assert!(!desk.service.has_pending_assign(PARENT, 1, "retry"));
 }
 
 #[test]

@@ -12,7 +12,7 @@ pub(super) enum ReadScope {
 }
 
 use super::HarnessKey;
-use super::journal::{HelperStop, PendingStop, WriteBehindJournal};
+use super::journal::{HelperStop, PendingChoices, PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
 use super::turns::{HarnessStart, PendingHelper, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
@@ -28,6 +28,7 @@ use crate::project::copies::removal::{Approved, Inspection, Outcome, Plan, Recov
 use crate::project::copies::version::StartingPaths;
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
+use crate::store::AssignmentEvidence;
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignedTurn, AssignmentAnswer, AssignmentProgress,
     CheckedFolder, CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread,
@@ -58,6 +59,14 @@ use crowbar_protocol::lever::{
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+pub(super) struct AssignmentChoices {
+    pub(super) evidence: Box<AssignmentEvidence>,
+    pub(super) saved: Vec<StandingChoice>,
+    pub(super) in_use: BTreeSet<String>,
+    pub(super) pending: PendingChoices,
+}
 
 pub(super) struct ProjectCatalog {
     pub(super) projects: Vec<ProjectSummary>,
@@ -2721,31 +2730,20 @@ impl<'a> Recorded<'a> {
         )
     }
 
-    pub(super) fn turn_delegate(
-        &self,
-        thread_id: &str,
-        turn_number: u64,
-    ) -> Result<Option<(u64, crowbar_protocol::lever::TurnDelegate)>, String> {
-        let source = self.turns.report_from(thread_id, turn_number).unwrap_or(turn_number);
-        Ok(self
-            .store
-            .turn_delegate(thread_id, source)?
-            .map(|choice| (source, choice)))
-    }
-
-    pub(super) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
-        if self.journal.standing_choices_wait_for_writes() {
-            return Err("how some work ended is not saved yet".into());
-        }
-        self.store.standing_choices(thread, turn)
-    }
-
-    pub(super) fn report_limits(
-        &self,
-        thread: &str,
-        turn: u64,
-    ) -> Result<Vec<crowbar_protocol::lever::TurnDelegate>, String> {
-        self.store.report_limits(thread, turn)
+    pub(super) fn assignment_choices(&self, thread: &str, turn: u64) -> Result<AssignmentChoices, String> {
+        let source = self.turns.report_from(thread, turn).unwrap_or(turn);
+        let evidence = self.store.assignment_evidence(thread, turn, source)?;
+        let saved = evidence
+            .saved
+            .iter()
+            .map(|choice| choice.effective(&evidence.saved))
+            .collect();
+        Ok(AssignmentChoices {
+            evidence: Box::new(evidence),
+            saved,
+            in_use: BTreeSet::new(),
+            pending: self.journal.pending_choices(),
+        })
     }
 
     pub(super) fn turn_has_other_group(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {

@@ -1,17 +1,44 @@
 use super::{Assignment, DelegateGroup, IN_OWN_COPY, LIMITED_ACCESS, Store, from_json, limited_to};
-use crate::store::{DelegatePlan, DelegateTools, PreviousRole, ResolvedRole};
+use crate::store::{DelegatePlan, DelegateTools, PreviousRole, RefusedLimit, ResolvedRole};
 use crowbar_protocol::lever::{
     DelegateAccess, MemberTarget, SavedChoice, SavedMember, TaskRole, Teammate, TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct AssignedRole {
     #[serde(flatten)]
     task: TaskRole,
     #[serde(skip_serializing_if = "Option::is_none")]
     choice: Option<SavedChoice>,
+}
+
+pub(super) fn chosen_member(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<SavedChoice>>> {
+    let Some(data) = row.get::<_, Option<String>>("task_role")? else {
+        return row
+            .get::<_, Option<String>>("choice")?
+            .map(|value| from_json(row, "choice", &value))
+            .transpose();
+    };
+    let AssignedRole { task, choice } = from_json(row, "task_role", &data)?;
+    let role = &task.role;
+    if let Some(choice) = choice
+        && let [member] = choice.members.as_slice()
+        && member.role == role.name
+        && member.blob == role.blob
+        && member.source.as_ref() == role.source.as_ref().map(|source| &source.selected)
+        && (choice.team.is_none()
+            || choice.team == task.team
+                && choice.team_source.as_ref() == task.team_source.as_ref().map(|source| &source.selected))
+    {
+        return Ok(Some(Box::new(choice)));
+    }
+    Err(rusqlite::Error::FromSqlConversionFailure(
+        row.as_ref().column_index("task_role")?,
+        rusqlite::types::Type::Text,
+        "The saved member does not match this task’s role.".into(),
+    ))
 }
 
 pub(super) fn assigned_role(
@@ -84,6 +111,8 @@ struct MemberIndex {
 #[derive(serde::Serialize)]
 pub(super) struct MessageMember {
     claim: MemberUse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept: Option<String>,
     #[serde(flatten)]
     index: Option<MemberIndex>,
     refused: bool,
@@ -94,13 +123,14 @@ pub(super) struct MessageMember {
 }
 
 impl MessageMember {
-    fn limit(target: &TurnDelegate) -> Self {
+    fn limit(limit: &RefusedLimit) -> Self {
         Self {
             claim: MemberUse::Limit,
+            kept: limit.kept.clone(),
             index: None,
             refused: true,
-            saved: target.saved.clone(),
-            access: Some(target.access),
+            saved: limit.target.saved.clone(),
+            access: Some(limit.target.access),
         }
     }
 
@@ -113,6 +143,7 @@ impl MessageMember {
         let access = refused.then(|| saved.as_ref().map_or(target.access, |choice| choice.members[0].access));
         Self {
             claim,
+            kept: None,
             index: Some(MemberIndex { turn, member }),
             refused,
             saved,
@@ -214,10 +245,13 @@ impl Store {
 
     pub(super) fn message_members(&self, request: &DelegateGroup) -> Result<BTreeMap<usize, MessageMember>, String> {
         let Some((turn, target)) = &request.message_choice else {
+            for (task, limit) in &request.reassigned_limits {
+                self.save_message_member(task, &MessageMember::limit(limit))?;
+            }
             return Ok(request
                 .unapproved
                 .iter()
-                .filter_map(|(&index, limit)| Some((index, MessageMember::limit(limit.as_ref()?))))
+                .filter_map(|(&index, held)| Some((index, MessageMember::limit(held.as_ref()?))))
                 .collect());
         };
         let mut result = BTreeMap::new();
