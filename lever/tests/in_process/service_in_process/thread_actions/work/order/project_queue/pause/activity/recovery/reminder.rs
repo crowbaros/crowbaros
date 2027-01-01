@@ -234,7 +234,10 @@ fn a_check_from_before_pause_cannot_release_a_new_check_on_the_same_turn() {
 
 fn promote_reminder(plan: &mut Plan, child: &str) {
     let task = plan.working.task_id(child);
-    let reply = by_person(&mut plan.working.pair, &json!({"op":"promote","thread":child,"task":task}));
+    let reply = by_person(
+        &mut plan.working.pair,
+        &json!({"op":"promote","thread":child,"task":task}),
+    );
     assert_eq!(reply["reply"], "ok", "{reply}");
     assert!(recipients(plan).is_empty());
 }
@@ -262,6 +265,83 @@ fn making_the_recipient_independent_requires_a_fresh_check_on_the_same_turn() {
         } else {
             sent(&mut plan, &child);
             survives(plan, &child, "interrupted", Recorded);
+        }
+    }
+}
+
+#[test]
+fn a_late_access_report_cannot_widen_the_promoted_reminder() {
+    let mut plan = Plan::new(FULL, "group", &[assign("codex")]);
+    let child = plan.child(0).unwrap();
+    plan.working.opens(&child, 1, "gpt");
+    due(&mut plan, &child);
+    let mut old = hold(&mut plan, &child);
+    let mode = "SELECT mode FROM threads WHERE id=?1";
+    let before = plan.working.text(mode, &child);
+    plan.working.pair.harness.set_planning(&plan.working.parent, true);
+    promote_reminder(&mut plan, &child);
+    let limited = plan.working.text(mode, &child);
+    assert_ne!(before, limited);
+    let pair = &mut plan.working.pair;
+    pair.selected(HarnessEvent::AccessChanged {
+        source: None,
+        thread_id: child.clone(),
+        session_id: Some(child.clone()),
+        mode: before.clone(),
+        configured: before,
+    });
+    assert_eq!(plan.working.text(mode, &child), limited);
+    old(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    drive(&mut plan, "the child requests its own access", |p| {
+        p.working.pair.harness.calls().iter().any(
+        |call| matches!(call, RecordedCall::SetSessionMode { thread_id, mode, turn: Some(2), .. } if thread_id == &child && mode == &limited))
+    });
+    plan.working.pair.selected(HarnessEvent::ModeSet {
+        thread_id: child.clone(),
+        turn: Some(2),
+    });
+    let mut fresh = hold(&mut plan, &child);
+    fresh(&mut plan);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn the_independent_recipient_needs_the_original_promotion_and_its_folder() {
+    for unavailable in [true, false] {
+        let (mut plan, child, _held) = checking();
+        promote_reminder(&mut plan, &child);
+        let mut fresh = hold(&mut plan, &child);
+        let db = &plan.working.pair.db;
+        if unavailable {
+            db.execute_batch("ALTER TABLE promotions RENAME COLUMN folder_id TO unavailable")
+                .unwrap();
+        } else {
+            assert_eq!(
+                db.execute(
+                    "UPDATE promotions SET task_id='another' WHERE child_thread=?1",
+                    [&child]
+                )
+                .unwrap(),
+                1
+            );
+        }
+        fresh(&mut plan);
+        fresh(&mut plan);
+        assert!(recipients(&plan).is_empty());
+        evidence(&plan, &child, Unsent);
+        if unavailable {
+            let pair = &mut plan.working.pair;
+            pair.db
+                .execute_batch("ALTER TABLE promotions RENAME COLUMN unavailable TO folder_id")
+                .unwrap();
+            assert_eq!(plan.working.turn_state(&child, 2), "working");
+            plan.working.pair.service.expire_reminder_retry_for_test(&child);
+            let mut retry = hold(&mut plan, &child);
+            retry(&mut plan);
+            sent(&mut plan, &child);
+        } else {
+            survives(plan, &child, "failed", Unsent);
         }
     }
 }
