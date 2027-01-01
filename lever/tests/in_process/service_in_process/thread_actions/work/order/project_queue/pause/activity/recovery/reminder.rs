@@ -1921,3 +1921,31 @@ fn stop_can_find_an_unsent_claim_before_the_thread_record_recovers() {
     assert!(recipients(&plan).is_empty());
     survives(plan, &child, "stopped", Unsent);
 }
+
+#[test]
+fn stop_all_includes_a_reminder_waiting_for_its_history() {
+    let (plan, child) = scheduled_claim(true, false);
+    let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
+    let reply = person(&mut plan.working.pair, &json!({"op":"stop-all"}));
+    assert!(reply["stopped"].as_array().unwrap().contains(&json!(child)), "{reply}");
+    history_returns(&mut plan, &child);
+    assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+    assert!(recipients(&plan).is_empty());
+    survives(plan, &child, "stopped", Unsent);
+}
+
+#[test]
+fn a_skipped_stop_cannot_release_an_unsent_reminder_after_restart() {
+    let (plan, child) = scheduled_claim(true, false);
+    let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
+    skip_write(
+        &plan,
+        "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
+    );
+    let reply = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'stopping_turn:*'"), 1);
+    restore_writes(&plan);
+    history_returns(&mut plan, &child);
+    survives(plan, &child, "stopped", Unsent);
+}
