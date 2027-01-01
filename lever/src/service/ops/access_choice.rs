@@ -11,6 +11,7 @@ const REMEMBER: &str = "remember-";
 struct HeldAccess {
     folder: Option<crate::project::FolderFingerprint>,
     wait_spec: Option<String>,
+    reminder_handoff: Option<Box<crate::service::reminder::ReminderHandoff>>,
     check_launch: bool,
     first: bool,
     handoff: bool,
@@ -49,6 +50,7 @@ impl WorkingTurn {
         let held = HeldAccess {
             folder: self.folder,
             wait_spec: self.wait_spec.clone(),
+            reminder_handoff: self.reminder_handoff.clone(),
             check_launch: self.launch.is_some(),
             first: self.launch.as_ref().is_some_and(|launch| launch.session.is_some()),
             handoff: self.is_handoff(),
@@ -157,6 +159,7 @@ impl Service {
             active.scheduled_retry = held.scheduled_retry;
             active.folder = held.folder;
             active.wait_spec = held.wait_spec;
+            active.reminder_handoff = held.reminder_handoff;
             active.desired_model = held.model.or_else(|| meta.model.clone());
             active.desired_effort = held.effort;
             active.effort_required = held.effort_required.unwrap_or(active.desired_effort.is_some());

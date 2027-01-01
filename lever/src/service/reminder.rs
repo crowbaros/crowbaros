@@ -136,6 +136,13 @@ pub(super) fn decide(state: State, event: Event, facts: Facts) -> (State, Effect
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct ReminderHandoff {
+    pub(super) task: String,
+    pub(super) assigned: u64,
+    pub(super) folder_id: String,
+}
+
 pub(super) struct Reminder {
     pub(super) wait: String,
     pub(super) owner: AssignedTurn,

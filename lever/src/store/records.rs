@@ -207,6 +207,7 @@ pub(crate) enum PostResult {
 
 pub(crate) enum TaskEvidence<'a> {
     PromotedReminder(u64),
+    ReminderHandoff { task: &'a str, assigned: u64 },
     Assignment(u64),
     Handoff(u64),
     Report(u64),

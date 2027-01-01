@@ -1122,6 +1122,21 @@ impl Service {
         {
             return Err(invalid());
         }
+        if let Some(saved) = &active.reminder_handoff {
+            if saved.folder_id != folder.identity {
+                return Err(ProjectError::Refused(super::reminder::Facts::Moved.message()));
+            }
+            let promotion = TaskEvidence::ReminderHandoff {
+                task: &saved.task,
+                assigned: saved.assigned,
+            };
+            if !record
+                .task_folder_matches(thread, folder, promotion)
+                .map_err(ProjectError::Storage)?
+            {
+                return Err(ProjectError::Refused(super::reminder::Facts::Withdrawn.message()));
+            }
+        }
         let pending = active.move_commit.as_ref().filter(|mc| !mc.committed);
         if active.is_handoff()
             && (pending.is_some() || active.carries_persons_goals() && active.handoff_pending)

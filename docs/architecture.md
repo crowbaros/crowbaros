@@ -4205,13 +4205,16 @@ from what [Lever supports today](../lever/README.md#delegate).
   cannot release the wait to that path. Verify a refusal is saved before
   taking the wait off the pending list. Before claiming a handoff for an
   independent teammate, check the folder identity saved on the promotion,
-  even outside a project. When the reminder itself moves an independent
-  thread, record the call only after the adapter returns.
+  even outside a project. Carry the task, assigned turn and folder identity
+  through the handoff. Check them against the promotion and a fresh folder
+  result before committing the move and sending. Record the call only
+  after the adapter returns.
   For a completed move, the promotion identifies the task and child.
   The thread and its live session identify the current harness.
 
   If scheduled jobs retire the session after the claim, keep the same
-  unsent turn. Record its harness instance in the retirement transaction.
+  unsent turn. Save the harness instance on the claim, mark the handoff
+  and clear the old session in one transaction. Verify all three writes.
   Rebuild the thread history for the new session, including when Lever
   restarts again before sending. A failed read can retry. The intent
   write requires that same instance and the matching history handoff.

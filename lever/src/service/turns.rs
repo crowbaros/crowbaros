@@ -174,6 +174,7 @@ pub(super) struct RecoveryBinding {
 
 pub(super) struct WorkingTurn {
     pub(super) reminder: Option<Box<Reminder>>,
+    pub(super) reminder_handoff: Option<Box<super::reminder::ReminderHandoff>>,
     pub(super) reminder_retry: Option<Instant>,
     pub(super) system_copy: Option<Box<system_copy::CopySession>>,
     pub(super) recovery: Option<Box<RecoveryBinding>>,
@@ -374,6 +375,7 @@ impl WorkingTurn {
             recovery: None,
             wait_spec: None,
             reminder: None,
+            reminder_handoff: None,
             reminder_retry: None,
             private_input: None,
             private_outcomes: None,

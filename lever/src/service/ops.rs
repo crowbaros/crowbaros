@@ -21,7 +21,7 @@ use super::instances::{
 use super::journal::UNSAVED_RETRY;
 use super::later::LaterTurn;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
-use super::reminder::{Check, Effect, Event, Facts, Reminder, State, decide};
+use super::reminder::{Check, Effect, Event, Facts, Reminder, ReminderHandoff, State, decide};
 use super::secrets::PrivateMessage;
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
@@ -376,7 +376,8 @@ struct PreparedTurn<'a> {
     launch: Option<Box<LaunchStart>>,
     origin: SendOrigin<'a>,
     parked_assignment: Option<u64>,
-    reminder: Option<Box<super::reminder::Reminder>>,
+    reminder: Option<Box<Reminder>>,
+    reminder_handoff: Option<Box<ReminderHandoff>>,
     request: &'a SendRequest,
     target: SendTarget,
     attached: AttachedSharePayload,
@@ -417,6 +418,7 @@ impl<'a> RecordedTurn<'a> {
                 origin,
                 parked_assignment: None,
                 reminder: None,
+                reminder_handoff: None,
                 request,
                 access: Some(target.mode.clone()),
                 begun: None,
@@ -1581,7 +1583,12 @@ impl Service {
                 }));
                 self.launch_recorded_turn(recorded, log)
             }
-            (Effect::StartSession, Ok(recorded), ReminderTarget::Handoff { .. }) => {
+            (Effect::StartSession, Ok(mut recorded), ReminderTarget::Handoff { owner, folder_id }) => {
+                recorded.prepared.reminder_handoff = Some(Box::new(ReminderHandoff {
+                    task: owner.task,
+                    assigned: owner.child.turn,
+                    folder_id,
+                }));
                 self.launch_recorded_turn(recorded, log)
             }
             (_, Err(outcome), _) => outcome,
@@ -4518,6 +4525,7 @@ impl Service {
             origin,
             parked_assignment,
             reminder: None,
+            reminder_handoff: None,
             request,
             target,
             attached,
@@ -5883,6 +5891,7 @@ impl Service {
             origin,
             parked_assignment,
             reminder,
+            reminder_handoff,
             request,
             mut target,
             attached,
@@ -6027,8 +6036,9 @@ impl Service {
             request.recheck.is_some() && matches!(self.recorded().read_only_thread(&target.thread_id), Ok(None));
         let task_context = if ordinary || rechecks {
             Some(TaskContext::Delegate)
-        } else if (target.move_commit.is_some() || target.needs_handoff && !defer_goals)
-            && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
+        } else if reminder_handoff.is_some()
+            || (target.move_commit.is_some() || target.needs_handoff && !defer_goals)
+                && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff(parked_assignment))
         } else if matches!(origin, SendOrigin::TaskResult(..))
@@ -6088,6 +6098,7 @@ impl Service {
             target.thread_id.clone(),
             WorkingTurn {
                 reminder,
+                reminder_handoff,
                 reminder_retry: None,
                 launch,
                 system_copy: None,

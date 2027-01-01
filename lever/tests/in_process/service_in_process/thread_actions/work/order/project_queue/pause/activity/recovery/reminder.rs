@@ -851,7 +851,7 @@ fn moved_without_original_folder(replace: bool) {
     assert_eq!(plan.working.pair.count("waits WHERE held='moved'"), 1);
 }
 
-fn changed_during_admission(replace: bool) {
+fn changed_before_handoff(replace: bool) {
     let (plan, child) = pending_harness_move();
     make_due(&plan, &child);
     let mut plan = crash(plan);
@@ -891,12 +891,12 @@ fn changed_during_admission(replace: bool) {
 
 #[test]
 fn a_pending_harness_move_rechecks_the_folder_after_a_delayed_admission() {
-    changed_during_admission(true);
+    changed_before_handoff(true);
 }
 
 #[test]
 fn a_pending_harness_move_keeps_the_original_task_until_dispatch() {
-    changed_during_admission(false);
+    changed_before_handoff(false);
 }
 
 #[test]
