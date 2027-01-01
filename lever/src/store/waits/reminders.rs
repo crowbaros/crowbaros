@@ -106,7 +106,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT r.turn, h.harness_instance FROM unsent_reminders r JOIN threads h ON h.id=r.thread_id
-             WHERE r.thread_id=?1 AND NOT r.needs_handoff AND NOT h.needs_history",
+                 WHERE r.thread_id=?1 AND NOT r.needs_handoff AND NOT h.needs_history",
                 [thread],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
@@ -126,7 +126,10 @@ impl Store {
 
     pub(crate) fn promoted_reminder(&self, thread: &str, turn: u64) -> Result<bool, String> {
         self.conn
-            .prepare_cached("SELECT 1 FROM unsent_reminders WHERE thread_id=?1 AND turn_number=?2 AND independent AND (NOT needs_handoff OR retired)")
+            .prepare_cached(
+                "SELECT 1 FROM unsent_reminders WHERE thread_id=?1 AND turn_number=?2
+                   AND independent AND (NOT needs_handoff OR retired)",
+            )
             .and_then(|mut query| query.exists(params![thread, turn as i64]))
             .map_err(|e| format!("Could not check the reminder’s promotion. {e}"))
     }

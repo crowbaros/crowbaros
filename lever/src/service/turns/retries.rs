@@ -325,15 +325,16 @@ impl Service {
                 }
                 let mut active = WorkingTurn::harness(turn, meta.clone(), TurnDispatch::WaitingToStartAgain { due });
                 if saved.retired {
-                    active.handoff_prompt = self.render_handoff_for_turn(
-                        &thread,
-                        turn,
-                        &meta.cwd,
-                        &meta.harness_name,
-                        crate::store::HandoffKind::Harness,
-                        None,
-                    );
-                    active.handoff_pending = active.handoff_prompt.is_some();
+                    let reason = crate::handoff::HandoffReason::Harness {
+                        from_harness: &meta.harness_name,
+                        to_harness: &meta.harness_name,
+                    };
+                    let Ok(history) = self.handoff_history(&thread, turn, reason) else {
+                        self.turns.task_starts.restore_reminders = retry;
+                        continue;
+                    };
+                    active.handoff_pending = history.is_some();
+                    active.handoff_prompt = history;
                 }
                 active.message = saved.message;
                 active.desired_model = meta.model;

@@ -4199,9 +4199,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   Check the destination before claiming the due wait. In one transaction,
   consume that occurrence, start its turn and bind the turn to the original
   task and child. A failed claim leaves the wait pending. Admission and
-  the claim read the same `reminder_admissions` view. A retired session
-  that needs a handoff or a pending harness move on an independent thread
-  uses the existing handoff path. Missing or mismatched assignment evidence
+  the claim read the same `reminder_admissions` view. A wait that already
+  needs a fresh session or a move to another harness at admission uses
+  the existing handoff path. Missing or mismatched assignment evidence
   cannot release the wait to that path. Verify a refusal is saved before
   taking the wait off the pending list. Before claiming a handoff for an
   independent teammate, check the folder identity saved on the promotion,
@@ -4209,6 +4209,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   thread, record the call only after the adapter returns.
   For a completed move, the promotion identifies the task and child.
   The thread and its live session identify the current harness.
+
+  If scheduled jobs retire the session after the claim, keep the same
+  unsent turn. Record its harness instance in the retirement transaction.
+  Rebuild the thread history for the new session, including when Lever
+  restarts again before sending. A failed read can retry. The intent
+  write requires that same instance and the matching history handoff.
+  Never resume the session with scheduled jobs.
 
   Check pending Stops against the owners of the wait even
   after the teammate finishes. A group Stop must be able to hold the same

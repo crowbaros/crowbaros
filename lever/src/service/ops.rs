@@ -600,18 +600,29 @@ impl Service {
                 to_harness,
             },
         };
-        if self.recorded().has_open_goals(thread_id).unwrap_or(true) {
-            return None;
+        self.handoff_history(thread_id, turn, reason).ok().flatten()
+    }
+
+    pub(super) fn handoff_history(
+        &self,
+        thread_id: &str,
+        turn: u64,
+        reason: handoff::HandoffReason<'_>,
+    ) -> Result<Option<String>, String> {
+        if self.recorded().has_open_goals(thread_id)? {
+            return Ok(None);
         }
+        let Some(rec) = self.recorded().history_for_handoff(thread_id)? else {
+            return Ok(None);
+        };
         let att_dir = self.recorded().attachments_dir(thread_id);
-        let rec = self.recorded().history_for_handoff(thread_id).ok().flatten()?;
-        handoff::render_thread_handoff_for_reason(
+        Ok(handoff::render_thread_handoff_for_reason(
             &rec,
             reason,
             Some(turn),
             handoff::MAX_HANDOFF_BYTES,
             att_dir.as_deref(),
-        )
+        ))
     }
 
     pub(super) fn queue_drain_next_timeout(&self) -> Option<std::time::Duration> {
