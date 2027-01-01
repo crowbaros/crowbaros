@@ -2082,8 +2082,11 @@ class SuiteTimes(unittest.TestCase):
             self.assertLess(report.index('check'), report.index('crowbaros_shell'))
             self.assertNotIn('untrusted', report)
 
-    def lever(self, *runs, suite='Lever 1 of 1'):
+    def lever(self, *runs, suite='Lever 1 of 1', reminders=None):
         """What the Lever step does when Cargo prints and returns each of `runs` in turn."""
+        first = not suite or suite.startswith('Lever 1 of ')
+        if first:
+            runs = (reminders or self.reminder_run(), *runs)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             for number, (output, code) in enumerate(runs):
@@ -2095,10 +2098,14 @@ class SuiteTimes(unittest.TestCase):
             cargo.chmod(0o755)
             env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", GITHUB_STEP_SUMMARY=str(tmp / 'summary'),
                        SUITE=suite)
-            result = subprocess.run(['bash', '-e', '-c', step_script('Test Lever')], cwd=REPO_ROOT, env=env,
+            script = step_script('Test Lever') if suite else 'python3 .github/workflows/lever_tests.py --reminders'
+            result = subprocess.run(['bash', '-e', '-c', script], cwd=REPO_ROOT, env=env,
                                     text=True, capture_output=True)
-            asked = [(tmp / f'{number}.args').read_text().strip() for number in range(len(runs))
-                     if (tmp / f'{number}.args').exists()]
+            calls = sorted(tmp.glob('*.args'), key=lambda path: int(path.stem))
+            asked = [path.read_text().strip() for path in calls]
+            if first:
+                self.assertEqual(asked.pop(0), f'{self.LEVER} --lib --test in_process --no-fail-fast -- '
+                                 'service::reminder::tests:: recovery::reminder::')
             return result, asked, (tmp / 'summary').read_text() if (tmp / 'summary').exists() else ''
 
     LEVER = 'test --locked --all-features -p crowbar-lever'
@@ -2126,6 +2133,18 @@ class SuiteTimes(unittest.TestCase):
         lines.append(f'test result: {word}. {len(passed)} passed; {len(failed)} failed; 0 ignored; 0 measured; '
                      '0 filtered out; finished in 2.00s\n')
         return '\n'.join(lines), 101 if failed else 0
+
+    def reminder_run(self, transitions=('trace',), service=('restart',)):
+        library, process, _, _ = self.LEVER_PROGRAMS
+        return self.lever_program(library, transitions)[0] + self.lever_program(process, service)[0], 0
+
+    def test_the_focused_check_requires_both_transitions_and_service_scenarios(self):
+        result, asked, _ = self.lever(suite='')
+        self.assertEqual((result.returncode, asked), (0, []), result.stderr)
+        for run in [self.reminder_run(transitions=()), self.reminder_run(service=()), ('', 0), ('', 101)]:
+            result, asked, _ = self.lever(reminders=run)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(asked, [])
 
     def test_lever_shares_give_every_test_to_exactly_one_runner(self):
         pick = random.Random(20261224)

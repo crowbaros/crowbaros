@@ -21,3 +21,24 @@ reopening the same database. A call says nothing about what a provider did.
 
 Reopen twice at each boundary. The second restart must preserve the
 recipient, send count, terminal reason and delivery evidence from the first.
+
+## Replay
+
+From the repository root at the revision under review, run
+
+```sh
+python3 base/capacity.py run -- python3 .github/workflows/lever_tests.py --reminders
+```
+
+This runs the transition tests and the in-process service scenarios.
+It fails if either group has no passing tests or any test fails. The first
+Lever runner in CI runs this check before its share of the full suite.
+To compare build costs, start with an empty Cargo target directory and
+repeat the command with the same directory and revision. The elapsed time
+includes compilation.
+
+For the restart scenario, hold the response to the child's folder check
+on turn 2. Check that the harness has no reminder. Reopen the disposable
+SQLite database and start the child's session. Look for “Check the chapter.”
+once on that child's turn 2. With a failed receipt after the call, reopening
+must show uncertainty and the new harness must receive no reminder.
