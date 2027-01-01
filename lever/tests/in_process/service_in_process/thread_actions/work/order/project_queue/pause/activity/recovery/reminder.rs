@@ -1747,7 +1747,7 @@ fn a_skipped_session_reset_cannot_retire_the_session_of_an_unsent_reminder() {
     skipped_retirement("UPDATE OF harness_session_id ON threads WHEN NEW.harness_session_id IS NULL");
 }
 
-fn retired_choice(independent: bool) -> (Plan, String, String) {
+fn reminder_waiting_for_mode() -> (Plan, String) {
     let mut plan = Plan::on(parent_on(HarnessKind::ClaudeCode, FULL), "group", &[assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
@@ -1764,11 +1764,20 @@ fn retired_choice(independent: bool) -> (Plan, String, String) {
         p.working.pair.count("turns WHERE origin='wait' AND state='working'") == 1
     });
     open_on(&mut plan.working, &child, &child, "auto", MODEL);
+    (plan, child)
+}
+
+fn refuse_auto(plan: &mut Plan, child: &str) {
     plan.working.pair.selected(HarnessEvent::ModeSetFailed {
-        thread_id: child.clone(),
+        thread_id: child.to_owned(),
         turn: Some(2),
         message: "Auto is unavailable.".into(),
     });
+}
+
+fn retired_choice(independent: bool) -> (Plan, String, String) {
+    let (mut plan, child) = reminder_waiting_for_mode();
+    refuse_auto(&mut plan, &child);
     let request = plan.working.text(
         "SELECT id FROM requests WHERE thread_id=?1 AND kind='choose-access' AND state='waiting'",
         &child,
@@ -2146,4 +2155,43 @@ fn an_unsaved_stop_withdraws_the_reminders_access_choice_only_after_retry() {
     for recovering in [false, true] {
         unsaved_choice_stop(true, recovering, false, false);
     }
+}
+
+#[test]
+fn a_skipped_access_choice_write_cannot_release_the_reminder() {
+    for operation in [
+        "INSERT ON requests WHEN NEW.kind='choose-access'",
+        "INSERT ON meta WHEN NEW.key GLOB 'held_access:*'",
+    ] {
+        let (mut plan, child) = reminder_waiting_for_mode();
+        skip_write(&plan, operation);
+        refuse_auto(&mut plan, &child);
+        restore_writes(&plan);
+        assert!(recipients(&plan).is_empty());
+        assert_eq!(plan.working.turn_state(&child, 2), "failed", "{operation}");
+        assert_eq!(plan.working.pair.count("requests WHERE kind='choose-access'"), 0);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'held_access:*'"), 0);
+        survives(plan, &child, "failed", Unsent);
+    }
+}
+
+#[test]
+fn a_skipped_access_change_keeps_the_original_choice_for_restart() {
+    let (plan, child, request) = retired_choice(true);
+    let mut plan = reopen(plan, HarnessKind::ClaudeCode, |_| {});
+    skip_write(&plan, "UPDATE OF mode ON threads WHEN NEW.mode='ask-first'");
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"ask-first"});
+    let reply = person(&mut plan.working.pair, &answer);
+    assert_eq!(reply["code"], "storage-error", "{reply}");
+    restore_writes(&plan);
+    let mut plan = reopen(plan, HarnessKind::ClaudeCode, |_| {});
+    plan.wake();
+    assert!(plan.working.pair.harness.calls().is_empty());
+    assert_eq!(
+        plan.working.text("SELECT state FROM requests WHERE id=?1", &request),
+        "waiting"
+    );
+    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
+    open_on(&mut plan.working, &child, "fresh", "ask-first", MODEL);
+    sent(&mut plan, &child);
 }
