@@ -3816,15 +3816,19 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn begin_reminder_dispatch(&mut self, thread: &str, turn: u64) -> Result<bool, String> {
-        let Some(reminder) = self
-            .turns
-            .working_prompt(thread, turn)
-            .and_then(|active| active.reminder.as_ref())
-        else {
+        let Some(active) = self.turns.working_prompt(thread, turn) else {
             return Ok(false);
         };
-        self.store
-            .begin_reminder_dispatch(thread, turn, &reminder.owner, &reminder.wait)
+        let Some(reminder) = &active.reminder else {
+            return Ok(false);
+        };
+        self.store.begin_reminder_dispatch(
+            thread,
+            turn,
+            &reminder.owner,
+            &reminder.wait,
+            active.handoff_pending && active.handoff_prompt.is_some(),
+        )
     }
 
     pub(super) fn prompt_sent(&mut self, thread: &str, turn: u64, log: &mut Log) {

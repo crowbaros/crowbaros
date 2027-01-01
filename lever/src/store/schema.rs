@@ -456,9 +456,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          ) WHERE child_turn IS NULL OR independent OR NOT handoff;
          CREATE TEMP VIEW unsent_reminders AS
          SELECT a.*,t.thread_id,t.turn_number,t.message,
-                EXISTS (SELECT 1 FROM reminder_promotions p WHERE p.current AND NOT p.needs_handoff AND p.child_thread=t.thread_id
-                          AND p.task_id=a.task AND p.child_turn=a.assigned) AS independent
-         FROM turns t JOIN reminder_attempts a ON a.turn=t.id
+                EXISTS (SELECT 1 FROM reminder_promotions p WHERE p.current AND p.child_thread=t.thread_id
+                          AND p.task_id=a.task AND p.child_turn=a.assigned) AS independent,
+                h.needs_handoff OR (h.session_instance IS NOT NULL AND h.session_instance<>h.harness_instance) AS needs_handoff,
+                a.retired_instance IS h.harness_instance AND h.session_instance=h.harness_instance
+                  AND h.needs_handoff AND h.handoff_kind IS 'harness'
+                  AND h.handoff_from_harness IS NULL AND NOT h.needs_history AS retired
+         FROM turns t JOIN reminder_attempts a ON a.turn=t.id JOIN threads h ON h.id=t.thread_id
          WHERE t.state='working' AND t.origin='wait' AND NOT t.prompted AND NOT a.attempted
            AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
          CREATE TEMP VIEW resumable_turns AS
@@ -1640,6 +1644,7 @@ CREATE TABLE reminder_attempts (
     wait_id TEXT NOT NULL,
     task TEXT NOT NULL,
     assigned INTEGER NOT NULL,
+    retired_instance TEXT,
     folder BLOB CHECK(folder IS NULL OR typeof(folder)='blob' AND length(folder)=32),
     attempted INTEGER NOT NULL DEFAULT 0 CHECK(attempted IN (0,1))
 );

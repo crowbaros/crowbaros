@@ -324,6 +324,17 @@ impl Service {
                     continue;
                 }
                 let mut active = WorkingTurn::harness(turn, meta.clone(), TurnDispatch::WaitingToStartAgain { due });
+                if saved.retired {
+                    active.handoff_prompt = self.render_handoff_for_turn(
+                        &thread,
+                        turn,
+                        &meta.cwd,
+                        &meta.harness_name,
+                        crate::store::HandoffKind::Harness,
+                        None,
+                    );
+                    active.handoff_pending = active.handoff_prompt.is_some();
+                }
                 active.message = saved.message;
                 active.desired_model = meta.model;
                 active.desired_effort = meta.effort;
@@ -378,7 +389,7 @@ impl Service {
         }
         if meta.working_turn != Some(active.turn)
             || meta.has_pending_move()
-            || meta.needs_handoff
+            || meta.needs_handoff && !active.handoff_pending
             || meta.mode != active.mode
             || meta.cwd != active.cwd
         {

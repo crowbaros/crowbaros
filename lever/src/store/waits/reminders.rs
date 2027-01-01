@@ -25,6 +25,7 @@ pub(crate) struct UnsentReminder {
     pub(crate) folder: Option<FolderFingerprint>,
     pub(crate) wait_id: String,
     pub(crate) held_access: bool,
+    pub(crate) retired: bool,
 }
 
 impl Store {
@@ -72,7 +73,7 @@ impl Store {
         self.conn
             .prepare(
                 "SELECT task,thread_id,assigned,turn_number,message,folder,wait_id,independent,
-                        EXISTS (SELECT 1 FROM held_access WHERE turn_id=r.turn)
+                        EXISTS (SELECT 1 FROM held_access WHERE turn_id=r.turn),retired
                  FROM unsent_reminders r ORDER BY turn",
             )
             .and_then(|mut query| {
@@ -92,6 +93,7 @@ impl Store {
                             wait_id: row.get(6)?,
                             independent: row.get(7)?,
                             held_access: row.get(8)?,
+                            retired: row.get(9)?,
                         })
                     })?
                     .collect()
@@ -99,9 +101,32 @@ impl Store {
             .map_err(|e| format!("Could not read unsent reminders. {e}"))
     }
 
+    pub(in crate::store) fn retire_reminder_session(&self, thread: &str) -> Result<(), String> {
+        let pending = self
+            .conn
+            .query_row(
+                "SELECT r.turn, h.harness_instance FROM unsent_reminders r JOIN threads h ON h.id=r.thread_id
+             WHERE r.thread_id=?1 AND NOT r.needs_handoff AND NOT h.needs_history",
+                [thread],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Could not check the unsent reminder. {e}"))?;
+        if let Some((turn, instance)) = pending {
+            self.conn
+                .query_row(
+                    "UPDATE reminder_attempts SET retired_instance=?2 WHERE turn=?1 AND NOT attempted RETURNING turn",
+                    params![turn, instance],
+                    |_| Ok(()),
+                )
+                .map_err(|e| format!("Could not save the reminder’s session change. {e}"))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn promoted_reminder(&self, thread: &str, turn: u64) -> Result<bool, String> {
         self.conn
-            .prepare_cached("SELECT 1 FROM unsent_reminders WHERE thread_id=?1 AND turn_number=?2 AND independent")
+            .prepare_cached("SELECT 1 FROM unsent_reminders WHERE thread_id=?1 AND turn_number=?2 AND independent AND (NOT needs_handoff OR retired)")
             .and_then(|mut query| query.exists(params![thread, turn as i64]))
             .map_err(|e| format!("Could not check the reminder’s promotion. {e}"))
     }
@@ -112,6 +137,7 @@ impl Store {
         turn: u64,
         owner: &AssignedTurn,
         wait_id: &str,
+        with_history: bool,
     ) -> Result<bool, String> {
         if owner.child.thread != thread {
             return Ok(false);
@@ -124,10 +150,11 @@ impl Store {
             }
             let eligible = "SELECT r.turn FROM unsent_reminders r
                  WHERE r.thread_id=?1 AND r.turn_number=?2 AND r.task=?3 AND r.assigned=?4 AND r.wait_id=?5
+                   AND (NOT r.needs_handoff OR (?7 AND r.retired))
                    AND (r.independent OR (?6 AND EXISTS (
                      SELECT 1 FROM task_input_turns i JOIN local_reminder_tasks t ON t.id=i.task
                      WHERE i.turn=r.turn AND i.task=?3 AND t.child_thread=?1 AND t.child_turn=?4
-                       AND NOT t.archived AND NOT t.needs_handoff)))
+                       AND NOT t.archived)))
                    AND NOT EXISTS (SELECT 1 FROM paused_assignments WHERE child_thread=?1)";
             let binding = params![
                 thread,
@@ -135,7 +162,8 @@ impl Store {
                 owner.task,
                 owner.child.turn as i64,
                 wait_id,
-                !owners.is_empty()
+                !owners.is_empty(),
+                with_history
             ];
             let updated = transaction.execute(
                 &format!("UPDATE reminder_attempts SET attempted=1 WHERE turn IN ({eligible})"),

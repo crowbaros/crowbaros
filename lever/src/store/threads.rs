@@ -1544,6 +1544,7 @@ impl Store {
                 return Err("The scheduled session no longer matches its saved owner.".into());
             }
             for id in threads {
+                self.retire_reminder_session(&id)?;
                 self.mark_handoff_in_transaction(&id, HandoffKind::Harness, None)?;
                 self.conn
                     .execute(

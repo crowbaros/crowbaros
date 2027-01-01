@@ -3632,7 +3632,7 @@ fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
     }
     let turn = claim(&target).unwrap();
     assert!(claim(&target).is_err());
-    let dispatch = |owner, wait| store.begin_reminder_dispatch("one", turn, owner, wait).unwrap();
+    let dispatch = |owner, wait| store.begin_reminder_dispatch("one", turn, owner, wait, false).unwrap();
     assert!(!dispatch(&other, "later"));
     assert!(!dispatch(&owner, "earlier"));
     store.conn.execute_batch(
