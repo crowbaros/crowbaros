@@ -354,6 +354,10 @@ impl WorkingTurn {
         }
     }
 
+    fn prompt_in_flight(&self) -> Option<u64> {
+        matches!(self.dispatch, TurnDispatch::PromptInFlight { .. }).then_some(self.turn)
+    }
+
     fn ask_stop(&mut self) -> bool {
         if self.stop_asked.is_some() {
             return false;
@@ -1159,12 +1163,10 @@ impl TurnTracker {
                 TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
             )
         {
-            let restored = waiting
-                .as_ref()
-                .filter(|prompt| matches!(prompt.dispatch, TurnDispatch::PromptInFlight { .. }));
+            let restored = waiting.as_deref().and_then(WorkingTurn::prompt_in_flight);
             let held = self.stop_held(thread_id);
             if let Some(launches) = self.launches.get_mut(thread_id) {
-                launches.parent_finished(restored.map(|prompt| prompt.turn), held);
+                launches.parent_finished(restored, held);
             }
         }
         if let Some(waiting) = waiting {
@@ -3125,16 +3127,13 @@ impl Service {
     }
 
     pub(super) fn stop_selected_turn(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
-        if let Some(launches) = self.turns.launches.get_mut(thread) {
-            launches.remember_coverage(turn);
-        }
-        if self
-            .turns
-            .working_turn(thread)
-            .and_then(WorkingTurn::waiting_prompt)
-            .is_some_and(|prompt| prompt.turn == turn)
-        {
+        let waiting = self.turns.working_turn(thread).and_then(WorkingTurn::waiting_prompt);
+        let in_flight = waiting.and_then(WorkingTurn::prompt_in_flight);
+        if waiting.is_some_and(|prompt| prompt.turn == turn) {
             self.turns.selected_prompts.insert(thread.into(), turn);
+        }
+        if let Some(launches) = self.turns.launches.get_mut(thread) {
+            launches.select_turn(turn, in_flight);
         }
         self.stop_turn(thread, Some(turn), false, log)
     }

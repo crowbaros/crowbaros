@@ -3659,7 +3659,9 @@ Apply these rules at each step of a
   that the person has not selected free to keep working.
   Stopping a single prompt or report still allows a later Stop of the
   whole session. A session Stop covers both the report and its waiting
-  prompt. Either can finish first.
+  prompt. If a report starts after a session Stop, a numbered request
+  can still share that interrupt while the prompt is on the wire.
+  Either can finish first. The new report can receive its own Stop.
   A hold on replies during the report cannot narrow the Stop that
   already reached the prompt. A retry spares the idle parent even if
   another report or message ran in between. A new run gets its own

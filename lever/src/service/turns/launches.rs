@@ -60,10 +60,22 @@ impl SessionLaunches {
         if let Some(prompt) = restored {
             self.root = Some(prompt);
         }
-        if restored.and_then(|turn| self.parent_stops.get(&turn).copied().flatten()) == Some(ParentStop::Session) {
+        if self.session_stopped(restored) {
             self.share_interrupt(ParentStop::Session);
         } else if !held {
             self.cancelled = None;
+        }
+    }
+
+    fn session_stopped(&self, prompt: Option<u64>) -> bool {
+        prompt.and_then(|turn| self.parent_stops.get(&turn).copied().flatten()) == Some(ParentStop::Session)
+    }
+
+    pub(super) fn select_turn(&mut self, turn: u64, waiting: Option<u64>) {
+        if self.session_stopped(waiting) {
+            self.parent_stops.insert(turn, Some(ParentStop::Session));
+        } else {
+            self.remember_coverage(turn);
         }
     }
 
