@@ -1,7 +1,11 @@
 //! Waits that outlast their turn: each is kept with its
 //! thread, through a restart of Lever or the machine, until it ends.
 
-use super::{NoteInput, Store};
+mod reminders;
+pub(crate) use reminders::UnsentReminder;
+
+use super::{AssignedTurn, NoteInput, Store};
+use crate::project::FolderFingerprint;
 use crowbar_protocol::lever::TurnOrigin;
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -412,6 +416,27 @@ impl Store {
     }
 
     pub(crate) fn begin_wait_turn(&self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
+        self.claim_wait(wait, message, now, None)
+    }
+
+    pub(crate) fn begin_reminder_turn(
+        &self,
+        wait: &WaitRecord,
+        message: &str,
+        now: i64,
+        owner: &AssignedTurn,
+        folder: Option<FolderFingerprint>,
+    ) -> Result<u64, String> {
+        self.claim_wait(wait, message, now, Some((owner, folder)))
+    }
+
+    fn claim_wait(
+        &self,
+        wait: &WaitRecord,
+        message: &str,
+        now: i64,
+        reminder: Option<(&AssignedTurn, Option<FolderFingerprint>)>,
+    ) -> Result<u64, String> {
         const READY: &str = "id = ?1 AND thread_id = ?2 AND pending = ?3 AND turns = ?4 AND held IS NULL \
              AND EXISTS (SELECT 1 FROM threads WHERE id = ?2 AND waits_stopped = 0 AND archived = 0) \
              AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id = ?2 AND state IN ('queued','steering','confirming')) \
@@ -419,6 +444,13 @@ impl Store {
         self.all_or_none("begin a wait turn", || {
             self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             let assignment = self.parked_assignment(&wait.thread_id, None, Some(&wait.id))?;
+            if let Some((owner, _)) = reminder
+                && (self.reminder_assignment(wait)?.as_ref() != Some(owner)
+                    || self.wait_paused(&wait.id)?
+                    || self.assignment_paused(&wait.thread_id)?)
+            {
+                return Err("The reminder is no longer ready for this assignment.".into());
+            }
             let note_input = self
                 .conn
                 .query_row("SELECT note_input FROM waits WHERE id=?1", [&wait.id], |r| {
@@ -466,6 +498,24 @@ impl Store {
             let turn = self.create_turn(&wait.thread_id, message, Some(TurnOrigin::Wait), now)?;
             if let Some(assigned) = assignment {
                 self.bind_input_turn(&wait.thread_id, turn, assigned)?;
+            }
+            if let Some((owner, folder)) = reminder {
+                self.conn
+                    .query_row(
+                        "INSERT INTO reminder_attempts(turn,wait_id,task,assigned,folder)
+                         SELECT c.id,?3,i.task,?5,?6 FROM turns c JOIN task_input_turns i ON i.turn=c.id
+                         WHERE c.thread_id=?1 AND c.turn_number=?2 AND i.task=?4 RETURNING turn",
+                        params![
+                            wait.thread_id,
+                            turn as i64,
+                            wait.id,
+                            owner.task,
+                            owner.child.turn as i64,
+                            folder.map(|f| f.0)
+                        ],
+                        |_| Ok(()),
+                    )
+                    .map_err(|e| format!("Could not save the reminder’s assignment. {e}"))?;
             }
             if let Some(note_input) = note_input {
                 self.inherit_goal_notes(note_input, &wait.thread_id, turn)?;

@@ -29,7 +29,7 @@ pub(super) fn end_lost_turns(conn: &Connection, thread: Option<&str>, now: i64) 
                           AND (report.state='interrupted' OR (report.state='working' AND NOT EXISTS (
                               SELECT 1 FROM stopping_turns WHERE id=report.id))))
                     THEN NULL ELSE resume_after END
-             WHERE state='working' AND (thread_id=?2 OR (?2 IS NULL AND id NOT IN (SELECT turn_id FROM held_access)))"
+             WHERE state='working' AND (thread_id=?2 OR (?2 IS NULL AND id NOT IN (SELECT turn_id FROM resumable_turns)))"
         ),
         params![now, thread],
     )
@@ -423,7 +423,14 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          FROM requests r JOIN turns t USING(thread_id,turn_number)
          JOIN meta m ON m.key='held_access:'||r.id
          WHERE r.kind='choose-access' AND r.state='waiting' AND t.state='working' AND NOT t.prompted
-           AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id)",
+           AND NOT EXISTS (SELECT 1 FROM reminder_attempts WHERE turn=t.id AND attempted)
+           AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
+         CREATE TEMP VIEW unsent_reminders AS
+         SELECT a.*,t.thread_id,t.turn_number,t.message FROM turns t JOIN reminder_attempts a ON a.turn=t.id
+         WHERE t.state='working' AND t.origin='wait' AND NOT t.prompted AND NOT a.attempted
+           AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
+         CREATE TEMP VIEW resumable_turns AS
+         SELECT turn_id FROM held_access UNION ALL SELECT turn FROM unsent_reminders",
     )
     .map_err(failed)?;
     recover_tasks(conn, now)?;
@@ -437,6 +444,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 
     // Recover stale working/waiting rows left behind by an abrupt exit.
     end_lost_turns(conn, None, now)?;
+    conn.execute(
+        "INSERT INTO notes(id,thread_id,turn_number,raw_json,plain_text,after_turn,seq)
+         SELECT 'note-reminder-'||t.id,t.thread_id,t.turn_number,'{}',?1,1,
+                (SELECT coalesce(max(seq),0) FROM notes WHERE thread_id=t.thread_id)
+                  + row_number() OVER (PARTITION BY t.thread_id ORDER BY t.turn_number)
+         FROM reminder_attempts a JOIN turns t ON t.id=a.turn
+         WHERE a.attempted AND NOT t.prompted
+           AND NOT EXISTS (SELECT 1 FROM notes WHERE id='note-reminder-'||t.id)",
+        ["Lever couldn’t confirm whether this reminder was sent. It won’t be sent again automatically."],
+    )
+    .map_err(failed)?;
     conn.execute(
         "UPDATE subagents SET pending_launch = NULL WHERE pending_launch IS NOT NULL",
         [],
@@ -1583,6 +1601,14 @@ CREATE INDEX tasks_with_parent_access ON tasks(group_id) WHERE limited_to='paren
 CREATE TABLE task_input_turns (
     turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
+);
+CREATE TABLE reminder_attempts (
+    turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    wait_id TEXT NOT NULL,
+    task TEXT NOT NULL,
+    assigned INTEGER NOT NULL,
+    folder BLOB CHECK(folder IS NULL OR typeof(folder)='blob' AND length(folder)=32),
+    attempted INTEGER NOT NULL DEFAULT 0 CHECK(attempted IN (0,1))
 );
 CREATE VIEW open_assignment_turns AS
 SELECT c.thread_id,c.turn_number,c.id AS turn,t.id AS task

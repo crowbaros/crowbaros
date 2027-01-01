@@ -3572,6 +3572,48 @@ fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
 }
 
 #[test]
+fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
+    let store = three_assignments_with_queued_questions();
+    store
+        .conn
+        .execute_batch(
+            "DELETE FROM queued WHERE thread_id='one';
+             UPDATE tasks SET limited_to='parent' WHERE id='first';
+             INSERT INTO waits(id,thread_id,kind,spec,what,created_at,pending)
+             VALUES ('later','one','time','{}','Read again',11,'{}');
+             INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
+        )
+        .unwrap();
+    store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+    let wait = store.wait("later").unwrap().unwrap();
+    let owner = store.reminder_assignment(&wait).unwrap().unwrap();
+    let mut other = owner.clone();
+    other.task = "second".into();
+    let claim = |owner| store.begin_reminder_turn(&wait, "Read again", 13, owner, None);
+    assert!(claim(&other).is_err());
+    let turn = claim(&owner).unwrap();
+    assert!(claim(&owner).is_err());
+    let dispatch = |owner, wait| store.begin_reminder_dispatch("one", turn, owner, wait).unwrap();
+    assert!(!dispatch(&other, "later"));
+    assert!(!dispatch(&owner, "earlier"));
+    assert!(dispatch(&owner, "later"));
+    assert!(!dispatch(&owner, "later"));
+    let receipt = |owner, wait| {
+        store.reminder_receipt("one", turn, owner, wait).unwrap();
+        store
+            .conn
+            .query_row("SELECT prompted FROM turns WHERE origin='wait'", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    };
+    assert!(!receipt(&other, "later"));
+    assert!(!receipt(&owner, "earlier"));
+    assert!(receipt(&owner, "later"));
+    discard(store);
+}
+
+#[test]
 fn group_stop_holds_a_reminder_before_its_cancelled_assignment_settles() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();

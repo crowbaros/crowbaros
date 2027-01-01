@@ -368,6 +368,7 @@ impl Store {
                 "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND
                  (sent_by IS NOT NULL OR origin='assignment' OR EXISTS(SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2)
                   OR EXISTS(SELECT 1 FROM task_input_turns WHERE turn=turns.id)
+                  OR EXISTS(SELECT 1 FROM reminder_attempts WHERE turn=turns.id AND attempted)
                   OR EXISTS(SELECT 1 FROM tasks WHERE child_thread=?1 AND ended_at IS NULL)
                   OR mode IN ('auto',?3) AND turn_number=1 AND EXISTS(SELECT 1 FROM thread_launches WHERE thread=?1)
                   OR from_person AND EXISTS(SELECT 1 FROM goal_handoffs d WHERE d.thread=?1

@@ -18,6 +18,12 @@ mod threads;
 mod turns;
 mod waits;
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AssignedTurn {
+    pub task: String,
+    pub child: crowbar_protocol::lever::TaskChild,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NoteInput(pub(super) i64);
 
@@ -55,7 +61,7 @@ pub(crate) use turns::{
     TurnAttachments, full_path, meeting,
 };
 pub use waits::WaitRecord;
-pub(crate) use waits::{GoalWake, ReportCheck, ReportFolder, WaitLift, WaitPlanCheck};
+pub(crate) use waits::{GoalWake, ReportCheck, ReportFolder, UnsentReminder, WaitLift, WaitPlanCheck};
 
 use crate::attachments::previews::{self, Kept};
 use crate::sys;
@@ -589,8 +595,8 @@ impl Store {
 
     /// Opens or creates the SQLite database at `path` in WAL mode with
     /// person-only (`0600`) permissions on the database and its sidecar files.
-    /// Any turn left in `working` state by a prior Lever process is marked
-    /// `interrupted`.
+    /// Keeps pending access choices and unsent reminders for recovery.
+    /// Other working turns become stopped or interrupted.
     pub fn open(path: &Path, now: i64) -> Result<Self, String> {
         let name = path.file_name().ok_or("Missing database file name.")?;
         let state = path

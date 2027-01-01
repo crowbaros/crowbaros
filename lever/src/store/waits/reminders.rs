@@ -1,0 +1,139 @@
+use super::{AssignedTurn, Store, WaitRecord};
+use crate::project::FolderFingerprint;
+use crowbar_protocol::lever::TaskChild;
+use rusqlite::{OptionalExtension, params};
+
+pub(crate) struct UnsentReminder {
+    pub(crate) owner: AssignedTurn,
+    pub(crate) turn: u64,
+    pub(crate) message: String,
+    pub(crate) folder: Option<FolderFingerprint>,
+    pub(crate) wait_id: String,
+    pub(crate) held_access: bool,
+}
+
+impl Store {
+    pub(crate) fn reminder_assignment(&self, wait: &WaitRecord) -> Result<Option<AssignedTurn>, String> {
+        if wait.repeat || wait.kind != "time" {
+            return Ok(None);
+        }
+        self.conn
+            .query_row(
+                "SELECT m.value,t.child_turn FROM waits w JOIN threads h ON h.id=w.thread_id
+                 JOIN meta m ON m.key='wait_source:'||w.id
+                 LEFT JOIN tasks t ON t.id=m.value AND t.child_thread=w.thread_id
+                 WHERE w.id=?1 AND w.thread_id=?2 AND w.kind='time' AND NOT w.repeat
+                   AND w.pending IS NOT NULL AND w.held IS NULL
+                   AND w.created_at=?3 AND w.next_at IS ?4 AND w.spec=?5
+                   AND w.goal_source IS NULL AND w.retry_after_stop IS NULL AND NOT h.needs_handoff
+                   AND (t.id IS NULL OR t.limited_to='parent')
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=h.id)
+                   AND NOT EXISTS (SELECT 1 FROM fleet_inbox WHERE task=m.value)
+                   AND NOT EXISTS (SELECT 1 FROM fleet_outbox WHERE task=m.value)",
+                params![wait.id, wait.thread_id, wait.created_at, wait.next_at, wait.spec],
+                |row| {
+                    Ok(AssignedTurn {
+                        task: row.get(0)?,
+                        child: TaskChild {
+                            thread: wait.thread_id.clone(),
+                            turn: row.get::<_, i64>(1)? as u64,
+                        },
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Could not read the reminder’s assignment. {e}"))
+    }
+
+    pub(crate) fn unsent_reminders(&self) -> Result<Vec<UnsentReminder>, String> {
+        self.conn
+            .prepare(
+                "SELECT task,thread_id,assigned,turn_number,message,folder,wait_id,
+                        EXISTS (SELECT 1 FROM held_access WHERE turn_id=r.turn)
+                 FROM unsent_reminders r ORDER BY turn",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| {
+                        Ok(UnsentReminder {
+                            owner: AssignedTurn {
+                                task: row.get(0)?,
+                                child: TaskChild {
+                                    thread: row.get(1)?,
+                                    turn: row.get::<_, i64>(2)? as u64,
+                                },
+                            },
+                            turn: row.get::<_, i64>(3)? as u64,
+                            message: row.get(4)?,
+                            folder: row.get::<_, Option<[u8; 32]>>(5)?.map(FolderFingerprint),
+                            wait_id: row.get(6)?,
+                            held_access: row.get(7)?,
+                        })
+                    })?
+                    .collect()
+            })
+            .map_err(|e| format!("Could not read unsent reminders. {e}"))
+    }
+
+    pub(crate) fn begin_reminder_dispatch(
+        &self,
+        thread: &str,
+        turn: u64,
+        owner: &AssignedTurn,
+        wait_id: &str,
+    ) -> Result<bool, String> {
+        if owner.child.thread != thread {
+            return Ok(false);
+        }
+        self.with_full_sync(|| {
+            self.conn.execute(
+                "UPDATE reminder_attempts SET attempted=1
+                 WHERE wait_id=?5 AND task=?3 AND assigned=?4 AND NOT attempted
+                   AND turn IN (
+                     SELECT r.turn FROM unsent_reminders r JOIN task_input_turns i ON i.turn=r.turn
+                     JOIN tasks t ON t.id=i.task JOIN threads h ON h.id=t.child_thread
+                     WHERE r.thread_id=?1 AND r.turn_number=?2 AND i.task=?3
+                       AND t.child_thread=?1 AND t.child_turn=?4 AND t.limited_to='parent' AND NOT h.archived
+                       AND t.replaced_turn IS NULL AND NOT EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id)
+                       AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)
+                       AND NOT EXISTS (SELECT 1 FROM stopped_assignments WHERE id=t.id)
+                       AND NOT EXISTS (SELECT 1 FROM paused_assignments WHERE child_thread=?1))",
+                params![thread, turn as i64, owner.task, owner.child.turn as i64, wait_id],
+            )
+        })
+        .map(|updated| updated == 1)
+        .map_err(|e| format!("Could not save the reminder before sending it. {e}"))
+    }
+
+    pub(crate) fn reminder_receipt(
+        &self,
+        thread: &str,
+        turn: u64,
+        owner: &AssignedTurn,
+        wait_id: &str,
+    ) -> Result<(), String> {
+        if owner.child.thread != thread {
+            return Ok(());
+        }
+        self.all_or_none("save the reminder receipt", || {
+            let pending = self
+                .conn
+                .query_row(
+                    "SELECT t.id FROM turns t JOIN reminder_attempts a ON a.turn=t.id
+                     WHERE t.thread_id=?1 AND t.turn_number=?2 AND NOT t.prompted AND a.attempted
+                       AND a.task=?3 AND a.assigned=?4 AND a.wait_id=?5",
+                    params![thread, turn as i64, owner.task, owner.child.turn as i64, wait_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|e| format!("Could not read the reminder receipt. {e}"))?;
+            let Some(id) = pending else {
+                return Ok(());
+            };
+            self.prompt_sent(thread, turn)?;
+            self.conn
+                .query_row("SELECT 1 FROM turns WHERE id=?1 AND prompted", [id], |_| Ok(()))
+                .map_err(|e| format!("Could not confirm the reminder receipt. {e}"))
+        })
+    }
+}

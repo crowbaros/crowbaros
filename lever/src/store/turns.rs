@@ -973,8 +973,8 @@ impl Store {
             .map_err(|e| format!("could not read subagent session ID row: {e}"))
     }
 
-    /// Ends working turns and subagents as stopped when asked, interrupted
-    /// otherwise, and returns the affected `(thread_id, turn_number)` pairs.
+    /// Ends non-resumable working turns and subagents as stopped when asked,
+    /// interrupted otherwise, and returns the affected `(thread_id, turn_number)` pairs.
     pub fn interrupt_all_working(&self, now: i64) -> Result<Vec<(String, u64)>, String> {
         self.save_text(None)?;
         super::schema::recover_tasks(&self.conn, now)?;
@@ -982,7 +982,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT thread_id, turn_number FROM turns WHERE state = 'working'
-                      AND id NOT IN (SELECT turn_id FROM held_access) ORDER BY id ASC",
+                      AND id NOT IN (SELECT turn_id FROM resumable_turns) ORDER BY id ASC",
             )
             .map_err(|e| format!("could not prepare working turns query: {e}"))?;
         let rows = stmt
