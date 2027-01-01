@@ -830,3 +830,77 @@ fn an_older_helpers_report_does_not_repeat_the_parent_interrupt_on_retry() {
         assert!(book.harness.take_cancelled_prompts().is_empty());
     }
 }
+
+#[test]
+fn a_hold_during_a_report_preserves_the_restored_prompts_session_stop() {
+    for hold_first in [false, true] {
+        let (mut book, thread, [first, second]) = working();
+        book.harness.push_event(task_helper(&thread, "working"));
+        compare(&mut book, &thread, &second);
+        assert_eq!(book.call(json!({"op":"stop","thread":thread,"turn":3}))["reply"], "ok");
+        assert_eq!(task_cancellations(&book.harness), ["book"]);
+        begin(&mut book, &thread, Start::Report(2));
+        stop(&mut book, &thread, &first);
+        assert_eq!(parent_cancellations(&book), 1);
+        assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), None)]);
+        if !hold_first {
+            finish(&mut book, &thread, "stopped");
+        }
+        assert_eq!(book.call(json!({"op":"stop","thread":thread,"turn":2}))["reply"], "ok");
+        if hold_first {
+            finish(&mut book, &thread, "stopped");
+        }
+        assert_eq!(parent_cancellations(&book), 0);
+        assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 0, "hold first {hold_first}");
+    }
+}
+
+#[test]
+fn a_waiting_prompts_helper_cannot_repeat_the_parent_interrupt_on_retry() {
+    for (report_first, fail) in [(true, false), (false, false), (true, true), (false, true)] {
+        let (mut book, thread, [_, second]) = working();
+        compare(&mut book, &thread, &second);
+        start_later_helper(&mut book, &thread, None);
+        begin(&mut book, &thread, Start::Report(2));
+        let prompt = json!({"op":"stop","thread":thread,"turn":3});
+        request_stop(&mut book, &prompt, fail);
+        assert_eq!(task_cancellations(&book.harness), ["later", "book"]);
+        assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), Some(3))]);
+        book.harness
+            .push_events(prompt_and_report_endings(&thread, report_first));
+        book.svc.on_harness_readable(&mut book.log);
+        assert!(task_cancellations(&book.harness).is_empty());
+        assert_eq!(book.call(prompt)["reply"], "ok");
+        let calls = task_cancellations(&book.harness);
+        let targets = book.harness.take_cancelled_prompts();
+        assert!(
+            !calls.iter().any(|id| id == "book") && targets.is_empty(),
+            "report first {report_first}, failed write {fail}: {calls:?} {targets:?}"
+        );
+        assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 1);
+        assert!(book.harness.take_cancelled_prompts().is_empty());
+    }
+}
+
+#[test]
+fn an_idle_parent_stop_retry_spares_a_later_turn_and_the_idle_session_after_it() {
+    let (mut book, thread, [_, second]) = working();
+    book.harness.push_event(task_helper(&thread, "working"));
+    compare(&mut book, &thread, &second);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let request = json!({"op":"stop","thread":thread,"turn":2});
+    assert_eq!(book.call(request.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["helper", "book"]);
+    assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), None)]);
+    let sent = book.call(json!({"op":"send","thread":thread,"text":"Again"}));
+    assert_eq!(sent["turn"], 4, "{sent}");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
+    assert_eq!(book.call(request.clone())["reply"], "ok");
+    assert_eq!(parent_cancellations(&book), 0);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
+    assert_eq!(book.call(request)["reply"], "ok");
+    assert_eq!(parent_cancellations(&book), 0);
+    assert!(book.harness.take_cancelled_prompts().is_empty());
+}
