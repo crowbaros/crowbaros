@@ -363,10 +363,11 @@ impl Store {
     pub(super) fn save_message_member(&self, id: &str, member: &MessageMember) -> Result<(), String> {
         let data = serde_json::to_string(member).map_err(|e| e.to_string())?;
         self.conn
-            .execute(
+            .query_row(
                 "INSERT INTO meta (key,value) VALUES ('message_member:'||?1,?2)
-             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value RETURNING key",
                 params![id, data],
+                |_| Ok(()),
             )
             .map_err(|e| format!("could not save the chosen member: {e}"))?;
         Ok(())

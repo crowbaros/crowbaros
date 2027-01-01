@@ -1152,27 +1152,29 @@ impl Store {
             .map_err(|e| format!("could not check the child's session: {e}"))
     }
 
-    fn record_retry(&self, prior: &str, retry: &str) -> Result<(), String> {
+    fn record_retry(&self, prior: &StandingChoice, retry: &str) -> Result<(), String> {
         let recorded = self
             .conn
             .execute(
                 "INSERT INTO meta (key,value)
                  SELECT 'task_retry:'||id,?2 FROM tasks WHERE id=?1 AND replaced_turn IS NULL
                  ON CONFLICT(key) DO NOTHING",
-                params![prior, retry],
+                params![prior.task, retry],
             )
             .map_err(|e| format!("could not record the retry: {e}"))?;
         if recorded != 1 {
             return Err("That assignment already has a retry or replacement. Check the task again.".into());
         }
-        self.conn
-            .execute(
-                "INSERT INTO meta (key,value)
-                 SELECT 'message_member:'||?2,json_object('turn',value->>'$.turn','member',value->>'$.member','retry',1)
-                 FROM meta WHERE key='message_member:'||?1 AND value->>'$.turn' IS NOT NULL AND value->>'$.member' IS NOT NULL",
-                params![prior, retry],
-            )
-            .map_err(|e| format!("could not keep the retry’s chosen member: {e}"))?;
+        if let Some((turn, member)) = prior.message_member {
+            self.conn
+                .query_row(
+                    "INSERT INTO meta (key,value)
+                     VALUES ('message_member:'||?1,json_object('turn',?2,'member',?3,'retry',1)) RETURNING key",
+                    params![retry, turn, member],
+                    |_| Ok(()),
+                )
+                .map_err(|e| format!("could not keep the retry’s chosen member: {e}"))?;
+        }
         Ok(())
     }
 
@@ -1392,9 +1394,10 @@ impl Store {
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
                 if person_chose && matches!(plan, DelegatePlan::Refused { system_copy: true, .. }) {
-                    self.conn.execute(
-                        "INSERT INTO meta (key,value) VALUES ('refused_system_copy:'||?1,'1')",
+                    self.conn.query_row(
+                        "INSERT INTO meta (key,value) VALUES ('refused_system_copy:'||?1,'1') RETURNING key",
                         [&id],
+                        |_| Ok(()),
                     ).map_err(|e| format!("could not save the experiment’s placement: {e}"))?;
                 }
                 if let Some(deadline) = &choice.deadline {
@@ -1406,21 +1409,29 @@ impl Store {
                 if let Some(role) = request.role(choice) {
                     let approved = person_chose && !request.unapproved.contains_key(&index);
                     let data = members::assigned_role(request, choice, role, prior.as_deref(), approved.then_some(plan))?;
-                    self.conn.execute(
-                        "INSERT INTO meta (key,value) VALUES ('task_role:'||?1,?2)",
+                    self.conn.query_row(
+                        "INSERT INTO meta (key,value) VALUES ('task_role:'||?1,?2) RETURNING key",
                         params![id, data],
+                        |_| Ok(()),
                     ).map_err(|e| format!("could not save the task’s role: {e}"))?;
                 }
+                let source = |task: &str| request.evidence.as_ref()
+                    .and_then(|facts| facts.saved.iter().find(|item| item.task == task))
+                    .ok_or("The chosen assignment is missing. Give the work again.");
                 if let Some(prior) = request.retries.get(&index) {
-                    self.record_retry(prior, &id)?;
+                    self.record_retry(source(prior)?, &id)?;
                 }
                 if !matches!(plan, DelegatePlan::Refused { .. }) {
                     for (prior, _) in request.replacements.iter().filter(|(_, member)| member.in_place && member.index == index) {
-                        self.conn.execute(
+                        if source(prior)?.replaced_in_place() {
+                            continue;
+                        }
+                        self.conn.query_row(
                             "INSERT INTO meta (key,value)
                              SELECT 'task_replaced_by:'||id,?2 FROM tasks WHERE id=?1 AND replaced_turn=?3
-                             ON CONFLICT(key) DO NOTHING",
+                             RETURNING key",
                             params![prior, id, request.turn as i64],
+                            |_| Ok(()),
                         ).map_err(|e| format!("could not record the replacement assignment: {e}"))?;
                     }
                 }

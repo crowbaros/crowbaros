@@ -84,6 +84,29 @@ fn a_failed_experiment_can_retry_once_in_a_fresh_system_copy() {
 }
 
 #[test]
+fn a_skipped_member_link_leaves_the_original_experiment_available_to_retry() {
+    let (mut work, choice) = failed_experiment(true);
+    let pair = &mut work.pair;
+    pair.db
+        .execute_batch(
+            "CREATE TRIGGER skip_member BEFORE INSERT ON meta WHEN NEW.key GLOB 'message_member:*'
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    let reply = asking::reply(pair, asking::request("retry", std::slice::from_ref(&choice)));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(asking::tasks(pair), 1);
+    assert_eq!(pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
+    pair.db.execute_batch("DROP TRIGGER skip_member").unwrap();
+    let given = asking::receipt(&asking::reply(pair, asking::request("fresh", &[choice])));
+    assert_eq!(given["tasks"][0]["system_copy"]["state"], "preparing", "{given}");
+    assert_eq!(
+        pair.count("meta WHERE key GLOB 'message_member:*' AND value->>'$.retry'=1"),
+        1
+    );
+}
+
+#[test]
 fn a_refused_experiment_in_a_partial_group_keeps_its_placement_for_a_retry() {
     let mut work = parent_on(HarnessKind::OpenCode, FULL);
     install_copy_tools(&mut work.pair);
@@ -93,6 +116,17 @@ fn a_refused_experiment_in_a_partial_group_keeps_its_placement_for_a_retry() {
         "op":"delegate","thread":work.parent,"turn":1,"key":"partial",
         "assignments":[missing,experiment,asking::assign("fake")]
     });
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER skip_copy BEFORE INSERT ON meta WHEN NEW.key GLOB 'refused_system_copy:*'
+         BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    let blocked = by_person(&mut work.pair, &request);
+    assert_eq!(blocked["reply"], "error", "{blocked}");
+    assert_eq!(asking::tasks(&work.pair), 0);
+    work.pair.db.execute_batch("DROP TRIGGER skip_copy").unwrap();
     let given = by_person(&mut work.pair, &request);
     assert!(given["tasks"][0]["refusal"].is_string(), "{given}");
     assert!(given["tasks"][1]["refusal"].is_string(), "{given}");

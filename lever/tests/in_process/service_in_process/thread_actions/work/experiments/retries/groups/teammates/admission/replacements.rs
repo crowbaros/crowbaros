@@ -851,6 +851,40 @@ fn approving_another_role_on_the_same_target_keeps_the_refused_readers_limit() {
 }
 
 #[test]
+fn a_skipped_member_write_cannot_admit_a_partial_replacement() {
+    for key in ["task_replaced_by:", "task_role:", "message_member:"] {
+        let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+        let mut work = failed_group(&[reader, named(experiment(), "reviewer")]);
+        let before = asking::tasks(&work.pair);
+        let links = format!("meta WHERE key GLOB '{key}*'");
+        let original = work.pair.count(&links);
+        let choices = if key == "message_member:" {
+            let other = named(asking::asks("opencode", "files-only"), "researcher");
+            vec![other, missing_reviewer_for_test(true)]
+        } else {
+            vec![named(asking::asks("opencode", "parent"), "reviewer")]
+        };
+        let card = group_card(&mut work, "replace", &choices);
+        work.pair
+            .db
+            .execute_batch(&format!(
+                "CREATE TRIGGER skip_link BEFORE INSERT ON meta WHEN NEW.key GLOB '{key}*'
+                 BEGIN SELECT RAISE(IGNORE); END;"
+            ))
+            .unwrap();
+        assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+        nothing_admitted(&mut work, before);
+        assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 0);
+        assert_eq!(work.pair.count(&links), original);
+        work.pair.db.execute_batch("DROP TRIGGER skip_link").unwrap();
+        let card = group_card(&mut work, "fresh", &choices);
+        let given = allow_group(&mut work, &card);
+        assert!(given["tasks"][0]["child"].is_string(), "{given}");
+        assert!(work.pair.count(&links) > original);
+    }
+}
+
+#[test]
 fn replacing_a_kept_reader_requires_its_saved_limit_to_match_at_admission() {
     let mut work = kept_reader(true);
     let before = asking::tasks(&work.pair);
