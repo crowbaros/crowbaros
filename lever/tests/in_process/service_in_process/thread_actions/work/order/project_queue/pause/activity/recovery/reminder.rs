@@ -160,6 +160,45 @@ fn advancing_the_parent_rechecks_the_same_assignment_and_sends_once() {
 }
 
 #[test]
+fn an_unreadable_folder_reservation_defers_the_same_reminder_for_a_fresh_check() {
+    let (mut plan, middle, child) = nested_group();
+    due(&mut plan, &child);
+    let mut first = hold(&mut plan, &child);
+    plan.working.finishes(&middle, 1);
+    assert!(plan.working.prompt_in(&middle, 2).unwrap().contains("Answer 1"));
+    first(&mut plan);
+    evidence(&plan, &child, Unsent);
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+
+    let pair = &mut plan.working.pair;
+    pair.db
+        .execute_batch("ALTER TABLE launch_requests RENAME COLUMN preparing_copy TO unavailable")
+        .unwrap();
+    pair.service.start_prompt_checks_for_test(&mut pair.log);
+    pair.db
+        .execute_batch("ALTER TABLE launch_requests RENAME COLUMN unavailable TO preparing_copy")
+        .unwrap();
+    assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
+    assert!(recipients(&plan).is_empty());
+    evidence(&plan, &child, Unsent);
+    assert_eq!(
+        plan.working.turn_state(&child, 2),
+        "working",
+        "{}",
+        plan.working
+            .text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &child)
+    );
+
+    plan.working.pair.service.expire_reminder_retry_for_test(&child);
+    let mut retry = hold(&mut plan, &child);
+    first(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    retry(&mut plan);
+    retry(&mut plan);
+    sent(&mut plan, &child);
+}
+
+#[test]
 fn a_check_from_before_pause_cannot_release_a_new_check_on_the_same_turn() {
     let (mut plan, child, mut old) = checking();
     change(&mut plan, "pause-group");
