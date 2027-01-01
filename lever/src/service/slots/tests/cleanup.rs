@@ -2376,13 +2376,19 @@ fn one_cleanup_pass_a_second_project_move_keeps_a_fork_before_the_exit_is_collec
     if !sys::in_reaper_test() {
         return;
     }
-    for during_scan in [false, true] {
-        let states = ["harness", "lever"].map(|reaper| second_move_before_exit(reaper, during_scan));
-        assert_eq!(states, [(true, true, true, None); 2], "during scan: {during_scan}");
+    for mode in ["session", "group"] {
+        for during_scan in [false, true] {
+            let states = ["harness", "lever"].map(|reaper| second_move_before_exit(reaper, mode, during_scan));
+            assert_eq!(
+                states,
+                [(true, true, true, None); 2],
+                "{mode} during scan: {during_scan}"
+            );
+        }
     }
 }
 
-fn second_move_before_exit(reaper: &'static str, during_scan: bool) -> (bool, bool, bool, Option<u64>) {
+fn second_move_before_exit(reaper: &'static str, mode: &str, during_scan: bool) -> (bool, bool, bool, Option<u64>) {
     let StubServiceHarness { mut service, dir, .. } = test_service_with_stub_factory("move-before-exit");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
     service
@@ -2391,25 +2397,38 @@ fn second_move_before_exit(reaper: &'static str, during_scan: bool) -> (bool, bo
         .unwrap();
     prepare_fallback_projects(&mut service, &dir, &mut log);
     let program = r#"import os, signal, sys
+ready, release = os.pipe()
 first = os.fork()
 if first:
     signal.alarm(30)
+    if not os.fork():
+        signal.alarm(30)
+        os.setpgid(0, 0)
+        os.write(release, str(os.getpid()).encode())
+        signal.pause()
     os.waitpid(first, 0)
     signal.pause()
-if sys.argv[1] == "lever" and os.fork():
+if sys.argv[1].startswith("lever") and os.fork():
     os._exit(0)
 signal.alarm(30)
 os.setpgid(0, 0)
+peer = int(os.read(ready, 32))
 print(os.getpid(), flush=True)
+print(peer, flush=True)
 input()
 if os.fork():
     os._exit(0)
 signal.alarm(30)
-os.setsid()
+if sys.argv[1].endswith("session"):
+    os.setsid()
+else:
+    os.setpgid(0, 0)
 print(os.getpid(), flush=True)
 signal.pause()
 "#;
-    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, reaper, program);
+    let (mut harness, worker, mut input, mut read_pid) =
+        start_moved_fork(&mut service, &format!("{reaper}-{mode}"), program);
+    let peer = sys::PidFd::open(read_pid()).unwrap();
     let key = HarnessKey::Thread("thread".into());
     let mut stub = StubHarness::new(None).0;
     stub.pid = Some(harness.id());
@@ -2440,17 +2459,30 @@ signal.pause()
     assert!(sys::AFTER_HARNESS_SCAN.take().is_none());
     let child = child.try_recv().unwrap();
     service.harvest_reaped_orphans();
+    if mode == "group" {
+        service.harnesses.slots.remove(&key);
+        service.cgroups.retire("thread", Some(harness.id()));
+        harness.kill().unwrap();
+        harness.wait().unwrap();
+        service.frames_on_wake(&mut log);
+        assert!(!service.stop_process_group("thread"));
+    }
     let reserved = service.processes_using_copy("thread");
     let (row, _) = thread_activity(&service, Some("trip"));
     let cpu = service.cgroups.resources("book", None).cpu_ms;
     assert!(!child.has_exited());
     assert_eq!(service.cgroups.thread_id_for_pid(child.pid()), None);
-    service.harnesses.slots.remove(&key);
-    let _ = harness.kill();
-    let _ = harness.wait();
+    if mode == "session" {
+        service.harnesses.slots.remove(&key);
+        harness.kill().unwrap();
+        harness.wait().unwrap();
+    }
     child.terminate(true).unwrap();
     assert!(reap_stopped_command(&mut service, child));
     assert!(!service.processes_using_copy("thread"));
+    assert!(!peer.has_exited());
+    peer.terminate(true).unwrap();
+    assert!(reap_stopped_command(&mut service, peer));
     fs::remove_dir_all(dir).unwrap();
     (reserved, row.retired, row.working, cpu)
 }

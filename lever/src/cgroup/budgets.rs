@@ -951,11 +951,11 @@ impl CgroupManager {
                 if history.record_unresolved_descendant(current, id) {
                     return Ok(CommandBranch::Unresolved);
                 }
-                if history
-                    .earlier
-                    .get(&current)
-                    .is_some_and(|peer| peer.session == process.session && peer.group == process.group)
-                {
+                if history.earlier.get(&current).is_some_and(|peer| {
+                    matches!(peer.origin, Origin::Known(_))
+                        && peer.session == process.session
+                        && peer.group == process.group
+                }) {
                     branch = CommandBranch::EarlierPeer;
                 }
             }
@@ -1118,6 +1118,7 @@ impl CgroupManager {
                 if let Some(origin) = origins
                     .get(&identity)
                     .or_else(|| history.earlier.get(&identity).map(|process| &process.origin))
+                    .filter(|origin| matches!(origin, Origin::Known(_)))
                 {
                     group.sources.insert(CommandSource {
                         root: identity,

@@ -3059,6 +3059,17 @@ fn machine_activity_only_a_foreign_unverified_group_blocks_a_moved_command() {
         let visible = inspect_workers(&groups, "trip");
         let belongs = groups.pid_belongs_to_thread("review", pid, None, &[]);
         let member = sys::LiveProcess::read(pid).unwrap().member();
+        let expected = (!conflict).then_some("review");
+        assert_eq!(owner.is_err(), conflict);
+        assert_eq!(child_owner.is_err(), conflict);
+        assert_eq!(owner.ok().flatten().as_deref(), expected);
+        assert_eq!(child_owner.ok().flatten().as_deref(), expected);
+        assert_eq!(belongs, !conflict);
+        assert_eq!(visible.len(), if conflict { 0 } else { 2 });
+        for process in visible {
+            assert!([pid, child].contains(&process.pid));
+            assert_eq!(process.project.as_deref(), Some("book"));
+        }
         if conflict {
             worker.kill().unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -3085,19 +3096,8 @@ fn machine_activity_only_a_foreign_unverified_group_blocks_a_moved_command() {
         let status = worker.wait().unwrap();
         reap_workers(&[child], &[peer.id()]);
         assert!(peer.wait().unwrap().success());
-        let expected = (!conflict).then_some("review");
-        assert_eq!(owner.is_err(), conflict);
-        assert_eq!(child_owner.is_err(), conflict);
-        assert_eq!(owner.ok().flatten().as_deref(), expected);
-        assert_eq!(child_owner.ok().flatten().as_deref(), expected);
-        assert_eq!(exit.as_ref().map(|(owner, _)| owner.as_str()), expected);
-        assert_eq!(belongs, !conflict);
-        assert_eq!(visible.len(), if conflict { 0 } else { 2 });
-        for process in visible {
-            assert!([pid, child].contains(&process.pid));
-            assert_eq!(process.project.as_deref(), Some("book"));
-        }
-        assert_eq!(status.signal(), (!conflict).then_some(libc::SIGKILL));
+        assert_eq!(exit.as_ref().map(|(owner, _)| owner.as_str()), Some("review"));
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
     }
 }
 
