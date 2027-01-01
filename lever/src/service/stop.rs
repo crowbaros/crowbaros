@@ -348,7 +348,8 @@ impl Service {
                 }
             }
         }
-        let scoped = requested_turn.is_some() && requested_turn != current;
+        let scoped = requested_turn
+            .is_some_and(|turn| Some(turn) != current || self.recorded().stopped_while_waiting(thread_id, turn));
         let returns_from = requested_turn.filter(|_| scoped);
         self.cancel_checks(Some(thread_id), returns_from);
         self.cancel_launches(Some(thread_id), returns_from);
@@ -369,10 +370,10 @@ impl Service {
                 read = false;
                 Vec::new()
             });
-        let mut broadcasts = if scoped {
+        let mut broadcasts = if let Some(turn) = returns_from {
             let mut events = self.withdraw_messages(thread_id, requested_turn, log);
             events.extend(self.withdraw_stopped_work(thread_id, requested_turn, false, log));
-            events.extend(self.stop_turn(thread_id, requested_turn, false, log));
+            events.extend(self.stop_selected_turn(thread_id, turn, log));
             events
         } else {
             Vec::new()

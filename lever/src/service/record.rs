@@ -1134,6 +1134,10 @@ impl<'a> Recorded<'a> {
         self.turns.working_turn_number(thread_id)
     }
 
+    pub(super) fn stopped_while_waiting(&self, thread_id: &str, turn: u64) -> bool {
+        self.turns.stopped_while_waiting(thread_id, turn)
+    }
+
     pub(super) fn working_cwd(&self, thread_id: &str) -> Option<&str> {
         self.turns.working_turn(thread_id).map(|active| active.cwd.as_str())
     }
