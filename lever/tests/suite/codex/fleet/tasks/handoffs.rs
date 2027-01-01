@@ -1374,3 +1374,78 @@ fn machine_activity_rechecks_before_a_local_cancellation_can_reach_a_paired_mach
     let finished = activity(&mut origin, json!({"action":"read"}));
     assert!(finished["threads"][0].get("paired").is_none(), "{finished}");
 }
+
+#[test]
+fn a_paired_handoff_rechecks_the_persons_choice_after_approval() {
+    for changed in [false, true] {
+        let mut origin = Machine::new();
+        let mut owner = Machine::new();
+        let pair = pair_machines(&origin.lever, &owner.lever);
+        let (_accepted, address) = owner.route(&pair);
+        let _control = open(&origin, &owner, &pair, address);
+        let offer = origin.offer(&owner, &pair);
+        let calls = json!([give(&offer, "part 1")]);
+        std::fs::write(origin.directory.0.join("tool-calls"), calls.to_string()).unwrap();
+        let request = json!({"op":"send","thread":origin.thread,"text":"Use the review tools",
+            "delegate":{"kind":"exact","instance":"fixture","model":"fixture","effort":"high","access":"commands"}});
+        let sent = call(&mut origin.person, request);
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let turn = sent["turn"].as_u64().unwrap();
+        let card = origin.handoff_card();
+        let db = origin.db();
+        if changed {
+            db.execute_batch(
+                "CREATE TRIGGER change_choice AFTER UPDATE OF state ON requests WHEN NEW.state='answered'
+                 BEGIN
+                   UPDATE turns SET delegate=NULL WHERE thread_id=NEW.thread_id AND turn_number=NEW.turn_number;
+                 END;",
+            )
+            .unwrap();
+        }
+        let replies = origin.respond(turn, &card, "once");
+        let saved: bool = db
+            .query_row(
+                "SELECT delegate IS NOT NULL FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                rusqlite::params![origin.thread, i64::try_from(turn).unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved, !changed);
+        if changed {
+            assert!(replies[0]["error"].is_string(), "{replies}");
+            assert!(origin.tasks().is_empty() && owner.tasks().is_empty());
+        } else {
+            assert_eq!(replies[0]["tasks"][0]["fleet"]["state"], "working", "{replies}");
+        }
+    }
+}
+
+#[test]
+fn a_paired_handoff_cannot_use_approval_from_before_a_local_failure() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let mut next = give(&offer, "part 1");
+    next["arguments"]["key"] = json!("after");
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1"), next]));
+    std::fs::write(origin.directory.0.join("fail-finding"), "").unwrap();
+    let mut task = super::super::super::limited_task(&origin.thread, "local", "Check the draft");
+    task["turn"] = json!(turn);
+    let mut person = handshake(&origin.lever.person);
+    let given = call(&mut person, task);
+    assert_eq!(given["reply"], "delegated", "{given}");
+    origin.wait_for("failed", 1);
+    origin.answer_card(&card, "once");
+    let fresh = origin.handoff_card();
+    assert!(fresh["detail"].as_str().unwrap().contains("Requested:"), "{fresh}");
+    assert_eq!(origin.tasks().len(), 1);
+    assert!(owner.tasks().is_empty());
+    let replies = origin.respond(turn, &fresh, "once");
+    assert!(replies[0]["error"].is_string(), "{replies}");
+    assert_eq!(replies[1]["tasks"][0]["fleet"]["state"], "working", "{replies}");
+    assert_eq!(origin.tasks().len(), 2);
+    assert_eq!(owner.tasks().len(), 1);
+}

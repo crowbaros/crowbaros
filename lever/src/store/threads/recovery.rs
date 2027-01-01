@@ -412,7 +412,7 @@ impl Store {
                     return Err(changed.into());
                 }
                 self.conn
-                    .execute("DELETE FROM meta WHERE key='task_retry:'||?1", [&saved.task])
+                    .execute("DELETE FROM meta WHERE key IN ('task_retry:'||?1,'task_replaced_by:'||?1)", [&saved.task])
                     .map_err(|e| format!("could not renew the resumed task’s retry: {e}"))?;
                 self.bind_assignment_goal(&saved.task)?;
             }

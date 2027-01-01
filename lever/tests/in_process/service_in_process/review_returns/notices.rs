@@ -1103,6 +1103,8 @@ fn a_chosen_target_the_parent_just_stopped_is_not_replaced_without_the_person() 
             assert!(!scene.asks_to_replace("before"));
             if !saved {
                 let refuse = "CREATE TRIGGER no_stop BEFORE UPDATE OF stop_scope ON tasks
+                    BEGIN SELECT RAISE(ABORT,'full'); END;
+                    CREATE TRIGGER no_ending BEFORE UPDATE OF state ON turns WHEN NEW.state='stopped'
                     BEGIN SELECT RAISE(ABORT,'full'); END";
                 scene.db.execute_batch(refuse).unwrap();
             }
@@ -1118,6 +1120,22 @@ fn a_chosen_target_the_parent_just_stopped_is_not_replaced_without_the_person() 
             assert_eq!(detail.starts_with("Requested: "), saved, "{what} {detail}");
             assert!(detail.contains("Check the ending"), "{what} {detail}");
             if !saved {
+                let states = |scene: &Scene| {
+                    let query = "SELECT group_concat(c.state ORDER BY t.position) FROM tasks t
+                        JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                        WHERE t.group_id='group' AND t.stop_scope IS NULL";
+                    scene.db.query_row(query, [], |row| row.get::<_, String>(0)).unwrap()
+                };
+                assert_eq!(states(&scene), "working,working", "{what}");
+                scene.db.execute_batch("DROP TRIGGER no_ending").unwrap();
+                scene.handle.push_event(HarnessEvent::PromptFinished {
+                    thread_id: scene.children[0].clone(),
+                    turn: 1,
+                    outcome: TurnOutcome::Stopped,
+                });
+                scene.svc.on_harness_readable(&mut scene.log);
+                assert_eq!(states(&scene), "stopped,working", "{what}");
+                assert!(scene.asks_to_replace("after the child stopped"), "{what}");
                 scene.db.execute_batch("DROP TRIGGER no_stop").unwrap();
             }
             scene.close();

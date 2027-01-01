@@ -22,7 +22,7 @@ use super::Service;
 use super::catalog::CatalogDirectory;
 use super::decode::MainCaller;
 use super::instances::{AssignmentCheck, FolderRules, ProjectCheck, ProjectResult};
-use super::proposed::Proposed;
+use super::proposed::{AssignmentChoices, Proposed};
 use super::thread_access::within;
 use super::wire::{RequestOutcome, ThreadChange, default_cwd, error_outcome, thread_updated};
 use crate::factory;
@@ -681,11 +681,11 @@ impl Service {
     pub(super) fn give_persons_work(&mut self, peer: u64, mut request: DelegateGroup) -> RequestOutcome {
         let checked = self.admit_group(&request, false).and_then(|parent| {
             self.add_earlier_turns(&mut request)?;
-            let members = self.propose(&DelegateRequester::Person, &parent, &request, None)?;
+            let members = self.propose_for_person(&parent, &request)?;
             Ok((parent, members))
         });
         match checked {
-            Ok((parent, members)) => self.check_assignment(peer, request, members, true, parent.cwd, None),
+            Ok((parent, members)) => self.check_assignment(peer, request, members, None, parent.cwd, None),
             Err(outcome) => outcome,
         }
     }
@@ -695,7 +695,7 @@ impl Service {
         peer: u64,
         request: DelegateGroup,
         proposed: Vec<Proposed>,
-        allowed: bool,
+        reviewed: Option<Box<AssignmentChoices>>,
         cwd: String,
         caller: Option<Box<MainCaller>>,
     ) -> RequestOutcome {
@@ -704,12 +704,13 @@ impl Service {
             peer,
             ProjectCheck::Assign(AssignmentCheck {
                 incoming: None,
+                allowed: caller.is_none() || reviewed.is_some(),
+                reviewed,
                 caller,
                 folders: self.folder_rules(cwd),
                 request: Box::new(request),
                 copies: own.cloned().collect(),
                 proposed,
-                allowed,
                 targets: None,
                 prepared: false,
             }),

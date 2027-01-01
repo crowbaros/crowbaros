@@ -191,8 +191,66 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
                 .unwrap();
         }
         let chosen = store.standing_choices("parent", 1).unwrap();
-        let found: Vec<_> = chosen.iter().map(|choice| choice.target.access).collect();
+        let found: Vec<_> = chosen
+            .iter()
+            .map(|choice| choice.effective(&chosen).target.access)
+            .collect();
+        assert!(chosen.iter().any(|choice| choice.target.access.exceeds(lower)));
         assert_eq!(found, [lower; 2], "{one} {two}");
+    }
+}
+
+#[test]
+fn a_database_without_replacement_links_keeps_its_assignments_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let earlier = dir.path().join(schema::file_name(79, schema::SCHEMA));
+    let store = Store::open(&earlier, 1).unwrap();
+    begin_thread(&store, "parent", "Check");
+    launch(&store, &task(), "reader");
+    store.close().unwrap();
+    let saved = std::fs::read(&earlier).unwrap();
+
+    let current = Store::open(&database_in(dir.path()), 14).unwrap();
+    assert!(current.list_threads().unwrap().is_empty());
+    current.close().unwrap();
+    assert!(std::fs::read(earlier).unwrap() == saved);
+}
+
+#[test]
+fn a_selection_changed_before_the_transaction_cannot_overwrite_a_retry_or_replacement() {
+    for retry in [false, true] {
+        let store = store_in_temp("choice-admission");
+        begin_thread(&store, "parent", "Check");
+        let prior = launch(&store, &task(), "reader");
+        store.finish_turn("reader", 1, &TurnState::Failed, None, 13).unwrap();
+        store.finish_task("reader", 1, 13).unwrap();
+        let mut request = task();
+        request.key = "again".into();
+        let evidence = store.assignment_evidence("parent", 1, 1).unwrap();
+        assert_eq!(evidence.saved[0].task, prior);
+        request.evidence = Some(Box::new(evidence));
+        if retry {
+            request.retries.insert(0, prior.clone());
+        } else {
+            request.replaces.push(prior.clone());
+        }
+        assert_eq!(
+            store
+                .conn
+                .execute("UPDATE tasks SET limited_to='files-only' WHERE id=?1", [&prior])
+                .unwrap(),
+            1
+        );
+        let plan = limited("next", DelegateAccess::Commands);
+        assert!(
+            store
+                .begin_group(&request, &folder(), &[plan], admission(false, 14))
+                .is_err()
+        );
+        let choices = store.standing_choices("parent", 1).unwrap();
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].retry_available());
+        assert!(store.prior_group(&request).unwrap().is_none());
     }
 }
 
@@ -314,5 +372,56 @@ fn a_row_without_a_value_that_decides_access_is_never_saved() {
             refused.unwrap_err().to_string().contains("NOT NULL"),
             "{table}.{column}"
         );
+    }
+}
+
+#[test]
+fn a_refused_limit_requires_the_original_grant_of_its_source() {
+    let store = store_in_temp("limits-source");
+    begin_thread(&store, "parent", "Check");
+    let mut request = task();
+    request.assignments.extend(task().assignments);
+    request.assignments.extend(task().assignments);
+    let plans = [
+        ordinary("writer", "full-access"),
+        limited("reader", DelegateAccess::FilesOnly),
+        DelegatePlan::Refused {
+            access: DelegateAccess::Parent,
+            system_copy: false,
+            chosen_mode: None,
+            reason: "Not here.".into(),
+        },
+    ];
+    let (_, tasks) = store
+        .begin_group(&request, &folder(), &plans, admission(true, 12))
+        .unwrap();
+    for (grant, source, access, valid) in [
+        ("files-only", 1usize, "files-only", true),
+        ("files-only", 0, "files-only", false),
+        ("files-only", 1, "commands", false),
+        ("commands", 1, "files-only", false),
+        ("commands", 1, "commands", true),
+    ] {
+        assert_eq!(
+            store
+                .conn
+                .execute("UPDATE tasks SET limited_to=?1 WHERE id=?2", (grant, &tasks[1].id))
+                .unwrap(),
+            1
+        );
+        let link = serde_json::json!({"claim":"limit","kept":tasks[source].id,"access":access,"refused":true});
+        store
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES ('message_member:'||?1,?2)",
+                (&tasks[2].id, link.to_string()),
+            )
+            .unwrap();
+        let result = store.assignment_evidence("parent", 1, 1);
+        if valid {
+            assert_eq!(result.unwrap().limits.ordinary.len(), 1);
+        } else {
+            assert!(result.is_err(), "{link}");
+        }
     }
 }

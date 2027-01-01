@@ -1,7 +1,7 @@
-use super::super::proposed::{Given, Place, Proposed};
+use super::super::proposed::{AssignmentChoices, Given, OfferedPlacement, Place, Proposed};
 use super::super::thread_access::{acts_freely, has_auto};
 use super::choice::Elsewhere;
-use super::selection::{Selection, matches_choice};
+use super::selection::matches_choice;
 use super::{Service, ThreadMeta};
 use crate::store::{DelegateGroup, FleetGroup};
 use crowbar_protocol::lever::{
@@ -14,13 +14,63 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) members: Vec<Proposed>,
     pub(in crate::service) work: String,
     pub(in crate::service) parent: ThreadMeta,
-    pub(in crate::service) allowed: bool,
+    pub(in crate::service) reviewed: Option<Box<AssignmentChoices>>,
     pub(in crate::service) unreviewed: bool,
     freely: bool,
-    selection: Result<Selection, String>,
+    selection: AssignmentChoices,
 }
 
 impl Proposal {
+    pub(in crate::service) fn review(&self) -> Box<AssignmentChoices> {
+        self.selection.review()
+    }
+
+    pub(in crate::service) fn bind_choices(
+        &mut self,
+        service: &Service,
+        approved: Option<(OfferedPlacement, Box<AssignmentChoices>)>,
+    ) -> bool {
+        let retries = if let Some((placement, review)) = approved {
+            if !self.selection.covers_card(&review, &self.request, &placement.replaces)
+                || self.selection.pending_retry(&placement.retries)
+                || placement
+                    .retries
+                    .values()
+                    .any(|task| !self.selection.same_grant(&review, task))
+            {
+                return false;
+            }
+            if self.members != placement.members {
+                let Ok(selected) = service.propose_with_targets(
+                    &service.agent_of(&self.request.thread),
+                    &self.parent,
+                    &self.request,
+                    Some(&placement.members),
+                    self.selection.targets(),
+                ) else {
+                    return false;
+                };
+                if selected != placement.members {
+                    return false;
+                }
+                self.members = selected;
+            }
+            self.request.reviewed_target = Some(review.evidence.current.is_some() || !review.evidence.saved.is_empty());
+            self.reviewed = Some(review);
+            self.request.replaces = placement.replaces;
+            self.request.retries.clone_from(&placement.retries);
+            Some(placement.retries)
+        } else {
+            None
+        };
+        if !self.members.is_empty() {
+            self.selection
+                .apply(&mut self.request, &self.members, self.reviewed.as_deref());
+        }
+        self.request.evidence = Some(self.selection.evidence.clone());
+        retries.is_none_or(|expected| expected == self.request.retries)
+    }
+
     pub(in crate::service) fn definition_blobs(&self) -> Vec<Option<String>> {
         self.request
             .team_offer
@@ -93,15 +143,7 @@ impl Service {
         request: DelegateGroup,
         shown: Option<&[Proposed]>,
     ) -> Result<Proposal, super::RequestOutcome> {
-        let record = self.recorded();
-        let selection = record
-            .turn_delegate(&request.thread, request.turn)
-            .and_then(|current| match current {
-                Some((turn, target)) => Ok(Selection::Current(turn, Box::new(target))),
-                None => record
-                    .standing_choices(&request.thread, request.turn)
-                    .map(Selection::Earlier),
-            });
+        let selection = self.assignment_selection(&request)?;
         if let Some(FleetGroup::Handoff { assignment, .. }) = &request.fleet {
             self.check_handoff(&request)?;
             self.check_paired_parent(&parent, &request.thread, request.turn, assignment.work.access)?;
@@ -113,29 +155,31 @@ impl Service {
                 request,
                 unreviewed: false,
                 freely: false,
-                allowed: false,
+                reviewed: None,
             });
         }
-        let members = self.propose(&self.agent_of(&request.thread), &parent, &request, shown)?;
+        let members = self.propose_with_targets(
+            &self.agent_of(&request.thread),
+            &parent,
+            &request,
+            shown,
+            selection.targets(),
+        )?;
         let unreviewed = self.needs_unreviewed_consent(&request.thread, &parent, &members)?;
         let mut work = self.describe_work(&parent, &request, &members);
         if unreviewed {
             work.insert_str(0, "Nothing will review the work of delegates with Full access. Allow this for harnesses without Auto while this thread stays in Auto?\n\n");
         }
-        let mut proposal = Proposal {
+        Ok(Proposal {
             selection,
             work,
             unreviewed,
             freely: self.parent_acts_freely(&request.thread, &parent),
-            allowed: false,
+            reviewed: None,
             parent,
             request,
             members,
-        };
-        if let Ok(selection) = &proposal.selection {
-            selection.apply(&mut proposal.request, &proposal.members);
-        }
-        Ok(proposal)
+        })
     }
 
     pub(super) fn asks_before_delegating(&self) -> bool {
@@ -262,17 +306,37 @@ impl Service {
         text
     }
 
+    pub(in crate::service) fn offered_placement(
+        &self,
+        proposal: &Proposal,
+        members: Vec<Proposed>,
+        replacements_shown: &[String],
+    ) -> OfferedPlacement {
+        let request = &proposal.request;
+        let mut retries = proposal.selection.retries(request, &members);
+        let replaces = if proposal.selection.can_retry(&retries) {
+            Vec::new()
+        } else {
+            retries.clear();
+            replacements_shown.to_vec()
+        };
+        OfferedPlacement {
+            members,
+            retries,
+            replaces,
+        }
+    }
+
     pub(in crate::service) fn assignment_card(&self, proposal: &Proposal) -> Option<Card> {
         let request = &proposal.request;
-        let replaced = self.replaced_choice(proposal);
+        let replaced = self.replaced_choice(&proposal.selection, request, &proposal.members);
         let asks_first = self.asks_before_delegating();
         let access_asks = proposal
             .members
             .iter()
             .any(|member| member.needs_the_person(proposal.freely));
-        let unread = replaced.is_err();
-        let replaced = replaced.unwrap_or_default();
-        if !(request.is_outgoing() || asks_first || unread || proposal.unreviewed || access_asks || replaced.is_some())
+        let pending = !proposal.selection.pending.is_empty();
+        if !(request.is_outgoing() || asks_first || pending || proposal.unreviewed || access_asks || replaced.is_some())
         {
             return None;
         }
@@ -319,7 +383,18 @@ impl Service {
                 detail.push_str(" Lever makes a waiting task’s copy when it starts.");
             }
         }
-        let system_copy = self.system_copy_instead(&proposal.parent, request, &proposal.members);
+        let system_copy = self
+            .system_copy_instead(
+                &proposal.parent,
+                request,
+                &proposal.members,
+                proposal.selection.targets(),
+            )
+            .filter(|members| {
+                !proposal
+                    .selection
+                    .pending_retry(&proposal.selection.retries(request, members))
+            });
         if system_copy.is_some() {
             detail.push_str("\n\n");
             detail.push_str(crowbar_protocol::lever::TaskSystemCopy::PLACEMENT);
@@ -333,8 +408,12 @@ impl Service {
         })
     }
 
-    fn replaced_choice(&self, proposal: &Proposal) -> Result<Option<Replaced>, String> {
-        let request = &proposal.request;
+    fn replaced_choice(
+        &self,
+        choices: &AssignmentChoices,
+        request: &DelegateGroup,
+        members: &[Proposed],
+    ) -> Option<Replaced> {
         let (thread, turn) = (request.thread.as_str(), request.turn);
         let other_group = || {
             self.recorded()
@@ -342,28 +421,25 @@ impl Service {
                 .unwrap_or(true)
                 || self.has_pending_assign(thread, turn, &request.key)
         };
-        let chosen = match proposal.selection.as_ref().map_err(Clone::clone)? {
-            Selection::Earlier(chosen) => chosen,
-            Selection::Current(_, requested) => {
-                let exact = !request.is_outgoing() && matches_choice(request, &proposal.members, requested);
-                let already_assigned = other_group();
-                if exact && !already_assigned {
-                    return Ok(None);
-                }
-                let mut proposed = target_names(&request.assignments);
-                if already_assigned && request.assignments.len() == 1 {
-                    proposed.insert_str(0, "additional assignment: ");
-                }
-                return Ok(Some(Replaced {
-                    requested: requested_label(requested),
-                    proposed,
-                    tasks: Vec::new(),
-                }));
+        if let Some((_, requested)) = &choices.evidence.current {
+            let exact = !request.is_outgoing() && matches_choice(request, members, requested);
+            let already_assigned = other_group();
+            if exact && !already_assigned {
+                return None;
             }
-        };
-        let retry = !request.is_outgoing() && !request.retries.is_empty() && !self.has_pending_retry(request);
-        if chosen.is_empty() || retry {
-            return Ok(None);
+            let mut proposed = target_names(&request.assignments);
+            if already_assigned && request.assignments.len() == 1 {
+                proposed.insert_str(0, "additional assignment: ");
+            }
+            return Some(Replaced {
+                requested: requested_label(requested),
+                proposed,
+                tasks: Vec::new(),
+            });
+        }
+        let chosen = &choices.effective;
+        if chosen.is_empty() || choices.can_retry(&request.retries) {
+            return None;
         }
         let mut requested = Vec::new();
         let mut tasks = Vec::new();
@@ -383,10 +459,10 @@ impl Service {
             }
             tasks.push(choice.task.clone());
         }
-        Ok(Some(Replaced {
+        Some(Replaced {
             requested: requested.join(", "),
             proposed: target_names(&request.assignments),
             tasks,
-        }))
+        })
     }
 }

@@ -101,9 +101,10 @@ impl Service {
             let Some(work) = &held.approval.work else {
                 return false;
             };
-            work.members
+            work.shown
+                .members
                 .iter()
-                .chain(work.elsewhere.iter().flatten())
+                .chain(work.elsewhere.iter().flat_map(|placement| &placement.members))
                 .filter_map(Proposed::own_copy)
                 .any(|copy| copy.id == id)
         })

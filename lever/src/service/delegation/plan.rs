@@ -1,6 +1,6 @@
 use super::super::delegate_access::{FORBIDS_CHILD, MUST_ASK, continued, continued_mode, give, opened, same_harness};
 use super::super::instances::{AssignmentCheck, CopyOrders, ProjectResult};
-use super::super::proposed::{Given, Place, Proposed};
+use super::super::proposed::{AssignmentChoices, Given, Place, Proposed};
 use super::super::wire::RequestOutcome;
 use super::copies::{Taken, not_made};
 use super::ordinary::{CHANGED, Giving};
@@ -18,6 +18,8 @@ use crowbar_protocol::lever::{
 };
 
 pub(super) const UNREVIEWED: &str = "This harness has no Auto mode. Nothing will review this delegate’s work.";
+const CHOICE_CHANGED: &str =
+    "Lever couldn’t confirm the person’s choice of delegate. Nothing was sent. Give the work again.";
 const BUSY: &str = "This child is busy. Wait for it to finish or start fresh.";
 const GIVEN_UPWARD: &str = "A thread can’t give work to itself or to a thread above it. Start a fresh one.";
 const NOT_CONTINUED: &str =
@@ -129,12 +131,53 @@ impl Service {
         Ok(())
     }
 
-    pub(in crate::service) fn propose(
+    pub(super) fn propose_for_person(
+        &self,
+        parent: &ThreadMeta,
+        request: &DelegateGroup,
+    ) -> Result<Vec<Proposed>, RequestOutcome> {
+        self.propose_with_targets(
+            &DelegateRequester::Person,
+            parent,
+            request,
+            None,
+            ChosenTargets::default(),
+        )
+    }
+
+    fn check_proposal(
+        &self,
+        requester: &DelegateRequester,
+        parent: &ThreadMeta,
+        check: &mut AssignmentCheck,
+    ) -> Result<(Vec<Proposed>, Option<AssignmentChoices>), RequestOutcome> {
+        let request = &mut *check.request;
+        let selection = match requester {
+            DelegateRequester::Person => None,
+            DelegateRequester::Agent { .. } => Some(self.assignment_selection(request)?),
+        };
+        let targets = selection.as_ref().map_or_default(AssignmentChoices::targets);
+        let proposed = self.propose_with_targets(requester, parent, request, Some(&check.proposed), targets)?;
+        let changed = |(now, shown): (&Proposed, &Proposed)| matches!(now, Proposed::Start { .. }) && now != shown;
+        if proposed.len() != check.proposed.len() || proposed.iter().zip(&check.proposed).any(changed) {
+            return Err(refused(CHANGED));
+        }
+        if selection
+            .as_ref()
+            .is_some_and(|choices| !choices.selection_current(request, &check.proposed, check.reviewed.as_deref()))
+        {
+            return Err(refused(CHOICE_CHANGED));
+        }
+        Ok((proposed, selection))
+    }
+
+    pub(super) fn propose_with_targets(
         &self,
         requester: &DelegateRequester,
         parent: &ThreadMeta,
         request: &DelegateGroup,
         shown: Option<&[Proposed]>,
+        mut targets: ChosenTargets<'_>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
         if request.team.is_some() && request.team_offer.is_none() {
             return Err(refused("Check the team before giving it work."));
@@ -156,14 +199,11 @@ impl Service {
             )));
         }
         let giving = self.giving(&request.thread, parent)?;
-        let mut chosen = match requester {
-            DelegateRequester::Person => ChosenTargets::default(),
-            DelegateRequester::Agent { .. } => self.chosen_targets(request)?,
-        };
         let mut proposed = Vec::with_capacity(needed);
         for (index, choice) in request.assignments.iter().enumerate() {
-            let place = shown.and_then(|shown| shown.get(index)?.place());
-            let chosen = chosen.take_access(request, index, place);
+            let shown = shown.and_then(|shown| shown.get(index));
+            let place = shown.and_then(Proposed::place);
+            let (chosen, candidate) = targets.access(request, index, place);
             let mut member = match self.propose_one(&giving, parent, request, (index, place), chosen) {
                 Ok(Proposed::Start {
                     given: Given::Limited(access, Some(why)),
@@ -178,6 +218,7 @@ impl Service {
                 Err(refusal) => refusal.recorded(choice.access.or(chosen))?,
             };
             member.refuse_after(&choice.after, &proposed);
+            targets.reserve(candidate, shown.unwrap_or(&member));
             if place.is_none()
                 && let (Proposed::Refused { access, .. }, Some(limit)) = (&mut member, chosen)
                 && access.exceeds(limit)
@@ -419,12 +460,17 @@ impl Service {
         let request = &*check.request;
         if request.is_outgoing() {
             if matches!(requester, DelegateRequester::Agent { .. }) {
-                if !check.allowed {
+                let Some(review) = check.reviewed.as_deref() else {
                     return Err(refused(MUST_ASK));
-                }
+                };
                 self.check_handoff(request)?;
+                let choices = self.assignment_selection(request)?;
+                if !choices.covers_card(review, request, &request.replaces) {
+                    return Err(refused(CHOICE_CHANGED));
+                }
+                check.request.evidence = Some(choices.evidence);
             }
-            return self.plan_outgoing(request, parent, &check.folders, result);
+            return self.plan_outgoing(&check.request, parent, &check.folders, result);
         }
         if let Some(crate::store::FleetGroup::Incoming { id, .. }) = &request.fleet
             && let Some(goal) = &id.goal
@@ -437,11 +483,8 @@ impl Service {
         if request.fleet.is_some() && !self.allows_paired_work(&request.thread) {
             return Err(refused("The destination thread stopped. Start no new work there."));
         }
-        let mut proposed = self.propose(requester, parent, request, Some(&check.proposed))?;
-        let changed = |(now, shown): (&Proposed, &Proposed)| matches!(now, Proposed::Start { .. }) && now != shown;
-        if proposed.len() != check.proposed.len() || proposed.iter().zip(&check.proposed).any(changed) {
-            return Err(refused(CHANGED));
-        }
+        let (mut proposed, selection) = self.check_proposal(requester, parent, check)?;
+        let request = &*check.request;
         let freely = self.parent_acts_freely(&request.thread, parent);
         if self.needs_unreviewed_consent(&request.thread, parent, &proposed)?
             && !(check.allowed && request.allow_unreviewed.as_ref() == Some(&parent.mode))
@@ -542,7 +585,7 @@ impl Service {
                     } if !access.limited() => Some(mode.clone()),
                     _ => None,
                 };
-                let selected = matches!(requester, DelegateRequester::Person) || index < request.retries.len();
+                let selected = matches!(requester, DelegateRequester::Person) || request.retries.contains_key(&index);
                 let system_copy = !access.limited()
                     && (selected && in_system_copy(choice, None)
                         || check.allowed && check.proposed[index].place() == Some(&Place::SystemCopy));
@@ -578,6 +621,12 @@ impl Service {
             ));
         }
         let limit = budget.map_or_else(|| self.assignment_limit(None), |capacity| capacity.limit);
+        if let Some(choices) = selection {
+            if !choices.admit_replacements(&mut check.request, &plans, check.reviewed.as_deref()) {
+                return Err(refused(CHOICE_CHANGED));
+            }
+            check.request.evidence = Some(choices.evidence);
+        }
         Ok(DelegatePlans::Ready(plans, catalog, limit))
     }
 

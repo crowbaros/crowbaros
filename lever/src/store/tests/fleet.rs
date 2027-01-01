@@ -144,7 +144,11 @@ fn equal_targets_keep_their_own_machines_limits_across_a_group_report() {
         store.finish_task("local", 1, 16).unwrap();
         let choices = store.standing_choices("parent", returned).unwrap();
         assert_eq!(choices.len(), 4);
-        let access = |task: &str| choices.iter().find(|choice| choice.task == task).unwrap().target.access;
+        let choice = |task: &str| choices.iter().find(|choice| choice.task == task).unwrap();
+        for (receipt, (_, grant)) in receipts.iter().zip(peers) {
+            assert_eq!(choice(&receipt.id.task).target.access, grant);
+        }
+        let access = |task: &str| choice(task).effective(&choices).target.access;
         assert_eq!(access(&local), Commands);
         for (receipt, expected) in receipts.iter().zip([FilesOnly, FilesOnly, CommandsWithScratch]) {
             assert_eq!(access(&receipt.id.task), expected);

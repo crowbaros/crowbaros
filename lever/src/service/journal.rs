@@ -47,7 +47,7 @@ pub(super) enum HelperStop {
     Individual,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct StoppedLaunch {
     pub(super) thread: String,
     pub(super) pending: u64,
@@ -57,7 +57,7 @@ pub(super) struct StoppedLaunch {
     pub(super) scope: HelperStop,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
@@ -141,6 +141,23 @@ impl PendingStop {
                     || input_turns.iter().any(|input| input.thread == id)
             }
         }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct PendingChoices {
+    endings: Vec<(String, u64, TurnState)>,
+    stops: Vec<PendingStop>,
+}
+
+impl PendingChoices {
+    pub(super) fn is_empty(&self) -> bool {
+        self.endings.is_empty() && self.stops.is_empty()
+    }
+
+    pub(super) fn covers(&self, current: &Self) -> bool {
+        current.endings.iter().all(|ending| self.endings.contains(ending))
+            && current.stops.iter().all(|stop| self.stops.contains(stop))
     }
 }
 
@@ -488,13 +505,23 @@ impl WriteBehindJournal {
         self.unsaved_endings.iter().any(|e| e.thread_id == thread_id)
     }
 
-    pub(super) fn standing_choices_wait_for_writes(&self) -> bool {
-        !self.unsaved_endings.is_empty()
-            || self.stops.iter().any(|stop| match stop {
+    pub(super) fn pending_choices(&self) -> PendingChoices {
+        let endings = self
+            .unsaved_endings
+            .iter()
+            .map(|ending| (ending.thread_id.clone(), ending.turn, ending.state.clone()))
+            .collect();
+        let stops = self
+            .stops
+            .iter()
+            .filter(|stop| match stop {
                 PendingStop::Subagent { thread, .. } => thread.is_some(),
                 PendingStop::SubagentLaunch(launch) => matches!(launch.scope, HelperStop::Thread(_)),
                 _ => true,
             })
+            .cloned()
+            .collect();
+        PendingChoices { endings, stops }
     }
 
     pub(super) fn turn_ending(&self, thread_id: &str, turn: u64) -> Option<&TurnState> {

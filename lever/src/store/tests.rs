@@ -4245,8 +4245,12 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
             })
             .collect(),
         replaces: Vec::new(),
-        retries: Vec::new(),
+        replacements: Default::default(),
+        retries: Default::default(),
         unapproved: Default::default(),
+        reassigned_limits: Default::default(),
+        evidence: None,
+        reviewed_target: None,
         message_choice: None,
     };
     let launch = |name: &str| DelegatePlan::Limited {

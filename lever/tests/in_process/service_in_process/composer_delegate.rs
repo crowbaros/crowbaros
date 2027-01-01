@@ -1678,6 +1678,10 @@ fn an_approval_replaces_a_chosen_target_only_if_its_card_said_so_and_its_work_wa
         assert_eq!(title, "Give this work to another thread?", "{what}");
         let given = parent.answers(&request, "once");
         assert_eq!(given["ok"], unrelated || what == "started", "{what}: {given}");
+        if unrelated {
+            let receipt = serde_json::from_str(given["text"].as_str().unwrap()).unwrap();
+            assert!(!parent.chose(&receipt), "{receipt}");
+        }
         if what == "not saved" {
             parent.db.execute_batch("DROP TRIGGER no_task").unwrap();
         }
@@ -1690,6 +1694,27 @@ fn an_approval_replaces_a_chosen_target_only_if_its_card_said_so_and_its_work_wa
         }
         parent.svc.shutdown(&mut parent.log).unwrap();
     }
+}
+
+#[test]
+fn a_late_failure_from_an_earlier_turn_can_change_a_retry_on_a_mixed_card() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    parent.begins(2, Some("gpt-5.4"));
+    let first = parent.gives("first", target("gpt-5.4"));
+    let _ = parent.child_works(&first);
+    parent.ends(2);
+    parent.begins(3, None);
+    let ask = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+    assert_eq!(parent.ask(&ask)["reply"], "ok");
+    let mut mixed = target("gpt-5.4");
+    mixed.as_array_mut().unwrap().push(target("gpt-5.4-mini")[0].clone());
+    let (_, card) = parent.card("mixed", mixed);
+    parent.child_exits(&first);
+    let reply = parent.answers(&card, "once");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(task_count(&parent.db), 1);
+    parent.svc.shutdown(&mut parent.log).unwrap();
 }
 
 fn chosen_target(model: &str) -> Value {

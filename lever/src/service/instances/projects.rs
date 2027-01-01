@@ -11,7 +11,7 @@ pub(super) use copies::{PendingCopy, UnusedCopies};
 pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
-use super::super::proposed::Proposed;
+use super::super::proposed::{AssignmentChoices, Proposed};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, mcp_result};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
@@ -270,6 +270,7 @@ pub(in super::super) struct AssignmentCheck {
     pub(in super::super) caller: Option<Box<MainCaller>>,
     pub(in super::super) request: Box<DelegateGroup>,
     pub(in super::super) proposed: Vec<Proposed>,
+    pub(in super::super) reviewed: Option<Box<AssignmentChoices>>,
     pub(in super::super) allowed: bool,
     pub(in super::super) folders: FolderRules,
     pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
@@ -1070,6 +1071,8 @@ impl ProjectResult {
     }
 }
 
+pub(in super::super) type CheckedProject = (Option<u64>, ProjectCheck, ProjectResult);
+
 pub(super) struct PendingProject {
     activity_id: OnceLock<String>,
     publication: Option<copies::Publication>,
@@ -1228,12 +1231,7 @@ impl PendingProject {
         reply
     }
 
-    fn poll(
-        &mut self,
-        now: Instant,
-        ready: &mut Vec<(Option<u64>, ProjectCheck, ProjectResult)>,
-        replies: &mut Vec<PeerReply>,
-    ) -> bool {
+    fn poll(&mut self, now: Instant, ready: &mut Vec<CheckedProject>, replies: &mut Vec<PeerReply>) -> bool {
         let result = self.result.try_recv();
         let pending = matches!(result, Err(TryRecvError::Empty));
         let timed_out = !self.matching() && self.deadline().is_some_and(|deadline| now >= deadline);
@@ -1411,29 +1409,48 @@ impl Service {
             .filter_map(|work| work.continue_child.as_ref())
     }
 
-    pub(in super::super) fn has_pending_retry(&self, request: &DelegateGroup) -> bool {
-        let checking = self.instances.projects.iter().filter_map(|job| match &job.request {
-            Some((_, ProjectCheck::Assign(check))) => Some(check.request.as_ref()),
+    fn checking_assignments(&self) -> impl Iterator<Item = &AssignmentCheck> {
+        let pending = self
+            .instances
+            .projects
+            .iter()
+            .filter_map(|job| job.request.as_ref().map(|(_, check)| check));
+        let ready = self
+            .instances
+            .ready_projects
+            .as_slice()
+            .iter()
+            .map(|(_, check, _)| check);
+        pending.chain(ready).filter_map(|check| match check {
+            ProjectCheck::Assign(check) => Some(check),
             _ => None,
-        });
-        checking.chain(self.preparing_groups()).any(|pending| {
-            pending.thread == request.thread
-                && (pending.turn != request.turn || pending.key != request.key)
-                && request
-                    .retries
-                    .iter()
-                    .any(|id| pending.retries.contains(id) || pending.replaces.contains(id))
         })
     }
 
+    pub(in super::super) fn pending_choices_for<'a>(
+        &'a self,
+        request: &'a DelegateGroup,
+    ) -> impl Iterator<Item = &'a String> {
+        self.checking_assignments()
+            .filter(move |check| {
+                request.retries.is_empty()
+                    || check.request.replaces.is_empty()
+                    || check.prepared
+                    || check.targets.is_some()
+            })
+            .map(|check| check.request.as_ref())
+            .chain(self.preparing_groups())
+            .filter(move |pending| {
+                pending.thread == request.thread && (pending.turn != request.turn || pending.key != request.key)
+            })
+            .flat_map(|pending| pending.retries.values().chain(&pending.replaces))
+    }
+
     pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
-        self.instances.projects.iter().any(|job| {
-            matches!(
-                &job.request,
-                Some((_, ProjectCheck::Assign(check)))
-                    if check.request.thread == thread && check.request.turn == turn && check.request.key != key
-            )
-        }) || self.prepares_another(thread, turn, key)
+        self.checking_assignments()
+            .map(|check| check.request.as_ref())
+            .any(|pending| pending.thread == thread && pending.turn == turn && pending.key != key)
+            || self.prepares_another(thread, turn, key)
     }
 
     pub(in super::super) fn checked_thread_folder(
@@ -1778,6 +1795,28 @@ impl Service {
             hold.take();
             service.instances.projects.retain(|job| !matches!(&job.request, Some((_, ProjectCheck::Prompt { reminder: Some(id), .. })) if *id == check));
         }))
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn hold_assignment_for_test(&mut self, peer: u64, prepared: bool) -> Option<impl FnOnce(&mut Self) + use<>> {
+        let matches = move |job: &PendingProject| {
+            matches!(
+                &job.request,
+                Some((Some(id), ProjectCheck::Assign(check))) if *id == peer && check.prepared == prepared
+            )
+        };
+        let job = self.instances.projects.iter_mut().find(|job| matches(job))?;
+        let (send, receiver) = mpsc::channel();
+        let result = std::mem::replace(&mut job.result, receiver);
+        Some(move |service: &mut Self| {
+            let projects = &mut service.instances.projects;
+            if let Some(index) = projects.iter().position(matches) {
+                let mut job = projects.remove(index);
+                job.result = result;
+                projects.push(job);
+            }
+            drop(send);
+        })
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -2578,7 +2617,15 @@ impl Service {
             .min()
     }
 
-    pub(in super::super) fn checked_projects(&mut self) -> Vec<(Option<u64>, ProjectCheck, ProjectResult)> {
+    pub(in super::super) fn collect_project_results(&mut self) {
+        self.instances.ready_projects = self.checked_projects().into_iter();
+    }
+
+    pub(in super::super) fn next_project_result(&mut self) -> Option<CheckedProject> {
+        self.instances.ready_projects.next()
+    }
+
+    pub(in super::super) fn checked_projects(&mut self) -> Vec<CheckedProject> {
         let mut ready = Vec::new();
         let now = Instant::now();
         let mut replies = Vec::new();

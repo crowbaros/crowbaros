@@ -14,6 +14,7 @@ pub(super) enum ReadScope {
 use super::HarnessKey;
 use super::journal::{HelperStop, PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
+use super::proposed::AssignmentChoices;
 use super::turns::{HarnessStart, PendingHelper, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
@@ -35,9 +36,9 @@ use crate::store::{
     IncomingAssignment, IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
     NewThreadMove, NewVideo, NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult,
     PriorMessage, ProjectStop, QueuedRecord, ReminderTarget, RequestRecord, ResultRead, RunningTasks, Said,
-    SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, StoppedGroupInputs, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
-    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    SameSessionTarget, SavedAccess, SideLink, Speaker, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
     ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
@@ -2721,31 +2722,20 @@ impl<'a> Recorded<'a> {
         )
     }
 
-    pub(super) fn turn_delegate(
-        &self,
-        thread_id: &str,
-        turn_number: u64,
-    ) -> Result<Option<(u64, crowbar_protocol::lever::TurnDelegate)>, String> {
-        let source = self.turns.report_from(thread_id, turn_number).unwrap_or(turn_number);
-        Ok(self
-            .store
-            .turn_delegate(thread_id, source)?
-            .map(|choice| (source, choice)))
-    }
-
-    pub(super) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
-        if self.journal.standing_choices_wait_for_writes() {
-            return Err("how some work ended is not saved yet".into());
-        }
-        self.store.standing_choices(thread, turn)
-    }
-
-    pub(super) fn report_limits(
-        &self,
-        thread: &str,
-        turn: u64,
-    ) -> Result<Vec<crowbar_protocol::lever::TurnDelegate>, String> {
-        self.store.report_limits(thread, turn)
+    pub(super) fn assignment_choices(&self, thread: &str, turn: u64) -> Result<AssignmentChoices, String> {
+        let source = self.turns.report_from(thread, turn).unwrap_or(turn);
+        let evidence = self.store.assignment_evidence(thread, turn, source)?;
+        let effective = evidence
+            .saved
+            .iter()
+            .map(|choice| choice.effective(&evidence.saved))
+            .collect();
+        Ok(AssignmentChoices {
+            evidence: Box::new(evidence),
+            effective,
+            in_use: BTreeSet::new(),
+            pending: self.journal.pending_choices(),
+        })
     }
 
     pub(super) fn turn_has_other_group(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {

@@ -328,7 +328,8 @@ impl Service {
         let mut starts = Vec::new();
         let mut delegate_drains = Vec::new();
         let mut role_reads = Vec::new();
-        for (peer_id, check, result) in self.checked_projects() {
+        self.collect_project_results();
+        while let Some((peer_id, check, result)) = self.next_project_result() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
             let outcome = match check {
