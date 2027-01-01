@@ -129,9 +129,13 @@ fn an_event_wait_after_two_assignments_needs_a_verified_source() {
         }
         assert_eq!(plan.working.turn_state(&child, 3), "working");
         let event = json!({"on":"notification_arrived","app":child,"note":"Check the chapter.","repeat":true});
-        let reply = plan.working.calls_tool(&child, "set_wait", event);
+        let reply = plan.working.calls_tool(&child, "set_wait", event.clone());
         assert_eq!(reply["ok"], verified, "{reply}");
         assert_eq!(wait_owner(&plan).as_ref(), verified.then_some(&plan.ids[0]));
+        let harness = waiting::wait_permission(&mut plan.working.pair, &child, 1, "set_wait", "Wait", &event);
+        plan.working.pair.harness.require_bridge_confirmation();
+        let bridge = plan.working.asks(&child, "set_wait", event);
+        assert_eq!((harness, bridge.is_ok()), (verified, verified), "{bridge:?}");
     }
 }
 

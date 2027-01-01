@@ -1882,6 +1882,17 @@ impl<'a> Recorded<'a> {
         self.store.queue_needs_recovery(thread)
     }
 
+    pub(super) fn check_wait_owner(
+        &self,
+        thread: &str,
+        turn: u64,
+        arguments: &serde_json::Value,
+    ) -> Result<(), String> {
+        self.store
+            .check_wait_owner(thread, turn, arguments["on"] == "time")
+            .map(drop)
+    }
+
     pub(super) fn check_time_wait(&self, thread: &str, turn: u64) -> Result<(), String> {
         self.store.check_time_wait(thread, turn)
     }

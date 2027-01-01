@@ -405,8 +405,8 @@ impl Service {
             };
             (turn, None, act)
         };
-        if wait_args.is_some_and(|args| args["on"] == "time")
-            && let Err(reason) = self.recorded().check_time_wait(thread_id, recorded_turn)
+        if let Some(args) = wait_args
+            && let Err(reason) = self.recorded().check_wait_owner(thread_id, recorded_turn, &args)
         {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.decline_tool_permission(handle, &reason);

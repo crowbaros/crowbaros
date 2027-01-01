@@ -1127,21 +1127,7 @@ fn harness_permission_never_asks_or_approves_a_delegates_timer() {
             (3, &work.child, "set_wait", "Wait", &event, true),
             (4, &work.parent, "other", "crowbar_set_wait", &timer, true),
         ] {
-            pair.harness.push_event(HarnessEvent::PermissionRequested {
-                thread_id: thread.clone(),
-                harness_subagent_id: None,
-                subagent_title: None,
-                handle,
-                harness_call_id: format!("wait-{handle}"),
-                kind: Some(kind.into()),
-                title: title.into(),
-                detail: Some(args.to_string()),
-                path: None,
-                answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
-                questions: Vec::new(),
-            });
-            let effects = pair.service.on_harness_readable(&mut pair.log);
-            let asked = effects.broadcasts.iter().any(|e| e.message["event"] == "request");
+            let asked = wait_permission(pair, thread, handle, kind, title, args);
             assert_eq!(asked, permitted && !covered, "{handle} {covered}");
         }
         let mut expected = vec![(1, None), (2, None)];
@@ -1154,4 +1140,29 @@ fn harness_permission_never_asks_or_approves_a_delegates_timer() {
             if covered { 0 } else { 2 }
         );
     }
+}
+
+pub(super) fn wait_permission(
+    pair: &mut Pair,
+    thread: &str,
+    handle: u64,
+    kind: &str,
+    title: &str,
+    args: &Value,
+) -> bool {
+    pair.harness.push_event(HarnessEvent::PermissionRequested {
+        thread_id: thread.into(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle,
+        harness_call_id: format!("wait-{handle}"),
+        kind: Some(kind.into()),
+        title: title.into(),
+        detail: Some(args.to_string()),
+        path: None,
+        answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+        questions: Vec::new(),
+    });
+    let effects = pair.service.on_harness_readable(&mut pair.log);
+    effects.broadcasts.iter().any(|e| e.message["event"] == "request")
 }

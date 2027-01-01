@@ -151,11 +151,16 @@ impl Store {
             .map_err(|_| "Lever couldn’t check who requested the wait.".to_owned())
     }
 
-    pub(crate) fn check_time_wait(&self, thread: &str, turn: u64) -> Result<(), String> {
-        if self.wait_assignment(thread, turn)?.is_some() {
+    pub(crate) fn check_wait_owner(&self, thread: &str, turn: u64, timed: bool) -> Result<Option<String>, String> {
+        let assignment = self.wait_assignment(thread, turn)?;
+        if timed && assignment.is_some() {
             return Err("Delegates cannot schedule future turns. They can wait for events.".into());
         }
-        Ok(())
+        Ok(assignment)
+    }
+
+    pub(crate) fn check_time_wait(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.check_wait_owner(thread, turn, true).map(drop)
     }
 
     pub(crate) fn insert_planned_wait(
@@ -167,11 +172,7 @@ impl Store {
     ) -> Result<(), String> {
         self.all_or_none("save the wait and its origin", || {
             let assignment = match turn {
-                Some(turn) if !retry && wait.kind == "time" => {
-                    self.check_time_wait(&wait.thread_id, turn)?;
-                    None
-                }
-                Some(turn) if !retry => self.wait_assignment(&wait.thread_id, turn)?,
+                Some(turn) if !retry => self.check_wait_owner(&wait.thread_id, turn, wait.kind == "time")?,
                 _ => None,
             };
             if let Some(turn) = turn {

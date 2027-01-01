@@ -952,8 +952,7 @@ impl Service {
                         Err(msg) => return mcp_error(&msg),
                     };
                 if tool == mcp::TOOL_SET_WAIT
-                    && arguments["on"] == "time"
-                    && let Err(message) = self.recorded().check_time_wait(&thread_id, turn)
+                    && let Err(message) = self.recorded().check_wait_owner(&thread_id, turn, arguments)
                 {
                     return mcp_error(&message);
                 }
