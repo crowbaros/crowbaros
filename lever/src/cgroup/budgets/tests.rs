@@ -3492,3 +3492,34 @@ os.read(r, 1)
     assert!(next.is_some() && stopped, "retry={next:?} stopped={stopped}");
     assert!(groups.next_fallback_check().is_none());
 }
+
+#[test]
+fn a_detached_earlier_peer_is_preserved_as_unresolved_work() {
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let process = crate::sys::LiveProcess::read(child.id()).unwrap();
+    let identity = (process.pid, process.started);
+    let history = History {
+        earlier: HashMap::from([(
+            identity,
+            EarlierProcess {
+                session: process.session,
+                origin: Origin::Known(Some("trip".into())),
+                role: EarlierRole::Worker,
+            },
+        )]),
+        ..Default::default()
+    };
+    let mut groups = CgroupManager::disabled();
+    groups.groups.assign(
+        "thread",
+        Placement {
+            project: Some("book".into()),
+            history: Some(Arc::new(history)),
+        },
+    );
+    let history = groups.command_history("thread").unwrap();
+    groups.keep_survivors("thread", history, identity, &[], None, ([process], None));
+    assert_eq!(history.unresolved().len(), 1);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
