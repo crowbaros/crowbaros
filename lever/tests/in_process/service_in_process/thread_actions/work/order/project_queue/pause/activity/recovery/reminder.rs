@@ -1095,18 +1095,22 @@ fn missing_evidence_and_timeout_leave_distinct_reasons() {
     }
 }
 
-#[test]
-fn a_harness_turn_during_a_reminder_check_requires_a_fresh_reply() {
-    let (mut plan, child, mut first) = checking();
+fn begin_scheduled_turn(plan: &mut Plan, child: &str) {
     let pair = &mut plan.working.pair;
     pair.harness.report_own_turns();
     pair.harness.push_event(HarnessEvent::OwnTurnBegan {
-        thread_id: child.clone(),
+        thread_id: child.to_owned(),
         message: String::new(),
         source: crowbar_lever::harness::OwnTurnSource::Scheduled,
     });
     pair.service.on_harness_readable(&mut pair.log);
-    assert_eq!(plan.working.turn_state(&child, 3), "working");
+    assert_eq!(plan.working.turn_state(child, 3), "working");
+}
+
+#[test]
+fn a_harness_turn_during_a_reminder_check_requires_a_fresh_reply() {
+    let (mut plan, child, mut first) = checking();
+    begin_scheduled_turn(&mut plan, &child);
     first(&mut plan);
     assert!(recipients(&plan).is_empty());
     let pair = &mut plan.working.pair;
@@ -1779,7 +1783,7 @@ fn refuse_auto(plan: &mut Plan, child: &str) {
     });
 }
 
-fn retired_choice(independent: bool) -> (Plan, String, String) {
+fn waiting_choice(independent: bool) -> (Plan, String, String) {
     let (mut plan, child) = reminder_waiting_for_mode();
     refuse_auto(&mut plan, &child);
     let request = plan.working.text(
@@ -1789,6 +1793,11 @@ fn retired_choice(independent: bool) -> (Plan, String, String) {
     if independent {
         promote_reminder(&mut plan, &child);
     }
+    (plan, child, request)
+}
+
+fn retired_choice(independent: bool) -> (Plan, String, String) {
+    let (mut plan, child, request) = waiting_choice(independent);
     schedule_job(&mut plan, &child);
     assert_eq!(plan.working.pair.count("ignored_sessions WHERE reason='scheduled'"), 1);
     (plan, child, request)
@@ -2060,15 +2069,9 @@ fn recovery_retries_a_skipped_withdrawal_before_showing_the_choice() {
     survives(plan, &child, "stopped", Unsent);
 }
 
-fn unsaved_choice_stop(independent: bool, recovering: bool, all: bool, restart: bool) {
-    let (plan, child, request) = retired_choice(independent);
-    let mut plan = if recovering {
-        without_history(plan, HarnessKind::ClaudeCode, &child)
-    } else {
-        reopen(plan, HarnessKind::ClaudeCode, |_| {})
-    };
+fn block_reminder_stop(plan: &Plan) {
     fail_write(
-        &plan,
+        plan,
         "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
     );
     plan.working
@@ -2079,6 +2082,16 @@ fn unsaved_choice_stop(independent: bool, recovering: bool, all: bool, restart: 
          BEGIN SELECT RAISE(IGNORE); END;",
         )
         .unwrap();
+}
+
+fn unsaved_choice_stop(independent: bool, recovering: bool, all: bool, restart: bool) {
+    let (plan, child, request) = retired_choice(independent);
+    let mut plan = if recovering {
+        without_history(plan, HarnessKind::ClaudeCode, &child)
+    } else {
+        reopen(plan, HarnessKind::ClaudeCode, |_| {})
+    };
+    block_reminder_stop(&plan);
     let stop = if all {
         json!({"op":"stop-all"})
     } else {
@@ -2373,5 +2386,70 @@ fn a_late_confirmation_cannot_override_the_reminders_access_choice() {
         check(&mut plan);
         assert!(recipients(&plan).is_empty(), "{reported}");
         survives(plan, &child, "failed", Unsent);
+    }
+}
+
+#[test]
+fn stop_withdraws_the_reminders_access_choice_behind_a_harness_turn() {
+    for independent in [false, true] {
+        for scope in ["turn", "thread", "all"] {
+            let (mut plan, child, request) = waiting_choice(independent);
+            begin_scheduled_turn(&mut plan, &child);
+            let stop = match scope {
+                "turn" => json!({"op":"stop","thread":child,"turn":2}),
+                "thread" => json!({"op":"stop","thread":child}),
+                _ => json!({"op":"stop-all"}),
+            };
+            let reply = person(&mut plan.working.pair, &stop);
+            assert_eq!(reply["reply"], "ok", "{reply}");
+            assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+            assert_eq!(
+                plan.working.text("SELECT state FROM requests WHERE id=?1", &request),
+                "withdrawn",
+                "{scope}"
+            );
+            assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'held_access:*'"), 0);
+            let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
+            assert_eq!(history["turns"][1]["requests"][0]["state"], "withdrawn");
+            if scope == "turn" {
+                assert_eq!(plan.working.turn_state(&child, 3), "working");
+            }
+            assert!(recipients(&plan).is_empty());
+            survives(plan, &child, "stopped", Unsent);
+        }
+    }
+}
+
+#[test]
+fn a_failed_stop_behind_a_harness_turn_preserves_the_choice_until_saved() {
+    for restart in [true, false] {
+        let (mut plan, child, request) = waiting_choice(true);
+        begin_scheduled_turn(&mut plan, &child);
+        block_reminder_stop(&plan);
+        let stop = json!({"op":"stop","thread":child,"turn":2});
+        let reply = person(&mut plan.working.pair, &stop);
+        assert_eq!(reply["code"], "storage-error", "{reply}");
+        plan.wake();
+        let query = "SELECT state FROM requests WHERE id=?1";
+        assert_eq!(plan.working.text(query, &request), "waiting");
+        assert!(recipients(&plan).is_empty());
+        restore_writes(&plan);
+        plan.working.pair.db.execute_batch("DROP TRIGGER block_stop").unwrap();
+        if restart {
+            for _ in 0..2 {
+                plan = reopen(plan, HarnessKind::ClaudeCode, |_| {});
+                plan.wake();
+                assert_eq!(plan.working.text(query, &request), "waiting");
+                assert!(recipients(&plan).is_empty());
+            }
+            assert_eq!(person(&mut plan.working.pair, &stop)["reply"], "ok");
+        }
+        drive(&mut plan, "Stop is saved", |p| {
+            p.working.turn_state(&child, 2) == "stopped"
+        });
+        plan.wake();
+        assert_eq!(plan.working.text(query, &request), "withdrawn");
+        assert!(recipients(&plan).is_empty());
+        survives(plan, &child, "stopped", Unsent);
     }
 }
