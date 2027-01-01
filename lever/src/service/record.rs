@@ -2725,14 +2725,14 @@ impl<'a> Recorded<'a> {
     pub(super) fn assignment_choices(&self, thread: &str, turn: u64) -> Result<AssignmentChoices, String> {
         let source = self.turns.report_from(thread, turn).unwrap_or(turn);
         let evidence = self.store.assignment_evidence(thread, turn, source)?;
-        let saved = evidence
+        let effective = evidence
             .saved
             .iter()
             .map(|choice| choice.effective(&evidence.saved))
             .collect();
         Ok(AssignmentChoices {
             evidence: Box::new(evidence),
-            saved,
+            effective,
             in_use: BTreeSet::new(),
             pending: self.journal.pending_choices(),
         })

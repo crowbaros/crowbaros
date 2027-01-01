@@ -269,24 +269,12 @@ impl StandingChoice {
         }
     }
 
-    pub(crate) fn matches_limit(&self, limit: &TurnDelegate) -> bool {
-        if !limit.access.limited() {
-            return false;
-        }
-        let mut target = self.target.clone();
-        Self::set_access(&mut target, limit.access);
-        target == *limit
-    }
-
     pub(crate) fn replaced_in_place(&self) -> bool {
         self.replacement.is_some()
     }
 
     pub(crate) fn supports_limit(&self, target: &TurnDelegate) -> bool {
-        !self.system_copy
-            && self.remote.is_none()
-            && !target.access.exceeds(self.target.access)
-            && self.matches_limit(target)
+        !self.system_copy && self.remote.is_none() && self.target.access.limited() && self.target == *target
     }
 
     pub(crate) fn same_authority(&self, other: &Self) -> bool {

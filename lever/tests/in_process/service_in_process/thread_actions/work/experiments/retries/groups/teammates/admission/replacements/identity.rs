@@ -135,14 +135,6 @@ fn a_skipped_replacement_cannot_give_two_tasks_the_same_message_member() {
     assert_eq!(work.pair.count(standing), 1);
 }
 
-fn message_child(work: &mut Working, child: &str) {
-    let sent = by_person(
-        &mut work.pair,
-        &json!({"op":"send","thread":child,"text":"One more question."}),
-    );
-    assert_eq!(sent["reply"], "sent", "{sent}");
-}
-
 fn expect_only_first(work: &mut Working) -> Value {
     let reply = work.pair.next();
     assert_eq!(reply["ok"], true, "{reply}");
@@ -573,4 +565,112 @@ fn check_busy_continuation(from: usize, at: usize, replace: bool) {
         &child,
     );
     assert_eq!(taken, later["tasks"][0]["task"], "{later}");
+}
+
+fn failed_reviewer_return(twin: bool) -> (Working, Value, String) {
+    let writer = named(asking::asks("opencode", "parent"), "reviewer");
+    let mut work = failed_group_in(std::slice::from_ref(&writer), true);
+    let child = work.text("SELECT child_thread FROM tasks WHERE instance=?1", "opencode");
+    let returning = with("opencode", &json!({"role":"reviewer","continue_child":child}));
+    let mut choices = vec![returning.clone()];
+    if twin {
+        choices.push(writer.clone());
+    }
+    let card = group_card(&mut work, "explicit", &choices);
+    let given = allow_group(&mut work, &card);
+    let task = &given["tasks"][0];
+    assert_eq!(task["child"], child, "{given}");
+    assert_eq!(task["mode"], FULL, "{given}");
+    work.prompt_in(&child, 2).unwrap();
+    work.pair.selected(HarnessEvent::PromptFinished {
+        thread_id: child.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Failed("No result".into()),
+    });
+    until(&mut work, "the return to fail", |work| work.task_of(&child) == "failed");
+    if twin {
+        fail(&mut work, &given["tasks"][1], writer["model"].as_str().unwrap());
+    }
+    finish_report(&mut work, 2);
+    (work, returning, task["task"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn a_busy_reviewer_keeps_its_return_when_a_fresh_reviewer_starts() {
+    for at in [0, 1] {
+        for (twin, early) in [(false, true), (false, false), (true, true)] {
+            check_reviewer_return(at, twin, early);
+        }
+    }
+}
+
+fn check_reviewer_return(at: usize, twin: bool, early: bool) {
+    let (mut work, returning, source) = failed_reviewer_return(twin);
+    let child = returning["continue_child"].as_str().unwrap();
+    let mut choices = vec![named(asking::asks("opencode", "parent"), "reviewer")];
+    choices.insert(at, returning.clone());
+    if early {
+        message_child(&mut work, child);
+    }
+    let given = if twin {
+        let call = tool(&work.pair, "main", "delegate", asking::request("twins", &choices));
+        asking::receipt(&work.pair.response(&call))
+    } else {
+        let card = group_card(&mut work, "extra", &choices);
+        if early {
+            allow_group(&mut work, &card)
+        } else {
+            let release = overlaps::hold_approval(&mut work.pair, TOOL, &card);
+            message_child(&mut work, child);
+            release(&mut work.pair.service);
+            asking::receipt(&work.pair.next())
+        }
+    };
+    assert!(
+        given["tasks"][at]["refusal"].as_str().unwrap().contains("busy"),
+        "{given}"
+    );
+    let fresh = given["tasks"][1 - at]["child"].as_str().unwrap();
+    assert_ne!(fresh, child);
+    assert_eq!(
+        work.text(
+            "SELECT CASE WHEN replaced_turn IS NULL AND NOT EXISTS
+            (SELECT 1 FROM meta WHERE key IN ('task_retry:'||?1,'task_replaced_by:'||?1))
+            THEN 'available' ELSE 'taken' END FROM tasks WHERE id=?1",
+            &source
+        ),
+        "available",
+        "{given}"
+    );
+    work.prompt_in(child, 3).unwrap();
+    work.finishes(child, 3);
+    work.opens(fresh, 1, returning["model"].as_str().unwrap());
+    work.finishes(fresh, 1);
+    refresh_parent(&mut work.pair);
+    let later = tool(
+        &work.pair,
+        "main",
+        "delegate",
+        asking::request("later", std::slice::from_ref(&returning)),
+    );
+    let retry = asking::receipt(&work.pair.response(&later));
+    assert_eq!(retry["tasks"][0]["child"], child, "{retry}");
+    assert_eq!(retry["tasks"][0]["mode"], FULL, "{retry}");
+    assert_eq!(
+        work.text("SELECT value FROM meta WHERE key='task_retry:'||?1", &source),
+        retry["tasks"][0]["task"]
+    );
+}
+
+#[test]
+fn a_returning_reviewers_actual_mode_still_needs_to_match() {
+    let (mut work, returning, _) = failed_reviewer_return(false);
+    let mode = work.choose_mode(returning["continue_child"].as_str().unwrap(), "plan");
+    assert_eq!(mode["reply"], "mode-set", "{mode}");
+    let card = group_card(&mut work, "changed", &[returning]);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains("Full access") && detail.contains("Plan"), "{card}");
+    assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+    refused(&work.pair.next(), "declined");
+    assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
 }

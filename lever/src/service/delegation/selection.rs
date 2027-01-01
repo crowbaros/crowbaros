@@ -25,7 +25,7 @@ impl AssignmentChoices {
     }
 
     fn was_replaced(&self, id: &str) -> bool {
-        self.saved.iter().any(|item| item.task == id && item.replaced)
+        self.evidence.saved.iter().any(|item| item.task == id && item.replaced)
     }
 
     pub(super) fn same_grant(&self, review: &AssignmentChoices, id: &str) -> bool {
@@ -37,7 +37,7 @@ impl AssignmentChoices {
     pub(super) fn covers_card(&self, review: &AssignmentChoices, request: &DelegateGroup, replaces: &[String]) -> bool {
         let unrelated = |item: &StandingChoice| {
             item.parent_turn < self.evidence.source
-                && review.saved.is_empty()
+                && review.evidence.saved.is_empty()
                 && !request.is_outgoing()
                 && !request.assignments.iter().any(|choice| {
                     item.target
@@ -78,13 +78,10 @@ impl AssignmentChoices {
 
     fn kept_choice(&self, limit: &RefusedLimit, replaces: &[String]) -> Option<&StandingChoice> {
         let kept = limit.kept.as_ref()?;
-        self.saved.iter().find(|choice| {
-            &choice.task == kept
-                && replaces.contains(kept)
-                && !choice.system_copy
-                && choice.remote.is_none()
-                && choice.matches_limit(&limit.target)
-        })
+        self.evidence
+            .saved
+            .iter()
+            .find(|choice| &choice.task == kept && replaces.contains(kept) && choice.supports_limit(&limit.target))
     }
 
     pub(super) fn targets(&self) -> ChosenTargets<'_> {
@@ -97,12 +94,16 @@ impl AssignmentChoices {
             ordinary_limits: &self.evidence.limits.ordinary,
             standing: &self.evidence.saved,
             available: self
-                .saved
+                .effective
                 .iter()
                 .filter(|item| item.remote.is_none() && !self.in_use.contains(&item.task))
                 .collect(),
         }
     }
+}
+
+fn narrower(one: DelegateAccess, other: DelegateAccess) -> DelegateAccess {
+    if one.exceeds(other) { other } else { one }
 }
 
 impl ChosenTargets<'_> {
@@ -156,7 +157,7 @@ impl ChosenTargets<'_> {
         targets
             .filter(|target| !named || target.saved.is_none() || same_role(target))
             .filter_map(|target| target.chosen_access(choice))
-            .reduce(|one, other| if one.exceeds(other) { other } else { one })
+            .reduce(narrower)
     }
 
     pub(super) fn reserve(&mut self, request: &DelegateGroup, index: usize, member: &Proposed) {
@@ -211,7 +212,7 @@ impl AssignmentChoices {
                 });
         }
         if reviewed.is_none() {
-            return self.saved.is_empty();
+            return self.evidence.saved.is_empty();
         }
         retries.values().all(|task| request.replaces.contains(task))
     }
@@ -278,11 +279,15 @@ fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize,
     let choice = &request.assignments[index];
     match &target.saved {
         Some(saved) => {
+            let start = match proposed {
+                Some(Proposed::Refused { .. }) if choice.continue_child.is_some() => None,
+                other => other,
+            };
             saved.messages == request.messages
                 && (request.team.is_none() || matches_team(saved, request))
                 && matches!(saved.members.as_slice(), [pick]
                     if (pick.access.limited() || pick.mode.is_some() || source.system_copy)
-                        && matches_member(request, pick, index, proposed))
+                        && matches_member(request, pick, index, start))
         }
         None => {
             matches_unnamed(request, target, choice)
@@ -335,8 +340,8 @@ fn starts_and_refusals(request: &DelegateGroup, members: &[Proposed]) -> (Vec<us
 }
 
 impl AssignmentChoices {
-    fn retry_candidates(&self) -> Vec<&StandingChoice> {
-        let mut remaining: Vec<_> = self.saved.iter().collect();
+    fn candidates<'a>(&self, choices: &'a [StandingChoice]) -> Vec<&'a StandingChoice> {
+        let mut remaining: Vec<_> = choices.iter().collect();
         if !self.in_use.is_empty() {
             remaining.sort_by_key(|choice| self.in_use.contains(&choice.task));
         }
@@ -344,10 +349,13 @@ impl AssignmentChoices {
     }
 
     pub(super) fn retries(&self, request: &DelegateGroup, members: &[Proposed]) -> BTreeMap<usize, String> {
-        if request.is_outgoing() || self.saved.is_empty() || self.saved.iter().any(|item| item.remote.is_some()) {
+        if request.is_outgoing()
+            || self.evidence.saved.is_empty()
+            || self.evidence.saved.iter().any(|item| item.remote.is_some())
+        {
             return BTreeMap::new();
         }
-        let mut remaining = self.retry_candidates();
+        let mut remaining = self.candidates(&self.effective);
         if !request.replaces.is_empty() {
             remaining.sort_by_key(|choice| !request.replaces.contains(&choice.task));
         }

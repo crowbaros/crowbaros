@@ -4,7 +4,7 @@ use crowbar_protocol::lever::{CopyStart, DelegateAccess, LaunchCopy, ProjectCopy
 #[derive(Clone)]
 pub(super) struct AssignmentChoices {
     pub(super) evidence: Box<crate::store::AssignmentEvidence>,
-    pub(super) saved: Vec<crate::store::StandingChoice>,
+    pub(super) effective: Vec<crate::store::StandingChoice>,
     pub(super) in_use: std::collections::BTreeSet<String>,
     pub(super) pending: super::journal::PendingChoices,
 }

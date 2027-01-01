@@ -38,6 +38,25 @@ fn choice_match(item: &StandingChoice, assignment: &Assignment, member: &Propose
     })
 }
 
+fn take_replacement<'a>(
+    remaining: &mut Vec<&'a StandingChoice>,
+    request: &DelegateGroup,
+    index: usize,
+    member: &Proposed,
+) -> Option<&'a StandingChoice> {
+    let assignment = &request.assignments[index];
+    if let Some(child) = &assignment.continue_child
+        && let Some(at) = remaining.iter().position(|item| {
+            item.retry_available()
+                && item.child.as_ref().is_some_and(|source| &source.thread == child)
+                && choice_match(item, assignment, member) == Some(ChoiceMatch::Placement)
+        })
+    {
+        return Some(remaining.remove(at));
+    }
+    take_retry(remaining, request, index, Some(member))
+}
+
 fn reserve_for_refusals<'a>(
     remaining: &[&'a StandingChoice],
     request: &DelegateGroup,
@@ -92,8 +111,8 @@ pub(super) fn bind(
     starts: &[usize],
     refused: &[usize],
 ) {
-    let chosen = &choices.saved;
-    let mut remaining = choices.retry_candidates();
+    let chosen = &choices.evidence.saved;
+    let mut remaining = choices.candidates(chosen);
     let retired = StandingChoice::replaced_in_place;
     remaining.retain(|item| item.remote.is_none() && request.replaces.contains(&item.task));
     let matching =
@@ -112,7 +131,7 @@ pub(super) fn bind(
     let mut unmatched = Vec::new();
     for &index in refused {
         if request.assignments[index].continue_child.is_some()
-            && let Some(item) = take_retry(&mut remaining, request, index, Some(&members[index]))
+            && let Some(item) = take_replacement(&mut remaining, request, index, &members[index])
         {
             kept.push((index, item, take_chain(&mut remaining, item)));
         } else {
@@ -123,7 +142,7 @@ pub(super) fn bind(
         let mut claimed = Vec::new();
         let mut changed = Vec::new();
         for &index in indices {
-            if let Some(item) = take_retry(&mut remaining, request, index, Some(&members[index])) {
+            if let Some(item) = take_replacement(&mut remaining, request, index, &members[index]) {
                 claimed.push((index, item, take_chain(&mut remaining, item)));
             } else {
                 changed.push(index);
@@ -215,12 +234,18 @@ pub(super) fn bind(
             .iter()
             .filter(|(start, item, _)| !same_role(item, *start))
             .map(|(_, item, _)| (None, *item));
-        if let Some((_, limit)) = kept
+        let limits = kept
             .iter()
             .map(|(owner, item, _)| (Some(*owner), *item))
             .chain(standing)
             .chain(shared)
-            .filter(|(_, item)| !retired(item) && same_role(item, index) && item.target.access.limited())
+            .filter(|(_, item)| !retired(item) && same_role(item, index) && item.target.access.limited());
+        let access = limits
+            .clone()
+            .map(|(_, item)| item.target.access)
+            .reduce(super::narrower);
+        if let Some((_, limit)) = limits
+            .filter(|(_, item)| Some(item.target.access) == access)
             .min_by_key(|(owner, item)| (item.replaced, *owner != Some(index)))
         {
             request.unapproved.insert(
@@ -255,7 +280,7 @@ impl AssignmentChoices {
                 return true;
             };
             if in_place
-                && let Some(source) = self.saved.iter().find(|choice| &choice.task == task)
+                && let Some(source) = self.evidence.saved.iter().find(|choice| &choice.task == task)
                 && source.target.access.limited()
                 && !request.evidence.as_ref().is_some_and(|confirmed| {
                     confirmed
@@ -300,7 +325,7 @@ impl AssignmentChoices {
     }
 
     fn remaining_reader(&self, source: &StandingChoice, replaces: &[String]) -> Option<&StandingChoice> {
-        self.saved.iter().find(|choice| {
+        self.evidence.saved.iter().find(|choice| {
             !choice.replaced
                 && !choice.system_copy
                 && choice.remote.is_none()
@@ -318,12 +343,13 @@ impl AssignmentChoices {
             let Some(task) = held.as_mut().and_then(|limit| limit.kept.as_mut()) else {
                 continue;
             };
-            let Some(source) = self.saved.iter().find(|choice| &choice.task == task) else {
+            let Some(source) = self.evidence.saved.iter().find(|choice| &choice.task == task) else {
                 return false;
             };
             if source.replaced {
                 if !reviewed.is_some_and(|review| review.was_replaced(task))
                     && self
+                        .evidence
                         .saved
                         .iter()
                         .any(|choice| !choice.replaced && request.replaces.contains(&choice.task))

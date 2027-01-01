@@ -3724,8 +3724,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   card. An ordinary assignment and a system copy have separate retries,
   even for the same role and Model.
   Treat the original and its retries as one chain when matching a
-  replacement. If the child is already busy, keep its chain available
-  for that child. A fresh start can still use a sibling’s retry.
+  replacement. Match an explicit return to the child’s chain before
+  matching other assignments, even if a sibling has narrowed its
+  access. Keep the chain available if the child is busy. A refused
+  return has no active mode. Check the saved mode when the named
+  member starts a retry. A fresh start can still use a sibling’s retry.
   Match other starts before refusals. Prefer an exact retry,
   then the same role and placement, the same role, and finally the same
   target. Leave a closer match for a refusal when a spare chain can
@@ -3736,19 +3739,23 @@ from what [Lever supports today](../lever/README.md#delegate).
   admission. An eligible system-copy retry can set aside an ordinary
   limit for that copy alone. Message and report limits still apply.
   If another member takes a refused reader’s place, link the limit to
-  its source task in `message_member:`. Keep it with an identical
-  reader that still stands when one is available. A wider grant for
-  one assignment leaves the limit in force unless the person replaces
-  that member in place. Record the first such successor in
+  its source task in `message_member:`. Only a reader with the same
+  original grant can carry that limit. When several limits apply,
+  keep the narrowest one. Prefer an identical reader that still
+  stands. A wider grant for one assignment leaves the limit in
+  force unless the person replaces that member in place.
+  Record the first such successor in
   `task_replaced_by:`. Its group’s admission order (`task_groups.seq`)
   determines which grants can be retried without the old limit. The
   successor and matching grants admitted from that group onward can
-  use their approved access. A fresh assignment without a retry on
-  the same turn still takes the old limit unless the person approves
-  wider access. A fresh system copy needs permission to edit, even
-  when the person approved a writer in the ordinary folder. Keep
-  the original grant for comparisons. A sibling’s narrower limit can
-  change effective access without changing that grant.
+  use their approved access. On the replacement turn, an older
+  sibling’s retry and a fresh assignment still take the old limit
+  unless the person approves wider access. On the next report,
+  recheck the sibling’s grant against the limits that still stand.
+  A fresh system copy needs permission to edit, even when the person
+  approved a writer in the ordinary folder. Keep the original grant
+  for comparisons. A sibling’s narrower limit can change effective
+  access without changing that grant.
 - **Check the selection the person saw.** Keep the source tasks for
   each placement offered on the card. An outstanding folder check,
   a result waiting for the service loop and a copy being prepared

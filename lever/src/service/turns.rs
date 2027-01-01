@@ -5759,7 +5759,7 @@ mod tests {
         assert!(record.stop_pending(None));
         let choices = record.assignment_choices("thread", 2).unwrap();
         assert!(choices.pending.is_empty());
-        assert!(choices.saved.is_empty());
+        assert!(choices.evidence.saved.is_empty());
         assert!(!record.work_stop_pending("thread"));
         assert_eq!(record.history_turn("thread", "reader", true), None);
         assert_eq!(record.history_turn("thread", "root", false), Some((2, None)));

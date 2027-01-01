@@ -374,3 +374,54 @@ fn a_row_without_a_value_that_decides_access_is_never_saved() {
         );
     }
 }
+
+#[test]
+fn a_refused_limit_requires_the_original_grant_of_its_source() {
+    let store = store_in_temp("limits-source");
+    begin_thread(&store, "parent", "Check");
+    let mut request = task();
+    request.assignments.extend(task().assignments);
+    request.assignments.extend(task().assignments);
+    let plans = [
+        ordinary("writer", "full-access"),
+        limited("reader", DelegateAccess::FilesOnly),
+        DelegatePlan::Refused {
+            access: DelegateAccess::Parent,
+            system_copy: false,
+            chosen_mode: None,
+            reason: "Not here.".into(),
+        },
+    ];
+    let (_, tasks) = store
+        .begin_group(&request, &folder(), &plans, admission(true, 12))
+        .unwrap();
+    for (grant, source, access, valid) in [
+        ("files-only", 1usize, "files-only", true),
+        ("files-only", 0, "files-only", false),
+        ("files-only", 1, "commands", false),
+        ("commands", 1, "files-only", false),
+        ("commands", 1, "commands", true),
+    ] {
+        assert_eq!(
+            store
+                .conn
+                .execute("UPDATE tasks SET limited_to=?1 WHERE id=?2", (grant, &tasks[1].id))
+                .unwrap(),
+            1
+        );
+        let link = serde_json::json!({"claim":"limit","kept":tasks[source].id,"access":access,"refused":true});
+        store
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES ('message_member:'||?1,?2)",
+                (&tasks[2].id, link.to_string()),
+            )
+            .unwrap();
+        let result = store.assignment_evidence("parent", 1, 1);
+        if valid {
+            assert_eq!(result.unwrap().limits.ordinary.len(), 1);
+        } else {
+            assert!(result.is_err(), "{link}");
+        }
+    }
+}

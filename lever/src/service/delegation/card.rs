@@ -55,7 +55,7 @@ impl Proposal {
                 }
                 self.members = selected;
             }
-            self.request.reviewed_target = Some(review.evidence.current.is_some() || !review.saved.is_empty());
+            self.request.reviewed_target = Some(review.evidence.current.is_some() || !review.evidence.saved.is_empty());
             self.reviewed = Some(review);
             self.request.replaces = placement.replaces;
             self.request.retries.clone_from(&placement.retries);
@@ -437,7 +437,7 @@ impl Service {
                 tasks: Vec::new(),
             });
         }
-        let chosen = &choices.saved;
+        let chosen = &choices.effective;
         if chosen.is_empty() || choices.can_retry(&request.retries) {
             return None;
         }

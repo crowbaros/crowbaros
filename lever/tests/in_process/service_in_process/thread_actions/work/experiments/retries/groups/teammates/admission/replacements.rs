@@ -1,7 +1,16 @@
 use super::*;
 
+mod grants;
 mod identity;
 mod overlaps;
+
+fn message_child(work: &mut Working, child: &str) {
+    let sent = by_person(
+        &mut work.pair,
+        &json!({"op":"send","thread":child,"text":"One more question."}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
 
 fn new_copy() -> Value {
     with("codex", &json!({"access":"parent","workspace":{"type":"system_copy"}}))
