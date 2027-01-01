@@ -360,6 +360,41 @@ fn check_assignment_report(mut plan: Plan, child: &str, turn: u64) {
 }
 
 #[test]
+fn releasing_a_desktop_answer_after_cancellation_does_not_let_the_assignment_schedule() {
+    for report in [false, true] {
+        let (mut plan, middle, child) = nested_group();
+        let source = if report {
+            finish_unpaused_command(&mut plan, &middle, 1);
+            start_report(&mut plan, &middle, 1);
+            2
+        } else {
+            1
+        };
+        decline_desktop_ask(&mut plan, &middle, source);
+        let parent = plan.working.parent.clone();
+        plan.working.cancels(&parent, &middle);
+        if report {
+            finish_report(&mut plan, &middle, source, "stopped");
+        } else {
+            plan.working.stops(&middle, source);
+        }
+        plan.working.stops(&child, 1);
+        plan.rest();
+        assert_eq!(plan.row(0)["state"], "stopped");
+        wake_reply_queue(&mut plan, &middle);
+        assert!(plan.working.prompt_in(&middle, source + 1).is_some());
+        let timer = plan.working.calls_tool(&middle, "set_wait", time_waits()[2].clone());
+        assert_eq!(timer["ok"], false, "{report} {timer}");
+        plan.working.finishes(&middle, source + 1);
+        assert!(plan.working.prompt_in(&middle, source + 2).is_some());
+        let personal = plan.working.calls_tool(&middle, "set_wait", time_waits()[2].clone());
+        assert_eq!(personal["ok"], true, "{personal}");
+        let plan = waiting::again(plan);
+        assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 1);
+    }
+}
+
+#[test]
 fn a_report_from_a_personal_tasks_result_keeps_its_own_timer_and_events() {
     for resumed in [false, true] {
         let (mut plan, middle, child) = direct_turn_between_reports();

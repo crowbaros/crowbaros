@@ -2628,6 +2628,9 @@ impl Store {
         source: u64,
         assigned: bool,
     ) -> Result<(), String> {
+        if !assigned && self.input_assignment(thread, source)?.is_some() {
+            return Ok(());
+        }
         self.conn
             .query_row(
                 "UPDATE turns SET wait_origin=(
