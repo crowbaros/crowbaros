@@ -2281,9 +2281,11 @@ impl Store {
             .map_err(|e| format!("could not insert request: {e}"))?;
         if let Some(binding) = binding {
             self.conn
-                .execute(
-                    "INSERT INTO meta(key,value) VALUES('held_access:'||?1,?2)",
+                .query_row(
+                    "INSERT INTO meta(key,value)
+                     SELECT 'held_access:'||id,?2 FROM requests WHERE id=?1 AND state='waiting' RETURNING key",
                     params![id, binding],
+                    |_| Ok(()),
                 )
                 .map_err(|e| format!("could not keep the message: {e}"))?;
         }

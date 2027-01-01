@@ -3421,7 +3421,11 @@ impl Store {
     fn keep_chosen_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.set_thread_mode(thread_id, mode, now)?;
         self.conn
-            .execute("UPDATE threads SET mode_named=1 WHERE id=?1", [thread_id])
+            .query_row(
+                "UPDATE threads SET mode_named=1 WHERE id=?1 AND mode=?2 RETURNING id",
+                params![thread_id, mode],
+                |_| Ok(()),
+            )
             .map_err(|e| format!("could not keep the chosen mode: {e}"))?;
         self.independent_access_choice(thread_id, mode)?;
         self.forget_side_choice(thread_id)?;

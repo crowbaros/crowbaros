@@ -4260,6 +4260,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   retry. Only the matching Stop or successful restoration takes the claim
   off that list. If the ending cannot be saved, verify the Stop marker
   before acknowledging Stop. The journal retries failed writes.
+
+  Keep a waiting access choice with its saved request. Confirm the chosen
+  mode on the thread before recording the answer. Stop can withdraw that
+  choice only after the turn ends or its Stop marker is saved. If neither
+  write commits before a crash, the choice still waits on restart. Losing
+  a Stop must never let a reminder start with automatic access.
   Explain a delay if the harness is unavailable.
   Intent without a receipt puts a note about uncertain delivery in the
   thread. Keep the turn's ending separate. At startup, recover turn
