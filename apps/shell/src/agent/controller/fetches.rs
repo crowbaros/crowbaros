@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::types::AgentEffect;
 use crate::agent::slash::{Menu, MenuKind, Wants};
-use crate::agent::state::{AgentState, DelegateTargetsKey};
+use crate::agent::state::{AgentState, DelegateTargetsKey, Inherited};
 use crate::agent::types::{AgentCommand, CatalogScope};
 use crowbar_protocol::lever::{Guidance, GuidanceTarget, ThreadSummary};
 
@@ -31,11 +31,20 @@ struct OpenGuidance {
 pub(super) struct StartCheck {
     scope: CatalogScope,
     access: Option<String>,
+    inherited: Option<Inherited>,
 }
 
 impl StartCheck {
     pub(super) fn access_unchanged(&self, state: &AgentState) -> bool {
         self.access.is_some() && self.access == state.shown_mode()
+    }
+
+    fn stale(&self, state: &AgentState) -> bool {
+        self.scope != state.catalog_scope()
+            || self
+                .inherited
+                .as_ref()
+                .is_some_and(|inherited| *inherited != state.inherited())
     }
 }
 
@@ -407,6 +416,7 @@ impl CatalogFetches {
         self.checking_start = waiting.then(|| StartCheck {
             scope: state.catalog_scope(),
             access: state.shown_mode(),
+            inherited: (!state.destination_chosen()).then(|| state.inherited()),
         });
         waiting
     }
@@ -445,9 +455,7 @@ impl CatalogFetches {
     }
 
     pub(super) fn cancel_stale_start(&mut self, state: &AgentState) -> bool {
-        self.checking_start
-            .take_if(|check| check.scope != state.catalog_scope())
-            .is_some()
+        self.checking_start.take_if(|check| check.stale(state)).is_some()
     }
 
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {

@@ -8,7 +8,7 @@ use serde::Serialize;
 mod events;
 mod models;
 mod retry;
-pub(crate) use models::ShownSwitch;
+pub(crate) use models::{Inherited, ShownSwitch};
 mod shares;
 pub(crate) use shares::YoloMode;
 #[cfg(test)]

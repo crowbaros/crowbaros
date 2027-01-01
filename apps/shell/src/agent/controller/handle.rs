@@ -867,6 +867,7 @@ impl AgentController {
             return Vec::new();
         }
         let mut resume_start = None;
+        let mut failed_start = None;
         let mut resume_send = None;
         match &event {
             AgentEvent::Commands {
@@ -890,7 +891,8 @@ impl AgentController {
             AgentEvent::Catalog { scope, instance, reply }
                 if instance.is_none() || instance.as_deref() == self.state.active_instance() =>
             {
-                if matches!(reply.as_ref(), AgentEvent::Error { .. }) {
+                if let AgentEvent::Error { message, .. } = reply.as_ref() {
+                    failed_start = self.fetches.checking_start().then(|| message.clone());
                     self.fetches.cancel_start();
                 } else {
                     resume_start = self.fetches.resume_start(scope);
@@ -1361,7 +1363,9 @@ impl AgentController {
         if is_error || is_disconnected {
             self.refresh_after_refusal(&mut effects);
         }
-        if self.fetches.cancel_stale_start(&self.state) {
+        if let Some(why) = failed_start {
+            self.refuse(why, &mut effects);
+        } else if self.fetches.cancel_stale_start(&self.state) {
             self.refuse(
                 "The available choices changed. Check them and send again.".into(),
                 &mut effects,
