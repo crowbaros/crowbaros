@@ -10,7 +10,7 @@ pub(super) enum ParentStop {
 #[derive(Default)]
 pub(super) struct SessionLaunches {
     cancelled: Option<ParentStop>,
-    ended_session_stop: Option<u64>,
+    previous_session_stop: Option<u64>,
     pub(super) scoped_prompt: Option<u64>,
     pub(super) root: Option<u64>,
     calls: HashMap<u64, LaunchSender>,
@@ -47,10 +47,11 @@ impl Source {
 }
 
 impl SessionLaunches {
-    pub(super) fn reset_parent(&mut self, turn: Option<u64>) {
+    pub(super) fn reset_parent(&mut self, turn: Option<u64>, waiting: Option<u64>) {
+        self.previous_session_stop =
+            waiting.filter(|prompt| self.root == Some(*prompt) && self.cancelled == Some(ParentStop::Session));
         self.root = turn;
         self.cancelled = None;
-        self.ended_session_stop = None;
         if turn.is_none() {
             self.scoped_prompt = None;
         }
@@ -59,15 +60,18 @@ impl SessionLaunches {
     pub(super) fn parent_finished(&mut self, turn: u64, restored: Option<u64>, held: bool) {
         if let Some(prompt) = restored {
             self.root = Some(prompt);
+            if self.previous_session_stop == Some(prompt) {
+                self.cancelled = Some(ParentStop::Session);
+            }
         }
         if !held && (restored.is_none() || self.cancelled == Some(ParentStop::Report)) {
-            self.ended_session_stop = (self.cancelled == Some(ParentStop::Session)).then_some(turn);
+            self.previous_session_stop = (self.cancelled == Some(ParentStop::Session)).then_some(turn);
             self.cancelled = None;
         }
     }
 
     pub(super) fn cancel_parent(&mut self, whole_thread: bool, turn: Option<u64>) -> Option<ParentStop> {
-        if turn.is_some() && turn == self.ended_session_stop {
+        if turn.is_some() && turn == self.previous_session_stop {
             return None;
         }
         let next = match (self.cancelled, whole_thread) {
