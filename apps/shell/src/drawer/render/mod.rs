@@ -2234,7 +2234,7 @@ impl Render for AgentSurface {
         } else if showing_project_form {
             root.child(self.project_popup(&controller, viewport_width, p, &surface_focus, window, cx))
                 .children(self.thread_menu_layer(&controller, p, window, cx))
-                .children(self.goal_menu(window, cx))
+                .children(self.text_menu(self.goal_menu(window, cx)).into_iter().flatten())
         } else {
             root.when_some(columns.threads, |root, list| {
                 root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))
@@ -2310,13 +2310,17 @@ impl Render for AgentSurface {
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .children(self.request_layer(&controller, p, window, cx))
             .when(composing, |root| {
-                root.children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))
+                let menu = crate::composer::Composer::context_menu_overlay(&self.input, window, cx);
+                root.children(self.text_menu(menu).into_iter().flatten())
             })
             .when(
                 quote_writing_takes_keys(self.has_quote_popover(), self.has_lightbox()),
-                |root| root.children(self.quote_card().context_menu(window, cx)),
+                |root| {
+                    let menu = self.quote_card().context_menu(window, cx);
+                    root.children(self.text_menu(menu).into_iter().flatten())
+                },
             )
-            .children(self.rename_overlay(window, cx))
+            .children(self.text_menu(self.rename_overlay(window, cx)).into_iter().flatten())
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })

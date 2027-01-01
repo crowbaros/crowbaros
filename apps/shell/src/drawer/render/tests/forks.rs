@@ -1422,6 +1422,11 @@ fn the_control_socket_tells_which_controls_a_menu_keeps_presses_from(cx: &mut Te
             press(win, "escape");
             assert_eq!(listed(win), (own.clone(), None), "{width} {opener:?}");
         }
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        press(win, "shift-f10");
+        assert_eq!(listed(win), (own.clone(), Some(own.len())), "{width}");
+        press(win, "escape");
+        assert_eq!(listed(win), (own, None), "{width}");
     }
 }
 

@@ -637,6 +637,11 @@ impl AgentSurface {
         takes_presses(&self.frame)
     }
 
+    /// The menu of a text field, whose own backdrop takes every press.
+    pub(super) fn text_menu(&self, menu: Option<Deferred>) -> Option<[Deferred; 2]> {
+        Some([deferred(self.takes_presses()).with_priority(4), menu?])
+    }
+
     pub(super) fn subagent_area_tracker(&self) -> impl IntoElement {
         let frame = self.frame.clone();
         canvas(
