@@ -1409,7 +1409,7 @@ impl Service {
             .filter_map(|work| work.continue_child.as_ref())
     }
 
-    fn checking_assignments(&self) -> impl Iterator<Item = &DelegateGroup> {
+    fn checking_assignments(&self) -> impl Iterator<Item = &AssignmentCheck> {
         let pending = self
             .instances
             .projects
@@ -1422,7 +1422,7 @@ impl Service {
             .iter()
             .map(|(_, check, _)| check);
         pending.chain(ready).filter_map(|check| match check {
-            ProjectCheck::Assign(check) => Some(check.request.as_ref()),
+            ProjectCheck::Assign(check) => Some(check),
             _ => None,
         })
     }
@@ -1432,6 +1432,13 @@ impl Service {
         request: &'a DelegateGroup,
     ) -> impl Iterator<Item = &'a String> {
         self.checking_assignments()
+            .filter(move |check| {
+                request.retries.is_empty()
+                    || check.request.replaces.is_empty()
+                    || check.prepared
+                    || check.targets.is_some()
+            })
+            .map(|check| check.request.as_ref())
             .chain(self.preparing_groups())
             .filter(move |pending| {
                 pending.thread == request.thread && (pending.turn != request.turn || pending.key != request.key)
@@ -1441,6 +1448,7 @@ impl Service {
 
     pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
         self.checking_assignments()
+            .map(|check| check.request.as_ref())
             .any(|pending| pending.thread == thread && pending.turn == turn && pending.key != key)
             || self.prepares_another(thread, turn, key)
     }
