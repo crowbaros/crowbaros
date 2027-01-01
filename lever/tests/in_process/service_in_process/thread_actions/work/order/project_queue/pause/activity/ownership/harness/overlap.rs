@@ -109,6 +109,41 @@ fn finish_unpaused_command(plan: &mut Plan, child: &str, turn: u64) {
     plan.rest();
 }
 
+fn report_or_callback(plan: &mut Plan, child: &str, verified: bool) {
+    if verified {
+        start_report(plan, child, 1);
+    } else {
+        plan.working.pair.harness.push_event(HarnessEvent::OwnTurnBegan {
+            thread_id: child.into(),
+            message: String::new(),
+            source: crowbar_lever::harness::OwnTurnSource::Callback,
+        });
+        plan.rest();
+    }
+}
+
+#[test]
+fn an_event_already_assigned_to_one_task_keeps_it_when_a_second_starts() {
+    for verified in [true, false] {
+        let (mut plan, child) = unpaused_command();
+        report_or_callback(&mut plan, &child, verified);
+        set_reminder(&mut plan, &child);
+        assert_eq!(wait_owner(&plan).as_ref(), Some(&plan.ids[0]));
+        finish_report(&mut plan, &child, 2, "done");
+        let second = continue_in_new_group(&mut plan, &child, false);
+        assert_ne!(plan.ids[0], second);
+        assert!(plan.working.prompt_in(&child, 3).is_some());
+        plan.working.finishes(&child, 3);
+        plan.working.notify_wait(&child);
+        assert!(plan.working.prompt_in(&child, 4).is_some());
+        plan.working
+            .wait_for_notification(&child, "Check the draft again.", true);
+        assert_eq!(wait_owner(&plan).as_ref(), Some(&plan.ids[0]));
+        let timer = plan.working.calls_tool(&child, "set_wait", time_waits()[2].clone());
+        assert_eq!(timer["ok"], false, "{timer}");
+    }
+}
+
 #[test]
 fn an_event_wait_after_two_assignments_needs_a_verified_source() {
     for verified in [true, false] {
@@ -117,16 +152,7 @@ fn an_event_wait_after_two_assignments_needs_a_verified_source() {
         assert_ne!(plan.ids[0], second);
         assert!(plan.working.prompt_in(&child, 2).is_some());
         plan.working.finishes(&child, 2);
-        if verified {
-            start_report(&mut plan, &child, 1);
-        } else {
-            plan.working.pair.harness.push_event(HarnessEvent::OwnTurnBegan {
-                thread_id: child.clone(),
-                message: String::new(),
-                source: crowbar_lever::harness::OwnTurnSource::Callback,
-            });
-            plan.rest();
-        }
+        report_or_callback(&mut plan, &child, verified);
         assert_eq!(plan.working.turn_state(&child, 3), "working");
         let event = json!({"on":"notification_arrived","app":child,"note":"Check the chapter.","repeat":true});
         let reply = plan.working.calls_tool(&child, "set_wait", event.clone());
@@ -391,6 +417,95 @@ fn releasing_a_desktop_answer_after_cancellation_does_not_let_the_assignment_sch
         assert_eq!(personal["ok"], true, "{personal}");
         let plan = waiting::again(plan);
         assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 1);
+    }
+}
+
+#[test]
+fn releasing_an_event_after_cancellation_keeps_who_requested_it() {
+    for personal in [true, false] {
+        let (mut plan, middle, child) = direct_turn_between_reports();
+        if personal {
+            set_reminder(&mut plan, &middle);
+        }
+        carry_report(&mut plan, &middle, &child);
+        if !personal {
+            set_reminder(&mut plan, &middle);
+        }
+        assert_eq!(wait_owner(&plan).as_ref(), (!personal).then_some(&plan.ids[0]));
+        plan.working.finishes(&middle, 3);
+        plan.rest();
+        let parent = plan.working.parent.clone();
+        plan.working.cancels_the("group", &parent, &middle);
+        let sibling = plan.child(1).unwrap();
+        plan.working.stops(&sibling, 1);
+        plan.rest();
+        assert_eq!(wait_owner(&plan), None);
+        plan = waiting::again(plan);
+        plan.working.notify_wait(&middle);
+        let pair = &mut plan.working.pair;
+        drive_harness_start(&mut pair.service, &mut pair.log, &middle);
+        open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
+        assert!(plan.working.prompt_in(&middle, 4).is_some());
+        let timer = plan.working.calls_tool(&middle, "set_wait", time_waits()[2].clone());
+        assert_eq!(timer["ok"], personal, "{timer}");
+        plan.working.wait_for_notification(&middle, "Check again.", true);
+        assert_eq!(wait_owner(&plan), None);
+        plan.working.finishes(&middle, 4);
+        plan.rest();
+        let pair = &mut plan.working.pair;
+        notify(&mut pair.service, &mut pair.log, &middle);
+        assert!(plan.working.prompt_in(&middle, 5).is_some());
+        let next = plan.working.calls_tool(&middle, "set_wait", time_waits()[0].clone());
+        assert_eq!(next["ok"], personal, "{next}");
+        let plan = waiting::again(plan);
+        assert_eq!(
+            plan.working.pair.count("waits WHERE kind='time'"),
+            2 * i64::from(personal)
+        );
+    }
+}
+
+#[test]
+fn a_persons_queued_message_can_schedule_after_an_interrupted_assignment() {
+    for paused in [false, true] {
+        for restart in [false, true] {
+            let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+            let child = plan.child(0).unwrap();
+            plan.working.opens(&child, 1, MODEL);
+            if paused {
+                change(&mut plan, "pause-group");
+                change(&mut plan, "resume-group");
+            }
+            queue(&mut plan, &child, "Remind me about chapter two in an hour.");
+            if restart {
+                plan = waiting::again(plan);
+            } else {
+                plan.working.pair.harness.mark_exited(&child);
+            }
+            plan.rest();
+            assert_eq!(plan.row(0)["state"], "interrupted");
+            let next = json!({"op":"send","thread":child,"text":"Go on."});
+            let pair = &mut plan.working.pair;
+            pair.service.handle_request(PERSON, false, false, &next, &mut pair.log);
+            plan.rest();
+            let pair = &mut plan.working.pair;
+            drive_harness_start(&mut pair.service, &mut pair.log, &child);
+            open_on(&mut plan.working, &child, &child, FULL, MODEL);
+            assert!(plan.working.prompt_in(&child, 2).unwrap().contains("Remind me"));
+            let links = "task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=2";
+            assert_eq!(plan.working.pair.count(links), i64::from(paused));
+            set_personal_reminder(&mut plan, &child);
+            finish_unpaused_command(&mut plan, &child, 2);
+            start_report(&mut plan, &child, 2);
+            let reports = "turns WHERE origin='harness' AND state='working'";
+            assert_eq!(plan.working.pair.count(reports), 1);
+            set_reminder(&mut plan, &child);
+            assert_eq!(wait_owner(&plan), None);
+            let timer = plan.working.calls_tool(&child, "set_wait", time_waits()[2].clone());
+            assert_eq!(timer["ok"], true, "{timer}");
+            let plan = waiting::again(plan);
+            assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 2);
+        }
     }
 }
 

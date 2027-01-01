@@ -34,6 +34,11 @@ pub(crate) enum WaitLift {
     DeferredSteer,
 }
 
+pub(crate) struct WaitOwner {
+    task: Option<String>,
+    origin: u64,
+}
+
 pub(crate) enum WaitPlanCheck<'a> {
     Notes,
     Sources,
@@ -134,11 +139,15 @@ impl Store {
         self.insert_planned_wait(wait, turn, unavailable, false)
     }
 
-    fn wait_assignment(&self, thread: &str, turn: u64) -> Result<Option<String>, String> {
+    pub(crate) fn check_wait_owner(&self, thread: &str, turn: u64, timed: bool) -> Result<WaitOwner, String> {
         let assigned = self.input_assignment(thread, turn)?.map(|turn| turn as i64);
-        self.conn
+        let (owner, personal) = self
+            .conn
             .prepare_cached(
-                "SELECT min(t.id) FROM wait_callers c
+                "SELECT min(t.id),coalesce(t.child_turn,c.wait_origin,c.turn_number),m.turn_number FROM wait_callers c
+                 LEFT JOIN turns m ON m.thread_id=c.thread_id AND m.turn_number=c.wait_origin
+                   AND m.wait_origin=m.turn_number AND m.from_person AND m.origin IS NULL
+                   AND m.sent_by IS NULL AND m.continues IS NULL
                  LEFT JOIN promotions p ON p.child_thread=c.thread_id
                  LEFT JOIN tasks t ON t.child_thread=c.thread_id AND p.child_thread IS NULL
                    AND (t.child_turn=?3 OR (c.inherits_origin AND c.wait_origin IS NULL))
@@ -147,16 +156,28 @@ impl Store {
                         OR (?3 IS NULL AND c.origin IS NOT 'assignment' AND c.continues IS NULL))
                  GROUP BY c.id HAVING count(t.id)<=1",
             )
-            .and_then(|mut query| query.query_row(params![thread, turn as i64, assigned], |row| row.get(0)))
-            .map_err(|_| "Lever couldn’t check who requested the wait.".to_owned())
-    }
-
-    pub(crate) fn check_wait_owner(&self, thread: &str, turn: u64, timed: bool) -> Result<Option<String>, String> {
-        let assignment = self.wait_assignment(thread, turn)?;
-        if timed && assignment.is_some() {
+            .and_then(|mut query| {
+                query.query_row(params![thread, turn as i64, assigned], |row| {
+                    let owner = WaitOwner {
+                        task: row.get(0)?,
+                        origin: row.get::<_, i64>(1)? as u64,
+                    };
+                    Ok((owner, row.get::<_, Option<i64>>(2)?))
+                })
+            })
+            .map_err(|_| "Lever couldn’t check who requested the wait.".to_owned())?;
+        if let Some(origin) = personal {
+            return Ok(WaitOwner {
+                task: None,
+                origin: origin as u64,
+            });
+        }
+        if timed
+            && (owner.task.is_some() || owner.origin != turn && self.input_assignment(thread, owner.origin)?.is_some())
+        {
             return Err("Delegates cannot schedule future turns. They can wait for events.".into());
         }
-        Ok(assignment)
+        Ok(owner)
     }
 
     pub(crate) fn check_time_wait(&self, thread: &str, turn: u64) -> Result<(), String> {
@@ -171,8 +192,8 @@ impl Store {
         retry: bool,
     ) -> Result<(), String> {
         self.all_or_none("save the wait and its origin", || {
-            let assignment = match turn {
-                Some(turn) if !retry => self.check_wait_owner(&wait.thread_id, turn, wait.kind == "time")?,
+            let owner = match turn {
+                Some(turn) if !retry => Some(self.check_wait_owner(&wait.thread_id, turn, wait.kind == "time")?),
                 _ => None,
             };
             if let Some(turn) = turn {
@@ -215,9 +236,9 @@ impl Store {
             self.conn
                 .query_row(
                     &format!(
-                        "INSERT INTO waits ({COLUMNS},goal_source,note_input,retry_after_stop)
+                        "INSERT INTO waits ({COLUMNS},goal_source,note_input,wait_origin,retry_after_stop)
                          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,
-                            CASE WHEN ?17 THEN (SELECT waits_stopped FROM threads WHERE id=?2) END) RETURNING id"
+                            ?17,CASE WHEN ?18 THEN (SELECT waits_stopped FROM threads WHERE id=?2) END) RETURNING id"
                     ),
                     params![
                         wait.id,
@@ -236,12 +257,13 @@ impl Store {
                         wait.created_at,
                         goal,
                         note_input,
+                        owner.as_ref().map(|owner| owner.origin as i64),
                         retry,
                     ],
                     |_| Ok(()),
                 )
                 .map_err(|e| format!("could not keep the wait: {e}"))?;
-            if let Some(task) = assignment {
+            if let Some(task) = owner.and_then(|owner| owner.task) {
                 self.conn
                     .query_row(
                         "INSERT INTO meta(key,value) VALUES ('wait_source:'||?1,?2) RETURNING value",
@@ -475,14 +497,16 @@ impl Store {
         self.all_or_none("begin a wait turn", || {
             self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             let assignment = self.parked_assignment(&wait.thread_id, None, Some(&wait.id))?;
-            let note_input = self
+            let (note_input, wait_origin): (Option<i64>, Option<i64>) = self
                 .conn
-                .query_row("SELECT note_input FROM waits WHERE id=?1", [&wait.id], |r| {
-                    r.get::<_, Option<i64>>(0)
-                })
+                .query_row(
+                    "SELECT note_input,wait_origin FROM waits WHERE id=?1",
+                    [&wait.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .optional()
                 .map_err(|e| format!("Could not read the wait’s plan. {e}"))?
-                .flatten();
+                .unwrap_or_default();
             let source: Option<i64> = self
                 .conn
                 .query_row(
@@ -522,6 +546,9 @@ impl Store {
             let turn = self.create_turn(&wait.thread_id, message, Some(TurnOrigin::Wait), now)?;
             if let Some(assigned) = assignment {
                 self.bind_input_turn(&wait.thread_id, turn, assigned)?;
+            }
+            if let Some(origin) = wait_origin {
+                self.save_wait_origin(&wait.thread_id, turn, origin as u64)?;
             }
             if let Some(note_input) = note_input {
                 self.inherit_goal_notes(note_input, &wait.thread_id, turn)?;

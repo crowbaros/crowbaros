@@ -240,7 +240,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              OR within_task IS NOT NULL AND delivery='suppressed' AND NOT stopped;
          CREATE TEMP VIEW wait_callers AS
          SELECT id,thread_id,turn_number,origin,continues,sent_by,from_person,wait_origin,
-             origin IN ('harness','private-input','task-result') OR
+             origin IN ('harness','private-input','task-result','wait') OR
              (origin IS NULL AND NOT from_person AND sent_by IS NULL AND continues IS NULL) AS inherits_origin
          FROM turns;
          CREATE TEMP VIEW assignment_waits AS
@@ -1463,6 +1463,7 @@ CREATE TABLE waits (
     fired TEXT NOT NULL DEFAULT '[]',
     turns INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
+    wait_origin INTEGER CHECK(wait_origin>0),
     goal_source INTEGER REFERENCES goal_turns(id) ON DELETE SET NULL,
     note_input INTEGER REFERENCES goal_note_inputs(id) ON DELETE CASCADE,
     retry_after_stop INTEGER CHECK(retry_after_stop IS NULL OR (kind='time' AND repeat=0 AND retry_after_stop IN (0,1)))

@@ -4300,18 +4300,24 @@ from what [Lever supports today](../lever/README.md#delegate).
   same thread. A person can ask for a reminder between reports or after
   making the child independent. Keep a retry the person scheduled with
   their message.
-  [Check the turn](../lever/src/store/waits.rs) before offering a time
-  wait and again in the transaction that saves it. Include the original
-  assignment, turns that continue it and turns bound to its inputs.
+  [Check the turn](../lever/src/store/waits.rs) before asking for
+  approval and again in the transaction that saves the wait. Include
+  the original assignment, turns that continue it and turns bound to
+  its inputs. A person’s queued message and its reports can still set
+  reminders when Pause and Stop tie the message to interrupted work.
   A verified report keeps the personal turn that started it, including
   a wait or the result of work the person gave out, even if the assignment
   has resumed. A callback can follow the last prompt for Stop without
   establishing who requested a wait. Without a verified source,
   keep its event wait with the child’s sole assignment, even after it
   ends. Refuse the wait if several assignments could own it.
-  Match each Claude Code `set_wait` request
-  to the observed tool use ID and arguments before choosing the caller’s
-  turn. An event that wakes a delegate still belongs to its assignment.
+  Save the turn that owns the wait in `waits.wait_origin`. Carry it
+  into the turn the event starts, even if another assignment has begun.
+  After cancellation, a personal message can release a pending event
+  or desktop answer. Releasing it ends the link used for Stop. It
+  cannot give the assignment permission to set a timer.
+  Match each Claude Code `set_wait` request to the observed tool use ID
+  and arguments before choosing the caller’s turn.
   [Claude Code](../lever/src/claude/events.rs) can also schedule work in
   its own session. A job that the harness identifies as scheduled can
   renew itself even between assignment reports. When the start or end

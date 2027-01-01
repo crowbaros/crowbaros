@@ -357,6 +357,9 @@ impl Store {
         }
         if attachments.from_person {
             self.person_wrote(thread_id, turn, attachments.retried_turn)?;
+            if attachments.queued_id.is_some() && attachments.origin.is_none() {
+                self.save_wait_origin(thread_id, turn, turn)?;
+            }
             if attachments.queued_id.is_none() && attachments.retry_wait.is_none() {
                 self.release_stopped_inputs(thread_id)?;
             }
@@ -2599,14 +2602,7 @@ impl Store {
 
     fn inherit_turn_context(&self, thread: &str, turn: u64, source: TurnContextSource) -> Result<(), String> {
         let Some(original) = source.turn() else {
-            return self
-                .conn
-                .query_row(
-                    "UPDATE turns SET wait_origin=turn_number WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
-                    params![thread, turn as i64],
-                    |_| Ok(()),
-                )
-                .map_err(|e| format!("could not save the scheduled turn’s origin: {e}"));
+            return self.save_wait_origin(thread, turn, turn);
         };
         let assigned = self.input_assignment(thread, original)?;
         if let Some(assignment) = assigned {
@@ -2621,6 +2617,16 @@ impl Store {
         self.inherit_goal(thread, turn, original)
     }
 
+    pub(super) fn save_wait_origin(&self, thread: &str, turn: u64, origin: u64) -> Result<(), String> {
+        self.conn
+            .query_row(
+                "UPDATE turns SET wait_origin=?3 WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
+                params![thread, turn as i64, origin as i64],
+                |_| Ok(()),
+            )
+            .map_err(|e| format!("could not save the scheduled turn’s origin: {e}"))
+    }
+
     pub(super) fn inherit_wait_origin(
         &self,
         thread: &str,
@@ -2628,19 +2634,16 @@ impl Store {
         source: u64,
         assigned: bool,
     ) -> Result<(), String> {
-        if !assigned && self.input_assignment(thread, source)?.is_some() {
-            return Ok(());
-        }
+        let from_assignment = assigned || self.input_assignment(thread, source)?.is_some();
         self.conn
             .query_row(
                 "UPDATE turns SET wait_origin=(
-                     SELECT CASE WHEN inherits_origin THEN wait_origin
-                                 WHEN ?4 OR (sent_by IS NULL AND continues IS NULL AND
-                                      (origin='wait' OR (origin IS NULL AND from_person)))
+                     SELECT CASE WHEN inherits_origin OR wait_origin IS NOT NULL THEN wait_origin
+                                 WHEN ?4 OR (sent_by IS NULL AND continues IS NULL AND origin IS NULL AND from_person)
                                  THEN turn_number END
                      FROM wait_callers WHERE thread_id=?1 AND turn_number=?3)
                  WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
-                params![thread, turn as i64, source as i64, assigned],
+                params![thread, turn as i64, source as i64, from_assignment],
                 |_| Ok(()),
             )
             .map_err(|e| format!("could not save the turn’s origin: {e}"))
