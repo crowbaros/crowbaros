@@ -111,26 +111,30 @@ impl Store {
             if owners.iter().any(|current| current.superseded || current.stopped) {
                 return Ok(false);
             }
+            let eligible = "SELECT r.turn FROM unsent_reminders r
+                 WHERE r.thread_id=?1 AND r.turn_number=?2 AND r.task=?3 AND r.assigned=?4 AND r.wait_id=?5
+                   AND (r.independent OR (?6 AND EXISTS (
+                     SELECT 1 FROM task_input_turns i JOIN local_reminder_tasks t ON t.id=i.task
+                     WHERE i.turn=r.turn AND i.task=?3 AND t.child_thread=?1 AND t.child_turn=?4
+                       AND NOT t.archived AND NOT t.needs_handoff)))
+                   AND NOT EXISTS (SELECT 1 FROM paused_assignments WHERE child_thread=?1)";
+            let binding = params![
+                thread,
+                turn as i64,
+                owner.task,
+                owner.child.turn as i64,
+                wait_id,
+                !owners.is_empty()
+            ];
             let updated = transaction.execute(
-                "UPDATE reminder_attempts SET attempted=1
-                 WHERE wait_id=?5 AND task=?3 AND assigned=?4 AND NOT attempted
-                   AND turn IN (
-                     SELECT r.turn FROM unsent_reminders r
-                     WHERE r.thread_id=?1 AND r.turn_number=?2
-                       AND (r.independent OR (?6 AND EXISTS (
-                         SELECT 1 FROM task_input_turns i JOIN local_reminder_tasks t ON t.id=i.task
-                         WHERE i.turn=r.turn AND i.task=?3 AND t.child_thread=?1 AND t.child_turn=?4
-                           AND NOT t.archived AND NOT t.needs_handoff)))
-                       AND NOT EXISTS (SELECT 1 FROM paused_assignments WHERE child_thread=?1))",
-                params![
-                    thread,
-                    turn as i64,
-                    owner.task,
-                    owner.child.turn as i64,
-                    wait_id,
-                    !owners.is_empty()
-                ],
+                &format!("UPDATE reminder_attempts SET attempted=1 WHERE turn IN ({eligible})"),
+                binding,
             )?;
+            if updated == 0 && transaction.prepare(eligible)?.exists(binding)? {
+                return Err(ProjectError::Storage(
+                    "The reminder is still waiting to be sent.".into(),
+                ));
+            }
             transaction.commit()?;
             Ok(updated == 1)
         })

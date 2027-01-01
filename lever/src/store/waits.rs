@@ -344,7 +344,13 @@ impl Store {
                 params![id, reason, now],
             )
             .map_err(|e| format!("could not hold the wait: {e}"))?;
-        self.wait(id)
+        let wait = self.wait(id)?;
+        if wait.as_ref().is_some_and(|wait| {
+            wait.held.as_deref() != Some(reason) || wait.held_at != Some(now) || wait.pending.is_some()
+        }) {
+            return Err("Could not confirm the hold on the wait.".into());
+        }
+        Ok(wait)
     }
 
     pub(crate) fn waits_to_lift(&self, thread_id: &str, lift: WaitLift) -> Result<Vec<WaitRecord>, String> {
