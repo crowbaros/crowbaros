@@ -276,6 +276,39 @@ mod tests {
     use LaunchEvent::{Finished, Matched, Sent, Started};
 
     #[test]
+    fn a_session_stop_follows_the_covered_turns_until_detach_or_reuse() {
+        for held in [false, true] {
+            for restored in [None, Some(3)] {
+                let mut launches = SessionLaunches::default();
+                launches.reset_parent(Some(4), Some(3));
+                assert!(matches!(
+                    launches.cancel_parent(false, Some(4), Some(3)),
+                    Some(ParentStop::Report)
+                ));
+                assert!(launches.cancel_parent(false, Some(4), Some(3)).is_none());
+                assert!(matches!(
+                    launches.cancel_parent(true, Some(4), Some(3)),
+                    Some(ParentStop::Session)
+                ));
+                launches.parent_finished(restored, held);
+                assert_eq!(
+                    launches.cancel_parent(true, None, None).is_some(),
+                    !held && restored.is_none()
+                );
+                launches.reset_parent(Some(5), None);
+                launches.parent_finished(None, false);
+                for covered in [3, 4] {
+                    assert!(launches.cancel_parent(false, Some(covered), None).is_none());
+                }
+                launches.reset_parent(Some(4), None);
+                assert!(launches.cancel_parent(true, Some(4), None).is_some());
+                launches.reset_parent(None, None);
+                assert!(launches.cancel_parent(true, Some(3), None).is_some());
+            }
+        }
+    }
+
+    #[test]
     fn goal_shutdown_the_first_confirmed_candidate_owns_a_run_and_its_descendants() {
         for first in [1, 2] {
             for winner in [1, 2] {
