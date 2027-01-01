@@ -112,7 +112,7 @@ impl ChosenTargets<'_> {
         request: &DelegateGroup,
         index: usize,
         place: Option<&Place>,
-    ) -> Option<DelegateAccess> {
+    ) -> (Option<DelegateAccess>, Option<usize>) {
         let choice = &request.assignments[index];
         let candidate = retry_index(&self.available, request, index, place, None);
         let source = candidate.map(|at| self.available[at]);
@@ -154,15 +154,18 @@ impl ChosenTargets<'_> {
                 .map(|item| &item.target),
         );
         let named = targets.clone().any(same_role);
-        targets
+        let access = targets
             .filter(|target| !named || target.saved.is_none() || same_role(target))
             .filter_map(|target| target.chosen_access(choice))
-            .reduce(narrower)
+            .reduce(narrower);
+        (access, candidate)
     }
 
-    pub(super) fn reserve(&mut self, request: &DelegateGroup, index: usize, member: &Proposed) {
-        if member.place().is_some() {
-            take_retry(&mut self.available, request, index, Some(member));
+    pub(super) fn reserve(&mut self, candidate: Option<usize>, member: &Proposed) {
+        if member.place().is_some()
+            && let Some(at) = candidate
+        {
+            self.available.remove(at);
         }
     }
 }
@@ -281,6 +284,10 @@ fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize,
         Some(saved) => {
             let start = match proposed {
                 Some(Proposed::Refused { .. }) if choice.continue_child.is_some() => None,
+                Some(Proposed::Start {
+                    place: Place::SystemCopy,
+                    ..
+                }) if source.system_copy => None,
                 other => other,
             };
             saved.messages == request.messages

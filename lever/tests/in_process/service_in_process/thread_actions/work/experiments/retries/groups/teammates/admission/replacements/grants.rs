@@ -159,3 +159,123 @@ fn a_refused_assignment_keeps_the_narrowest_original_grant() {
         assert_eq!(kept_source(&work), reader, "{order}");
     }
 }
+
+#[test]
+fn a_change_of_mode_cannot_give_two_reviewers_one_writers_access() {
+    for has_role in [false, true] {
+        for change in [false, true] {
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let mut work = failed_group(&[reader]);
+            let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+            let card = group_card(&mut work, "replace", std::slice::from_ref(&writer));
+            let first = allow_group(&mut work, &card);
+            fail(&mut work, &first["tasks"][0], writer["model"].as_str().unwrap());
+            if change {
+                asking::parent_reports(&mut work, HarnessKind::OpenCode, "ask-first");
+            }
+            let fresh = as_reviewer(asking::assign("opencode"), has_role);
+            let card = group_card(&mut work, "both", &[fresh.clone(), fresh]);
+            let given = allow_group(&mut work, &card);
+            assert_eq!(given["tasks"][0]["access"], "parent", "{given}");
+            assert_eq!(given["tasks"][1]["access"], "files-only", "{given}");
+            assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
+        }
+    }
+}
+
+#[test]
+fn a_refused_system_copy_keeps_the_chosen_reviewers_placement() {
+    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, true);
+    install_copy_tools(&mut work.pair);
+    std::fs::write(work.pair.project.join("text"), "original").unwrap();
+    copies::repository(&work.pair.project);
+    send_team(&mut work, "parent");
+    refresh_parent(&mut work.pair);
+    let missing = with(
+        "fake",
+        &json!({"access":"parent","workspace":{"type":"copy","compare_with":"0".repeat(40)}}),
+    );
+    let reviewer = named(experiment(), "reviewer");
+    let mut dependent = reviewer.clone();
+    dependent["after"] = json!([1]);
+    let card = group_card(&mut work, "both", &[missing, dependent, asking::assign("fake")]);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("In a system copy") && !detail.contains("Won’t start"),
+        "{card}"
+    );
+    let given = allow_group(&mut work, &card);
+    assert!(given["tasks"][0]["refusal"].is_string(), "{given}");
+    assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
+    let source = given["tasks"][1]["task"].as_str().unwrap();
+    let child = given["tasks"][2]["child"].as_str().unwrap();
+    work.opens(child, 1, MODEL);
+    work.finishes(child, 1);
+    finish_report(&mut work, 2);
+    let ordinary = named(asking::asks("opencode", "parent"), "reviewer");
+    let card = group_card(&mut work, "ordinary", &[ordinary]);
+    assert!(card["detail"].as_str().unwrap().contains("System copy"), "{card}");
+    assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+    refused(&work.pair.next(), "declined");
+    let retry = asking::request("retry", std::slice::from_ref(&reviewer));
+    let call = tool(&work.pair, "main", "delegate", retry);
+    let given = asking::receipt(&work.pair.response(&call));
+    let started = &given["tasks"][0];
+    assert_eq!(started["system_copy"]["state"], "preparing", "{given}");
+    assert_eq!(started["access"], "files-only", "{given}");
+    assert_eq!(
+        work.text("SELECT value FROM meta WHERE key='task_retry:'||?1", source),
+        started["task"]
+    );
+    let next = group_card(&mut work, "extra", &[reviewer]);
+    assert!(next["detail"].as_str().unwrap().contains("Requested:"), "{next}");
+}
+
+#[test]
+fn a_displaced_limit_cannot_move_to_a_reader_with_a_different_grant() {
+    let reader = asking::asks("opencode", "files-only");
+    let mut work = failed_group(&[reader.clone(), reader.clone()]);
+    assert_eq!(
+        work.pair
+            .db
+            .execute("UPDATE tasks SET limited_to='commands' WHERE state='failed'", [])
+            .unwrap(),
+        2
+    );
+    let missing = missing_reviewer_for_test(false);
+    let card = group_card(&mut work, "two", &[asking::assign("fake"), missing.clone(), missing]);
+    let given = allow_group(&mut work, &card);
+    let child = given["tasks"][0]["child"].as_str().unwrap();
+    work.opens(child, 1, MODEL);
+    work.finishes(child, 1);
+    let card = group_card(&mut work, "narrow", std::slice::from_ref(&reader));
+    let given = allow_group(&mut work, &card);
+    let task = &given["tasks"][0];
+    assert_eq!(task["access"], "files-only", "{given}");
+    fail(&mut work, task, reader["model"].as_str().unwrap());
+    finish_report(&mut work, 2);
+    let source = work.text(
+        "SELECT id FROM tasks WHERE replaced_turn IS NULL AND limited_to=?1 AND state='failed'",
+        "commands",
+    );
+    let links = "SELECT value->>'$.kept' FROM meta m JOIN tasks t ON m.key='message_member:'||t.id
+        WHERE value->>'$.claim'='limit' AND value->>'$.access'=?1 AND t.replaced_turn IS NULL";
+    assert_eq!(work.text(links, "commands"), source);
+    let child = task["child"].as_str().unwrap();
+    message_child(&mut work, child);
+    work.opens(child, 2, reader["model"].as_str().unwrap());
+    let busy = with("opencode", &json!({"continue_child":child}));
+    let other = named(asking::asks("opencode", "files-only"), "researcher");
+    approve_choices(&mut work, "displace", &[other, busy], Some(1));
+    assert_eq!(work.text(links, "commands"), source);
+    work.finishes(child, 2);
+    let retry = asking::receipt(&asking::reply(&mut work.pair, asking::request("again", &[reader])));
+    assert_eq!(retry["tasks"][0]["access"], "files-only", "{retry}");
+    assert_eq!(
+        work.text(
+            "SELECT value FROM meta WHERE key='task_retry:'||?1",
+            task["task"].as_str().unwrap()
+        ),
+        retry["tasks"][0]["task"]
+    );
+}

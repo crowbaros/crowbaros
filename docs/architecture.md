@@ -3727,8 +3727,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   replacement. Match an explicit return to the child’s chain before
   matching other assignments, even if a sibling has narrowed its
   access. Keep the chain available if the child is busy. A refused
-  return has no active mode. Check the saved mode when the named
-  member starts a retry. A fresh start can still use a sibling’s retry.
+  return has no active mode. Check the saved mode when a named
+  member retries in the ordinary folder. For a system copy, check
+  the approved placement and the read-only session outside it.
+  A fresh start can still use a sibling’s retry.
   Match other starts before refusals. Prefer an exact retry,
   then the same role and placement, the same role, and finally the same
   target. Leave a closer match for a refusal when a spare chain can
@@ -3736,8 +3738,11 @@ from what [Lever supports today](../lever/README.md#delegate).
 - **Keep an access limit independent of a retry.** The
   [selection](../lever/src/service/delegation/selection.rs) uses the
   saved grants to calculate access for the proposal, confirmation and
-  admission. An eligible system-copy retry can set aside an ordinary
-  limit for that copy alone. Message and report limits still apply.
+  admission. Each proposed start reserves the grant used to calculate
+  its access, even when a change of mode requires confirmation.
+  A second start cannot use the same grant. An eligible system-copy
+  retry can set aside an ordinary limit for that copy alone.
+  Message and report limits still apply.
   If another member takes a refused reader’s place, link the limit to
   its source task in `message_member:`. Only a reader with the same
   original grant can carry that limit. When several limits apply,
