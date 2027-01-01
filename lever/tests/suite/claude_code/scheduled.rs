@@ -174,6 +174,41 @@ fn file_wait_source(lever: &RunningLever, pending: &[Value]) -> Option<String> {
 }
 
 #[test]
+fn a_running_turn_can_still_set_waits_after_an_instance_edit() {
+    let dir = TempDir::new();
+    let finish = dir.0.join("finish");
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Plan","steps":[
+            timer("before"),{"step":"command","id":"review","movable":false,"until":finish},
+            timer("after"),{"step":"call_mcp","id":"event","server":"crowbar","tool":"set_wait",
+                "arguments":{"on":"notification_arrived","app":"editor","note":"Read the draft."}},
+            {"step":"text","text":"Ready."}
+        ]}
+    ]});
+    let (_lever, mut peer) = configured_parent(&dir.0, script);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":dir.0,"instance":"claude-code","mode":"full-access","text":"Plan"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    common::wait_until("the first reminder", || {
+        callback_calls(&dir.0) == json!([["before", true]])
+    });
+    let mut instance = call(&mut peer, json!({"op":"instances"}))["instances"][0].clone();
+    instance["env"]["DEMO_CHANGE"] = json!("1");
+    let saved = call(&mut peer, json!({"op":"update-instance","instance":instance}));
+    assert_eq!(saved["reply"], "instance", "{saved}");
+    std::fs::write(finish, []).unwrap();
+    let events = turn_events(&mut peer, thread, sent["turn"].as_u64().unwrap());
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(
+        callback_calls(&dir.0),
+        json!([["before", true], ["after", true], ["event", true]])
+    );
+    assert_eq!(waits(&mut peer, thread).len(), 3);
+}
+
+#[test]
 fn a_callback_cannot_borrow_a_waiting_personal_prompts_turn_to_schedule_work() {
     let dir = TempDir::new();
     let gate = dir.0.join("begin");

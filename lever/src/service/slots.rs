@@ -984,7 +984,7 @@ impl Service {
         session: &str,
         is_subagent: bool,
     ) -> Option<(u64, Option<String>)> {
-        self.current_bridge_session(thread, auth, token, session, is_subagent)?;
+        self.current_bridge_session(thread, auth, token, session, is_subagent, None)?;
         self.recorded().history_turn(thread, session, is_subagent)
     }
 
@@ -995,12 +995,13 @@ impl Service {
         token: &str,
         session: &str,
         is_subagent: bool,
+        tool: Option<&str>,
     ) -> Option<()> {
         let key = HarnessKey::Thread(thread.into());
         let slot = self.harnesses.slots.get(&key)?;
         let harness = &slot.harness;
         if slot.limited.is_some()
-            || slot.env_stale
+            || slot.env_stale && tool != Some(crate::mcp::TOOL_SET_WAIT)
             || slot.kill_wanted.is_some()
             || !self.mcp.owns_bridge(&key, auth, token)
             || (token.is_empty() && harness.bridge_requires_confirmation().is_some())
