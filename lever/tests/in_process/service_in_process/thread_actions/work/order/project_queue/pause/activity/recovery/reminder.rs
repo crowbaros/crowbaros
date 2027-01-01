@@ -3,10 +3,15 @@ use super::*;
 const NOTE: &str = "Check the chapter.";
 const UNCERTAIN: &str = "Lever couldn’t confirm whether this reminder was sent. It won’t be sent again automatically.";
 
-fn crash(mut plan: Plan) -> Plan {
+fn crash(plan: Plan) -> Plan {
+    reopen(plan, |_| {})
+}
+
+fn reopen(mut plan: Plan, before_restore: impl FnOnce(&rusqlite::Connection)) -> Plan {
     let mut pair = plan.working.pair;
     drop(pair.service);
     let store = Store::open(std::path::Path::new(pair.db.path().unwrap()), unix_now()).unwrap();
+    before_restore(&pair.db);
     pair.harness = FakeHarnessHandle::new(full_capabilities());
     pair.service = serve_fleet(
         HarnessKind::OpenCode,
@@ -1485,7 +1490,7 @@ fn an_independent_reminder_needs_confirmation_of_its_narrower_access() {
     }
 }
 
-fn retire_claimed_session(independent: bool, before_claim: bool) {
+fn scheduled_claim(independent: bool, before_claim: bool) -> (Plan, String) {
     let (mut plan, _, child) = nested_group();
     if before_claim {
         plan.working.pair.harness.set_pending_schedule(Some(child.clone()));
@@ -1509,6 +1514,11 @@ fn retire_claimed_session(independent: bool, before_claim: bool) {
         promote_reminder(&mut plan, &child);
     }
     evidence(&plan, &child, Unsent);
+    (plan, child)
+}
+
+fn retire_claimed_session(independent: bool, before_claim: bool) {
+    let (mut plan, child) = scheduled_claim(independent, before_claim);
     plan = crash(plan);
     plan.wake();
     assert_eq!(plan.working.turn_state(&child, 2), "working");
@@ -1549,4 +1559,49 @@ fn a_claimed_reminder_outlives_a_session_with_a_job_after_claim() {
 #[test]
 fn an_independent_claim_outlives_a_session_with_a_job() {
     retire_claimed_session(true, false);
+}
+
+#[test]
+fn an_unreadable_history_cannot_lose_the_retired_session_claim() {
+    let (plan, child) = scheduled_claim(false, false);
+    let mut plan = reopen(plan, |db| {
+        db.execute_batch("ALTER TABLE notes RENAME COLUMN plain_text TO unavailable")
+            .unwrap();
+    });
+    plan.wake();
+    assert!(recipients(&plan).is_empty());
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    evidence(&plan, &child, Unsent);
+    plan.working
+        .pair
+        .db
+        .execute_batch("ALTER TABLE notes RENAME COLUMN unavailable TO plain_text")
+        .unwrap();
+    plan = crash(plan);
+    plan.wake();
+    open_on(&mut plan.working, &child, "fresh", FULL, MODEL);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn a_changed_handoff_cannot_release_the_retired_session_claim() {
+    for change in ["handoff_kind='project'", "needs_handoff=0, handoff_kind=NULL"] {
+        let (plan, child) = scheduled_claim(false, false);
+        let mut plan = crash(plan);
+        plan.wake();
+        open_on(&mut plan.working, &child, "fresh", FULL, MODEL);
+        let mut check = hold(&mut plan, &child);
+        assert_eq!(
+            plan.working
+                .pair
+                .db
+                .execute(&format!("UPDATE threads SET {change} WHERE id=?1"), [&child])
+                .unwrap(),
+            1
+        );
+        check(&mut plan);
+        check(&mut plan);
+        assert!(recipients(&plan).is_empty(), "{change}");
+        survives(plan, &child, "failed", Unsent);
+    }
 }
