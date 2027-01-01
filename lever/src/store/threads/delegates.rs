@@ -61,13 +61,15 @@ const REPLACEMENT_GROUP: &str = "(SELECT other.seq FROM meta r JOIN tasks next O
       AND other.parent_turn=t.replaced_turn AND other.seq>g.seq)";
 
 fn standing_choices_of(columns: &str) -> String {
-    chosen_tasks(
+    let mut query = chosen_tasks(
         columns,
         &format!(
             "m.value->>'$.claim' IS NOT 'limit'
         AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2 OR {REPLACEMENT_GROUP} IS NULL)"
         ),
-    )
+    );
+    query.push_str(" ORDER BY g.seq,t.position");
+    query
 }
 
 fn chosen_tasks(columns: &str, matches: &str) -> String {

@@ -347,7 +347,7 @@ impl AssignmentChoices {
         } else if request.replaces.is_empty() {
             request.retries = self.retries(request, members);
         } else {
-            replacements::bind(request, members, self, reviewed, &starts, &refused);
+            replacements::bind(request, members, reviewed.unwrap_or(self), &starts, &refused);
             self.reconcile_limits(request);
         }
     }

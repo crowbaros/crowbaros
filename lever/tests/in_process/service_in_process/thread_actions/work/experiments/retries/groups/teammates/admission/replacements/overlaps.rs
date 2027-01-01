@@ -433,7 +433,7 @@ fn a_late_copy_refusal_keeps_the_reader_displaced_by_a_teammate() {
 
 #[test]
 fn an_approved_pair_replaces_the_same_two_choices_only_if_the_competing_retries_withdraw() {
-    for withdraw in [true, false] {
+    for (withdraw, before_answer) in [(true, true), (true, false), (false, false)] {
         let mut work = failed_group_in(
             &[asking::assign("fake"), asking::assign("fake"), asking::assign("fake")],
             true,
@@ -467,13 +467,17 @@ fn an_approved_pair_replaces_the_same_two_choices_only_if_the_competing_retries_
             asking::request("other", &[asking::assign("fake"), asking::assign("fake")]),
         );
         assert!(card["detail"].as_str().unwrap().starts_with("Requested:"), "{card}");
-        let release = hold_approval(pair, TOOL, &card);
+        let release = (!before_answer).then(|| hold_approval(pair, TOOL, &card));
         if withdraw {
             pair.service.end_copies_as_changing_for_test();
         }
         pair.service.hold_copies_for_test(false);
         let first = project_reply(&mut pair.service, &mut pair.log, peer);
-        release(&mut pair.service);
+        if let Some(release) = release {
+            release(&mut pair.service);
+        } else {
+            assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+        }
         let second = pair.next();
         let (started, refused) = if withdraw { (second, first) } else { (first, second) };
         assert_eq!(refused["ok"], false, "{refused}");
