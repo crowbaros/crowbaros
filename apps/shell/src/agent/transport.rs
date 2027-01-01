@@ -264,7 +264,12 @@ fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(Catalo
             };
             let reply = catalog_reply(&path, &request, &scope, &active).unwrap_or_else(|| AgentEvent::Error {
                 code: DISCONNECTED.into(),
-                message: "Could not check choices for this folder. Try again.".into(),
+                message: if scope.cwd.is_some() {
+                    "Could not check choices for this folder. Try again."
+                } else {
+                    "Could not check what this harness offers. Try again."
+                }
+                .into(),
                 request: None,
             });
             {

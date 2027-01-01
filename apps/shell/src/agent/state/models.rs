@@ -39,6 +39,13 @@ pub(crate) struct ShownSwitch<'a> {
     pub(crate) listed: bool,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct Inherited {
+    instance: Option<String>,
+    settings: NewThreadStart,
+    last_pick: LastPick,
+}
+
 impl AgentState {
     pub(crate) fn configured_access(&self, instance: Option<&str>) -> bool {
         self.instances
@@ -301,6 +308,25 @@ impl AgentState {
         let instance = self.instances.iter().find(|i| i.config.id == id).map(|i| &i.config);
         let baseline = self.instance_offers.get(id).and_then(Offer::starting_access);
         self.new_thread.settings.permits_project_mode(instance, baseline, mode)
+    }
+
+    /// What a new thread outside a project starts with when nothing else is
+    /// picked.
+    pub(crate) fn inherited(&self) -> Inherited {
+        Inherited {
+            instance: self.active_instance().map(str::to_owned),
+            settings: self.new_thread.settings.clone(),
+            last_pick: self.server_last_pick.clone(),
+        }
+    }
+
+    /// Whether a first message has to wait until Lever says what access the
+    /// harness's own settings give.
+    pub(crate) fn own_access_unread(&self) -> bool {
+        let instance = self.active_instance();
+        self.thread.is_none()
+            && self.configured_access(instance)
+            && !(self.offer_known && self.offer_instance.as_deref() == instance)
     }
 
     pub(crate) fn needs_access_choice(&self, conversation_draft: bool) -> bool {

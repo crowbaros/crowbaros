@@ -170,6 +170,15 @@ impl AgentRenderSnapshot {
             && self.pending_ask.is_none()
     }
 
+    /// What a message held before its thread starts is waiting for.
+    pub(crate) fn start_check(&self) -> &'static str {
+        if self.state.cwd().is_some() {
+            "Checking choices for this folder…"
+        } else {
+            "Checking access for this harness…"
+        }
+    }
+
     pub(crate) fn send_blocker(&self) -> Option<&'static str> {
         let state = &self.state;
         if !state.configured() || !state.connected() {
@@ -203,7 +212,7 @@ impl AgentRenderSnapshot {
         } else if self.checking_commands {
             Some("Checking available commands…")
         } else if self.checking_start {
-            Some("Checking choices for this folder…")
+            Some(self.start_check())
         } else if state.loading() {
             Some("Loading the thread…")
         } else if !state.in_side()
@@ -236,6 +245,7 @@ impl AgentRenderSnapshot {
             Some("Check the choices for this folder")
         } else if state.side_draft().is_none()
             && (!state.destination_chosen() || state.offer_known())
+            && !state.own_access_unread()
             && state.needs_access_choice(self.conversation_draft)
         {
             Some(state.access_problem().unwrap_or("Choose access before sending"))

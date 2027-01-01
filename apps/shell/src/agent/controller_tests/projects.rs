@@ -1954,6 +1954,230 @@ fn a_changed_inherited_start_does_not_submit_a_draft_waiting_for_folder_capabili
 }
 
 #[test]
+fn a_first_message_waits_for_the_access_a_harness_sets_itself_and_then_goes() {
+    use crowbar_protocol::lever::AccessMode;
+    let asks = |effects: &[AgentEffect]| has_command(effects, |cmd| matches!(cmd, AgentCommand::FetchModes { .. }));
+    let all = ["read-only", "workspace-write", AccessMode::AUTO_ID];
+    for (saved, started, offered) in [
+        (None, false, &all[..]),
+        (Some("read-only"), false, &all[..]),
+        (None, true, &all[..]),
+        (None, false, &all[..2]),
+    ] {
+        let (mut ctrl, before) = codex_draft(saved, started);
+        assert!(!ctrl.state().destination_chosen() && !ctrl.state().offer_known());
+        assert_eq!(ctrl.render_snapshot().send_blocker(), None, "{saved:?}");
+        let held = ctrl.handle_intent(AgentIntent::Enter);
+        no_start(&held);
+        assert_eq!(ctrl.state().error(), None, "{saved:?}");
+        assert_eq!(
+            ctrl.render_snapshot().send_blocker(),
+            Some("Checking access for this harness…")
+        );
+        assert_eq!((asks(&before), asks(&held)), (started, !started));
+        let answered = codex_offers(&mut ctrl, offered);
+        let sent: Vec<_> = answered
+            .iter()
+            .filter_map(|effect| match effect {
+                AgentEffect::SendLeverCommand(AgentCommand::Send {
+                    thread,
+                    instance,
+                    text,
+                    mode,
+                    ..
+                }) => Some((thread.as_deref(), instance.as_deref(), text.as_str(), mode.as_deref())),
+                _ => None,
+            })
+            .collect();
+        if offered.len() == all.len() {
+            assert_eq!(sent, [(None, Some("coding"), "Check this", None)], "{saved:?}");
+            assert_eq!(
+                ctrl.state().shown_mode().as_deref(),
+                saved.or(Some(AccessMode::AUTO_ID))
+            );
+        } else {
+            assert!(sent.is_empty());
+            assert!(ctrl.state().error().is_some_and(|e| e.starts_with("Choose access.")));
+            assert_eq!(ctrl.current_draft(), "Check this");
+        }
+        assert!(!ctrl.render_snapshot().checking_start);
+    }
+}
+
+#[test]
+fn a_first_message_held_for_access_stays_with_a_reason_when_the_check_fails_or_the_start_changes() {
+    let changes = [
+        "failed",
+        "error",
+        "disconnected",
+        "mode",
+        "remembered",
+        "last pick",
+        "default",
+        "kind",
+    ];
+    for (changed, reopened) in changes
+        .into_iter()
+        .flat_map(|changed| [(changed, false), (changed, true)])
+    {
+        let (mut ctrl, _) = codex_draft(Some("read-only"), false);
+        if reopened {
+            let draft = ctrl.render_snapshot().active_unsent.unwrap();
+            act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+            act(&mut ctrl, ThreadAction::OpenDraft(draft));
+            assert!(ctrl.state().destination_chosen() && ctrl.state().draft_project().is_none());
+        }
+        no_start(&ctrl.handle_intent(AgentIntent::Enter));
+        assert!(ctrl.render_snapshot().checking_start, "{changed}, reopened: {reopened}");
+        assert_eq!(
+            ctrl.render_snapshot().send_blocker(),
+            Some("Checking access for this harness…")
+        );
+        let mut settings = codex_settings(Some("read-only"));
+        let told = match changed {
+            "failed" => {
+                let scope = ctrl.state().catalog_scope();
+                ctrl.handle_event(AgentEvent::Catalog {
+                    scope,
+                    instance: Some("coding".into()),
+                    reply: Box::new(AgentEvent::Error {
+                        code: "harness".into(),
+                        message: "Codex did not answer.".into(),
+                        request: None,
+                    }),
+                })
+            }
+            "error" => ctrl.handle_event(AgentEvent::Error {
+                code: "harness".into(),
+                message: "Codex did not answer.".into(),
+                request: None,
+            }),
+            "disconnected" => ctrl.handle_event(AgentEvent::Disconnected),
+            "default" => ctrl.handle_event(AgentEvent::DefaultMode("full-access".into())),
+            _ => {
+                match changed {
+                    "mode" => settings.new_thread.mode = Some("full-access".into()),
+                    "remembered" => {
+                        settings
+                            .new_thread
+                            .remembered_modes
+                            .insert("coding".into(), "full-access".into());
+                    }
+                    "kind" => {
+                        settings.instances =
+                            vec![crate::agent::tests::harness_instance("coding", "claude-code", "Coding")];
+                    }
+                    _ => settings.last_pick.model = Some("acme/large".into()),
+                }
+                ctrl.handle_event(AgentEvent::Instances(settings))
+            }
+        };
+        no_start(&told);
+        assert!(!ctrl.render_snapshot().checking_start, "{changed}");
+        if matches!(changed, "failed" | "error") {
+            assert_eq!(ctrl.state().error(), Some("Codex did not answer."));
+        }
+        no_start(&codex_offers(&mut ctrl, &["read-only", "full-access"]));
+        assert_eq!(ctrl.current_draft(), "Check this", "{changed}");
+        if changed != "disconnected" {
+            let reason = match changed {
+                "failed" | "error" => "Codex did not answer.",
+                _ => "again",
+            };
+            assert!(
+                ctrl.state().error().is_some_and(|e| e.contains(reason)),
+                "{changed}, reopened: {reopened}"
+            );
+            ctrl.handle_intent(AgentIntent::DraftChanged("Check this now".into()));
+            no_start(&codex_offers(&mut ctrl, &["read-only", "full-access"]));
+            assert_eq!(ctrl.state().error(), None, "{changed}");
+            ctrl.handle_event(AgentEvent::Error {
+                code: "harness".into(),
+                message: "Something else.".into(),
+                request: None,
+            });
+            assert!(ctrl.state().error().is_some());
+            no_start(&codex_offers(&mut ctrl, &["read-only", "full-access"]));
+            assert_eq!(ctrl.state().error(), None, "{changed}: an offer ends other errors");
+        }
+    }
+}
+
+#[test]
+fn a_first_message_held_for_access_goes_though_the_harness_starts_meanwhile() {
+    let (mut ctrl, _) = codex_draft(Some("read-only"), false);
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    let settings = codex_settings(Some("read-only"));
+    let started = StatusInfo {
+        harness_started: true,
+        harness_ids: vec!["coding".into()],
+        harnesses: vec!["Coding".into()],
+        new_thread: settings.new_thread.clone(),
+        ..status(true, true)
+    };
+    no_start(&ctrl.handle_event(AgentEvent::Instances(settings)));
+    no_start(&ctrl.handle_event(AgentEvent::Status(started)));
+    assert!(ctrl.render_snapshot().checking_start, "{:?}", ctrl.state().error());
+    let sent = codex_offers(&mut ctrl, &["read-only"]);
+    assert!(has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+}
+
+fn codex_settings(mode: Option<&str>) -> crowbar_protocol::lever::InstancesSnapshot {
+    crowbar_protocol::lever::InstancesSnapshot {
+        instances: vec![crate::agent::tests::harness_instance("coding", "codex", "Coding")],
+        new_thread: crowbar_protocol::lever::NewThreadStart {
+            instance: Some("coding".into()),
+            mode: mode.map(Into::into),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// A new thread outside a project with a message typed for Codex, whose own
+/// access is not known yet, and what the drawer asked for on the way.
+fn codex_draft(saved: Option<&str>, started: bool) -> (AgentController, Vec<AgentEffect>) {
+    let mut ctrl = AgentController::new(true);
+    ctrl.handle_event(AgentEvent::Connected {
+        status: StatusInfo {
+            harness_started: started,
+            ..status(true, true)
+        },
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![],
+        vec![self::saved("one", "/work/Books")],
+        None,
+    ));
+    let mut asked = ctrl.handle_event(AgentEvent::Instances(codex_settings(saved)));
+    asked.extend(act(&mut ctrl, ThreadAction::New));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check this".into()));
+    (ctrl, asked)
+}
+
+fn codex_offers(ctrl: &mut AgentController, modes: &[&str]) -> Vec<AgentEffect> {
+    let mut offer = sample_offer();
+    offer.instance = Some("coding".into());
+    offer.modes = modes
+        .iter()
+        .map(|id| ModeInfo {
+            id: (*id).into(),
+            name: (*id).into(),
+        })
+        .collect();
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(AgentEvent::Catalog {
+        scope,
+        instance: Some("coding".into()),
+        reply: Box::new(AgentEvent::Offer(offer)),
+    })
+}
+
+#[test]
 fn a_kept_auto_pick_uses_the_new_harness_mode_even_with_full_access_saved() {
     use crate::agent::slash::Run;
     use crate::agent::tests::harness_instance;

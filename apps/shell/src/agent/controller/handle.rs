@@ -867,6 +867,11 @@ impl AgentController {
             return Vec::new();
         }
         let mut resume_start = None;
+        let mut failed_start = None;
+        let refusal = self
+            .fetches
+            .start_refused()
+            .then(|| self.state.error().map(str::to_owned));
         let mut resume_send = None;
         match &event {
             AgentEvent::Commands {
@@ -890,13 +895,17 @@ impl AgentController {
             AgentEvent::Catalog { scope, instance, reply }
                 if instance.is_none() || instance.as_deref() == self.state.active_instance() =>
             {
-                if matches!(reply.as_ref(), AgentEvent::Error { .. }) {
+                if let AgentEvent::Error { message, .. } = reply.as_ref() {
+                    failed_start = self.fetches.checking_start().then(|| message.clone());
                     self.fetches.cancel_start();
                 } else {
                     resume_start = self.fetches.resume_start(scope);
                 }
             }
             AgentEvent::Disconnected | AgentEvent::Error { .. } => {
+                if let AgentEvent::Error { message, .. } = &event {
+                    failed_start = self.fetches.checking_start().then(|| message.clone());
+                }
                 self.fetches.cancel_start();
                 self.fetches.commands_failed();
             }
@@ -1361,7 +1370,18 @@ impl AgentController {
         if is_error || is_disconnected {
             self.refresh_after_refusal(&mut effects);
         }
-        if self.fetches.cancel_stale_start(&self.state) {
+        if let Some(why) = refusal.flatten()
+            && self.fetches.start_refused()
+            && self.state.error().is_none()
+        {
+            self.refuse(why, &mut effects);
+        }
+        if let Some(why) = failed_start {
+            self.fetches.refuse_start();
+            if self.state.error().is_none() {
+                self.refuse(why, &mut effects);
+            }
+        } else if self.fetches.cancel_stale_start(&self.state) {
             self.refuse(
                 "The available choices changed. Check them and send again.".into(),
                 &mut effects,
@@ -1374,7 +1394,7 @@ impl AgentController {
             self.send(&mut effects);
         } else if let Some(check) = resume_start
             && self.drawer_up
-            && self.state.destination_chosen()
+            && self.state.thread().is_none()
             && !self.state.list_view()
             && (!self.composer.in_conversation_draft() || check.access_unchanged(&self.state))
         {

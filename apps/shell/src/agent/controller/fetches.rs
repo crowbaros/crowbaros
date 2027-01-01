@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::types::AgentEffect;
 use crate::agent::slash::{Menu, MenuKind, Wants};
-use crate::agent::state::{AgentState, DelegateTargetsKey};
+use crate::agent::state::{AgentState, DelegateTargetsKey, Inherited};
 use crate::agent::types::{AgentCommand, CatalogScope};
 use crowbar_protocol::lever::{Guidance, GuidanceTarget, ThreadSummary};
 
@@ -31,11 +31,20 @@ struct OpenGuidance {
 pub(super) struct StartCheck {
     scope: CatalogScope,
     access: Option<String>,
+    inherited: Option<Inherited>,
 }
 
 impl StartCheck {
     pub(super) fn access_unchanged(&self, state: &AgentState) -> bool {
         self.access.is_some() && self.access == state.shown_mode()
+    }
+
+    fn stale(&self, state: &AgentState) -> bool {
+        self.scope != state.catalog_scope()
+            || self
+                .inherited
+                .as_ref()
+                .is_some_and(|inherited| *inherited != state.inherited())
     }
 }
 
@@ -67,6 +76,7 @@ pub(super) struct CatalogFetches {
     pub(super) reading_history: bool,
     seen_catalog_epoch: u64,
     checking_start: Option<StartCheck>,
+    start_refused: bool,
     asked_offer: bool,
     asked_instances: bool,
     asked_instance_offers: HashSet<String>,
@@ -84,6 +94,7 @@ impl CatalogFetches {
             reading_history: false,
             seen_catalog_epoch,
             checking_start: None,
+            start_refused: false,
             asked_offer: false,
             asked_instances: false,
             asked_instance_offers: HashSet::new(),
@@ -380,6 +391,7 @@ impl CatalogFetches {
 
     pub(super) fn cancel_start(&mut self) {
         self.checking_start = None;
+        self.start_refused = false;
         if let Some(read) = &mut self.asked_commands {
             read.status = match read.status {
                 CommandStatus::BeforeSend(_) | CommandStatus::Reading => CommandStatus::Reading,
@@ -404,9 +416,11 @@ impl CatalogFetches {
                 .remove(&(state.active_instance().map(str::to_owned), model));
         }
         let waiting = self.recheck_destination(state, effects);
+        self.start_refused = false;
         self.checking_start = waiting.then(|| StartCheck {
             scope: state.catalog_scope(),
             access: state.shown_mode(),
+            inherited: state.draft_project().is_none().then(|| state.inherited()),
         });
         waiting
     }
@@ -445,9 +459,19 @@ impl CatalogFetches {
     }
 
     pub(super) fn cancel_stale_start(&mut self, state: &AgentState) -> bool {
-        self.checking_start
-            .take_if(|check| check.scope != state.catalog_scope())
-            .is_some()
+        let stale = self.checking_start.take_if(|check| check.stale(state)).is_some();
+        self.start_refused |= stale;
+        stale
+    }
+
+    pub(super) fn refuse_start(&mut self) {
+        self.start_refused = true;
+    }
+
+    /// Whether the message in the box was held back, and the person has done
+    /// nothing since.
+    pub(super) fn start_refused(&self) -> bool {
+        self.start_refused
     }
 
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {

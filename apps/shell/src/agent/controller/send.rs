@@ -736,7 +736,9 @@ impl AgentController {
         if !self.state.can_send() || !self.state.configured() {
             return;
         }
-        if self.state.destination_chosen() && self.fetches.check_start(&mut self.state, effects) {
+        if (self.state.destination_chosen() || self.state.own_access_unread())
+            && self.fetches.check_start(&mut self.state, effects)
+        {
             self.state.clear_error();
             effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
             return;
