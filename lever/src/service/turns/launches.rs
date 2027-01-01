@@ -71,6 +71,12 @@ impl SessionLaunches {
         self.cancelled_turns.entry(turn).or_insert(ParentStop::Turn);
     }
 
+    pub(super) fn remember_coverage(&mut self, turn: u64) -> Option<ParentStop> {
+        let scope = self.cancelled.max(self.cancelled_turns.get(&turn).copied())?;
+        self.cancelled_turns.insert(turn, scope);
+        Some(scope)
+    }
+
     pub(super) fn cancel_parent(
         &mut self,
         whole_thread: bool,
@@ -82,23 +88,20 @@ impl SessionLaunches {
         } else {
             ParentStop::Turn
         };
-        let previous = self
-            .cancelled
-            .max(turn.and_then(|id| self.cancelled_turns.get(&id).copied()));
-        let scope = previous.map_or(requested, |stop| stop.max(requested));
-        if let Some(turn) = turn {
-            self.cancelled_turns.insert(turn, scope);
-        }
-        if previous == Some(scope) {
+        let covered = turn.map_or(self.cancelled, |turn| self.remember_coverage(turn));
+        if covered >= Some(requested) {
             return None;
         }
-        if scope == ParentStop::Session {
+        if let Some(turn) = turn {
+            self.cancelled_turns.insert(turn, requested);
+        }
+        if requested == ParentStop::Session {
             for recipient in self.root.into_iter().chain(waiting) {
-                self.cancelled_turns.insert(recipient, scope);
+                self.cancelled_turns.insert(recipient, requested);
             }
         }
-        self.cancelled = Some(scope);
-        Some(scope)
+        self.cancelled = Some(requested);
+        Some(requested)
     }
 
     pub(super) fn stop(&mut self, turn: Option<u64>) {

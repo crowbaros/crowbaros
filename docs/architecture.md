@@ -3650,8 +3650,9 @@ Apply these rules at each step of a
   retry any pending turn Stop writes for that thread, including the
   write for a prompt restored after a report.
   The [session](../lever/src/service/turns/launches.rs) remembers the
-  scope of each cancellation by turn. When an earlier Stop already
-  covers a numbered request, remember its scope for that turn too.
+  scope of each cancellation by turn. Record a numbered request
+  covered by an earlier Stop even while the parent is still finishing.
+  An unrelated prompt with no Stop cannot supply that coverage.
   Stopping a single prompt or report still allows a later Stop of the
   whole session. A session Stop covers both the report and its waiting
   prompt. Either can finish first.

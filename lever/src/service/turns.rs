@@ -3125,6 +3125,9 @@ impl Service {
     }
 
     pub(super) fn stop_selected_turn(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        if let Some(launches) = self.turns.launches.get_mut(thread) {
+            launches.remember_coverage(turn);
+        }
         if self
             .turns
             .working_turn(thread)
