@@ -3598,6 +3598,25 @@ fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
     let dispatch = |owner, wait| store.begin_reminder_dispatch("one", turn, owner, wait).unwrap();
     assert!(!dispatch(&other, "later"));
     assert!(!dispatch(&owner, "earlier"));
+    store.conn.execute_batch(
+        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,within_task)
+         VALUES ('nested','folder','two',1,'next','hash','collecting',11,'second');
+         UPDATE tasks SET group_id='nested' WHERE id='first';
+         UPDATE tasks SET replaced_turn=1 WHERE id='second';",
+    ).unwrap();
+    assert!(!dispatch(&owner, "later"));
+    store
+        .conn
+        .execute_batch(
+            "UPDATE tasks SET replaced_turn=NULL WHERE id='second';
+         INSERT INTO meta(key,value) VALUES('task_retry:second','third');",
+        )
+        .unwrap();
+    assert!(!dispatch(&owner, "later"));
+    store
+        .conn
+        .execute("DELETE FROM meta WHERE key='task_retry:second'", [])
+        .unwrap();
     assert!(dispatch(&owner, "later"));
     assert!(!dispatch(&owner, "later"));
     let receipt = |owner, wait| {

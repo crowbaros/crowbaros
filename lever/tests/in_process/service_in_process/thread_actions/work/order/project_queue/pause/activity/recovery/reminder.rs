@@ -598,3 +598,94 @@ fn losing_the_original_assignment_during_admission_holds_the_occurrence() {
         }
     }
 }
+
+#[test]
+fn replacing_an_ancestor_withdraws_authority_for_the_held_reminder() {
+    for retry in [false, true] {
+        let (mut plan, middle, child) = nested_group();
+        due(&mut plan, &child);
+        let mut reply = hold(&mut plan, &child);
+        let task = plan.working.task_id(&middle);
+        let db = &plan.working.pair.db;
+        let changed = if retry {
+            db.execute(
+                "INSERT INTO meta(key,value) VALUES('task_retry:'||?1,'replacement')",
+                [&task],
+            )
+        } else {
+            db.execute("UPDATE tasks SET replaced_turn=1 WHERE id=?1", [&task])
+        };
+        assert_eq!(changed.unwrap(), 1);
+        reply(&mut plan);
+        reply(&mut plan);
+        assert!(recipients(&plan).is_empty(), "retry={retry}");
+        assert_eq!(plan.working.turn_state(&child, 2), "failed");
+        survives(plan, &child, "failed", Unsent);
+    }
+}
+
+#[test]
+fn an_unconfirmed_session_preserves_the_reason_for_refusal() {
+    let (mut plan, child, mut reply) = checking();
+    let pair = &mut plan.working.pair;
+    pair.harness.set_session_mode(&child, "ask-first");
+    pair.service.on_harness_readable(&mut pair.log);
+    reply(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    evidence(&plan, &child, Unsent);
+    assert_eq!(
+        plan.working
+            .text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &child),
+        "The harness did not confirm the access and Model this work was given. Nothing was sent."
+    );
+}
+
+#[test]
+fn a_failed_note_check_before_intent_retries_only_after_fresh_checks() {
+    let (mut plan, child, mut reply) = checking();
+    let db = &plan.working.pair.db;
+    let restore: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='goal_note_readers'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    db.execute_batch("DROP VIEW goal_note_readers").unwrap();
+    reply(&mut plan);
+    plan.working.pair.db.execute_batch(&restore).unwrap();
+    assert!(recipients(&plan).is_empty());
+    evidence(&plan, &child, Unsent);
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    plan.working.pair.service.expire_reminder_retry_for_test(&child);
+    let mut fresh = hold(&mut plan, &child);
+    reply(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    fresh(&mut plan);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn a_restored_reminder_explains_why_it_waits_for_the_harness() {
+    let (plan, child, _held) = checking();
+    let mut plan = crash(plan);
+    let enabled = |plan: &mut Plan, enabled: bool| {
+        let request = json!({"op":"update-instance","instance":{
+            "id":"fake","name":"Fake","kind":"opencode","program":"fake-harness","enabled":enabled
+        }});
+        let reply = by_person(&mut plan.working.pair, &request);
+        assert_ne!(reply["reply"], "error", "{reply}");
+    };
+    enabled(&mut plan, false);
+    plan.wake();
+    assert!(recipients(&plan).is_empty());
+    evidence(&plan, &child, Unsent);
+    assert_eq!(
+        plan.working.pair.count("notes WHERE plain_text LIKE '%switched off%'"),
+        1
+    );
+    enabled(&mut plan, true);
+    plan = crash(plan);
+    open_on(&mut plan.working, &child, &child, FULL, MODEL);
+    sent(&mut plan, &child);
+}
