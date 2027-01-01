@@ -3630,6 +3630,20 @@ fn the_calling_turn_controls_whether_a_wait_can_use_the_clock() {
     assert_eq!(store.wait(&event.id).unwrap().unwrap().turns, 1);
     refused(wake);
     store.finish_turn("one", wake, &TurnState::Done, None, 14).unwrap();
+    let report = store
+        .begin_harness_turn_from(
+            "one",
+            "",
+            HarnessTurnContext {
+                source: Some(TurnContextSource::Report(wake)),
+                ..Default::default()
+            },
+            14,
+        )
+        .unwrap();
+    assert_eq!(store.input_assignment("one", report).unwrap(), Some(1));
+    refused(report);
+    store.finish_turn("one", report, &TurnState::Done, None, 14).unwrap();
     let personal = store
         .begin_turn_with_attachments(
             "one",

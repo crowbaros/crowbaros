@@ -2607,7 +2607,8 @@ impl Store {
             self.conn
                 .query_row(
                     "UPDATE turns SET personal_origin=(
-                         SELECT CASE WHEN from_person AND sent_by IS NULL AND origin IS NULL AND continues IS NULL
+                         SELECT CASE WHEN sent_by IS NULL AND continues IS NULL
+                                          AND (origin='wait' OR (origin IS NULL AND from_person))
                                      THEN turn_number ELSE personal_origin END
                          FROM turns WHERE thread_id=?1 AND turn_number=?3)
                      WHERE thread_id=?1 AND turn_number=?2 RETURNING id",

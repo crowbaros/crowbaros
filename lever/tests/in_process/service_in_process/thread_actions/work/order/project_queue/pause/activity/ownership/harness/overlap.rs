@@ -152,27 +152,62 @@ fn a_personal_job_can_schedule_again_after_a_nested_report() {
 #[test]
 fn a_personal_report_can_schedule_before_or_during_an_assignment_continuation() {
     for resumed in [false, true] {
-        let (mut plan, middle, child) = direct_turn_between_reports();
-        finish_unpaused_command(&mut plan, &middle, 2);
-        if resumed {
-            plan.working.finishes(&child, 1);
-            assert!(plan.working.prompt_in(&middle, 3).is_some());
-            assert_eq!(plan.row(0)["child"]["turn"], 3);
-        }
-        start_report(&mut plan, &middle, 2);
-        let report = if resumed { 4 } else { 3 };
-        assert_eq!(plan.working.turn_state(&middle, report), "working");
-        if resumed {
-            assert_eq!(
-                plan.working.pair.count("turns WHERE turn_number=3 AND resume_after=4"),
-                1
-            );
-        }
-        let reply = plan.working.calls_tool(&middle, "set_wait", time_waits()[0].clone());
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 1);
-        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
+        let (plan, middle, child) = direct_turn_between_reports();
+        check_personal_report(plan, &middle, &child, 2, resumed);
     }
+}
+
+#[test]
+fn a_personal_waits_report_keeps_its_timer_and_event_separate_from_the_assignment() {
+    for clock in [false, true] {
+        for resumed in [false, true] {
+            let (mut plan, middle, child) = direct_turn_between_reports();
+            if clock {
+                set_personal_reminder(&mut plan, &middle);
+            } else {
+                set_reminder(&mut plan, &middle);
+            }
+            plan.working.finishes(&middle, 2);
+            if clock {
+                plan.working
+                    .pair
+                    .db
+                    .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
+                    .unwrap();
+            } else {
+                plan.working.notify_wait(&middle);
+            }
+            assert!(plan.working.prompt_in(&middle, 3).is_some());
+            assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 1);
+            assert_eq!(plan.working.pair.count("task_input_turns"), 0);
+            check_personal_report(plan, &middle, &child, 3, resumed);
+        }
+    }
+}
+
+fn check_personal_report(mut plan: Plan, middle: &str, child: &str, source: u64, resumed: bool) {
+    finish_unpaused_command(&mut plan, middle, source);
+    let next = source + 1;
+    if resumed {
+        plan.working.finishes(child, 1);
+        assert!(plan.working.prompt_in(middle, next).is_some());
+        assert_eq!(plan.row(0)["child"]["turn"], next);
+    }
+    start_report(&mut plan, middle, source);
+    let report = next + u64::from(resumed);
+    assert_eq!(plan.working.turn_state(middle, report), "working");
+    if resumed {
+        assert_eq!(
+            plan.working
+                .pair
+                .count(&format!("turns WHERE turn_number={next} AND resume_after={report}")),
+            1
+        );
+    }
+    set_personal_reminder(&mut plan, middle);
+    plan.working.wait_for_notification(middle, "Check the chapter.", true);
+    assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 1);
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
 }
 
 #[test]
