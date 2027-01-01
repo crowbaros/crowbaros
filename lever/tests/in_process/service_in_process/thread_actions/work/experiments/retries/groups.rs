@@ -30,7 +30,11 @@ pub(super) fn report_failure(work: &mut Working, task: &Value, model: &str) {
 }
 
 fn failed_group(assignments: &[Value]) -> Working {
-    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
+    failed_group_in(assignments, false)
+}
+
+fn failed_group_in(assignments: &[Value], project: bool) -> Working {
+    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, project);
     install_copy_tools(&mut work.pair);
     let marker = work.pair._dir.0.join("no-copy");
     std::fs::write(&marker, "").unwrap();

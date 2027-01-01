@@ -722,8 +722,15 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not read turn delegate: {e}"))?
             .flatten();
-        raw.map(|s| serde_json::from_str(&s).map_err(|e| format!("could not decode turn delegate: {e}")))
-            .transpose()
+        raw.map(|s| {
+            let target: TurnDelegate =
+                serde_json::from_str(&s).map_err(|e| format!("could not decode turn delegate: {e}"))?;
+            target
+                .is_valid()
+                .then_some(target)
+                .ok_or_else(|| "The saved choice is invalid.".into())
+        })
+        .transpose()
     }
 
     /// Adds words to a turn's answer, and gives back what it put before

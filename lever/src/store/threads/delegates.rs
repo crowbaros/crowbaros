@@ -3,15 +3,16 @@ mod members;
 
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
-    AT_WORK, Admission, CHILD_FOLDER_ID, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop,
-    IN_OWN_COPY, NewThread, StandingChoice, Store, TASK_COLUMNS, TakenCopy, TaskConditions, TaskEvidence, TaskProgress,
-    TaskResult, TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, from_json, limited_to, task_summary,
+    AT_WORK, Admission, AssignmentLimits, CHILD_FOLDER_ID, CheckedFolder, DELEGATE_THREADS, DelegateGroup,
+    DelegatePlan, GroupStop, IN_OWN_COPY, NewThread, StandingChoice, Store, TASK_COLUMNS, TakenCopy, TaskConditions,
+    TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, from_json,
+    limited_to, task_summary,
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
 use crate::project::ProjectError;
 use crate::project::copies::version::StartingPaths;
-use crate::store::{NoteInput, NoteReplay};
+use crate::store::{NoteInput, NoteReplay, RefusedLimit};
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
@@ -54,8 +55,19 @@ const PARTIAL_ANSWER: &str = "COALESCE(
 const TOLD_TURN: &str = "COALESCE(t.return_turn,t.read_turn,(
     SELECT COALESCE(g.heard_turn,g.parent_turn) FROM task_arrivals WHERE task=t.id AND arrival='never'))";
 
+const REPLACEMENT_GROUP: &str = "(SELECT other.seq FROM meta r JOIN tasks next ON next.id=r.value
+    JOIN task_groups other ON other.id=next.group_id
+    WHERE r.key='task_replaced_by:'||t.id AND other.parent_thread=g.parent_thread
+      AND other.parent_turn=t.replaced_turn AND other.seq>g.seq)";
+
 fn standing_choices_of(columns: &str) -> String {
-    chosen_tasks(columns, "m.value->>'$.claim' IS NOT 'limit'")
+    chosen_tasks(
+        columns,
+        &format!(
+            "m.value->>'$.claim' IS NOT 'limit'
+        AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2 OR {REPLACEMENT_GROUP} IS NULL)"
+        ),
+    )
 }
 
 fn chosen_tasks(columns: &str, matches: &str) -> String {
@@ -87,10 +99,19 @@ fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
 
 fn chosen_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
     let mut target = task_target(row)?;
-    target.saved = row
-        .get::<_, Option<String>>("choice")?
-        .map(|value| from_json(row, "choice", &value))
-        .transpose()?;
+    target.saved = members::chosen_member(row)?;
+    if let Some(choice) = &target.saved
+        && !matches!(choice.members.as_slice(), [member]
+            if member.target.matches(&target.instance, &target.model, &target.effort)
+                && member.access == target.access
+                && crowbar_protocol::lever::DefinitionPath::try_from(format!("global/roles/{}.md", member.role)).is_ok())
+    {
+        return Err(rusqlite::Error::FromSqlConversionFailure(
+            row.as_ref().column_index("choice")?,
+            rusqlite::types::Type::Text,
+            "The saved member does not match this assignment.".into(),
+        ));
+    }
     Ok(target)
 }
 
@@ -600,21 +621,27 @@ impl Store {
         let failed = |e| format!("could not read the chosen targets: {e}");
         let mut chosen = self
             .conn
-            .prepare(&standing_choices_of(
+            .prepare(&standing_choices_of(&format!(
                 "t.id,t.instance,t.model,t.effort,
                  m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
                  coalesce(m.value->>'$.access',t.limited_to) AS limited_to,
                  t.system_copy IS NOT NULL AS in_system_copy,
                  EXISTS (SELECT 1 FROM meta WHERE key='refused_system_copy:'||t.id) AS refused_system_copy,
                  (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
-                 coalesce(m.value->>'$.saved',(SELECT value->>'$.choice' FROM meta WHERE key='task_role:'||t.id)) AS choice,
-                 t.replaced_turn IS NOT NULL OR EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id) AS retried",
-            ))
+                 m.value->>'$.saved' AS choice,
+                 CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
+                 t.replaced_turn IS NOT NULL AS replaced,
+                 g.seq AS admission, {REPLACEMENT_GROUP} AS replacement,
+                 (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
+            )))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
                 Ok(StandingChoice {
                     task: row.get(0)?,
-                    retried: row.get("retried")?,
+                    replaced: row.get("replaced")?,
+                    admission: row.get("admission")?,
+                    replacement: row.get("replacement")?,
+                    retry: row.get("retry")?,
                     message_member: row.get::<_, Option<i64>>("message_turn")?.zip(row.get("member")?),
                     system_copy: row.get("in_system_copy")? || row.get("refused_system_copy")?,
                     target: chosen_target(row)?,
@@ -631,22 +658,14 @@ impl Store {
         for choice in &chosen {
             let mut access = choice.target.access;
             for other in &chosen {
-                if access.exceeds(other.target.access) && choice.same_target(other) {
+                if access.exceeds(other.target.access) && choice.limited_by(other) {
                     access = other.target.access;
                 }
             }
             limits.push(access);
         }
         for (choice, access) in chosen.iter_mut().zip(limits) {
-            choice.target.access = access;
-            if let Some(saved) = &mut choice.target.saved {
-                for member in &mut saved.members {
-                    member.access = access;
-                    if access.limited() {
-                        member.mode = None;
-                    }
-                }
-            }
+            StandingChoice::set_access(&mut choice.target, access);
         }
         Ok(chosen)
     }
@@ -691,19 +710,35 @@ impl Store {
                 limits.push(target);
             }
         }
+        Ok(limits)
+    }
+
+    pub(crate) fn assignment_limits(&self, thread: &str, turn: u64) -> Result<AssignmentLimits, String> {
+        let failed = |e| format!("could not read the access limits for refused assignments: {e}");
+        let mut limits = AssignmentLimits {
+            report: self.report_limits(thread, turn)?,
+            ordinary: Vec::new(),
+        };
         let mut held = self
             .conn
             .prepare_cached(&chosen_tasks(
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
-             m.value->>'$.saved' AS choice",
-                "m.value->>'$.claim'='limit'",
+             m.value->>'$.saved' AS choice,NULL AS task_role,
+             m.value->>'$.turn' IS NULL AND m.value->>'$.member' IS NULL AS displaced,
+             t.id,m.value->>'$.kept' AS kept",
+                "m.value->>'$.claim'='limit' AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)",
             ))
             .map_err(failed)?;
-        for row in held
-            .query_map(params![thread, turn as i64], chosen_target)
-            .map_err(failed)?
-        {
-            limits.push(row.map_err(failed)?);
+        let mut rows = held.query(params![thread, turn as i64]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let target = chosen_target(row).map_err(failed)?;
+            if row.get::<_, bool>("displaced").map_err(failed)? {
+                let task = row.get("id").map_err(failed)?;
+                let kept = row.get("kept").map_err(failed)?;
+                limits.ordinary.push((task, RefusedLimit { target, kept }));
+            } else {
+                limits.report.push(target);
+            }
         }
         Ok(limits)
     }
@@ -1182,7 +1217,7 @@ impl Store {
                     .execute(
                         &format!(
                             "UPDATE tasks SET replaced_turn=?2 WHERE id=?3 AND id IN ({})",
-                            standing_choices_of("t.id")
+                            chosen_tasks("t.id", "(m.value->>'$.claim' IS NOT 'limit' OR m.value->>'$.kept' IS NOT NULL)")
                         ),
                         params![request.thread, request.turn as i64, task],
                     )
@@ -1340,8 +1375,18 @@ impl Store {
                         params![id, data],
                     ).map_err(|e| format!("could not save the task’s role: {e}"))?;
                 }
-                if let Some(prior) = request.retries.get(index) {
+                if let Some(prior) = request.retries.get(&index) {
                     self.record_retry(prior, &id)?;
+                }
+                if !matches!(plan, DelegatePlan::Refused { .. }) {
+                    for (prior, _) in request.replacements.iter().filter(|(_, member)| member.in_place && member.index == index) {
+                        self.conn.execute(
+                            "INSERT INTO meta (key,value)
+                             SELECT 'task_replaced_by:'||id,?2 FROM tasks WHERE id=?1 AND replaced_turn=?3
+                             ON CONFLICT(key) DO NOTHING",
+                            params![prior, id, request.turn as i64],
+                        ).map_err(|e| format!("could not record the replacement assignment: {e}"))?;
+                    }
                 }
                 if let Some(fleet) = &request.fleet {
                     self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;

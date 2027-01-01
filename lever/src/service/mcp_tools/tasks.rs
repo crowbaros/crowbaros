@@ -411,7 +411,6 @@ impl Service {
                 };
                 request.inherited_goal = inherited && goal.is_some();
                 request.goal = goal;
-                request.replaces = approval.as_ref().map_or_default(|approval| approval.replaces.clone());
                 super::super::decode::validate_group(&request)?;
                 let parent = self.admit_group(&request, false)?;
                 if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
@@ -438,25 +437,28 @@ impl Service {
                 }
                 let allowed = approval.and_then(|approval| approval.work);
                 self.add_earlier_turns(&mut request)?;
-                let shown = allowed.as_ref().map(|allowed| allowed.members.as_slice());
+                let shown = allowed.as_ref().map(|allowed| allowed.shown.members.as_slice());
                 let mut proposal = self.proposal(parent, request, shown)?;
-                if let Some(allowed) = allowed {
+                let approved = if let Some(allowed) = allowed {
                     if allowed.goal != proposal.request.goal
                         || allowed.text != proposal.work
                         || allowed.definition_blobs != proposal.definition_blobs()
-                        || allowed.members != proposal.members
+                        || allowed.shown.members != proposal.members
                     {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
                     }
-                    if let Some(elsewhere) = allowed.elsewhere {
-                        proposal.members = elsewhere;
-                    }
-                    if proposal.unreviewed
-                        && self.needs_unreviewed_consent(thread, &proposal.parent, &proposal.members)?
-                    {
-                        proposal.request.allow_unreviewed = Some(proposal.parent.mode.clone());
-                    }
-                    proposal.allowed = true;
+                    Some((allowed.elsewhere.unwrap_or(allowed.shown), allowed.choices))
+                } else {
+                    None
+                };
+                if !proposal.bind_choices(approved) {
+                    return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
+                }
+                if proposal.reviewed.is_some()
+                    && proposal.unreviewed
+                    && self.needs_unreviewed_consent(thread, &proposal.parent, &proposal.members)?
+                {
+                    proposal.request.allow_unreviewed = Some(proposal.parent.mode.clone());
                 }
                 TaskTool::Give(Box::new(proposal))
             }
@@ -733,7 +735,6 @@ impl Service {
                     arrived: caller.arrived,
                     work: Some(work),
                     workspace: None,
-                    replaces: request.replaces,
                 }),
                 Some((&caller, roster)),
                 log,
@@ -779,10 +780,10 @@ impl Service {
                     request,
                     members,
                     parent,
-                    allowed,
+                    reviewed,
                     ..
                 } = *proposal;
-                self.check_assignment(peer, request, members, allowed, parent.cwd, Some(caller))
+                self.check_assignment(peer, request, members, reviewed, parent.cwd, Some(caller))
             }
             TaskTool::Workspace(selection, reviewed) => {
                 self.task_workspace(peer, thread, &caller, &selection, reviewed.as_deref(), log)

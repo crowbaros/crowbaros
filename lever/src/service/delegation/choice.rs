@@ -110,13 +110,20 @@ impl Service {
         parent: &ThreadMeta,
         request: &DelegateGroup,
         shown: &[Proposed],
+        targets: super::selection::ChosenTargets<'_>,
     ) -> Option<Vec<Proposed>> {
         let [one] = shown else { return None };
         one.writes_in()?;
         let mut moved = one.clone();
         moved.moved_to(Place::SystemCopy);
         let members = self
-            .propose(&self.agent_of(&request.thread), parent, request, Some(&[moved]))
+            .propose_with_targets(
+                &self.agent_of(&request.thread),
+                parent,
+                request,
+                Some(&[moved]),
+                targets,
+            )
             .ok()?;
         (members.first()?.place()? == &Place::SystemCopy).then_some(members)
     }

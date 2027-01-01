@@ -1,5 +1,7 @@
 use super::*;
 
+mod admission;
+
 fn failed_reader_with_refused_experiment() -> Working {
     let mut work = second_look("parent");
     let reader = asking::asks("opencode", "files-only");
@@ -421,5 +423,65 @@ fn approving_another_target_does_not_clear_a_refused_reviewers_files_only_limit(
         approve_choices(&mut work, "other", &[asking::assign("fake")], None);
         finish_report(&mut work, 3);
         check_reviewer_limit(&mut work);
+    }
+}
+
+#[test]
+fn an_unreadable_reviewers_choice_cannot_be_treated_as_no_access_limit() {
+    for (path, value) in [
+        ("$.choice", json!({})),
+        ("$.choice.members", json!([])),
+        ("$.choice.members[0].role", json!("")),
+        ("$.choice.members[0].target.model", json!("other")),
+    ] {
+        let mut work = failed_reviewers(false);
+        let changed = work
+            .pair
+            .db
+            .execute(
+                "UPDATE meta SET value=json_set(value,?1,json(?2))
+             WHERE key IN (SELECT 'task_role:'||id FROM tasks WHERE limited_to='files-only' AND system_copy IS NULL)",
+                [path, &value.to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        let writer = asking::asks("opencode", "parent");
+        let reply = asking::reply(&mut work.pair, asking::request("write", &[writer]));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(
+            reply["text"],
+            "Lever could not read or save this request. Try again later."
+        );
+        assert_eq!(asking::tasks(&work.pair), 2);
+    }
+}
+
+#[test]
+fn retries_record_the_original_reviewers_task_for_each_placement() {
+    for experiment_first in [false, true] {
+        for retry_experiment_first in [false, true] {
+            let mut work = failed_reviewers(experiment_first);
+            for copy in [retry_experiment_first, !retry_experiment_first] {
+                let choice = if copy {
+                    experiment()
+                } else {
+                    asking::asks("opencode", "files-only")
+                };
+                let key = if copy { "experiment" } else { "reader" };
+                let retry = asking::request(key, &[named(choice, "reviewer")]);
+                let given = asking::receipt(&asking::reply(&mut work.pair, retry));
+                let task = &given["tasks"][0];
+                assert_eq!(task.get("system_copy").is_some(), copy, "{given}");
+                let original = work.text(
+                    "SELECT CAST(t.system_copy IS NOT NULL AS TEXT) FROM tasks t
+                     JOIN meta m ON m.key='task_retry:'||t.id
+                     WHERE m.value=?1",
+                    task["task"].as_str().unwrap(),
+                );
+                assert_eq!(original, if copy { "1" } else { "0" });
+            }
+            assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 2);
+            check_reviewer_limit(&mut work);
+        }
     }
 }

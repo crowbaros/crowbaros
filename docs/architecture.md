@@ -3714,6 +3714,86 @@ from what [Lever supports today](../lever/README.md#delegate).
   can require capabilities the child already has. Check all members
   before accepting a team. Keep the person's exact choices, including
   access and any return, through the queue and confirmation.
+- **Keep a choice separate from its retry.** For a message, use the
+  turn and member position in `message_member:`. For a task, use its
+  saved ID, role and definition revision, target, access and placement.
+  Two members can have the same role and target. A system copy and
+  an ordinary assignment have separate retries. Build the proposal and
+  its alternatives from one reading of these choices. Keep the original
+  task IDs with each placement on the card. Check the IDs for the
+  approved placement at confirmation and admission, including when
+  handing work to a paired machine. Record the prior
+  and new task IDs in `task_retry:` only for members proposed to start.
+  While one request checks or prepares a retry, another cannot offer
+  that retry or use its access. Use an identical member’s own retry
+  when it is available. A member blocked by a refusal cannot consume
+  the retry of a member that can start. Withdrawing a competing retry
+  leaves an approved replacement and another member’s retry in place.
+  While a failed system copy
+  has a retry available, starting another copy for the same role
+  and target preserves the limit on an unassigned ordinary choice.
+  Editing the role requires fresh approval and keeps that limit.
+  The person can approve a new system copy as the replacement itself.
+  Match each chain of saved retry IDs to at most one member.
+  Preserve or retire the whole chain together. Ask again if a retry
+  extends a chain the person is replacing. A second member can
+  have the same role, target and access without sharing that history.
+  Match approved starts before refusals. Take exact retries first in
+  each group. On the same target, match the role and placement before
+  a change of placement, then consider a different role. Two unnamed
+  members match each other. Leave a closer match for a refused member
+  when another choice can cover the start. Reserve at most one chain
+  for each refusal. Two identical assignments can cover two refusals,
+  but an assignment and its retry can cover only one. When every chain
+  has a closer match, use the same order to cover the start.
+  When a new role takes a refused member’s place, keep the member’s
+  ordinary access limit in `message_member:`. Only an exact, available
+  system-copy retry can set that limit aside. The limit still applies
+  to later work. Access limits from the message or report always apply.
+  Save the source task ID with each refused member’s ordinary limit,
+  even if a teammate takes its place. If an extra refusal has no
+  chain of its own, use the limit of a matching reader that still
+  stands. Use a displaced reader only when none remains. When a
+  teammate displaces the reader, keep the limit with an identical
+  ordinary choice that stands after this card takes effect. Move
+  saved links to that reader even if every teammate starts. Match
+  the target, role and access in effect. A sibling can narrow that
+  access without changing the choice’s identity. Using a wider original
+  grant still requires the person’s approval. Retire the choice and its linked
+  limits when a card names that choice and the person approves its
+  replacement for the same member and placement.
+  A replacement at the same access carries that limit in its own
+  assignment. Ask again before widening access on that turn or
+  retrying a failed assignment with wider access.
+  Two approvals can overlap on one turn. At confirmation and admission,
+  retire a newly saved limit only if it names the same choice.
+  Reject a change to a limit the card already covered. A choice
+  displaced by another role can still identify a limit. A choice
+  replaced in place cannot. Neither can authorize another retry.
+  Record the first replacement task in `task_replaced_by:` when
+  the same member starts in the same placement. Its group’s admission
+  order (`task_groups.seq`) fixes when the old limit retires. On the
+  same turn it can still narrow earlier assignments, but leaves
+  that group and later groups with the access the person approved.
+  A start can replace only
+  one such chain, even when two members are identical. If a folder
+  or model check refuses the replacement, keep the chain and its
+  linked limits even when a teammate starts. Remember which choices
+  were already replaced when the card appeared. Use an earlier
+  source only if no matching reader remained at that point. If
+  another approval replaces the source of a refused member’s limit
+  after the card appears and the card still replaces an active
+  choice, ask again.
+  Approval for a teammate or a one-time grant that names no
+  replacement leaves the limit in place.
+  A member shown as refused keeps its retry and its access limit even
+  when a teammate starts. Refuse the request if the choices cannot be
+  read. While a Stop or ending awaits a write, keep the choices and ask
+  before assigning any work. At admission, ask for a new decision if a
+  new Stop or ending awaits a write, the plan changed or the choices
+  that authorized it changed. When the person chooses a delegate for
+  a message, ask before giving additional work on that turn. Leave
+  the original assignment in place while it still matches that choice.
 - **Return by thread identity.** A saved name carries no history. Keep
   the role and sources on the task. Only the same parent in the same
   project can explicitly continue an idle member with the same role,

@@ -2862,8 +2862,10 @@ fn group(key: &str) -> DelegateGroup {
         report: crowbar_protocol::lever::TaskReport::Each,
         assignments: Vec::new(),
         replaces: Vec::new(),
-        retries: Vec::new(),
+        replacements: Default::default(),
+        retries: Default::default(),
         unapproved: Default::default(),
+        reassigned_limits: Default::default(),
         message_choice: None,
     }
 }
@@ -2874,6 +2876,7 @@ fn checking(key: &str) -> AssignmentCheck {
         caller: None,
         request: Box::new(group(key)),
         proposed: Vec::new(),
+        reviewed: None,
         allowed: true,
         folders: FolderRules {
             cwd: "/work/Notes".into(),
@@ -3104,22 +3107,22 @@ fn retention_waits_for_the_returning_teammate_through_each_assignment_check() {
 fn a_pending_retry_only_holds_the_failed_member_it_uses() {
     let mut desk = Desk::new();
     let mut pending = checking("work");
-    pending.request.retries.push("reviewer-task".into());
+    pending.request.retries.insert(0, "reviewer-task".into());
     let digest = pending.request.digest().unwrap();
     let slots = [(0, ordered("one"))].into_iter().collect();
     desk.service
         .prepare(Preparing::new(1, pending, digest, (1, Vec::new()), slots));
     let mut separate = group("another");
-    separate.retries.push("researcher-task".into());
-    assert!(!desk.service.has_pending_retry(&separate));
-    separate.retries.push("reviewer-task".into());
-    assert!(desk.service.has_pending_retry(&separate));
+    separate.retries.insert(0, "researcher-task".into());
+    assert!(!desk.service.has_pending_retry(&separate, &separate.retries));
+    separate.retries.insert(1, "reviewer-task".into());
+    assert!(desk.service.has_pending_retry(&separate, &separate.retries));
     separate.key = "work".into();
-    assert!(!desk.service.has_pending_retry(&separate));
+    assert!(!desk.service.has_pending_retry(&separate, &separate.retries));
     separate.turn += 1;
-    assert!(desk.service.has_pending_retry(&separate));
+    assert!(desk.service.has_pending_retry(&separate, &separate.retries));
     desk.service.instances.on_peer_gone(1);
-    assert!(!desk.service.has_pending_retry(&separate));
+    assert!(!desk.service.has_pending_retry(&separate, &separate.retries));
 }
 
 #[test]

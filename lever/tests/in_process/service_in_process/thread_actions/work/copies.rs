@@ -350,6 +350,79 @@ fn held_open(pair: &mut Pair, session: &str, key: &str, members: usize) {
     assert!(told.is_empty(), "{told:?}");
 }
 
+fn preparing_chosen_copy() -> Pair {
+    let mut pair = project(FULL);
+    repository(&pair.project);
+    let named = json!({"access":"parent","instance":"fake","name":"Fake","model":MODEL,"effort":"high"});
+    pair.db
+        .execute(
+            "UPDATE turns SET delegate=?1 WHERE thread_id=?2",
+            (named.to_string(), &pair.caller),
+        )
+        .unwrap();
+    held_open(&mut pair, "main", "chosen", 1);
+    assert_eq!(pair.count("tasks"), 0);
+    pair
+}
+
+fn starts_chosen_copy(pair: &mut Pair, expected_tasks: i64) {
+    pair.service.hold_copies_for_test(false);
+    let first = receipt(&pair.next());
+    assert_eq!(first["key"], "chosen", "{first}");
+    assert!(first["tasks"][0]["copy"]["copy_id"].is_string(), "{first}");
+    assert_eq!(pair.count("tasks"), expected_tasks);
+}
+
+#[test]
+fn a_chosen_copy_still_starts_when_the_person_accepts_or_declines_additional_work() {
+    for answer in ["no", "once"] {
+        let mut pair = preparing_chosen_copy();
+        let call = tool(&pair, "main", "delegate", request("extra", &[assign("fake")]));
+        let outcome = pair
+            .service
+            .handle_request_from(OTHER, false, true, Some(pair.peer), &call, &mut pair.log);
+        assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+        let card = outcome
+            .broadcasts
+            .into_iter()
+            .find(|event| event.message["event"] == "request")
+            .unwrap()
+            .message;
+        assert!(
+            card["detail"].as_str().unwrap().contains("additional assignment"),
+            "{card}"
+        );
+        assert_eq!(pair.answer(&card, answer)["reply"], "ok");
+        let reply = project_reply(&mut pair.service, &mut pair.log, OTHER);
+        assert_eq!(reply["ok"], answer == "once", "{reply}");
+        starts_chosen_copy(&mut pair, 1 + i64::from(answer == "once"));
+    }
+}
+
+#[test]
+fn a_chosen_copy_still_starts_when_the_person_gives_other_work_directly() {
+    let mut pair = preparing_chosen_copy();
+    let mine = json!({"op":"delegate","thread":pair.caller,"turn":1,"key":"mine","assignments":[assign("fake")]});
+    let given = by_person(&mut pair, &mine);
+    assert!(given["tasks"][0]["child"].is_string(), "{given}");
+    starts_chosen_copy(&mut pair, 2);
+}
+
+#[test]
+fn a_chosen_copy_is_removed_when_the_choice_no_longer_stands() {
+    let mut pair = preparing_chosen_copy();
+    pair.db
+        .execute("UPDATE turns SET delegate=NULL WHERE thread_id=?1", [&pair.caller])
+        .unwrap();
+    pair.service.hold_copies_for_test(false);
+    refused(
+        &pair.next(),
+        "Lever couldn’t confirm the person’s choice of delegate. Nothing was sent. Give the work again.",
+    );
+    pair.nothing_left();
+    assert_eq!(pair.count("tasks"), 0);
+}
+
 #[test]
 fn a_copy_that_fails_refuses_its_assignment_and_what_comes_after_it_and_the_others_start() {
     let mut pair = project(FULL);

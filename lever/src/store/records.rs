@@ -218,10 +218,25 @@ pub(crate) enum TaskEvidence<'a> {
     Discussion(&'a str),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RefusedLimit {
+    pub target: TurnDelegate,
+    pub kept: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct AssignmentLimits {
+    pub report: Vec<TurnDelegate>,
+    pub ordinary: Vec<(String, RefusedLimit)>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
-    pub retried: bool,
+    pub replaced: bool,
+    pub(super) admission: i64,
+    pub(super) replacement: Option<i64>,
+    pub retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,
     pub target: TurnDelegate,
@@ -229,6 +244,43 @@ pub(crate) struct StandingChoice {
 }
 
 impl StandingChoice {
+    pub(super) fn set_access(target: &mut TurnDelegate, access: DelegateAccess) {
+        target.access = access;
+        if let Some(saved) = &mut target.saved {
+            for member in &mut saved.members {
+                member.access = access;
+                if access.limited() {
+                    member.mode = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn matches_limit(&self, limit: &TurnDelegate) -> bool {
+        if !limit.access.limited() {
+            return false;
+        }
+        let mut target = self.target.clone();
+        Self::set_access(&mut target, limit.access);
+        target == *limit
+    }
+
+    pub(crate) fn replaced_in_place(&self) -> bool {
+        self.replacement.is_some()
+    }
+
+    pub(super) fn limited_by(&self, other: &Self) -> bool {
+        other.replacement.is_none_or(|replaced| self.admission < replaced) && self.same_target(other)
+    }
+
+    pub(crate) fn retry_available(&self) -> bool {
+        !self.replaced && self.retry.is_none()
+    }
+
+    pub(crate) fn retried_by(&self, other: &Self) -> bool {
+        self.retry.as_deref() == Some(&other.task) && self.same_target(other)
+    }
+
     fn machine(&self) -> Option<&MachineId> {
         self.remote.as_ref().map(|view| &view.machine().id)
     }
@@ -300,6 +352,11 @@ pub(crate) struct ResolvedRole {
     pub text: String,
 }
 
+pub(crate) struct Replacement {
+    pub index: usize,
+    pub in_place: bool,
+}
+
 #[derive(serde::Serialize)]
 pub(crate) struct DelegateGroup {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -334,9 +391,13 @@ pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub replaces: Vec<String>,
     #[serde(skip)]
-    pub retries: Vec<String>,
+    pub replacements: BTreeMap<String, Replacement>,
     #[serde(skip)]
-    pub unapproved: BTreeMap<usize, Option<TurnDelegate>>,
+    pub retries: BTreeMap<usize, String>,
+    #[serde(skip)]
+    pub unapproved: BTreeMap<usize, Option<RefusedLimit>>,
+    #[serde(skip)]
+    pub reassigned_limits: Vec<(String, RefusedLimit)>,
     #[serde(skip)]
     pub message_choice: Option<(u64, Box<TurnDelegate>)>,
 }
@@ -362,8 +423,10 @@ impl From<DelegateRequest> for DelegateGroup {
             report: request.report,
             assignments: request.assignments,
             replaces: Vec::new(),
-            retries: Vec::new(),
+            replacements: BTreeMap::new(),
+            retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
+            reassigned_limits: Vec::new(),
             message_choice: None,
         }
     }
@@ -450,8 +513,10 @@ impl DelegateGroup {
             alternatives: false,
             history: None,
             replaces: Vec::new(),
-            retries: Vec::new(),
+            replacements: BTreeMap::new(),
+            retries: BTreeMap::new(),
             unapproved: BTreeMap::new(),
+            reassigned_limits: Vec::new(),
             message_choice: None,
         }
     }
