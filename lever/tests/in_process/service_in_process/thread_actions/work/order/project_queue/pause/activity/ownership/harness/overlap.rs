@@ -121,6 +121,7 @@ fn a_personal_job_can_schedule_again_after_a_nested_report() {
         (OwnTurnSource::Callback, false),
         (report(1), false),
         (report(2), true),
+        (report(3), false),
         (OwnTurnSource::Scheduled, true),
     ] {
         let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
@@ -154,6 +155,20 @@ fn a_personal_report_can_schedule_before_or_during_an_assignment_continuation() 
     for resumed in [false, true] {
         let (plan, middle, child) = direct_turn_between_reports();
         check_personal_report(plan, &middle, &child, 2, resumed);
+    }
+}
+
+#[test]
+fn a_report_from_a_personal_tasks_result_keeps_its_own_timer_and_events() {
+    for resumed in [false, true] {
+        let (mut plan, middle, child) = direct_turn_between_reports();
+        let (personal, _) = plan.working.child_of(&middle, "second", &assign("fake"));
+        plan.working.finishes(&middle, 2);
+        plan.working.finishes(&personal, 1);
+        assert!(plan.working.prompt_in(&middle, 3).is_some());
+        assert_eq!(plan.working.pair.count("turns WHERE origin='task-result'"), 1);
+        assert_eq!(plan.row(0)["child"]["turn"], 1);
+        check_personal_report(plan, &middle, &child, 3, resumed);
     }
 }
 
