@@ -3647,10 +3647,11 @@ Apply these rules at each step of a
   remember which waiting prompt the person selected. Retrying that
   numbered Stop after the report ends leaves the other goal’s queue
   alone. A goal Stop leaves a later thread Stop free to drop the queue.
-  A session cancellation covers the prompt restored after a report
-  and the replies held back by that Stop. When a run ends without a
+  A session cancellation covers the current report, its waiting
+  prompt and the replies held back by that Stop. Either turn can
+  finish first. A report that starts later gets its own cancellation
+  and leaves the prompt’s Stop intact. When a run ends without a
   hold, another turn can still ask the idle parent to stop.
-  A new prompt or report gets its own cancellation.
 - **Recover the outcome separately from cleanup.** Record Stop for the
   affected working turns and subagents before replying. A subagent can
   outlive its turn. Keep each completed outcome. On harness loss,

@@ -1163,7 +1163,7 @@ impl TurnTracker {
                 .filter(|prompt| matches!(prompt.dispatch, TurnDispatch::PromptInFlight { .. }));
             let held = self.stop_held(thread_id);
             if let Some(launches) = self.launches.get_mut(thread_id) {
-                launches.parent_finished(parent.turn, restored.map(|prompt| prompt.turn), held);
+                launches.parent_finished(restored.map(|prompt| prompt.turn), held);
             }
         }
         if let Some(waiting) = waiting {
@@ -3439,8 +3439,13 @@ impl Service {
         if self.thread_harness(thread).is_none() {
             return;
         }
+        let waiting = self
+            .turns
+            .working_turn(thread)
+            .and_then(WorkingTurn::waiting_prompt)
+            .map(|prompt| prompt.turn);
         let launches = self.turns.launches.entry(thread.into()).or_default();
-        if let Some(stop) = launches.cancel_parent(whole_thread, turn)
+        if let Some(stop) = launches.cancel_parent(whole_thread, turn, waiting)
             && let Some(harness) = self.thread_harness_mut(thread)
         {
             match stop {

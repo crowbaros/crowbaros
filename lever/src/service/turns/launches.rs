@@ -10,7 +10,7 @@ pub(super) enum ParentStop {
 #[derive(Default)]
 pub(super) struct SessionLaunches {
     cancelled: Option<ParentStop>,
-    previous_session_stop: Option<u64>,
+    cancelled_turns: HashSet<u64>,
     pub(super) scoped_prompt: Option<u64>,
     pub(super) root: Option<u64>,
     calls: HashMap<u64, LaunchSender>,
@@ -48,8 +48,7 @@ impl Source {
 
 impl SessionLaunches {
     pub(super) fn reset_parent(&mut self, turn: Option<u64>, waiting: Option<u64>) {
-        self.previous_session_stop =
-            waiting.filter(|prompt| self.root == Some(*prompt) && self.cancelled == Some(ParentStop::Session));
+        self.cancelled_turns.retain(|turn| Some(*turn) == waiting);
         self.root = turn;
         self.cancelled = None;
         if turn.is_none() {
@@ -57,21 +56,24 @@ impl SessionLaunches {
         }
     }
 
-    pub(super) fn parent_finished(&mut self, turn: u64, restored: Option<u64>, held: bool) {
+    pub(super) fn parent_finished(&mut self, restored: Option<u64>, held: bool) {
         if let Some(prompt) = restored {
             self.root = Some(prompt);
-            if self.previous_session_stop == Some(prompt) {
-                self.cancelled = Some(ParentStop::Session);
-            }
         }
-        if !held && (restored.is_none() || self.cancelled == Some(ParentStop::Report)) {
-            self.previous_session_stop = (self.cancelled == Some(ParentStop::Session)).then_some(turn);
-            self.cancelled = None;
+        if !held {
+            self.cancelled = restored
+                .is_some_and(|turn| self.cancelled_turns.contains(&turn))
+                .then_some(ParentStop::Session);
         }
     }
 
-    pub(super) fn cancel_parent(&mut self, whole_thread: bool, turn: Option<u64>) -> Option<ParentStop> {
-        if turn.is_some() && turn == self.previous_session_stop {
+    pub(super) fn cancel_parent(
+        &mut self,
+        whole_thread: bool,
+        turn: Option<u64>,
+        waiting: Option<u64>,
+    ) -> Option<ParentStop> {
+        if turn.is_some_and(|turn| self.cancelled_turns.contains(&turn)) {
             return None;
         }
         let next = match (self.cancelled, whole_thread) {
@@ -79,6 +81,10 @@ impl SessionLaunches {
             (_, true) => ParentStop::Session,
             (None, false) => ParentStop::Report,
         };
+        if next == ParentStop::Session {
+            self.cancelled_turns.extend(self.root);
+            self.cancelled_turns.extend(waiting);
+        }
         self.cancelled = Some(next);
         Some(next)
     }
