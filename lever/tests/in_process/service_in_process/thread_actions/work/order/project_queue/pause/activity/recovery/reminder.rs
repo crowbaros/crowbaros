@@ -232,6 +232,61 @@ fn a_check_from_before_pause_cannot_release_a_new_check_on_the_same_turn() {
     sent(&mut plan, &child);
 }
 
+fn promote_reminder(plan: &mut Plan, child: &str) {
+    let task = plan.working.task_id(child);
+    let reply = by_person(&mut plan.working.pair, &json!({"op":"promote","thread":child,"task":task}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert!(recipients(plan).is_empty());
+}
+
+#[test]
+fn making_the_recipient_independent_requires_a_fresh_check_on_the_same_turn() {
+    for changed_mode in [false, true] {
+        let (mut plan, child, mut old) = checking();
+        promote_reminder(&mut plan, &child);
+        old(&mut plan);
+        assert_eq!(plan.working.turn_state(&child, 2), "working");
+        let mut fresh = hold(&mut plan, &child);
+        old(&mut plan);
+        assert!(recipients(&plan).is_empty());
+        if changed_mode {
+            let pair = &mut plan.working.pair;
+            pair.harness.set_session_mode(&child, "ask-first");
+            pair.service.on_harness_readable(&mut pair.log);
+        }
+        fresh(&mut plan);
+        fresh(&mut plan);
+        if changed_mode {
+            assert!(recipients(&plan).is_empty());
+            survives(plan, &child, "failed", Unsent);
+        } else {
+            sent(&mut plan, &child);
+            survives(plan, &child, "interrupted", Recorded);
+        }
+    }
+}
+
+#[test]
+fn the_independent_recipient_keeps_the_unsent_claim_on_either_side_of_restart() {
+    for promote_first in [true, false] {
+        let (mut plan, child, _held) = checking();
+        if promote_first {
+            promote_reminder(&mut plan, &child);
+        }
+        plan = crash(plan);
+        if !promote_first {
+            promote_reminder(&mut plan, &child);
+        }
+        plan.wake();
+        assert_eq!(plan.working.turn_state(&child, 2), "working");
+        evidence(&plan, &child, Unsent);
+        assert!(recipients(&plan).is_empty());
+        open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        sent(&mut plan, &child);
+        survives(plan, &child, "interrupted", Recorded);
+    }
+}
+
 #[test]
 fn a_replacement_or_revocation_refuses_the_original_turn() {
     for change in ["revoke", "revoke-at-restart", "rebind", "replace"] {
