@@ -2014,6 +2014,7 @@ fn a_first_message_held_for_access_stays_with_a_reason_when_the_check_fails_or_t
         "remembered",
         "last pick",
         "default",
+        "kind",
     ];
     for (changed, reopened) in changes
         .into_iter()
@@ -2062,6 +2063,10 @@ fn a_first_message_held_for_access_stays_with_a_reason_when_the_check_fails_or_t
                             .remembered_modes
                             .insert("coding".into(), "full-access".into());
                     }
+                    "kind" => {
+                        settings.instances =
+                            vec![crate::agent::tests::harness_instance("coding", "claude-code", "Coding")];
+                    }
                     _ => settings.last_pick.model = Some("acme/large".into()),
                 }
                 ctrl.handle_event(AgentEvent::Instances(settings))
@@ -2074,9 +2079,13 @@ fn a_first_message_held_for_access_stays_with_a_reason_when_the_check_fails_or_t
         }
         no_start(&codex_offers(&mut ctrl, &["read-only", "full-access"]));
         assert_eq!(ctrl.current_draft(), "Check this", "{changed}");
-        if !matches!(changed, "failed" | "error" | "disconnected") {
+        if changed != "disconnected" {
+            let reason = match changed {
+                "failed" | "error" => "Codex did not answer.",
+                _ => "again",
+            };
             assert!(
-                ctrl.state().error().is_some_and(|e| e.contains("again")),
+                ctrl.state().error().is_some_and(|e| e.contains(reason)),
                 "{changed}, reopened: {reopened}"
             );
             ctrl.handle_intent(AgentIntent::DraftChanged("Check this now".into()));

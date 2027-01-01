@@ -1376,8 +1376,11 @@ impl AgentController {
         {
             self.refuse(why, &mut effects);
         }
-        if let Some(why) = failed_start.filter(|_| self.state.error().is_none()) {
-            self.refuse(why, &mut effects);
+        if let Some(why) = failed_start {
+            self.fetches.refuse_start();
+            if self.state.error().is_none() {
+                self.refuse(why, &mut effects);
+            }
         } else if self.fetches.cancel_stale_start(&self.state) {
             self.refuse(
                 "The available choices changed. Check them and send again.".into(),

@@ -1782,7 +1782,8 @@ impl AgentState {
                     let prev = self.instances.iter().find(|p| p.config.id == next.config.id);
                     let offer_changed = match prev {
                         Some(old) => {
-                            old.config.models != next.config.models
+                            old.config.kind != next.config.kind
+                                || old.config.models != next.config.models
                                 || old.config.free_hosted_models != next.config.free_hosted_models
                                 || old.config.program != next.config.program
                                 || old.config.config_dir != next.config.config_dir

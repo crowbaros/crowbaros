@@ -464,8 +464,12 @@ impl CatalogFetches {
         stale
     }
 
-    /// Whether the message in the box was held back because what it would
-    /// start with changed, and the person has done nothing since.
+    pub(super) fn refuse_start(&mut self) {
+        self.start_refused = true;
+    }
+
+    /// Whether the message in the box was held back, and the person has done
+    /// nothing since.
     pub(super) fn start_refused(&self) -> bool {
         self.start_refused
     }
