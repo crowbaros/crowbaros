@@ -426,7 +426,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM reminder_attempts WHERE turn=t.id AND attempted)
            AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
          CREATE TEMP VIEW unsent_reminders AS
-         SELECT a.*,t.thread_id,t.turn_number,t.message FROM turns t JOIN reminder_attempts a ON a.turn=t.id
+         SELECT a.*,t.thread_id,t.turn_number,t.message,
+                EXISTS (SELECT 1 FROM promotions p JOIN threads h ON h.id=p.child_thread
+                        WHERE p.child_thread=t.thread_id AND p.task_id=a.task AND p.child_turn=a.assigned
+                          AND p.limited_to='parent' AND p.instance=h.harness_instance AND p.cwd=h.cwd
+                          AND NOT h.archived AND NOT h.needs_handoff) AS independent
+         FROM turns t JOIN reminder_attempts a ON a.turn=t.id
          WHERE t.state='working' AND t.origin='wait' AND NOT t.prompted AND NOT a.attempted
            AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
          CREATE TEMP VIEW resumable_turns AS

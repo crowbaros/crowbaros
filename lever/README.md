@@ -1175,7 +1175,9 @@ keeps waiting unless it was stopped or needs the person to attach a Share
 again. In the latter case it fails. Lever also keeps a working turn for
 a one-time reminder on an ordinary local assignment if it can confirm
 that the reminder has not been sent. It checks the assignment, access
-and folders again before sending on that same turn.
+and folders again before sending on that same turn. If you made the
+teammate independent, Lever checks the saved promotion and the
+teammate’s own access.
 
 Other unfinished turns become `interrupted`. If Lever recorded its intent
 to send the reminder but could not confirm the call to the harness, a note
@@ -4835,6 +4837,9 @@ both](#access-of-a-delegate). In that case it asks first, and a Codex child
 only reads, until the person picks another mode.
 A waiting message that named more than the child keeps goes in the access the
 child keeps.
+A one-time reminder already waiting on a folder check stays on the same
+turn. Lever discards the old check and checks again with the child’s own
+access, even after a restart.
 A read-only child keeps its [read-only session](#read-only-sessions). Text
 follow-ups to a read-only child still require the person and the same session
 and project checks. They stay in the independent thread.
@@ -11931,8 +11936,10 @@ Each saved wait has Lever's `wait` ID, its `thread`, what it waits `on`
 `service_failed`, `notification_arrived`, `file_changed`, or `time`), `what` it
 waits on in words, its full `note` if it has one, whether it waits again after
 its turn (`repeat`), when it was `set` and how many `turns` it has started.
-When present, `held` says why it is held (`stop`, `moved`, `too-often` or
-`passed`), `next` says when a schedule comes and `came` means its event came
+When present, `held` says why it is held (`stop`, `moved`, `too-often`,
+`passed` or `assignment-changed`). The last means the original assignment
+is gone or changed and Lever won’t send the reminder.
+`next` says when a schedule comes and `came` means its event came
 and its turn has yet to start. The thread may be busy or a repeating wait
 may be inside the minute between turns. `set` and `next` are in seconds since
 1970. A reminder for a local time also carries `calendar` with its requested

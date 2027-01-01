@@ -7,7 +7,7 @@ use crate::harness::Failure;
 use crate::harness::task_failure::{INDEPENDENT, UNAVAILABLE};
 use crate::log::Log;
 use crate::project::ProjectError;
-use crate::service::reminder::{Effect, Event, Facts, Reminder, State};
+use crate::service::reminder::{Authority, Effect, Event, Facts, Reminder, State};
 use crate::service::wire::{Broadcast, store_failed};
 use crate::store::NextStart;
 use crowbar_protocol::lever::{FailureCause, StartFailure, TaskSummary};
@@ -336,7 +336,8 @@ impl Service {
             };
             if active.reminder.is_none() {
                 active.folder = saved.folder;
-                active.task_context = Some(TaskContext::FollowUp(Some(saved.owner.child.turn)));
+                active.task_context =
+                    (!saved.independent).then_some(TaskContext::FollowUp(Some(saved.owner.child.turn)));
                 active.reminder = Some(Box::new(Reminder {
                     owner: saved.owner,
                     wait: saved.wait_id,
@@ -349,32 +350,37 @@ impl Service {
     fn restored_session(&self, thread: &str, active: &WorkingTurn) -> Result<(String, Option<String>), Facts> {
         let storage = |_: String| Facts::Storage;
         let record = self.recorded();
-        record.reminder_authority(thread, active.turn)?;
+        let authority = record.reminder_authority(thread, active.turn)?;
         if record.assignment_paused(thread).map_err(storage)? {
             return Err(Facts::Paused);
         }
         let owner = &active.reminder.as_ref().ok_or(Facts::Missing)?.owner;
         let meta = record.meta(thread).map_err(storage)?.ok_or(Facts::Missing)?;
-        let Some((_, task)) = record
-            .request_assignment(&crowbar_protocol::lever::TaskChild {
-                thread: thread.to_owned(),
-                turn: active.turn,
-            })
-            .map_err(storage)?
-        else {
-            return Err(Facts::Withdrawn);
-        };
-        if task.id != owner.task
-            || task.child.as_ref() != Some(&owner.child)
-            || task.independent
-            || task.access.limited()
-            || task.instance != meta.harness_instance
-            || meta.working_turn != Some(active.turn)
+        if authority == Authority::Attached {
+            let Some((_, task)) = record
+                .request_assignment(&crowbar_protocol::lever::TaskChild {
+                    thread: thread.to_owned(),
+                    turn: active.turn,
+                })
+                .map_err(storage)?
+            else {
+                return Err(Facts::Withdrawn);
+            };
+            if task.id != owner.task
+                || task.child.as_ref() != Some(&owner.child)
+                || task.independent
+                || task.access.limited()
+                || task.instance != meta.harness_instance
+                || self.delegate_permission(&task.instance, Some(&[])).is_err()
+            {
+                return Err(Facts::Withdrawn);
+            }
+        }
+        if meta.working_turn != Some(active.turn)
             || meta.has_pending_move()
             || meta.needs_handoff
             || meta.mode != active.mode
             || meta.cwd != active.cwd
-            || self.delegate_permission(&task.instance, Some(&[])).is_err()
         {
             return Err(Facts::Withdrawn);
         }
@@ -388,7 +394,7 @@ impl Service {
             ProjectError::Storage(_) => Facts::Storage,
             _ => Facts::Moved,
         })?;
-        let access = if self.configured_access(&task.instance) {
+        let access = if self.configured_access(&meta.harness_instance) {
             if record
                 .access_config(thread)
                 .map_err(storage)?
@@ -406,7 +412,7 @@ impl Service {
         } else {
             None
         };
-        Ok((task.instance, access))
+        Ok((meta.harness_instance, access))
     }
 
     fn resume_reminder(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {

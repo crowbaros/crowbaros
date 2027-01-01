@@ -1,4 +1,5 @@
 use super::*;
+use crate::service::reminder::Authority;
 
 impl Service {
     fn checked_reminder_access(
@@ -7,9 +8,9 @@ impl Service {
         active: &WorkingTurn,
         folders: &FolderRules,
         result: &ProjectResult,
-    ) -> Result<(), Facts> {
+    ) -> Result<Authority, Facts> {
         let record = self.recorded();
-        record.reminder_authority(child, active.turn)?;
+        let authority = record.reminder_authority(child, active.turn)?;
         if result.unanswered {
             return Err(Facts::TimedOut);
         }
@@ -37,12 +38,12 @@ impl Service {
         ) || record
             .unchecked_assignment(child, active.turn)
             .map_err(|_| Facts::Storage)?
-            || active.parked_assignment().is_none()
+            || active.parked_assignment().is_some() != (authority == Authority::Attached)
             || self.limited_slot(child).is_some()
         {
             return Err(Facts::Withdrawn);
         }
-        Ok(())
+        Ok(authority)
     }
 
     pub(in crate::service) fn checked_reminder(
@@ -64,7 +65,10 @@ impl Service {
         } else {
             Err(Facts::Recheck)
         };
-        let session = access.map(|()| self.verified_delegate_session(child, active.into(), folders, result));
+        let session = access.map(|authority| match authority {
+            Authority::Attached => self.verified_delegate_session(child, active.into(), folders, result),
+            Authority::Independent => self.verified_promoted_reminder(child, active, result),
+        });
         let facts = match &session {
             Err(reason) => *reason,
             Ok(Ok(_)) => Facts::Current,

@@ -444,6 +444,23 @@ impl Service {
             Ok(Some(link)) => (link.mode.clone(), self.mode_alone(&link)),
             _ => Default::default(),
         };
+        let access = if mode != before
+            && self.turns.working_turn(child).is_some_and(|active| {
+                let prompt = active.waiting_prompt().unwrap_or(active);
+                prompt.reminder.is_some() && prompt.access.is_some()
+            }) {
+            match record.saved_access(child) {
+                Ok(saved) => {
+                    let Some(request) = saved.next_request(&mode, false) else {
+                        return refused("Check the thread’s access before making it independent.");
+                    };
+                    Some(request)
+                }
+                Err(err) => return storage(err),
+            }
+        } else {
+            None
+        };
         let over = match self.recorded().waiting_modes(child) {
             Ok(mut named) => {
                 named.retain(|named| *named != mode && !within(named, &mode));
@@ -471,7 +488,7 @@ impl Service {
             }
             Ok(mut broadcasts) => {
                 if task.is_some() {
-                    self.release_promoted_prompt(child);
+                    self.release_promoted_prompt(child, &mode, access);
                     if mode != before {
                         broadcasts.push(thread_updated(
                             child,
@@ -1040,13 +1057,18 @@ impl Service {
     }
 
     pub(super) fn task_session_available(&self, instance: &str, thread: &str, session: &str) -> bool {
+        self.check_task_session(instance, thread, session).unwrap_or(false)
+    }
+
+    fn check_task_session(&self, instance: &str, thread: &str, session: &str) -> Result<bool, String> {
+        if session.is_empty() || self.instance_has_harness_child(instance, session) {
+            return Ok(false);
+        }
         let (peers, key) = self.continuation_peers(instance);
         let store = self
             .session_store_key(&super::HarnessKey::Thread(thread.into()))
             .unwrap_or(&key);
-        !session.is_empty()
-            && !self.instance_has_harness_child(instance, session)
-            && self.recorded().task_session_available(thread, session, &peers, store)
+        self.recorded().task_session_available(thread, session, &peers, store)
     }
 
     pub(super) fn verify_task_recipient(
@@ -1057,26 +1079,45 @@ impl Service {
         folder: &CheckedFolder,
         evidence: TaskEvidence<'_>,
     ) -> Result<(), String> {
+        self.checked_task_recipient(thread, active, session, folder, evidence)
+            .map_err(|error| error.message().to_owned())
+    }
+
+    fn checked_task_recipient(
+        &self,
+        thread: &str,
+        active: &super::turns::WorkingTurn,
+        session: &str,
+        folder: &CheckedFolder,
+        evidence: TaskEvidence<'_>,
+    ) -> Result<(), ProjectError> {
         let record = self.recorded();
-        let invalid = "The parent session, folder or access changed before the tasks could be handed over.";
-        let parent = record.meta(thread)?.ok_or(invalid)?;
-        let instance = self.task_slot(thread).ok_or(invalid)?;
+        let invalid = || {
+            ProjectError::Refused("The parent session, folder or access changed before the tasks could be handed over.")
+        };
+        let parent = record
+            .meta(thread)
+            .map_err(ProjectError::Storage)?
+            .ok_or_else(invalid)?;
+        let instance = self.task_slot(thread).ok_or_else(invalid)?;
         let kind = self
             .instance_config(instance)
             .filter(|inst| inst.enabled)
-            .ok_or(invalid)?
+            .ok_or_else(invalid)?
             .kind;
-        let harness = self.thread_harness(thread).ok_or(invalid)?;
+        let harness = self.thread_harness(thread).ok_or_else(invalid)?;
         if active.unsaved
             || active.stop_asked.is_some()
             || record.stop_pending(Some(thread))
             || record.being_deleted(thread)
-            || record.archived(thread)?
+            || record.archived(thread).map_err(ProjectError::Storage)?
             || parent.working_turn != Some(active.turn)
             || parent.harness_instance != instance
             || active.cwd != folder.cwd
             || parent.cwd != folder.cwd
-            || !record.task_folder_matches(thread, folder, evidence)?
+            || !record
+                .task_folder_matches(thread, folder, evidence)
+                .map_err(ProjectError::Storage)?
             || parent.mode != active.mode
             || !super::sides::known(&active.mode)
             || harness.session_current_mode(session) != Some(&active.mode)
@@ -1084,14 +1125,16 @@ impl Service {
             || harness.thread_for_session(session) != Some(thread)
             || harness.is_subagent_session(session)
             || self.session_owned_or_loading_elsewhere(instance, thread, session)
-            || !self.task_session_available(instance, thread, session)
+            || !self
+                .check_task_session(instance, thread, session)
+                .map_err(ProjectError::Storage)?
         {
-            return Err(invalid.into());
+            return Err(invalid());
         }
         let pending = active.move_commit.as_ref().filter(|mc| !mc.committed);
         if active.is_handoff()
             && (pending.is_some() || active.carries_persons_goals() && active.handoff_pending)
-            && record.has_open_goals(thread)?
+            && record.has_open_goals(thread).map_err(ProjectError::Storage)?
         {
             let same_access = pending.is_none_or(|pending| {
                 let source = parent.pending_move.as_ref().and_then(|prior| prior.mode.as_deref());
@@ -1104,7 +1147,9 @@ impl Service {
                 })
             });
             if !same_access && pending.and_then(|p| p.from_kind).is_some_and(|old| old != kind) {
-                return Err("Lever can match only Auto or Full access across these harnesses. Select the original harness to keep your access.".into());
+                return Err(ProjectError::Refused(
+                    "Lever can match only Auto or Full access across these harnesses. Select the original harness to keep your access.",
+                ));
             }
             if !active.carries_persons_goals()
                 || !same_access
@@ -1112,13 +1157,19 @@ impl Service {
                 || self.access_now(thread, &parent.mode) != active.mode
                 || self.session_disputed(instance, session)
             {
-                return Err(
-                    "Choose a harness with the same access for this project or select the original harness.".into(),
-                );
+                return Err(ProjectError::Refused(
+                    "Choose a harness with the same access for this project or select the original harness.",
+                ));
             }
-            let moving = pending.is_some() || record.deferred_goal_move_matches(thread)?.is_some();
+            let moving = pending.is_some()
+                || record
+                    .deferred_goal_move_matches(thread)
+                    .map_err(ProjectError::Storage)?
+                    .is_some();
             if moving && !self.offers_main_tools(thread) {
-                return Err("This harness cannot identify the main session for project goals. Choose another harness or return to the original one.".into());
+                return Err(ProjectError::Refused(
+                    "This harness cannot identify the main session for project goals. Choose another harness or return to the original one.",
+                ));
             }
             if moving && parent.model.is_none()
                 || pending.is_some_and(|pending| parent.model != pending.to_model)
@@ -1128,7 +1179,9 @@ impl Service {
                     .is_some_and(|model| Some(model) != parent.model.as_ref())
                 || harness.session_current_model(session) != parent.model.as_deref()
             {
-                return Err("The harness did not confirm the chosen Model. Choose an available Model or return to the original harness.".into());
+                return Err(ProjectError::Refused(
+                    "The harness did not confirm the chosen Model. Choose an available Model or return to the original harness.",
+                ));
             }
         }
         let compatible = if let Some(pending) = pending {
@@ -1136,10 +1189,10 @@ impl Service {
         } else {
             parent.session_instance.as_deref() == Some(instance)
                 && parent.harness_session_id.as_deref() == Some(session)
-                && self.results_fit(thread, &parent)?
+                && self.results_fit(thread, &parent).map_err(ProjectError::Storage)?
         };
         if !compatible {
-            return Err(invalid.into());
+            return Err(invalid());
         }
         Ok(())
     }

@@ -1472,7 +1472,7 @@ impl Service {
             ReminderTarget::Assigned { owner, .. } => self
                 .recorded()
                 .reminder_authority(child, owner.child.turn)
-                .map(|()| self.automatic_folder(child, AutomaticWork::Reminder(check), checked)),
+                .map(|_| self.automatic_folder(child, AutomaticWork::Reminder(check), checked)),
             ReminderTarget::Withdrawn => Err(Facts::Withdrawn),
         };
         let (folder, facts) = match start_folder {
@@ -1570,7 +1570,7 @@ impl Service {
         let slot = self
             .recorded()
             .reminder_authority(child, turn)
-            .and_then(|()| self.activity_generation(child).ok_or(Facts::Missing));
+            .and_then(|_| self.activity_generation(child).ok_or(Facts::Missing));
         let slot = match slot {
             Ok(slot) => slot,
             Err(facts) => {

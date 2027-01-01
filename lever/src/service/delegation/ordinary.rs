@@ -114,7 +114,36 @@ impl Service {
             .slot_instance_id(&crate::service::HarnessKey::Thread(child.into()))
             .ok_or_else(changed)?;
         let assigned = self.verify_delegate_access(child, active, &instance, folders, result)?;
-        let harness = self.thread_harness(child).ok_or_else(changed)?;
+        self.confirmed_prompt_session(child, active, assigned, changed)
+    }
+
+    pub(in crate::service) fn verified_promoted_reminder(
+        &self,
+        child: &str,
+        active: &crate::service::turns::WorkingTurn,
+        result: &ProjectResult,
+    ) -> Result<String, RequestOutcome> {
+        let changed = || refused("The reminder’s session, folder or access changed. Nothing was sent.");
+        let assigned = active.reminder.as_ref().ok_or_else(changed)?.owner.child.turn;
+        let folder = result.folder().ok_or_else(changed)?;
+        self.delegate_directory(Some(child), &active.cwd, result)?;
+        let session = self.confirmed_prompt_session(child, active.into(), assigned, changed)?;
+        self.checked_task_recipient(child, active, &session, folder, TaskEvidence::Assignment(assigned))
+            .map_err(|error| match error {
+                super::ProjectError::Storage(message) => storage(message),
+                _ => changed(),
+            })?;
+        Ok(session)
+    }
+
+    fn confirmed_prompt_session(
+        &self,
+        child: &str,
+        active: DelegateSession<'_>,
+        assigned: u64,
+        changed: impl Fn() -> RequestOutcome,
+    ) -> Result<String, RequestOutcome> {
+        let harness = self.thread_harness(child).ok_or_else(&changed)?;
         let session = harness.session_for_thread(child).ok_or_else(changed)?;
         if harness.thread_for_session(session) != Some(child)
             || harness.is_subagent_session(session)

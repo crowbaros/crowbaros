@@ -285,11 +285,11 @@ impl WorkingTurn {
         }
     }
 
-    fn defer_reminder_check(&mut self) {
+    fn defer_reminder_check(&mut self, reason: Facts) {
         if let Some(reminder) = self.reminder.as_mut()
             && let State::Checking(check) = reminder.state
         {
-            reminder.advance(Event::Checked(check), Facts::Paused);
+            reminder.advance(Event::Checked(check), reason);
         }
     }
 
@@ -303,7 +303,7 @@ impl WorkingTurn {
                 return;
             }
             TurnDispatch::CheckingFolder => {
-                self.defer_reminder_check();
+                self.defer_reminder_check(Facts::Paused);
                 self.dispatch = TurnDispatch::ReadyForFolderCheck;
             }
             _ => {}
@@ -316,12 +316,16 @@ impl WorkingTurn {
         }
     }
 
-    fn release_follow_up(&mut self) -> Option<u64> {
+    fn release_follow_up(&mut self, mode: &str, access: Option<String>) -> Option<u64> {
         if let TurnDispatch::HarnessStarted { waiting, .. } = &mut self.dispatch {
-            return waiting.as_mut()?.release_follow_up();
+            return waiting.as_mut()?.release_follow_up(mode, access);
         }
         if self.reminder.is_some() {
-            return None;
+            self.defer_reminder_check(Facts::Recheck);
+            if self.mode != mode {
+                self.access = access;
+            }
+            mode.clone_into(&mut self.mode);
         }
         let checking = matches!(self.dispatch, TurnDispatch::CheckingFolder);
         match &mut self.task_context {
@@ -2772,9 +2776,14 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn release_promoted_prompt(&mut self, child: &str) {
+    pub(super) fn release_promoted_prompt(&mut self, child: &str, mode: &str, access: Option<String>) {
+        if let Some(request) = &access
+            && let Some(harness) = self.thread_harness_mut(child)
+        {
+            harness.prepare_access(request, None);
+        }
         if let Some(active) = self.turns.working_turn_mut(child)
-            && let Some(turn) = active.release_follow_up()
+            && let Some(turn) = active.release_follow_up(mode, access)
         {
             self.cancel_prompt_check(child, turn);
         }
@@ -5092,7 +5101,7 @@ impl Service {
                     | TurnDispatch::WaitingForModel
             ) {
                 self.forget_changes(thread_id, prompt.turn, log);
-                prompt.defer_reminder_check();
+                prompt.defer_reminder_check(Facts::Paused);
                 prompt.dispatch = TurnDispatch::WaitingForReport;
             }
             Some(Box::new(prompt))

@@ -291,11 +291,18 @@ fn a_late_access_report_cannot_widen_the_promoted_reminder() {
         configured: before,
     });
     assert_eq!(plan.working.text(mode, &child), limited);
+    let requested = plan.working.pair.harness.requested_access().unwrap();
+    assert!(requested.ends_with(&limited), "{requested}");
     old(&mut plan);
     assert!(recipients(&plan).is_empty());
     drive(&mut plan, "the child requests its own access", |p| {
-        p.working.pair.harness.calls().iter().any(
-        |call| matches!(call, RecordedCall::SetSessionMode { thread_id, mode, turn: Some(2), .. } if thread_id == &child && mode == &limited))
+        p.working.pair.harness.calls().iter().any(|call| {
+            matches!(
+                call,
+                RecordedCall::SetSessionMode { thread_id, mode, turn: Some(2), .. }
+                    if thread_id == &child && mode == &limited
+            )
+        })
     });
     plan.working.pair.selected(HarnessEvent::ModeSet {
         thread_id: child.clone(),
@@ -308,13 +315,17 @@ fn a_late_access_report_cannot_widen_the_promoted_reminder() {
 
 #[test]
 fn the_independent_recipient_needs_the_original_promotion_and_its_folder() {
-    for unavailable in [true, false] {
+    for unavailable in [
+        None,
+        Some(("promotions", "folder_id")),
+        Some(("ignored_sessions", "reason")),
+    ] {
         let (mut plan, child, _held) = checking();
         promote_reminder(&mut plan, &child);
         let mut fresh = hold(&mut plan, &child);
         let db = &plan.working.pair.db;
-        if unavailable {
-            db.execute_batch("ALTER TABLE promotions RENAME COLUMN folder_id TO unavailable")
+        if let Some((table, column)) = unavailable {
+            db.execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN {column} TO unavailable"))
                 .unwrap();
         } else {
             assert_eq!(
@@ -330,10 +341,10 @@ fn the_independent_recipient_needs_the_original_promotion_and_its_folder() {
         fresh(&mut plan);
         assert!(recipients(&plan).is_empty());
         evidence(&plan, &child, Unsent);
-        if unavailable {
+        if let Some((table, column)) = unavailable {
             let pair = &mut plan.working.pair;
             pair.db
-                .execute_batch("ALTER TABLE promotions RENAME COLUMN unavailable TO folder_id")
+                .execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN unavailable TO {column}"))
                 .unwrap();
             assert_eq!(plan.working.turn_state(&child, 2), "working");
             plan.working.pair.service.expire_reminder_retry_for_test(&child);

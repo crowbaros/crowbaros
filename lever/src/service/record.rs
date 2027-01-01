@@ -1064,10 +1064,14 @@ impl<'a> Recorded<'a> {
         self.store.task_folder_matches(thread, &folder.identity, evidence)
     }
 
-    pub(super) fn task_session_available(&self, thread: &str, session: &str, peers: &[String], key: &str) -> bool {
-        self.store
-            .task_session_available(thread, session, peers, key)
-            .unwrap_or(false)
+    pub(super) fn task_session_available(
+        &self,
+        thread: &str,
+        session: &str,
+        peers: &[String],
+        key: &str,
+    ) -> Result<bool, String> {
+        self.store.task_session_available(thread, session, peers, key)
     }
 
     pub(super) fn attachments_dir(&self, thread: &str) -> Option<std::path::PathBuf> {
@@ -1901,8 +1905,12 @@ impl<'a> Recorded<'a> {
                     .any(|parent| self.stop_pending(Some(parent))))
     }
 
-    pub(super) fn reminder_authority(&self, thread: &str, turn: u64) -> Result<(), super::reminder::Facts> {
-        use super::reminder::Facts;
+    pub(super) fn reminder_authority(
+        &self,
+        thread: &str,
+        turn: u64,
+    ) -> Result<super::reminder::Authority, super::reminder::Facts> {
+        use super::reminder::{Authority, Facts};
         let owners = self.store.authority_owners(thread, turn).map_err(|_| Facts::Storage)?;
         if self.turn_stop_asked(thread, turn) || owners.iter().any(|owner| owner.stopped) {
             return Err(Facts::Stopped);
@@ -1914,10 +1922,18 @@ impl<'a> Recorded<'a> {
         {
             return Err(Facts::Stopping);
         }
-        if owners.is_empty() || owners.iter().any(|owner| owner.superseded) {
+        if owners.is_empty() {
+            return self
+                .store
+                .promoted_reminder(thread, turn)
+                .map_err(|_| Facts::Storage)?
+                .then_some(Authority::Independent)
+                .ok_or(Facts::Withdrawn);
+        }
+        if owners.iter().any(|owner| owner.superseded) {
             return Err(Facts::Withdrawn);
         }
-        Ok(())
+        Ok(Authority::Attached)
     }
 
     pub(super) fn input_source(&self, thread: &str, turn: u64) -> Result<InputSource, String> {
@@ -4994,6 +5010,13 @@ impl<'a> Recorder<'a> {
             pending.confirmed_access = session
                 .filter(|sid| !sid.is_empty() && mode == active.mode && mode != crowbar_protocol::lever::CHOOSE_ACCESS)
                 .map(|sid| (sid.to_owned(), configured.to_owned()));
+            return Ok(None);
+        }
+        let prompt = active.waiting_prompt().unwrap_or(active);
+        if prompt.reminder.is_some()
+            && prompt.parked_assignment().is_none()
+            && !super::thread_access::within(mode, &prompt.mode)
+        {
             return Ok(None);
         }
         let previous = self.store.inherited_access(thread_id)?;

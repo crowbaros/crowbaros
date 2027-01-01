@@ -14,6 +14,7 @@ pub(crate) enum ReminderTarget {
 
 pub(crate) struct UnsentReminder {
     pub(crate) owner: AssignedTurn,
+    pub(crate) independent: bool,
     pub(crate) turn: u64,
     pub(crate) message: String,
     pub(crate) folder: Option<FolderFingerprint>,
@@ -66,7 +67,7 @@ impl Store {
     pub(crate) fn unsent_reminders(&self) -> Result<Vec<UnsentReminder>, String> {
         self.conn
             .prepare(
-                "SELECT task,thread_id,assigned,turn_number,message,folder,wait_id,
+                "SELECT task,thread_id,assigned,turn_number,message,folder,wait_id,independent,
                         EXISTS (SELECT 1 FROM held_access WHERE turn_id=r.turn)
                  FROM unsent_reminders r ORDER BY turn",
             )
@@ -85,12 +86,20 @@ impl Store {
                             message: row.get(4)?,
                             folder: row.get::<_, Option<[u8; 32]>>(5)?.map(FolderFingerprint),
                             wait_id: row.get(6)?,
-                            held_access: row.get(7)?,
+                            independent: row.get(7)?,
+                            held_access: row.get(8)?,
                         })
                     })?
                     .collect()
             })
             .map_err(|e| format!("Could not read unsent reminders. {e}"))
+    }
+
+    pub(crate) fn promoted_reminder(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM unsent_reminders WHERE thread_id=?1 AND turn_number=?2 AND independent")
+            .and_then(|mut query| query.exists(params![thread, turn as i64]))
+            .map_err(|e| format!("Could not check the reminder’s promotion. {e}"))
     }
 
     pub(crate) fn begin_reminder_dispatch(
@@ -106,19 +115,29 @@ impl Store {
         self.with_full_sync(|| -> Result<bool, ProjectError> {
             let transaction = self.conn.unchecked_transaction()?;
             let owners = self.authority_owners(thread, turn).map_err(ProjectError::Storage)?;
-            if owners.is_empty() || owners.iter().any(|current| current.superseded || current.stopped) {
+            if owners.iter().any(|current| current.superseded || current.stopped) {
                 return Ok(false);
             }
             let updated = transaction.execute(
                 "UPDATE reminder_attempts SET attempted=1
                  WHERE wait_id=?5 AND task=?3 AND assigned=?4 AND NOT attempted
                    AND turn IN (
-                     SELECT r.turn FROM unsent_reminders r JOIN task_input_turns i ON i.turn=r.turn
-                     JOIN tasks t ON t.id=i.task JOIN threads h ON h.id=t.child_thread
-                     WHERE r.thread_id=?1 AND r.turn_number=?2 AND i.task=?3
-                       AND t.child_thread=?1 AND t.child_turn=?4 AND t.limited_to='parent' AND NOT h.archived
+                     SELECT r.turn FROM unsent_reminders r
+                     WHERE r.thread_id=?1 AND r.turn_number=?2
+                       AND (r.independent OR (?6 AND EXISTS (
+                         SELECT 1 FROM task_input_turns i JOIN tasks t ON t.id=i.task
+                         JOIN threads h ON h.id=t.child_thread
+                         WHERE i.turn=r.turn AND i.task=?3 AND t.child_thread=?1 AND t.child_turn=?4
+                           AND t.limited_to='parent' AND NOT h.archived)))
                        AND NOT EXISTS (SELECT 1 FROM paused_assignments WHERE child_thread=?1))",
-                params![thread, turn as i64, owner.task, owner.child.turn as i64, wait_id],
+                params![
+                    thread,
+                    turn as i64,
+                    owner.task,
+                    owner.child.turn as i64,
+                    wait_id,
+                    !owners.is_empty()
+                ],
             )?;
             transaction.commit()?;
             Ok(updated == 1)

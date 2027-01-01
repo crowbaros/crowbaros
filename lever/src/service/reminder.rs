@@ -5,6 +5,12 @@ mod proofs;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Authority {
+    Attached,
+    Independent,
+}
+
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Check {
