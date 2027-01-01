@@ -7,9 +7,19 @@ fn crash(plan: Plan) -> Plan {
     reopen(plan, HarnessKind::OpenCode, |_| {})
 }
 
-fn reopen(mut plan: Plan, kind: HarnessKind, before_restore: impl FnOnce(&rusqlite::Connection)) -> Plan {
+fn reopen(plan: Plan, kind: HarnessKind, before_restore: impl FnOnce(&rusqlite::Connection)) -> Plan {
+    restart(plan, kind, |_| {}, before_restore)
+}
+
+fn restart(
+    mut plan: Plan,
+    kind: HarnessKind,
+    before_open: impl FnOnce(&rusqlite::Connection),
+    before_restore: impl FnOnce(&rusqlite::Connection),
+) -> Plan {
     let mut pair = plan.working.pair;
     drop(pair.service);
+    before_open(&pair.db);
     let store = Store::open(std::path::Path::new(pair.db.path().unwrap()), unix_now()).unwrap();
     before_restore(&pair.db);
     pair.harness = FakeHarnessHandle::new(full_capabilities());
@@ -1945,5 +1955,84 @@ fn a_skipped_stop_cannot_release_an_unsent_reminder_after_restart() {
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'stopping_turn:*'"), 1);
     restore_writes(&plan);
     history_returns(&mut plan, &child);
+    survives(plan, &child, "stopped", Unsent);
+}
+
+fn retry_skipped_recovery(plan: Plan, kind: HarnessKind) -> Plan {
+    assert!(recipients(&plan).is_empty());
+    let mut plan = restart(
+        plan,
+        kind,
+        |db| {
+            let path = std::path::Path::new(db.path().unwrap());
+            let error = Store::open(path, unix_now())
+                .err()
+                .expect("incomplete recovery cannot open the store");
+            assert!(error.contains("reminder"), "{error}");
+            db.execute_batch("DROP TRIGGER fail_reminder").unwrap();
+        },
+        |_| {},
+    );
+    plan.wake();
+    assert!(recipients(&plan).is_empty());
+    plan
+}
+
+#[test]
+fn recovery_retries_a_skipped_stop_before_showing_the_turn() {
+    let (plan, child) = scheduled_claim(true, false);
+    let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
+    skip_write(
+        &plan,
+        "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
+    );
+    let reply = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    history_returns(&mut plan, &child);
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'stopping_turn:*'"), 1);
+    let plan = retry_skipped_recovery(plan, HarnessKind::OpenCode);
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'stopping_turn:*'"), 0);
+    assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+    survives(plan, &child, "stopped", Unsent);
+}
+
+#[test]
+fn recovery_retries_a_skipped_uncertain_ending_or_note_before_showing_the_turn() {
+    for operation in [
+        "INSERT ON notes WHEN NEW.id GLOB 'note-reminder-*'",
+        "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='interrupted'",
+    ] {
+        let (mut plan, child, mut check) = checking();
+        plan.working.pair.service.interrupt_reminder_after_intent_for_test();
+        check(&mut plan);
+        evidence(&plan, &child, Uncertain);
+        skip_write(&plan, operation);
+        let mut plan = retry_skipped_recovery(plan, HarnessKind::OpenCode);
+        let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
+        let turn = &history["turns"][1];
+        assert_eq!(turn["state"], "interrupted");
+        assert_eq!(turn["notes"][0]["text"], UNCERTAIN);
+        survives(plan, &child, "interrupted", Uncertain);
+    }
+}
+
+#[test]
+fn recovery_retries_a_skipped_withdrawal_before_showing_the_choice() {
+    let (plan, child, request) = retired_choice(true);
+    let mut plan = without_history(plan, HarnessKind::ClaudeCode, &child);
+    skip_write(
+        &plan,
+        "UPDATE OF state ON requests WHEN NEW.kind='choose-access' AND NEW.state='withdrawn'",
+    );
+    let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child,"turn":2}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    history_returns(&mut plan, &child);
+    assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+    let mut plan = retry_skipped_recovery(plan, HarnessKind::ClaudeCode);
+    let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
+    assert_eq!(history["turns"][1]["requests"][0]["state"], "withdrawn");
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"ask-first"});
+    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "no-request");
+    assert!(recipients(&plan).is_empty());
     survives(plan, &child, "stopped", Unsent);
 }
