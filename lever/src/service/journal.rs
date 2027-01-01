@@ -823,6 +823,7 @@ mod tests {
             child: assignment("middle"),
             open: true,
             interrupted_on_hold: false,
+            superseded: false,
             stopped: false,
             stops_with_task: true,
             stops_with_parent_turn: true,

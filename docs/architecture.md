@@ -4201,13 +4201,18 @@ from what [Lever supports today](../lever/README.md#delegate).
   the parent advances on the same assignment, check again as needed.
   A pause or the harness starting its own turn invalidates a pending
   check. Recheck on resume. A pending Stop blocks the work it covers.
-  A replacement or withdrawn access ends the attempt.
+  A replacement, a retry on the attached chain or withdrawn access ends
+  the attempt. The service verifies the session's access and Model, any
+  inherited notes and the availability of private inputs. It supplies
+  these facts to the decision and preserves the reason for a refusal.
 
   Only a successful [conditional write](../lever/src/store/waits/reminders.rs)
   of intent lets the service call the harness. Make that write after the
-  final guards, immediately before the call. On return, save the prompted
-  receipt separately. If that write fails, the journal retries only the
-  receipt. At startup, recheck a working claim with no intent or Stop.
+  final guards, immediately before the call. Only then mark the turn's
+  event baseline and begin tracking the prompt. On return, save the
+  prompted receipt separately. If that write fails, the journal retries
+  only the receipt. At startup, recheck a working claim with no intent or
+  Stop. Explain a delay if the harness is unavailable.
   Intent without a receipt puts a note about uncertain delivery in the
   thread. Keep the turn's ending separate. Neither that attempt nor a
   recorded dispatch sends again on restart. A receipt establishes a call

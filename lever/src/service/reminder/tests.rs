@@ -108,6 +108,7 @@ fn each_guard_requires_current_evidence_and_preserves_the_reason() {
     for (state, event) in [
         (Checking(ADMISSION), Checked(ADMISSION)),
         (Unsent(2), Resume(2)),
+        (Unsent(2), Event::CheckBlocked(2)),
         (Checking(FRESH), Checked(FRESH)),
         (Preparing(FRESH), Prepared(FRESH)),
         (Writing(FRESH), Intent(FRESH)),

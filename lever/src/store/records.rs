@@ -68,6 +68,7 @@ pub(crate) struct InputOwner {
     pub stopped: bool,
     pub open: bool,
     pub interrupted_on_hold: bool,
+    pub superseded: bool,
     pub stops_with_task: bool,
     pub stops_with_parent_turn: bool,
 }

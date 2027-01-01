@@ -1,17 +1,15 @@
 use super::*;
 
 impl Service {
-    fn checked_reminder_session(
+    fn checked_reminder_access(
         &self,
         child: &str,
         active: &WorkingTurn,
         folders: &FolderRules,
         result: &ProjectResult,
-    ) -> Result<String, Facts> {
+    ) -> Result<(), Facts> {
         let record = self.recorded();
-        if active.stop_asked.is_some() {
-            return Err(Facts::Stopped);
-        }
+        record.reminder_authority(child, active.turn)?;
         if result.unanswered {
             return Err(Facts::TimedOut);
         }
@@ -20,9 +18,6 @@ impl Service {
             || record.assignment_paused(child).map_err(|_| Facts::Storage)?
         {
             return Err(Facts::Paused);
-        }
-        if record.desktop_stop_pending(child).map_err(|_| Facts::Storage)? {
-            return Err(Facts::Stopping);
         }
         if folders.revision != self.project_revision() {
             return Err(Facts::Recheck);
@@ -47,14 +42,7 @@ impl Service {
         {
             return Err(Facts::Withdrawn);
         }
-        self.verified_delegate_session(child, active.into(), folders, result)
-            .map_err(|outcome| {
-                if outcome.storage_failure() {
-                    Facts::Storage
-                } else {
-                    Facts::Withdrawn
-                }
-            })
+        Ok(())
     }
 
     pub(in crate::service) fn checked_reminder(
@@ -71,18 +59,24 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        let session = if self.activity_generation(child).map(|slot| (turn, slot)) == check.run {
-            self.checked_reminder_session(child, active, folders, result)
+        let access = if self.activity_generation(child).map(|slot| (turn, slot)) == check.run {
+            self.checked_reminder_access(child, active, folders, result)
         } else {
             Err(Facts::Recheck)
         };
-        let facts = session.as_ref().err().copied().unwrap_or(Facts::Current);
-        let effect = self.reminder_event(child, turn, Event::Checked(check), facts);
-        if effect == Effect::Prepare
-            && let Ok(session) = session
-        {
-            return self.send_ready_prompt(child, session, None, log);
+        let session = access.map(|()| self.verified_delegate_session(child, active.into(), folders, result));
+        let facts = match &session {
+            Err(reason) => *reason,
+            Ok(Ok(_)) => Facts::Current,
+            Ok(Err(outcome)) if outcome.storage_failure() => Facts::Storage,
+            Ok(Err(_)) => Facts::Withdrawn,
+        };
+        match (self.reminder_event(child, turn, Event::Checked(check), facts), session) {
+            (Effect::Prepare, Ok(Ok(session))) => self.send_ready_prompt(child, session, None, log),
+            (Effect::Refuse(reason), Ok(Err(outcome))) => {
+                self.fail_turn(child, turn, refusal(outcome.reply.as_ref(), reason.message()), log)
+            }
+            (effect, _) => self.reminder_blocked(child, turn, effect, log),
         }
-        self.reminder_blocked(child, turn, effect, log)
     }
 }

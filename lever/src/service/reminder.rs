@@ -31,6 +31,7 @@ pub(super) enum State {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Event {
     Start(Check),
+    CheckBlocked(u64),
     Checked(Check),
     Claimed(Check, Option<u64>),
     Prepared(Check),
@@ -101,6 +102,7 @@ pub(super) fn decide(state: State, event: Event, facts: Facts) -> (State, Effect
             Facts::Current => (state, StartSession),
             _ => blocked(Some(turn)),
         },
+        (Unsent(turn), CheckBlocked(current)) if turn == current && facts != Facts::Current => blocked(Some(turn)),
         (Unsent(turn), Start(check)) if check.run.is_some_and(|run| run.0 == turn) => (Checking(check), CheckFolder),
         (Preparing(expected), Prepared(check)) if expected == check => match facts {
             Facts::Current => (Writing(check), SaveIntent),

@@ -1563,8 +1563,16 @@ impl Service {
     }
 
     fn start_reminder_check(&mut self, child: &str, turn: u64, cwd: String, log: &mut Log) -> Vec<Broadcast> {
-        let Some(slot) = self.activity_generation(child) else {
-            return self.fail_turn(child, turn, Facts::Missing.message(), log);
+        let slot = self
+            .recorded()
+            .reminder_authority(child, turn)
+            .and_then(|()| self.activity_generation(child).ok_or(Facts::Missing));
+        let slot = match slot {
+            Ok(slot) => slot,
+            Err(facts) => {
+                let effect = self.reminder_event(child, turn, Event::CheckBlocked(turn), facts);
+                return self.reminder_blocked(child, turn, effect, log);
+            }
         };
         let check = self.turns.next_reminder_check(Some((turn, slot)));
         let Some(active) = self.turns.working_turn_mut(child) else {

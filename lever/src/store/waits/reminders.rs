@@ -1,5 +1,5 @@
 use super::{AssignedTurn, Store, WaitRecord};
-use crate::project::FolderFingerprint;
+use crate::project::{FolderFingerprint, ProjectError};
 use crowbar_protocol::lever::TaskChild;
 use rusqlite::{OptionalExtension, params};
 
@@ -25,7 +25,8 @@ impl Store {
         }
         self.conn
             .query_row(
-                "SELECT m.value,CASE WHEN t.replaced_turn IS NULL THEN t.child_turn END
+                "SELECT m.value,CASE WHEN t.replaced_turn IS NULL AND NOT EXISTS (
+                     SELECT 1 FROM meta WHERE key='task_retry:'||t.id) THEN t.child_turn END
                  FROM waits w JOIN threads h ON h.id=w.thread_id
                  JOIN meta m ON m.key='wait_source:'||w.id
                  LEFT JOIN tasks t ON t.id=m.value AND t.child_thread=w.thread_id
@@ -95,8 +96,13 @@ impl Store {
         if owner.child.thread != thread {
             return Ok(false);
         }
-        self.with_full_sync(|| {
-            self.conn.execute(
+        self.with_full_sync(|| -> Result<bool, ProjectError> {
+            let transaction = self.conn.unchecked_transaction()?;
+            let owners = self.authority_owners(thread, turn).map_err(ProjectError::Storage)?;
+            if owners.is_empty() || owners.iter().any(|current| current.superseded || current.stopped) {
+                return Ok(false);
+            }
+            let updated = transaction.execute(
                 "UPDATE reminder_attempts SET attempted=1
                  WHERE wait_id=?5 AND task=?3 AND assigned=?4 AND NOT attempted
                    AND turn IN (
@@ -104,15 +110,13 @@ impl Store {
                      JOIN tasks t ON t.id=i.task JOIN threads h ON h.id=t.child_thread
                      WHERE r.thread_id=?1 AND r.turn_number=?2 AND i.task=?3
                        AND t.child_thread=?1 AND t.child_turn=?4 AND t.limited_to='parent' AND NOT h.archived
-                       AND t.replaced_turn IS NULL AND NOT EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id)
-                       AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)
-                       AND NOT EXISTS (SELECT 1 FROM stopped_assignments WHERE id=t.id)
                        AND NOT EXISTS (SELECT 1 FROM paused_assignments WHERE child_thread=?1))",
                 params![thread, turn as i64, owner.task, owner.child.turn as i64, wait_id],
-            )
+            )?;
+            transaction.commit()?;
+            Ok(updated == 1)
         })
-        .map(|updated| updated == 1)
-        .map_err(|e| format!("Could not save the reminder before sending it. {e}"))
+        .map_err(|e| format!("Could not save the reminder before sending it. {}", e.message()))
     }
 
     pub(crate) fn reminder_receipt(

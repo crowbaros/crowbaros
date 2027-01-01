@@ -84,11 +84,6 @@ impl Service {
         fds
     }
 
-    /// Best-effort primes `thread_id`'s per-thread `crowbar_agent_context_v1`
-    /// watcher and establishes the turn's event baseline right before a turn's
-    /// prompt is dispatched, so windows opened early in the turn before the
-    /// first `wait(on: "window_opened")` call are captured rather than absorbed
-    /// into a late initial snapshot.
     pub(super) fn prime_turn_waits(&mut self, thread_id: &str) {
         self.drain_fulcrum_events();
         if !self.waits.thread_watchers.contains_key(thread_id)
@@ -101,6 +96,9 @@ impl Service {
         // Start watching Base's service report at turn start so in-turn waits see changes since the turn began.
         self.sync_machine_sources();
         self.drain_machine_sources();
+    }
+
+    pub(super) fn start_turn_waits(&mut self, thread_id: &str) {
         let primed = self.waits.thread_watchers.contains_key(thread_id);
         self.waits.on_turn_started(thread_id, primed);
     }

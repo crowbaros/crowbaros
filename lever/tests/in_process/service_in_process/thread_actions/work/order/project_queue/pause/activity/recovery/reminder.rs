@@ -432,7 +432,12 @@ fn a_failed_claim_leaves_the_same_occurrence_pending() {
 fn a_failed_intent_defers_the_call_until_a_fresh_check() {
     let (mut plan, child, mut check) = checking();
     fail_write(&plan, "UPDATE OF attempted ON reminder_attempts WHEN NEW.attempted");
+    let baseline = plan.working.pair.service.wait_baseline_before_event_for_test(&child);
     check(&mut plan);
+    assert_eq!(
+        plan.working.pair.service.wait_baseline_before_event_for_test(&child),
+        baseline
+    );
     assert!(
         std::fs::read_to_string(plan.working.pair._dir.0.join("lever.log"))
             .unwrap()
@@ -447,6 +452,10 @@ fn a_failed_intent_defers_the_call_until_a_fresh_check() {
     assert!(recipients(&plan).is_empty());
     retry(&mut plan);
     sent(&mut plan, &child);
+    assert_ne!(
+        plan.working.pair.service.wait_baseline_before_event_for_test(&child),
+        baseline
+    );
 }
 
 #[test]
@@ -687,8 +696,7 @@ fn a_failed_note_check_before_intent_retries_only_after_fresh_checks() {
 
 #[test]
 fn a_restored_reminder_explains_why_it_waits_for_the_harness() {
-    let (plan, child, _held) = checking();
-    let mut plan = crash(plan);
+    let (mut plan, child, _held) = checking();
     let enabled = |plan: &mut Plan, enabled: bool| {
         let request = json!({"op":"update-instance","instance":{
             "id":"fake","name":"Fake","kind":"opencode","program":"fake-harness","enabled":enabled
@@ -696,16 +704,57 @@ fn a_restored_reminder_explains_why_it_waits_for_the_harness() {
         let reply = by_person(&mut plan.working.pair, &request);
         assert_ne!(reply["reply"], "error", "{reply}");
     };
-    enabled(&mut plan, false);
-    plan.wake();
-    assert!(recipients(&plan).is_empty());
-    evidence(&plan, &child, Unsent);
-    assert_eq!(
-        plan.working.pair.count("notes WHERE plain_text LIKE '%switched off%'"),
-        1
-    );
+    for _ in 0..2 {
+        plan = crash(plan);
+        enabled(&mut plan, false);
+        plan.wake();
+        assert!(recipients(&plan).is_empty());
+        evidence(&plan, &child, Unsent);
+        let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
+        let notes = history["turns"][1]["notes"].as_array().unwrap();
+        assert_eq!(
+            notes
+                .iter()
+                .filter(|note| note["text"].as_str().is_some_and(|text| text.contains("switched off")))
+                .count(),
+            1,
+            "{history}"
+        );
+    }
     enabled(&mut plan, true);
     plan = crash(plan);
     open_on(&mut plan.working, &child, &child, FULL, MODEL);
     sent(&mut plan, &child);
+}
+
+#[test]
+fn a_pending_parent_cancellation_before_a_fresh_reminder_check() {
+    let (mut plan, middle, child) = nested_group();
+    let parent = plan.working.parent.clone();
+    let group = plan.row(0)["group"].clone();
+    due(&mut plan, &child);
+    let mut first = hold(&mut plan, &child);
+    plan.working.finishes(&middle, 1);
+    assert!(plan.working.prompt_in(&middle, 2).unwrap().contains("Answer 1"));
+    first(&mut plan);
+
+    fail_write(&plan, "UPDATE OF stopped ON task_groups WHEN NEW.stopped");
+    let reply = plan.working.calls_tool(&parent, "cancel_task", json!({"group":group}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    let pair = &mut plan.working.pair;
+    assert_eq!(pair.count("task_groups WHERE stopped"), 0);
+    pair.service.start_prompt_checks_for_test(&mut pair.log);
+    assert!(recipients(&plan).is_empty());
+    evidence(&plan, &child, Unsent);
+    let pending = plan.working.turn_state(&child, 2);
+
+    restore_writes(&plan);
+    drive(&mut plan, "the group Stop commits and the reminder ends", |p| {
+        p.working.pair.count("task_groups WHERE stopped") == 1 && p.working.turn_state(&child, 2) != "working"
+    });
+    assert!(recipients(&plan).is_empty());
+    let saved = plan.working.turn_state(&child, 2);
+    survives(plan, &child, &saved, Unsent);
+    assert_eq!((pending.as_str(), saved.as_str()), ("working", "stopped"));
 }

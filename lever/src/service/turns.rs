@@ -4180,17 +4180,24 @@ impl Service {
         }
     }
 
-    pub(super) fn check_goal_inputs(&mut self, thread: &str, turn: u64) -> Result<(), String> {
-        if !matches!(self.recorded().goal_inputs_visible(thread, turn), Ok(true)) {
-            return Err(self.record().hold_goal_dispatch(thread, turn, "goal-note"));
+    fn goal_input_hold(&self, thread: &str, turn: u64) -> Result<Option<&'static str>, String> {
+        if !self.recorded().goal_inputs_visible(thread, turn)? {
+            return Ok(Some("goal-note"));
         }
         if let Some(active) = self.turns.working_prompt(thread, turn)
             && let Some(spec) = active.wait_spec.as_deref()
             && !self.matches_wait_target(thread, spec, active.folder)
         {
-            return Err(self.record().hold_goal_dispatch(thread, turn, "goal-folder"));
+            return Ok(Some("goal-folder"));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    pub(super) fn check_goal_inputs(&mut self, thread: &str, turn: u64) -> Result<(), String> {
+        match self.goal_input_hold(thread, turn).unwrap_or(Some("goal-note")) {
+            Some(reason) => Err(self.record().hold_goal_dispatch(thread, turn, reason)),
+            None => Ok(()),
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -4239,15 +4246,14 @@ impl Service {
         }
     }
 
-    fn begin_reminder_dispatch(&mut self, thread: &str, turn: u64, session: &str, log: &mut Log) -> Effect {
-        let Some(State::Preparing(check)) = self
-            .turns
-            .working_turn(thread)
-            .and_then(|active| active.reminder.as_ref())
-            .map(|reminder| reminder.state)
-        else {
-            return Effect::Ignore;
-        };
+    fn begin_reminder_dispatch(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        check: Check,
+        session: &str,
+        log: &mut Log,
+    ) -> Effect {
         let facts = if self.activity_generation(thread).map(|slot| (turn, slot)) != check.run
             || self.thread_harness(thread).and_then(|h| h.session_for_thread(thread)) != Some(session)
         {
@@ -4281,8 +4287,12 @@ impl Service {
             return Vec::new();
         };
         let turn = active.turn;
-        let reminder = active.reminder.is_some();
-        let scoped = if reminder {
+        let reminder = match active.reminder.as_ref().map(|reminder| reminder.state) {
+            Some(State::Preparing(check)) => Some(check),
+            Some(_) => return Vec::new(),
+            None => None,
+        };
+        let scoped = if reminder.is_some() {
             false
         } else {
             if self.starting_own_turn(thread_id) || self.recorded().assignment_paused(thread_id) != Ok(false) {
@@ -4332,6 +4342,12 @@ impl Service {
                 .secrets()
                 .prompt_ready(thread_id, turn, &active.message, &active.mode)
             {
+                if let Some(check) = reminder {
+                    let effect = self.reminder_event(thread_id, turn, Event::Prepared(check), Facts::Missing);
+                    if !matches!(effect, Effect::Refuse(_)) {
+                        return self.reminder_blocked(thread_id, turn, effect, log);
+                    }
+                }
                 return self.fail_turn(thread_id, turn, reason, log);
             }
             (
@@ -4511,7 +4527,25 @@ impl Service {
         context_parts.extend(private_outcomes.as_ref().map(|(context, _)| context.as_str()));
         context_parts.extend(private_context.as_deref());
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
-        if !from_person && let Err(error) = self.check_goal_inputs(thread_id, turn) {
+        if let Some(check) = reminder {
+            let problem = self.goal_input_hold(thread_id, turn);
+            let facts = match problem {
+                Ok(None) => Facts::Current,
+                Ok(Some(_)) => Facts::Withdrawn,
+                Err(ref error) => {
+                    store_failed(log, error);
+                    Facts::Storage
+                }
+            };
+            if facts != Facts::Current {
+                let effect = self.reminder_event(thread_id, turn, Event::Prepared(check), facts);
+                if let (Effect::Refuse(_), Ok(Some(reason))) = (effect, problem) {
+                    let error = self.record().hold_goal_dispatch(thread_id, turn, reason);
+                    return self.fail_turn(thread_id, turn, error, log);
+                }
+                return self.reminder_blocked(thread_id, turn, effect, log);
+            }
+        } else if !from_person && let Err(error) = self.check_goal_inputs(thread_id, turn) {
             return self.fail_turn(thread_id, turn, error, log);
         }
         if (chosen_goal || continuation.is_some())
@@ -4530,15 +4564,10 @@ impl Service {
                 log,
             );
         }
-        // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);
-        self.begin_process_tracking(thread_id, turn);
-        if let Some(suggestion) = self.slot_suggestion_mut(&HarnessKey::Thread(thread_id.into())) {
-            suggestion.start(&session_id, turn, &message, from_person);
-        }
         let background = self.background_request(thread_id);
-        if reminder {
-            let effect = self.begin_reminder_dispatch(thread_id, turn, &session_id, log);
+        if let Some(check) = reminder {
+            let effect = self.begin_reminder_dispatch(thread_id, turn, check, &session_id, log);
             if effect != Effect::Send {
                 return self.reminder_blocked(thread_id, turn, effect, log);
             }
@@ -4546,6 +4575,11 @@ impl Service {
             if std::mem::take(&mut self.turns.interrupt_reminder) {
                 return Vec::new();
             }
+        }
+        self.start_turn_waits(thread_id);
+        self.begin_process_tracking(thread_id, turn);
+        if let Some(suggestion) = self.slot_suggestion_mut(&HarnessKey::Thread(thread_id.into())) {
+            suggestion.start(&session_id, turn, &message, from_person);
         }
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.send_prompt(

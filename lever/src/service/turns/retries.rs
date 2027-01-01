@@ -349,14 +349,9 @@ impl Service {
     fn restored_session(&self, thread: &str, active: &WorkingTurn) -> Result<(String, Option<String>), Facts> {
         let storage = |_: String| Facts::Storage;
         let record = self.recorded();
-        if active.stop_asked.is_some() {
-            return Err(Facts::Stopped);
-        }
+        record.reminder_authority(thread, active.turn)?;
         if record.assignment_paused(thread).map_err(storage)? {
             return Err(Facts::Paused);
-        }
-        if record.desktop_stop_pending(thread).map_err(storage)? {
-            return Err(Facts::Recheck);
         }
         let owner = &active.reminder.as_ref().ok_or(Facts::Missing)?.owner;
         let meta = record.meta(thread).map_err(storage)?.ok_or(Facts::Missing)?;
@@ -393,8 +388,6 @@ impl Service {
             ProjectError::Storage(_) => Facts::Storage,
             _ => Facts::Moved,
         })?;
-        self.resolve_send_instance(&task.instance, true, Some(&meta.harness_name))
-            .map_err(|_| Facts::Recheck)?;
         let access = if self.configured_access(&task.instance) {
             if record
                 .access_config(thread)
@@ -421,7 +414,15 @@ impl Service {
             return Vec::new();
         };
         let session = self.restored_session(thread, active);
-        let facts = session.as_ref().err().copied().unwrap_or(Facts::Current);
+        let unavailable = session
+            .as_ref()
+            .ok()
+            .and_then(|(instance, _)| self.resolve_send_instance(instance, true, None).err());
+        let facts = if unavailable.is_some() {
+            Facts::Busy
+        } else {
+            session.as_ref().err().copied().unwrap_or(Facts::Current)
+        };
         let effect = self.reminder_event(thread, turn, Event::Resume(turn), facts);
         match (effect, session) {
             (Effect::StartSession, Ok((instance, access))) => {
@@ -440,6 +441,13 @@ impl Service {
                 }
                 if reason == Facts::Storage {
                     store_failed(log, reason.message());
+                }
+                if let Some(message) = unavailable
+                    .as_ref()
+                    .and_then(|outcome| outcome.reply.as_ref())
+                    .and_then(|reply| reply.refusal_message())
+                {
+                    return self.record().reminder_waiting(thread, turn, message, log);
                 }
                 Vec::new()
             }

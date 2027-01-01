@@ -1901,6 +1901,25 @@ impl<'a> Recorded<'a> {
                     .any(|parent| self.stop_pending(Some(parent))))
     }
 
+    pub(super) fn reminder_authority(&self, thread: &str, turn: u64) -> Result<(), super::reminder::Facts> {
+        use super::reminder::Facts;
+        let owners = self.store.authority_owners(thread, turn).map_err(|_| Facts::Storage)?;
+        if self.turn_stop_asked(thread, turn) || owners.iter().any(|owner| owner.stopped) {
+            return Err(Facts::Stopped);
+        }
+        if owners
+            .iter()
+            .any(|owner| self.journal.input_stop_pending(self.store, owner))
+            || self.desktop_stop_pending(thread).map_err(|_| Facts::Storage)?
+        {
+            return Err(Facts::Stopping);
+        }
+        if owners.is_empty() || owners.iter().any(|owner| owner.superseded) {
+            return Err(Facts::Withdrawn);
+        }
+        Ok(())
+    }
+
     pub(super) fn input_source(&self, thread: &str, turn: u64) -> Result<InputSource, String> {
         if self.archived(thread)?
             || self.being_deleted(thread)
@@ -5220,6 +5239,19 @@ impl<'a> Recorder<'a> {
         }
         self.check_assignment_operation(thread_id, turn);
         broadcasts
+    }
+
+    pub(super) fn reminder_waiting(&mut self, thread: &str, turn: u64, reason: &str, log: &mut Log) -> Vec<Broadcast> {
+        let text = format!("The reminder is waiting. {reason}");
+        let text = self.turns.secrets().redact(thread, &text);
+        match self.store.has_note_on_turn(thread, Some(turn), &text) {
+            Ok(false) => self.note(thread, turn, "{}", &text, false, log),
+            Ok(true) => Vec::new(),
+            Err(error) => {
+                store_failed(log, &error);
+                Vec::new()
+            }
+        }
     }
 
     pub(super) fn has_note(&self, thread_id: &str, plain_text: &str) -> bool {
