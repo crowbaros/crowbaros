@@ -3008,9 +3008,14 @@ impl Service {
         let pending = requested_turn.and_then(|_| self.turns.pending_helpers.get(thread_id).cloned());
         let private_turn = if current { None } else { requested_turn };
         let mut broadcasts = self.close_private_requests(thread_id, private_turn, "stopped", log);
+        let reminder = self.turns.working_turn(thread_id).and_then(|active| {
+            let prompt = active.waiting_prompt().unwrap_or(active);
+            prompt.reminder.as_ref().map(|_| prompt.turn)
+        });
         broadcasts.extend(self.withdraw_requests(
             |w| {
                 w.thread_id == thread_id
+                    && !(w.target == RequestTarget::Access && reminder == Some(w.turn))
                     && requested_turn.is_none_or(|t| {
                         w.turn == t
                             && !w
@@ -4806,7 +4811,14 @@ impl Service {
         self.turns.shares_mut().turn_ended(thread_id, turn);
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = self.queue_can_follow(thread_id, turn, &state);
+        let stopped = state == TurnState::Stopped;
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
+        if stopped {
+            broadcasts.extend(self.withdraw_requests(
+                |w| w.target == RequestTarget::Access && w.thread_id == thread_id && w.turn == turn,
+                log,
+            ));
+        }
         broadcasts.extend(self.finish_ended_command_wait(thread_id, turn, log));
         broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
         if goes_on

@@ -2329,7 +2329,10 @@ impl Store {
             .conn
             .execute(
                 "UPDATE requests SET state = ?1, answer = ?2, questions = COALESCE(?4, questions) \
-                 WHERE id = ?3 AND state = 'waiting'",
+                 WHERE id = ?3 AND state = 'waiting'
+                   AND (?1<>'withdrawn' OR kind<>'choose-access' OR NOT EXISTS (
+                     SELECT 1 FROM unsent_reminders u
+                     WHERE u.thread_id=requests.thread_id AND u.turn_number=requests.turn_number))",
                 params![state.as_str(), answer, request_id, questions],
             )
             .map_err(|e| format!("could not end request: {e}"))?;
