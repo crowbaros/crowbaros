@@ -551,7 +551,6 @@ pub struct Store {
     path: PathBuf,
     state_identity: DirectoryIdentity,
     conn: connection::StoreConnection,
-    recovering_reminders: Vec<RecoveringReminder>,
 }
 
 impl Store {
@@ -623,28 +622,11 @@ impl Store {
 
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
         conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
-        let conn = connection::StoreConnection::new(conn)?;
+        let mut conn = connection::StoreConnection::new(conn)?;
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
-        let recovering_reminders = conn
-            .prepare(
-                "SELECT r.thread_id,r.turn_number,h.request_id FROM unsent_reminders r
-                 LEFT JOIN held_access h ON h.turn_id=r.turn ORDER BY r.turn",
-            )
-            .and_then(|mut query| {
-                query
-                    .query_map([], |row| {
-                        Ok(RecoveringReminder {
-                            thread: row.get(0)?,
-                            turn: row.get::<_, i64>(1)? as u64,
-                            request: row.get(2)?,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .map_err(|e| format!("Could not identify the reminders to recover. {e}"))?;
+        conn.collect_recovering_reminders()?;
         let store = Self {
-            recovering_reminders,
             path: database,
             state_identity,
             conn,
@@ -654,7 +636,7 @@ impl Store {
     }
 
     pub(crate) fn take_recovering_reminders(&mut self) -> Vec<RecoveringReminder> {
-        std::mem::take(&mut self.recovering_reminders)
+        self.conn.take_recovering_reminders()
     }
 
     pub(crate) fn start_checkpoints(&mut self) -> Result<(), String> {
