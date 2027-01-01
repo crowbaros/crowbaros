@@ -1575,7 +1575,8 @@ impl AgentState {
             || self.new_thread.settings != status.new_thread
             || self.settings_error != status.settings_error
             || (status.default_mode.is_some() && self.default_mode != status.default_mode);
-        let harness_came_up = !self.harness_started && status.harness_started && self.models.is_empty();
+        let harness_came_up =
+            !self.harness_started && status.harness_started && self.models.is_empty() && !self.modes_loading();
         self.lever_version = lever_version;
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;

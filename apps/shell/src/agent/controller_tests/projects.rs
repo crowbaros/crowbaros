@@ -1979,14 +1979,18 @@ fn a_first_message_waits_for_the_access_a_harness_sets_itself_and_then_goes() {
         let sent: Vec<_> = answered
             .iter()
             .filter_map(|effect| match effect {
-                AgentEffect::SendLeverCommand(AgentCommand::Send { thread, text, mode, .. }) => {
-                    Some((thread.as_deref(), text.as_str(), mode.as_deref()))
-                }
+                AgentEffect::SendLeverCommand(AgentCommand::Send {
+                    thread,
+                    instance,
+                    text,
+                    mode,
+                    ..
+                }) => Some((thread.as_deref(), instance.as_deref(), text.as_str(), mode.as_deref())),
                 _ => None,
             })
             .collect();
         if offered.len() == all.len() {
-            assert_eq!(sent, [(None, "Check this", None)], "{saved:?}");
+            assert_eq!(sent, [(None, Some("coding"), "Check this", None)], "{saved:?}");
             assert_eq!(
                 ctrl.state().shown_mode().as_deref(),
                 saved.or(Some(AccessMode::AUTO_ID))
@@ -2002,10 +2006,32 @@ fn a_first_message_waits_for_the_access_a_harness_sets_itself_and_then_goes() {
 
 #[test]
 fn a_first_message_held_for_access_stays_with_a_reason_when_the_check_fails_or_the_start_changes() {
-    for changed in ["failed", "disconnected", "mode", "remembered", "last pick"] {
+    let changes = [
+        "failed",
+        "error",
+        "disconnected",
+        "mode",
+        "remembered",
+        "last pick",
+        "default",
+    ];
+    for (changed, reopened) in changes
+        .into_iter()
+        .flat_map(|changed| [(changed, false), (changed, true)])
+    {
         let (mut ctrl, _) = codex_draft(Some("read-only"), false);
+        if reopened {
+            let draft = ctrl.render_snapshot().active_unsent.unwrap();
+            act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+            act(&mut ctrl, ThreadAction::OpenDraft(draft));
+            assert!(ctrl.state().destination_chosen() && ctrl.state().draft_project().is_none());
+        }
         no_start(&ctrl.handle_intent(AgentIntent::Enter));
-        assert!(ctrl.render_snapshot().checking_start);
+        assert!(ctrl.render_snapshot().checking_start, "{changed}, reopened: {reopened}");
+        assert_eq!(
+            ctrl.render_snapshot().send_blocker(),
+            Some("Checking access for this harness…")
+        );
         let mut settings = codex_settings(Some("read-only"));
         let told = match changed {
             "failed" => {
@@ -2020,7 +2046,13 @@ fn a_first_message_held_for_access_stays_with_a_reason_when_the_check_fails_or_t
                     }),
                 })
             }
+            "error" => ctrl.handle_event(AgentEvent::Error {
+                code: "harness".into(),
+                message: "Codex did not answer.".into(),
+                request: None,
+            }),
             "disconnected" => ctrl.handle_event(AgentEvent::Disconnected),
+            "default" => ctrl.handle_event(AgentEvent::DefaultMode("full-access".into())),
             _ => {
                 match changed {
                     "mode" => settings.new_thread.mode = Some("full-access".into()),
@@ -2037,21 +2069,48 @@ fn a_first_message_held_for_access_stays_with_a_reason_when_the_check_fails_or_t
         };
         no_start(&told);
         assert!(!ctrl.render_snapshot().checking_start, "{changed}");
-        match changed {
-            "failed" => assert_eq!(ctrl.state().error(), Some("Codex did not answer.")),
-            "disconnected" => {}
-            _ => assert!(ctrl.state().error().is_some_and(|e| e.contains("again")), "{changed}"),
+        if matches!(changed, "failed" | "error") {
+            assert_eq!(ctrl.state().error(), Some("Codex did not answer."));
         }
         no_start(&codex_offers(&mut ctrl, &["read-only", "full-access"]));
         assert_eq!(ctrl.current_draft(), "Check this", "{changed}");
+        if !matches!(changed, "failed" | "error" | "disconnected") {
+            assert!(
+                ctrl.state().error().is_some_and(|e| e.contains("again")),
+                "{changed}, reopened: {reopened}"
+            );
+            ctrl.handle_intent(AgentIntent::DraftChanged("Check this now".into()));
+            no_start(&codex_offers(&mut ctrl, &["read-only", "full-access"]));
+            assert_eq!(ctrl.state().error(), None, "{changed}");
+            ctrl.handle_event(AgentEvent::Error {
+                code: "harness".into(),
+                message: "Something else.".into(),
+                request: None,
+            });
+            assert!(ctrl.state().error().is_some());
+            no_start(&codex_offers(&mut ctrl, &["read-only", "full-access"]));
+            assert_eq!(ctrl.state().error(), None, "{changed}: an offer ends other errors");
+        }
     }
+}
+
+#[test]
+fn a_first_message_held_for_access_goes_though_the_harness_starts_meanwhile() {
     let (mut ctrl, _) = codex_draft(Some("read-only"), false);
     no_start(&ctrl.handle_intent(AgentIntent::Enter));
-    no_start(&ctrl.handle_event(AgentEvent::Instances(codex_settings(Some("read-only")))));
-    assert!(
-        ctrl.render_snapshot().checking_start,
-        "the same settings again change nothing"
-    );
+    let settings = codex_settings(Some("read-only"));
+    let started = StatusInfo {
+        harness_started: true,
+        harness_ids: vec!["coding".into()],
+        harnesses: vec!["Coding".into()],
+        new_thread: settings.new_thread.clone(),
+        ..status(true, true)
+    };
+    no_start(&ctrl.handle_event(AgentEvent::Instances(settings)));
+    no_start(&ctrl.handle_event(AgentEvent::Status(started)));
+    assert!(ctrl.render_snapshot().checking_start, "{:?}", ctrl.state().error());
+    let sent = codex_offers(&mut ctrl, &["read-only"]);
+    assert!(has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send { .. })));
 }
 
 fn codex_settings(mode: Option<&str>) -> crowbar_protocol::lever::InstancesSnapshot {
@@ -2080,6 +2139,11 @@ fn codex_draft(saved: Option<&str>, started: bool) -> (AgentController, Vec<Agen
         resume_error: None,
     });
     ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![],
+        vec![self::saved("one", "/work/Books")],
+        None,
+    ));
     let mut asked = ctrl.handle_event(AgentEvent::Instances(codex_settings(saved)));
     asked.extend(act(&mut ctrl, ThreadAction::New));
     ctrl.handle_intent(AgentIntent::DraftChanged("Check this".into()));

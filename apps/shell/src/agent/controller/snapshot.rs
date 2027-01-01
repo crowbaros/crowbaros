@@ -172,7 +172,7 @@ impl AgentRenderSnapshot {
 
     /// What a message held before its thread starts is waiting for.
     pub(crate) fn start_check(&self) -> &'static str {
-        if self.state.destination_chosen() {
+        if self.state.cwd().is_some() {
             "Checking choices for this folder…"
         } else {
             "Checking access for this harness…"

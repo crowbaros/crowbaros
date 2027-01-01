@@ -868,6 +868,10 @@ impl AgentController {
         }
         let mut resume_start = None;
         let mut failed_start = None;
+        let refusal = self
+            .fetches
+            .start_refused()
+            .then(|| self.state.error().map(str::to_owned));
         let mut resume_send = None;
         match &event {
             AgentEvent::Commands {
@@ -899,6 +903,9 @@ impl AgentController {
                 }
             }
             AgentEvent::Disconnected | AgentEvent::Error { .. } => {
+                if let AgentEvent::Error { message, .. } = &event {
+                    failed_start = self.fetches.checking_start().then(|| message.clone());
+                }
                 self.fetches.cancel_start();
                 self.fetches.commands_failed();
             }
@@ -1363,7 +1370,13 @@ impl AgentController {
         if is_error || is_disconnected {
             self.refresh_after_refusal(&mut effects);
         }
-        if let Some(why) = failed_start {
+        if let Some(why) = refusal.flatten()
+            && self.fetches.start_refused()
+            && self.state.error().is_none()
+        {
+            self.refuse(why, &mut effects);
+        }
+        if let Some(why) = failed_start.filter(|_| self.state.error().is_none()) {
             self.refuse(why, &mut effects);
         } else if self.fetches.cancel_stale_start(&self.state) {
             self.refuse(
