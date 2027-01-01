@@ -27,6 +27,9 @@ impl State {
     /// callbacks are destroyed too; `tell` says whether its client is still
     /// there to hear of it.
     pub(crate) fn destroy_surface(&mut self, id: SurfaceId, tell: bool) {
+        if tell {
+            self.answer_unmapped_frames(id);
+        }
         let root = self.root_of(id);
         let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root));
         let outputs = self.outputs_showing(root);

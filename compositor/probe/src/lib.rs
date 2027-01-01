@@ -115,7 +115,7 @@ pub struct Client {
     /// first.
     pub events: VecDeque<Event>,
     /// The callbacks that have come back.
-    done: Vec<u32>,
+    pub done: Vec<u32>,
     closed: bool,
     /// Globals this end bound once for its helpers.
     bound: HashMap<&'static str, u32>,

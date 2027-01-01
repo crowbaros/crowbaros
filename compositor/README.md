@@ -1681,7 +1681,7 @@ alike.
 | `src/idle_inhibit.rs` | Surfaces that keep their outputs from going idle while shown |
 | `src/activation.rs` | The window that answers the person's launch, and the token that names it |
 | `src/xdg_foreign.rs` | Windows one client exports and another makes its dialogs' parent |
-| `src/redraw.rs`, `src/draws.rs` | Drawing only on change, and the draws that are due, run once a turn, with the wait after each |
+| `src/redraw.rs`, `src/draws.rs` | Drawing only on change, and the draws that are due, run once a turn, with the wait after each. A surface that is unmapped has its waiting frame callbacks answered at once, since no draw will, and a client whose driver waits for one would hang when it shows again |
 | `src/explicit_sync.rs` | Commits that wait for their explicit acquire point or implicit dma-buf read fence, and release points |
 | `src/presentation.rs` | When each commit's content was shown |
 | `src/screencopy.rs` | Version 1 of wlr-screencopy, for the shell and the person's apps |

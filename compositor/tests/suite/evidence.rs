@@ -136,7 +136,7 @@ fn the_time_from_a_workspace_change_to_a_layers_next_drawing_is_kept() {
 }
 
 #[derive(Clone, Default)]
-struct FlipBackend {
+pub(crate) struct FlipBackend {
     inner: Arc<Mutex<FlipState>>,
 }
 

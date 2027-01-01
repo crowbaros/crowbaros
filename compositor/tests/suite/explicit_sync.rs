@@ -6,7 +6,7 @@
 //! in `src/state/mod.rs` covers, with no device, that a destroyed timeline is
 //! let go.
 
-use crate::common;
+use crate::{common, evidence::FlipBackend};
 
 use std::{
     os::fd::{AsFd, OwnedFd},
@@ -23,7 +23,8 @@ use fulcrum_wire::{
         linux_drm_syncobj_v1::{
             wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
         },
-        wayland::{wl_compositor, wl_subcompositor, wl_subsurface, wl_surface},
+        wayland::{wl_callback, wl_compositor, wl_subcompositor, wl_subsurface, wl_surface},
+        xdg_shell::xdg_toplevel,
     },
 };
 
@@ -535,4 +536,79 @@ fn synchronized_subsurface_waits_for_acquire_point_on_parent_commit_and_desync()
         "desynced subsurface did not draw after its acquire point"
     );
     assert_eq!(synced.handle.signalled().unwrap(), 4);
+}
+
+#[test]
+fn a_frame_held_for_the_gpu_is_answered_when_its_window_is_hidden() {
+    let backend = FlipBackend::default();
+    let Some((compositor, node)) = compositor() else { return };
+    compositor.with(move |state| state.set_backend(backend));
+    for (shown, hidden_by_null) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut synced = synced(&compositor, &node);
+        let (surface, timeline) = (synced.window.surface, synced.timeline);
+        let mut waiting = Vec::new();
+        if !shown {
+            synced.client.show(surface, None).unwrap();
+            synced.client.request(surface, wl_surface::Request::Commit).unwrap();
+            synced.client.roundtrip().unwrap();
+        }
+        synced.handle.signal(1).unwrap();
+        for acquire in if shown { vec![1, 3] } else { vec![3] } {
+            let buffer = dmabuf_buffer(&mut synced.client, BLUE);
+            point(&mut synced.client, synced.syncobj_surface, timeline, true, acquire);
+            point(&mut synced.client, synced.syncobj_surface, timeline, false, acquire + 1);
+            let callback = synced.client.new_id(wl_callback::NAME);
+            let frame = wl_surface::Request::Frame { callback };
+            synced.client.request(surface, frame).unwrap();
+            attach_and_commit(&mut synced.client, surface, buffer);
+            synced.client.roundtrip().unwrap();
+            waiting.push(callback.0);
+        }
+        synced.client.done.clear();
+        if hidden_by_null {
+            synced.client.show(surface, None).unwrap();
+        } else {
+            synced
+                .client
+                .request(synced.window.toplevel, xdg_toplevel::Request::Destroy)
+                .unwrap();
+        }
+        synced.client.roundtrip().unwrap();
+        let answered: Vec<u32> = synced
+            .client
+            .done
+            .iter()
+            .copied()
+            .filter(|done| waiting.contains(done))
+            .collect();
+        assert_eq!(answered, waiting, "shown: {shown}, null: {hidden_by_null}");
+    }
+}
+
+#[test]
+fn what_a_window_holds_is_answered_when_it_is_hidden_before_the_gpu_drew_it() {
+    let Some((compositor, node)) = compositor() else { return };
+    let mut synced = synced(&compositor, &node);
+    let (surface, timeline) = (synced.window.surface, synced.timeline);
+    let child = synced.client.create_surface().unwrap();
+    synced.client.subsurface(child, surface).unwrap();
+    synced.client.show(surface, None).unwrap();
+    synced.client.request(surface, wl_surface::Request::Commit).unwrap();
+    synced.client.roundtrip().unwrap();
+    let buffer = dmabuf_buffer(&mut synced.client, BLUE);
+    point(&mut synced.client, synced.syncobj_surface, timeline, true, 1);
+    point(&mut synced.client, synced.syncobj_surface, timeline, false, 2);
+    attach_and_commit(&mut synced.client, surface, buffer);
+    let buffer = synced.client.shm_buffer((50, 50), RED).unwrap();
+    let callback = synced.client.new_id(wl_callback::NAME);
+    synced
+        .client
+        .request(child, wl_surface::Request::Frame { callback })
+        .unwrap();
+    synced.client.show(child, Some(&buffer)).unwrap();
+    synced.client.roundtrip().unwrap();
+    assert!(!synced.client.callback_done(callback.0));
+    synced.client.show(surface, None).unwrap();
+    synced.client.roundtrip().unwrap();
+    assert!(synced.client.callback_done(callback.0));
 }
