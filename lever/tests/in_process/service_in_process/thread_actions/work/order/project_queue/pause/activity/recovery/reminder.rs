@@ -800,7 +800,7 @@ fn a_skipped_refusal_keeps_the_occurrence_pending_until_the_hold_is_saved() {
     assert!(recipients(&plan).is_empty());
 }
 
-fn moved_without_original_folder(replace: bool) {
+fn pending_harness_move() -> (Plan, String) {
     let work =
         crate::service_in_process::thread_actions::work::asking::parent_in_folder(HarnessKind::OpenCode, FULL, false);
     let mut plan = Plan::on(work, "group", &[assign("fake")]);
@@ -810,10 +810,19 @@ fn moved_without_original_folder(replace: bool) {
     plan.working.finishes(&child, 1);
     promote_reminder(&mut plan, &child);
     select_harness(&mut plan, &child, "opencode", MOVED_MODEL);
+    (plan, child)
+}
+
+fn replace_promotion_folder(plan: &Plan) {
+    let folder = plan.working.pair.project.clone();
+    std::fs::rename(&folder, folder.with_extension("original")).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+}
+
+fn moved_without_original_folder(replace: bool) {
+    let (mut plan, child) = pending_harness_move();
     if replace {
-        let folder = plan.working.pair.project.clone();
-        std::fs::rename(&folder, folder.with_extension("original")).unwrap();
-        std::fs::create_dir(&folder).unwrap();
+        replace_promotion_folder(&plan);
     } else {
         assert_eq!(
             plan.working
@@ -840,6 +849,30 @@ fn moved_without_original_folder(replace: bool) {
     assert!(recipients(&plan).is_empty());
     assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
     assert_eq!(plan.working.pair.count("waits WHERE held='moved'"), 1);
+}
+
+#[test]
+fn a_pending_harness_move_rechecks_the_folder_after_a_delayed_admission() {
+    let (plan, child) = pending_harness_move();
+    make_due(&plan, &child);
+    let mut plan = crash(plan);
+    let release = hold_admission(&mut plan, &child);
+    replace_promotion_folder(&plan);
+    release(&mut plan.working.pair.service);
+    drive(&mut plan, "the pending move claims its turn", |p| {
+        p.working.pair.count("turns WHERE origin='wait'") == 1
+    });
+    open_on(&mut plan.working, &child, "moved", FULL, MOVED_MODEL);
+    assert!(plan.working.prompt_in(&child, 2).is_none());
+    assert!(recipients(&plan).is_empty());
+    assert_eq!(plan.working.turn_state(&child, 2), "failed");
+    for _ in 0..2 {
+        plan = crash(plan);
+        plan.wake();
+        assert!(recipients(&plan).is_empty());
+        assert_eq!(plan.working.turn_state(&child, 2), "failed");
+        assert_eq!(plan.working.pair.count("turns WHERE origin='wait' AND prompted"), 0);
+    }
 }
 
 #[test]
@@ -1604,4 +1637,40 @@ fn a_changed_handoff_cannot_release_the_retired_session_claim() {
         assert!(recipients(&plan).is_empty(), "{change}");
         survives(plan, &child, "failed", Unsent);
     }
+}
+
+fn skipped_retirement(operation: &str) {
+    let (plan, child) = scheduled_claim(true, false);
+    let pair = &plan.working.pair;
+    let session = "SELECT harness_session_id FROM threads WHERE id=?1";
+    let original = plan.working.text(session, &child);
+    skip_write(&plan, operation);
+    let path = std::path::Path::new(pair.db.path().unwrap());
+    assert!(Store::open(path, unix_now()).is_err(), "{operation}");
+    assert_eq!(plan.working.text(session, &child), original);
+    assert_eq!(pair.count("reminder_attempts WHERE retired_instance IS NOT NULL"), 0);
+    assert_eq!(
+        plan.working
+            .text("SELECT cast(needs_handoff AS TEXT) FROM threads WHERE id=?1", &child),
+        "0"
+    );
+    evidence(&plan, &child, Unsent);
+    assert!(recipients(&plan).is_empty());
+    restore_writes(&plan);
+    let mut plan = crash(plan);
+    plan.wake();
+    open_on(&mut plan.working, &child, "fresh", FULL, MODEL);
+    sent(&mut plan, &child);
+    assert!(plan.working.prompt_in(&child, 2).unwrap().contains("<thread-history"));
+    survives(plan, &child, "interrupted", Recorded);
+}
+
+#[test]
+fn a_skipped_handoff_cannot_retire_the_session_of_an_unsent_reminder() {
+    skipped_retirement("UPDATE OF needs_handoff ON threads WHEN NEW.needs_handoff");
+}
+
+#[test]
+fn a_skipped_session_reset_cannot_retire_the_session_of_an_unsent_reminder() {
+    skipped_retirement("UPDATE OF harness_session_id ON threads WHEN NEW.harness_session_id IS NULL");
 }
