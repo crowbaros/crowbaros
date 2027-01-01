@@ -3653,7 +3653,9 @@ Apply these rules at each step of a
   scope of each cancellation by turn. Keep a numbered request even
   when it can reach only a helper. A shared parent interrupt covers
   the request in either order, even while the parent is finishing.
-  An interrupt aimed at another prompt alone does not count.
+  Stopping a report sends the same interrupt as stopping an idle
+  parent. It covers the numbered request. An interrupt aimed at
+  another prompt alone does not count.
   A whole-thread Stop also covers the confirmed turns of the helpers
   it stops. Stopping the latest turn alone leaves an older helper
   that the person has not selected free to keep working.

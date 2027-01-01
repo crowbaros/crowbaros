@@ -1080,3 +1080,34 @@ fn a_numbered_stop_during_a_report_keeps_the_waiting_prompts_session_interrupt()
         }
     }
 }
+
+#[test]
+fn a_numbered_stop_shares_the_parent_interrupt_when_a_goal_stops_its_report() {
+    for report in [false, true] {
+        let (mut book, thread, [_, second]) = working_in(Book::open());
+        book.harness.push_event(task_helper(&thread, "working"));
+        compare(&mut book, &thread, &second);
+        if report {
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+            begin(&mut book, &thread, Start::Report(3));
+        }
+        let earlier = json!({"op":"stop","thread":thread,"turn":2});
+        assert_eq!(book.call(earlier.clone())["reply"], "ok");
+        assert_eq!(task_cancellations(&book.harness), ["helper"]);
+        stop(&mut book, &thread, &second);
+        assert_eq!(parent_cancellations(&book), 1);
+        assert_eq!(
+            book.harness.take_cancelled_prompts(),
+            [("book".into(), (!report).then_some(3))]
+        );
+        if report {
+            finish(&mut book, &thread, "stopped");
+        } else {
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+        }
+        assert_eq!(book.call(earlier.clone())["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), usize::from(!report));
+        assert_eq!(book.call(earlier)["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 0);
+    }
+}
