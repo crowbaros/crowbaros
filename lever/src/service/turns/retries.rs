@@ -429,18 +429,20 @@ impl Service {
             _ => Facts::Moved,
         })?;
         let access = if self.configured_access(&meta.harness_instance) {
-            if record
-                .access_config(thread)
-                .map_err(storage)?
-                .is_none_or(|(_, cwd)| cwd != active.cwd)
-            {
-                return Err(Facts::Withdrawn);
-            }
+            let chosen = match record.access_config(thread).map_err(storage)? {
+                Some((_, cwd)) if cwd == active.cwd => false,
+                None if crowbar_protocol::lever::AccessMode::parse(&active.mode).is_some()
+                    && record.reminder_access_choice(thread, active.turn).map_err(storage)? =>
+                {
+                    true
+                }
+                _ => return Err(Facts::Withdrawn),
+            };
             Some(
                 record
                     .saved_access(thread)
                     .map_err(storage)?
-                    .next_request(&active.mode, false)
+                    .next_request(&active.mode, chosen)
                     .ok_or(Facts::Missing)?,
             )
         } else {

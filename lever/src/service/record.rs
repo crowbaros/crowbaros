@@ -1926,6 +1926,10 @@ impl<'a> Recorded<'a> {
                     .any(|parent| self.stop_pending(Some(parent))))
     }
 
+    pub(super) fn reminder_access_choice(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.store.reminder_access_choice(thread, turn)
+    }
+
     pub(super) fn promoted_reminder_access(&self, thread: &str, mode: &str) -> Result<Option<String>, ProjectError> {
         let Some(active) = self.turns.working_turn(thread) else {
             return Ok(None);
@@ -5060,10 +5064,7 @@ impl<'a> Recorder<'a> {
             return Ok(None);
         }
         let prompt = active.waiting_prompt().unwrap_or(active);
-        if prompt.reminder.is_some()
-            && prompt.parked_assignment().is_none()
-            && !super::thread_access::within(mode, &prompt.mode)
-        {
+        if prompt.reminder.is_some() && !super::thread_access::within(mode, &prompt.mode) {
             return Ok(None);
         }
         let previous = self.store.inherited_access(thread_id)?;

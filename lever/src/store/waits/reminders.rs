@@ -124,6 +124,22 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn reminder_access_choice(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT 1 FROM unsent_reminders r
+                 JOIN turns t ON t.id=r.turn JOIN threads h ON h.id=r.thread_id
+                 JOIN requests q ON q.id=(
+                   SELECT id FROM requests WHERE thread_id=r.thread_id AND turn_number=r.turn_number
+                     AND kind='choose-access' ORDER BY seq DESC, rowid DESC LIMIT 1)
+                 WHERE r.thread_id=?1 AND r.turn_number=?2 AND t.mode=h.mode
+                   AND h.mode_named AND h.access_config IS NULL
+                   AND q.state='answered' AND q.answer IN (h.mode,'remember-'||h.mode)",
+            )
+            .and_then(|mut query| query.exists(params![thread, turn as i64]))
+            .map_err(|e| format!("Could not check the reminder’s access choice. {e}"))
+    }
+
     pub(crate) fn promoted_reminder(&self, thread: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .prepare_cached(

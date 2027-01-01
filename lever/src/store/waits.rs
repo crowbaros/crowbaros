@@ -186,13 +186,13 @@ impl Store {
                 .map_err(|e| format!("could not read the wait’s origin: {e}"))?;
             let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
             self.conn
-                .execute(
+                .query_row(
                     &format!(
                         "INSERT INTO waits ({COLUMNS},goal_source,note_input,retry_after_stop,reminder_task)
                          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,
                             CASE WHEN ?17 THEN (SELECT waits_stopped FROM threads WHERE id=?2) END,
                             CASE WHEN ?3='time' AND NOT ?6 AND NOT ?17 AND ?15 IS NULL
-                                 THEN (SELECT id FROM local_reminder_tasks WHERE id=?18 AND child_thread=?2) END)"
+                                 THEN (SELECT id FROM local_reminder_tasks WHERE id=?18 AND child_thread=?2) END) RETURNING id"
                     ),
                     params![
                         wait.id,
@@ -214,6 +214,7 @@ impl Store {
                         retry,
                         assignment,
                     ],
+                    |_| Ok(()),
                 )
                 .map_err(|e| format!("could not keep the wait: {e}"))?;
             if let Some(task) = assignment {

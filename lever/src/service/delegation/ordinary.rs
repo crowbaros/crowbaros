@@ -137,6 +137,8 @@ impl Service {
         if meta.working_turn != Some(active.turn)
             || meta.cwd != active.cwd
             || meta.has_pending_move()
+            || self.configured_access(&meta.harness_instance)
+                && !self.recorded().source_access(child, &active.cwd).map_err(storage)?
             || !thread_access::checked_live_session(self, child, &meta).map_err(storage)?
         {
             return Err(reminder_changed());

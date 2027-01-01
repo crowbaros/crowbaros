@@ -4189,8 +4189,9 @@ from what [Lever supports today](../lever/README.md#delegate).
 - **A reminder follows the task that set it.** For an ordinary one-time
   reminder on a local assignment, [one decision](../lever/src/service/reminder.rs)
   takes the state, an event and verified facts. The service runs the effect
-  and brings its result back as an event. Save the task ID on the wait
-  when it is set. If its assignment link is missing or names another task
+  and brings its result back as an event. Save the wait with its task ID
+  and the assignment link in one transaction. Acknowledge the wait only
+  if both inserts succeed. If its link is missing or names another task
   at admission, hold the wait, even after a restart or a failed hold write.
   When a personal message releases an eligible wait from a finished,
   stopped assignment, clear the task ID and the link in one transaction.
@@ -4266,7 +4267,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   choice only after the turn ends or its Stop marker is saved. If neither
   write commits before a crash, the choice still waits on restart. Losing
   a Stop must never let a reminder start with automatic access.
-  Explain a delay if the harness is unavailable.
+
+  If Lever restarts after an answer but before the harness confirms
+  access, ask the harness for the chosen mode again. Require the latest
+  access answer on this unsent turn to match the mode on both the turn
+  and the thread. A saved choice cannot confirm access. Check the current
+  session and folder before dispatch. A late report cannot widen the
+  chosen access. Explain a delay if the harness is unavailable.
   Intent without a receipt puts a note about uncertain delivery in the
   thread. Keep the turn's ending separate. At startup, recover turn
   endings, uncertainty notes and request withdrawals in one transaction.
