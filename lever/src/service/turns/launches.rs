@@ -46,8 +46,12 @@ impl Source {
 }
 
 impl SessionLaunches {
-    pub(super) fn reset_parent(&mut self, turn: Option<u64>, waiting: Option<u64>) {
-        self.cancelled_turns.retain(|turn| Some(*turn) == waiting);
+    pub(super) fn reset_parent(&mut self, turn: Option<u64>) {
+        if let Some(turn) = turn {
+            self.cancelled_turns.remove(&turn);
+        } else {
+            self.cancelled_turns.clear();
+        }
         self.root = turn;
         self.cancelled = None;
     }
@@ -280,7 +284,7 @@ mod tests {
         for held in [false, true] {
             for restored in [None, Some(3)] {
                 let mut launches = SessionLaunches::default();
-                launches.reset_parent(Some(4), Some(3));
+                launches.reset_parent(Some(4));
                 assert!(matches!(
                     launches.cancel_parent(false, Some(4), Some(3)),
                     Some(ParentStop::Report)
@@ -295,14 +299,14 @@ mod tests {
                     launches.cancel_parent(true, None, None).is_some(),
                     !held && restored.is_none()
                 );
-                launches.reset_parent(Some(5), None);
+                launches.reset_parent(Some(5));
                 launches.parent_finished(None, false);
                 for covered in [3, 4] {
                     assert!(launches.cancel_parent(false, Some(covered), None).is_none());
                 }
-                launches.reset_parent(Some(4), None);
+                launches.reset_parent(Some(4));
                 assert!(launches.cancel_parent(true, Some(4), None).is_some());
-                launches.reset_parent(None, None);
+                launches.reset_parent(None);
                 assert!(launches.cancel_parent(true, Some(3), None).is_some());
             }
         }

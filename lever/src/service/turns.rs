@@ -1185,11 +1185,7 @@ impl TurnTracker {
             turn.dispatch,
             TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
         ) {
-            let waiting = turn.waiting_prompt().map(|prompt| prompt.turn);
-            self.launches
-                .entry(thread_id.clone())
-                .or_default()
-                .reset_parent(Some(turn.turn), waiting);
+            self.session_ran(&thread_id, turn.turn);
         }
         if turn.from_person {
             self.lift_held_stop(&thread_id);
@@ -2036,10 +2032,7 @@ impl TurnTracker {
     }
 
     pub(super) fn session_ran(&mut self, thread: &str, turn: u64) {
-        self.launches
-            .entry(thread.into())
-            .or_default()
-            .reset_parent(Some(turn), None);
+        self.launches.entry(thread.into()).or_default().reset_parent(Some(turn));
     }
 
     pub(super) fn session_turn(&self, thread: &str) -> Option<u64> {
@@ -5323,7 +5316,7 @@ impl Service {
             harness.detach_session(thread_id, retired_turn);
         }
         if let Some(launches) = self.turns.launches.get_mut(thread_id) {
-            launches.reset_parent(None, None);
+            launches.reset_parent(None);
         }
         self.catalog.forget_session_folder(thread_id);
         self.drop_thread_capture_sessions(thread_id);

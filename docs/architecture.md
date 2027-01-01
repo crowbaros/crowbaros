@@ -3651,10 +3651,10 @@ Apply these rules at each step of a
   write for a prompt restored after a report.
   A [session cancellation](../lever/src/service/turns/launches.rs)
   covers the current report, its waiting prompt and the replies held
-  back by that Stop. Either turn can finish first. A report that starts
-  later gets its own cancellation and leaves the prompt’s Stop intact.
-  When a run ends without a hold, another turn can still ask the idle
-  parent to stop.
+  back by that Stop. Either turn can finish first. The session remembers
+  both turn numbers even if another report runs before the retry.
+  A new run gets its own cancellation. When a run ends without a hold,
+  another turn can still ask the idle parent to stop.
 - **Recover the outcome separately from cleanup.** Record Stop for the
   affected working turns and subagents before replying. A subagent can
   outlive its turn. Keep each completed outcome. On harness loss,
