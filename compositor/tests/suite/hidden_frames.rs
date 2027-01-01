@@ -174,6 +174,21 @@ fn a_subsurface_waits_for_its_parent_no_longer_once_that_is_hidden() {
 }
 
 #[test]
+fn a_subsurface_hidden_before_its_parent_took_its_first_frame_is_told_to_draw_the_next() {
+    let compositor = waiting();
+    let (mut app, window) = window(&compositor);
+    let (child, _) = child(&mut app, window.surface);
+    let buffer = app.shm_buffer((50, 50), COLOR).unwrap();
+    let callback = app.new_id(wl_callback::NAME);
+    app.request(child, wl_surface::Request::Frame { callback }).unwrap();
+    app.show(child, Some(&buffer)).unwrap();
+    app.roundtrip().unwrap();
+    assert!(!app.callback_done(callback.0));
+    app.show(child, None).unwrap();
+    hidden(&mut app, callback.0, "a null buffer before its parent's commit");
+}
+
+#[test]
 fn a_client_that_stays_hidden_is_not_told_to_draw_again_and_again() {
     let compositor = waiting();
     let (mut app, window) = window(&compositor);

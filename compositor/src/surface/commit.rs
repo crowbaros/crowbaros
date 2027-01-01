@@ -262,6 +262,17 @@ impl State {
         if pending.input == Some(Some(Region::default())) {
             self.layer_input_cleared(id);
         }
+        if pending.attached() == Some(None)
+            && self.surface(id).is_some_and(|surface| {
+                surface.current.content.is_none()
+                    && surface
+                        .cached
+                        .as_ref()
+                        .is_some_and(|cached| cached.attached().flatten().is_some())
+            })
+        {
+            self.answer_unmapped_frames(id);
+        }
         let held = self.surface_mut(id).cached.take();
         let (state, discarded) = match held {
             Some(held) => pending.over(held),
