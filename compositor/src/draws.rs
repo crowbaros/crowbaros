@@ -20,7 +20,7 @@ use crate::{
     State,
     event_loop::{TimerId, TimerKey},
     model::{
-        ids::SurfaceId,
+        ids::{ClientId, SurfaceId},
         redraw::{FlipPacingOutcome, Redraw, monotonic_ns, output_period_ns},
     },
     redraw::OFFSCREEN_REFRESH_MHZ,
@@ -356,27 +356,44 @@ impl State {
         every
     }
 
-    /// Answers every frame callback that a surface which was just unmapped
-    /// still waits for, with those of its subsurfaces and popups. No draw
-    /// will, and a client whose driver waits for one before its next frame
-    /// would hang when it maps the surface again.
+    /// Answers every frame callback that a surface being unmapped waits for,
+    /// with those of its subsurfaces and popups and of commits still held.
+    /// No draw will, and a client whose driver waits for one before its next
+    /// frame would hang when it maps the surface again.
     pub(crate) fn answer_unmapped_frames(&mut self, surface: SurfaceId) {
-        self.answer_frames(&self.surfaces_of_window(surface));
-    }
-
-    fn answer_frames(&mut self, surfaces: &[SurfaceId]) {
-        let time = self.start_time.elapsed().as_millis() as u32;
-        for &surface in surfaces {
+        let hidden = self.surfaces_of_window(surface);
+        self.answer_frames(&hidden);
+        for surface in hidden {
             let Some(state) = self.find_surface_mut(surface) else {
                 continue;
             };
-            let callbacks = std::mem::take(&mut state.current.frames);
             let client = state.client;
-            if let Some(client) = self.client_mut(client) {
-                for callback in callbacks {
-                    client.send(callback, wl_callback::Event::Done { callback_data: time });
-                    client.destroy(callback);
-                }
+            let mut waiting = Vec::new();
+            if let Some(cached) = state.cached.as_mut() {
+                waiting.append(&mut cached.frames);
+            }
+            if let Some(held) = self.explicit_sync.held.get_mut(&surface) {
+                waiting.append(&mut held.state.frames);
+            }
+            self.answer_callbacks(client, waiting);
+        }
+    }
+
+    fn answer_frames(&mut self, surfaces: &[SurfaceId]) {
+        for &surface in surfaces {
+            if let Some(state) = self.find_surface_mut(surface) {
+                let (client, callbacks) = (state.client, std::mem::take(&mut state.current.frames));
+                self.answer_callbacks(client, callbacks);
+            }
+        }
+    }
+
+    pub(crate) fn answer_callbacks(&mut self, client: ClientId, callbacks: Vec<u32>) {
+        let time = self.start_time.elapsed().as_millis() as u32;
+        if let Some(client) = self.client_mut(client) {
+            for callback in callbacks {
+                client.send(callback, wl_callback::Event::Done { callback_data: time });
+                client.destroy(callback);
             }
         }
     }

@@ -87,6 +87,7 @@ impl State {
         };
         match request {
             wl_subsurface::Request::Destroy => {
+                self.answer_unmapped_frames(id);
                 self.unparent(id);
                 self.drag_surface_unmapped(id);
                 let root = self.root_of(parent);

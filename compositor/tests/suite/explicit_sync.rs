@@ -23,7 +23,8 @@ use fulcrum_wire::{
         linux_drm_syncobj_v1::{
             wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
         },
-        wayland::{wl_compositor, wl_subcompositor, wl_subsurface, wl_surface},
+        wayland::{wl_callback, wl_compositor, wl_subcompositor, wl_subsurface, wl_surface},
+        xdg_shell::xdg_toplevel,
     },
 };
 
@@ -535,4 +536,42 @@ fn synchronized_subsurface_waits_for_acquire_point_on_parent_commit_and_desync()
         "desynced subsurface did not draw after its acquire point"
     );
     assert_eq!(synced.handle.signalled().unwrap(), 4);
+}
+
+#[test]
+fn a_frame_held_for_the_gpu_is_answered_when_its_window_is_hidden() {
+    let Some((compositor, node)) = compositor() else { return };
+    for (shown, hidden_by_null) in [(true, true), (true, false), (false, true)] {
+        let mut synced = synced(&compositor, &node);
+        let (surface, timeline) = (synced.window.surface, synced.timeline);
+        if !shown {
+            synced.client.show(surface, None).unwrap();
+            synced.client.request(surface, wl_surface::Request::Commit).unwrap();
+            synced.client.roundtrip().unwrap();
+        }
+        let buffer = dmabuf_buffer(&mut synced.client, BLUE);
+        point(&mut synced.client, synced.syncobj_surface, timeline, true, 1);
+        point(&mut synced.client, synced.syncobj_surface, timeline, false, 2);
+        let callback = synced.client.new_id(wl_callback::NAME);
+        synced
+            .client
+            .request(surface, wl_surface::Request::Frame { callback })
+            .unwrap();
+        attach_and_commit(&mut synced.client, surface, buffer);
+        synced.client.roundtrip().unwrap();
+        assert!(!synced.client.callback_done(callback.0));
+        if hidden_by_null {
+            synced.client.show(surface, None).unwrap();
+        } else {
+            synced
+                .client
+                .request(synced.window.toplevel, xdg_toplevel::Request::Destroy)
+                .unwrap();
+        }
+        synced.client.roundtrip().unwrap();
+        assert!(
+            synced.client.callback_done(callback.0),
+            "shown: {shown}, null: {hidden_by_null}"
+        );
+    }
 }

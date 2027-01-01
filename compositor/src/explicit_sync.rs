@@ -293,6 +293,11 @@ impl State {
             let prev_implicit = prev.state.acquire.is_none();
             let prev_held_buf = prev.held_buffer;
             let superseded = state.buffer.is_some() && state.buffer != prev.state.buffer;
+            if state.buffer == Some(None)
+                && let Some(client) = self.surface(id).map(|surface| surface.client)
+            {
+                self.answer_callbacks(client, std::mem::take(&mut prev.state.frames));
+            }
             let (merged, discarded) = state.over(prev.state);
             if !discarded.is_empty()
                 && let Some(client_id) = self.surface(id).map(|surface| surface.client)

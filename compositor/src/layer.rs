@@ -442,6 +442,7 @@ impl State {
         let Some(index) = self.layers.iter().position(|layer| layer.surface == surface) else {
             return;
         };
+        self.answer_unmapped_frames(surface);
         let layer = self.layers.remove(index);
         self.drag_surface_unmapped(surface);
         if let Some(surface) = self.find_surface_mut(surface)
@@ -468,6 +469,7 @@ impl State {
         if let Some(client) = self.client_mut(client) {
             client.send(object, zwlr_layer_surface_v1::Event::Closed);
         }
+        self.answer_unmapped_frames(surface);
         self.drag_surface_unmapped(surface);
         self.drop_layer_focus(surface, pins);
         self.shares_agent_surface_check();
