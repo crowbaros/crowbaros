@@ -331,6 +331,10 @@ impl Service {
         self.check_prompt_folders(log).into_iter().map(Into::into).collect()
     }
 
+    pub fn retry_wait_for_test(&mut self, thread: &str) {
+        self.rearm_later_waits_for_thread(thread);
+    }
+
     pub fn check_wait_clock_for_test(&mut self, now: i64, log: &mut Log) {
         let (events, _) = self.look_at_later_waits_at(now, log);
         self.defer_broadcasts(events);

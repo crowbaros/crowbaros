@@ -733,6 +733,120 @@ fn a_failed_claim_leaves_the_same_occurrence_pending() {
     sent(&mut plan, &child);
 }
 
+fn skip_write(plan: &Plan, operation: &str) {
+    plan.working
+        .pair
+        .db
+        .execute_batch(&format!(
+            "CREATE TRIGGER fail_reminder BEFORE {operation} BEGIN SELECT RAISE(IGNORE); END;"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn a_skipped_intent_requires_a_fresh_check_for_the_same_turn() {
+    let (mut plan, child, mut old) = checking();
+    skip_write(&plan, "UPDATE OF attempted ON reminder_attempts WHEN NEW.attempted");
+    old(&mut plan);
+    evidence(&plan, &child, Unsent);
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    assert!(recipients(&plan).is_empty());
+    restore_writes(&plan);
+    plan.working.pair.service.expire_reminder_retry_for_test(&child);
+    let mut fresh = hold(&mut plan, &child);
+    old(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    fresh(&mut plan);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn a_skipped_refusal_keeps_the_occurrence_pending_until_the_hold_is_saved() {
+    let (mut plan, _, child) = nested_group();
+    due(&mut plan, &child);
+    let release = hold_admission(&mut plan, &child);
+    let pair = &mut plan.working.pair;
+    assert_eq!(
+        pair.db
+            .execute("DELETE FROM meta WHERE key GLOB 'wait_source:*'", [])
+            .unwrap(),
+        1
+    );
+    skip_write(&plan, "UPDATE OF held ON waits WHEN NEW.held='assignment-changed'");
+    release(&mut plan.working.pair.service);
+    plan.wake();
+    assert_eq!(
+        plan.working
+            .pair
+            .count("waits WHERE held IS NULL AND pending IS NOT NULL"),
+        1
+    );
+    assert_ne!(plan.working.pair.service.poll_timeout_ms(), 0);
+    restore_writes(&plan);
+    plan.working.pair.service.retry_wait_for_test(&child);
+    plan.wake();
+    assert_eq!(
+        plan.working
+            .pair
+            .count("waits WHERE held='assignment-changed' AND pending IS NULL"),
+        1
+    );
+    assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+    assert!(recipients(&plan).is_empty());
+}
+
+fn moved_without_original_folder(replace: bool) {
+    let work =
+        crate::service_in_process::thread_actions::work::asking::parent_in_folder(HarnessKind::OpenCode, FULL, false);
+    let mut plan = Plan::on(work, "group", &[assign("fake")]);
+    let child = plan.child(0).unwrap();
+    plan.working.opens(&child, 1, MODEL);
+    set_reminder(&mut plan, &child);
+    plan.working.finishes(&child, 1);
+    promote_reminder(&mut plan, &child);
+    select_harness(&mut plan, &child, "opencode", MOVED_MODEL);
+    if replace {
+        let folder = plan.working.pair.project.clone();
+        std::fs::rename(&folder, folder.with_extension("original")).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+    } else {
+        assert_eq!(
+            plan.working
+                .pair
+                .db
+                .execute(
+                    "UPDATE promotions SET folder_id='different' WHERE child_thread=?1",
+                    [&child]
+                )
+                .unwrap(),
+            1
+        );
+    }
+    make_due(&plan, &child);
+    plan = crash(crash(plan));
+    drive(&mut plan, "admission checks the promoted folder", |p| {
+        p.working.pair.count("turns WHERE origin='wait'") != 0
+            || p.working.pair.count("waits WHERE held IS NOT NULL") != 0
+    });
+    if plan.working.pair.count("turns WHERE origin='wait'") != 0 {
+        open_on(&mut plan.working, &child, "moved", FULL, MOVED_MODEL);
+        plan.working.prompt_in(&child, 2);
+    }
+    assert!(recipients(&plan).is_empty());
+    assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+    assert_eq!(plan.working.pair.count("waits WHERE held='moved'"), 1);
+}
+
+#[test]
+fn a_pending_harness_move_cannot_send_to_a_replacement_folder() {
+    moved_without_original_folder(true);
+}
+
+#[test]
+fn a_pending_harness_move_requires_the_saved_promotion_folder() {
+    moved_without_original_folder(false);
+}
+
 #[test]
 fn a_failed_intent_defers_the_call_until_a_fresh_check() {
     let (mut plan, child, mut check) = checking();
