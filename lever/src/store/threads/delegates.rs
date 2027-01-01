@@ -640,7 +640,7 @@ impl Store {
                 Ok(StandingChoice {
                     task: row.get(0)?,
                     child: match row.get::<_, Option<String>>("child_thread")? {
-                        Some(thread) => Some(TaskChild { thread, turn: row.get("child_turn")? }),
+                        Some(thread) => Some(TaskChild { thread, turn: row.get::<_, i64>("child_turn")? as u64 }),
                         None => None,
                     },
                     replaced: row.get("replaced")?,
