@@ -1905,6 +1905,8 @@ fn stop_can_find_an_unsent_claim_before_the_thread_record_recovers() {
         )
         .unwrap();
     });
+    let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
     plan.working
         .pair
         .db
@@ -1913,8 +1915,6 @@ fn stop_can_find_an_unsent_claim_before_the_thread_record_recovers() {
             [&child],
         )
         .unwrap();
-    let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
-    assert_eq!(stop["reply"], "ok", "{stop}");
     let pair = &mut plan.working.pair;
     pair.service.start_again_after(Duration::from_secs(3), &mut pair.log);
     assert_eq!(plan.working.turn_state(&child, 2), "stopped");
@@ -1947,5 +1947,33 @@ fn a_skipped_stop_cannot_release_an_unsent_reminder_after_restart() {
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'stopping_turn:*'"), 1);
     restore_writes(&plan);
     history_returns(&mut plan, &child);
+    survives(plan, &child, "stopped", Unsent);
+}
+
+#[test]
+fn skipping_both_stop_writes_cannot_acknowledge_or_resume_the_pending_claim() {
+    let (plan, child) = scheduled_claim(true, false);
+    let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
+    fail_write(
+        &plan,
+        "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
+    );
+    plan.working
+        .pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER skip_marker BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+         BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    let reply = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
+    assert_eq!(reply["code"], "storage-error", "{reply}");
+    history_returns(&mut plan, &child);
+    assert!(recipients(&plan).is_empty());
+    restore_writes(&plan);
+    plan.working.pair.db.execute_batch("DROP TRIGGER skip_marker").unwrap();
+    drive(&mut plan, "the deferred Stop commits", |p| {
+        p.working.turn_state(&child, 2) == "stopped"
+    });
     survives(plan, &child, "stopped", Unsent);
 }
