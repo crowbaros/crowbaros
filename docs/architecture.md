@@ -4207,9 +4207,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   the check can run. A pending Stop blocks the work it covers.
   A replacement, a retry on the attached chain or withdrawn access ends
   the attempt. If the person makes the recipient independent, discard
-  the old check. Keep the same claim only for a saved promotion matching
-  the original child, task and assigned turn. Check the child's own
-  access and folder again, including after restart.
+  the old check at either stage. Keep the pending wait or the claimed
+  turn only for a saved promotion matching the original child, task and
+  assigned turn. The new claim keeps that identity without attaching
+  the child to its former parent. Check the child's own access and the
+  folder recorded by the promotion, including after restart.
+  Require the saved session to agree with the live one. If a session
+  read fails, recheck the same unsent turn when the store is available.
   The service verifies the session's access and Model, any
   inherited notes and the availability of private inputs. It supplies
   these facts to the decision and preserves the reason for a refusal.

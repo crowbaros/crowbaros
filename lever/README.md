@@ -4837,9 +4837,10 @@ both](#access-of-a-delegate). In that case it asks first, and a Codex child
 only reads, until the person picks another mode.
 A waiting message that named more than the child keeps goes in the access the
 child keeps.
-A one-time reminder already waiting on a folder check stays on the same
-turn. Lever discards the old check and checks again with the child’s own
-access, even after a restart.
+A one-time reminder stays with the same teammate. If the reminder has
+already started a turn, it keeps that turn. At either folder check Lever
+discards the old reply and checks the teammate’s own access and folder
+again, even after a restart.
 A read-only child keeps its [read-only session](#read-only-sessions). Text
 follow-ups to a read-only child still require the person and the same session
 and project checks. They stay in the independent thread.

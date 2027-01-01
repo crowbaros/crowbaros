@@ -13,11 +13,12 @@ reopening the same database. A call says nothing about what a provider did.
 | Group Stop cannot save the hold for a finished member | The wait stays pending and no turn starts. Once the write succeeds the same wait stays held through two restarts. |
 | The claim commits | The wait is gone. One working turn keeps the original task, input and message. It is still safe to check again. |
 | The parent starts another turn, including a personal message | With the same assignment and current access, finish checking the current folders and send once to the original child. |
-| The person makes the teammate independent before or after a restart | Keep the original turn only for the matching promotion. Discard the old check and verify the child's own access and folder before sending once. |
+| The person makes the teammate independent during admission or after claim | Discard the old check. Keep the wait or the same turn only for the matching promotion. Verify the child's own access and the promotion's folder before sending once, even after restart. |
 | The assignment changes, an attached ancestor is retried or replaced, or access is withdrawn | Refuse the original attempt with a reason. No child receives it. The replacement keeps its own retry. |
 | The harness starts its own turn during a check | Discard that check. When the harness finishes, require a fresh reply before sending once. |
 | All folder workers are busy, or Lever cannot read the reserved folders or a note’s access | Keep the same turn unsent. Once the check can run, verify again and deliver once. |
-| The session cannot confirm its access or Model | Preserve that specific reason and send nothing. |
+| Lever cannot read the session during a folder check or restart | Keep the unsent turn. Verify it again and deliver once when the record is readable. |
+| The saved and live sessions disagree, or the harness cannot confirm access or Model | Preserve the reason and send nothing. |
 | The harness is switched off during recovery | Explain the delay once on that turn. Leave it unsent until the harness is available and the checks pass. |
 | A check arrives late or twice, even during another check on the same turn | It cannot release, cancel or consume the new check. |
 | The assignment pauses | Wait for resume and fresh checks. A retry already due wakes the service on resume. Missing evidence, a timeout and a failed write each have their own reason. None permits a send. |
