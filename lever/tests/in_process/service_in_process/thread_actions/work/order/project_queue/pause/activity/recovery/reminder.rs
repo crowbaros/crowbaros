@@ -1737,8 +1737,7 @@ fn a_skipped_session_reset_cannot_retire_the_session_of_an_unsent_reminder() {
     skipped_retirement("UPDATE OF harness_session_id ON threads WHEN NEW.harness_session_id IS NULL");
 }
 
-#[test]
-fn a_retired_session_needs_its_history_when_the_person_chooses_access() {
+fn retired_choice(independent: bool) -> (Plan, String, String) {
     let mut plan = Plan::on(parent_on(HarnessKind::ClaudeCode, FULL), "group", &[assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
@@ -1764,31 +1763,103 @@ fn a_retired_session_needs_its_history_when_the_person_chooses_access() {
         "SELECT id FROM requests WHERE thread_id=?1 AND kind='choose-access' AND state='waiting'",
         &child,
     );
+    if independent {
+        promote_reminder(&mut plan, &child);
+    }
     schedule_job(&mut plan, &child);
     assert_eq!(plan.working.pair.count("ignored_sessions WHERE reason='scheduled'"), 1);
-    let mut plan = reopen(plan, HarnessKind::ClaudeCode, |db| {
+    (plan, child, request)
+}
+
+fn without_history(plan: Plan, kind: HarnessKind, child: &str) -> Plan {
+    let plan = reopen(plan, kind, |db| {
         assert_eq!(
             db.execute(
                 "UPDATE turns SET message=CAST(message AS BLOB) WHERE thread_id=?1 AND turn_number=1",
-                [&child],
+                [child],
             )
             .unwrap(),
             1
         );
     });
-    evidence(&plan, &child, Unsent);
+    evidence(&plan, child, Unsent);
     assert!(recipients(&plan).is_empty());
+    plan
+}
+
+fn history_returns(plan: &mut Plan, child: &str) {
     let pair = &mut plan.working.pair;
     pair.db
         .execute(
             "UPDATE turns SET message=CAST(message AS TEXT) WHERE thread_id=?1 AND turn_number=1",
-            [&child],
+            [child],
         )
         .unwrap();
     pair.service.start_again_after(Duration::from_secs(3), &mut pair.log);
+}
+
+#[test]
+fn a_retired_session_needs_its_history_when_the_person_chooses_access() {
+    let (plan, child, request) = retired_choice(false);
+    let mut plan = without_history(plan, HarnessKind::ClaudeCode, &child);
+    history_returns(&mut plan, &child);
+    let pair = &mut plan.working.pair;
     let answer = json!({"op":"answer","thread":child,"request":request,"answer":"ask-first"});
     let chosen = person(pair, &answer);
     assert_eq!(chosen["reply"], "ok", "{chosen}");
+    open_on(&mut plan.working, &child, "fresh", "ask-first", MODEL);
+    sent(&mut plan, &child);
+    assert!(plan.working.prompt_in(&child, 2).unwrap().contains("<thread-history"));
+    survives(plan, &child, "interrupted", Recorded);
+}
+
+#[test]
+fn stop_while_history_is_unreadable_ends_the_independent_claim_before_retry() {
+    let (plan, child) = scheduled_claim(true, false);
+    let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
+    let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    history_returns(&mut plan, &child);
+    if plan.working.turn_state(&child, 2) == "working" {
+        open_on(&mut plan.working, &child, "fresh", FULL, MODEL);
+        let _ = plan.working.prompt_in(&child, 2);
+    }
+    assert!(recipients(&plan).is_empty());
+    assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+    survives(plan, &child, "stopped", Unsent);
+}
+
+#[test]
+fn stop_while_history_is_unreadable_withdraws_the_original_access_choice() {
+    for independent in [true, false] {
+        let (plan, child, request) = retired_choice(independent);
+        let mut plan = without_history(plan, HarnessKind::ClaudeCode, &child);
+        let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child,"turn":2}));
+        assert_eq!(stop["reply"], "ok", "{stop}");
+        history_returns(&mut plan, &child);
+        let answer = json!({"op":"answer","thread":child,"request":request,"answer":"ask-first"});
+        let reply = person(&mut plan.working.pair, &answer);
+        assert_ne!(reply["reply"], "ok", "{reply}");
+        assert_eq!(
+            plan.working.text("SELECT state FROM requests WHERE id=?1", &request),
+            "withdrawn"
+        );
+        assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+        assert!(recipients(&plan).is_empty());
+        survives(plan, &child, "stopped", Unsent);
+    }
+}
+
+#[test]
+fn stop_for_an_older_turn_keeps_the_independent_reminder_waiting_for_history() {
+    let (plan, child, request) = retired_choice(true);
+    let mut plan = without_history(plan, HarnessKind::ClaudeCode, &child);
+    let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child,"turn":1}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"ask-first"});
+    assert_ne!(person(&mut plan.working.pair, &answer)["reply"], "ok");
+    history_returns(&mut plan, &child);
+    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
     open_on(&mut plan.working, &child, "fresh", "ask-first", MODEL);
     sent(&mut plan, &child);
     assert!(plan.working.prompt_in(&child, 2).unwrap().contains("<thread-history"));
