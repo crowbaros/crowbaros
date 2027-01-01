@@ -141,6 +141,10 @@ impl ClaudeHarness {
             && input["session_id"] == *session
     }
 
+    pub(super) fn main_has_wait_owner(&self) -> bool {
+        self.runs_own_turn() || self.own_turn == OwnTurn::None && self.active_turn.is_some()
+    }
+
     pub(super) fn check_schedule(
         &self,
         name: &str,
@@ -148,6 +152,9 @@ impl ClaudeHarness {
         check: &dyn Fn(u64) -> Result<(), String>,
     ) -> Result<(), String> {
         if schedule::creates_job(name, input) {
+            if !self.main_has_wait_owner() {
+                return Err(caller::DENIED.into());
+            }
             let turn = self
                 .active_turn
                 .as_ref()
@@ -1592,7 +1599,7 @@ impl ClaudeHarness {
                         && let Some(tool) = crowbar_mcp_tool_name(name)
                         && match tool {
                             crate::mcp::TOOL_SET_WAIT => {
-                                (child_task.is_some() || self.main_session_works())
+                                (child_task.is_some() || self.main_has_wait_owner())
                                     && caller::main_only(&value["message"])
                                     && caller::main_only(block)
                             }

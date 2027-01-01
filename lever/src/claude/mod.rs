@@ -955,8 +955,10 @@ impl Harness for ClaudeHarness {
             return None;
         }
         let owner = self.caller.request_session(evidence?, tool, arguments)?;
-        (self.main_session_works() || tool == crate::mcp::TOOL_SET_WAIT && self.is_subagent_session(owner))
-            .then_some(owner)
+        if tool == crate::mcp::TOOL_SET_WAIT {
+            return (self.main_has_wait_owner() || self.is_subagent_session(owner)).then_some(owner);
+        }
+        self.main_session_works().then_some(owner)
     }
 
     fn ordinary_read_session<'a>(&'a self, thread: &str, evidence: &'a str, arguments: &Value) -> Option<&'a str> {

@@ -148,6 +148,68 @@ fn a_background_report_schedules_jobs_only_for_the_person() {
     assert_eq!(jobs[0]["jobs"].as_array().unwrap().len(), 2, "{jobs:?}");
 }
 
+fn timer(id: &str) -> Value {
+    json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"set_wait",
+        "arguments":{"on":"time","every_minutes":30,"note":id}})
+}
+
+#[test]
+fn a_callback_cannot_borrow_a_waiting_personal_prompts_turn_to_schedule_work() {
+    let dir = TempDir::new();
+    let gate = dir.0.join("begin");
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[
+            {"step":"background","task_id":"watch","after_ms":0,"before_init":gate,
+             "steps":[cron("abcdef12",later()),timer("callback"),
+                {"step":"call_mcp","id":"event","server":"crowbar","tool":"set_wait",
+                    "arguments":{"on":"notification_arrived","app":"editor","note":"Read the draft."}},
+                {"step":"text","text":"Reviewed."}]},
+            {"step":"text","text":"Watching."}
+        ]},
+        {"contains":"Separate question","steps":[cron("aabbccdd",later()),timer("personal"),{"step":"text","text":"Ready."}]}
+    ]});
+    let (_lever, mut peer, parent) = parent_with_script(&dir.0, script);
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended["task"]["state"], "done", "{ended}");
+    let logged = |name: &str| {
+        live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|entry| entry["event"] == name)
+    };
+    common::wait_until("the callback to reach its gate", || logged("report_submitted"));
+    let (_, sent) = send_to(&mut peer, Some(child), None, "Separate question", &dir.0.join("work"));
+    common::wait_until("the personal prompt to queue behind the callback", || {
+        logged("steer_queued")
+    });
+    std::fs::write(&gate, []).unwrap();
+    assert_eq!(turn_events(&mut peer, child, sent).last().unwrap()["event"], "done");
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|entry| matches!(entry["event"].as_str(), Some("mcp" | "refusal")))
+        .map(|entry| json!([entry["id"], entry["ok"]]))
+        .collect();
+    let saved = waits(&mut peer, child);
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["create-abcdef12", null],
+            ["callback", false],
+            ["event", false],
+            ["personal", true]
+        ]),
+        "{saved:?}"
+    );
+    assert_eq!(saved.len(), 2, "{saved:?}");
+    assert!(saved.iter().any(|w| w["note"] == "personal"));
+    assert!(
+        saved
+            .iter()
+            .any(|w| w["jobs"].as_array().is_some_and(|jobs| jobs.len() == 1))
+    );
+}
+
 #[test]
 fn a_delegates_report_helper_cannot_schedule_during_a_personal_turn() {
     timers_from_an_earlier_helper(false, false);
@@ -171,10 +233,6 @@ fn a_personal_helpers_event_can_start_a_turn_that_schedules_a_reminder() {
 fn timers_from_an_earlier_helper(personal_helper: bool, after_event: bool) {
     let dir = TempDir::new();
     let ready = dir.0.join("report");
-    let timer = |id: &str| {
-        json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"set_wait",
-            "arguments":{"on":"time","every_minutes":30,"note":id}})
-    };
     let launch = json!([
         {"step":"background","task_id":"read","agent":true,"tool_use_id":"read-now",
             "after_ms":0,"until":dir.0.join("finish"),"steps":[]},
