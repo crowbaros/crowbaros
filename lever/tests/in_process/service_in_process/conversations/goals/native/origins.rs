@@ -155,8 +155,13 @@ fn goal_harness_origin_a_whole_thread_stop_still_catches_a_scheduled_turn() {
     assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
     assert_eq!(task_cancellations(&book.harness), ["book"]);
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
-    begin(&mut book, &thread, Start::Schedule);
-    refused(&mut book, &thread);
+    for retry in [false, true] {
+        begin(&mut book, &thread, Start::Schedule);
+        if retry {
+            assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+        }
+        refused(&mut book, &thread);
+    }
 }
 
 #[test]

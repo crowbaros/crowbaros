@@ -4,7 +4,10 @@ mod origins;
 use super::*;
 
 fn working() -> (Book, String, [Value; 2]) {
-    let mut book = Book::with_stop_timeout(Duration::ZERO);
+    working_in(Book::with_stop_timeout(Duration::ZERO))
+}
+
+fn working_in(mut book: Book) -> (Book, String, [Value; 2]) {
     let thread = book.idle();
     let goals = book.two_goals(&thread);
     let start = book.goal_work(&thread, &goals[0], "working", "Check references");
@@ -13,6 +16,13 @@ fn working() -> (Book, String, [Value; 2]) {
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
     book.harness.take_calls();
     (book, thread, goals)
+}
+
+fn parent_cancellations(book: &Book) -> usize {
+    task_cancellations(&book.harness)
+        .iter()
+        .filter(|sid| *sid == "book")
+        .count()
 }
 
 fn stop(book: &mut Book, thread: &str, goal: &Value) {

@@ -35,7 +35,7 @@ use crowbar_protocol::lever::{
     TurnState,
 };
 pub(super) use instructions::{Given, SessionStart};
-use launches::{SessionLaunches, Source};
+use launches::{ParentStop, SessionLaunches, Source};
 use retries::AfterFailure;
 pub(super) use retries::{Missing, NextRead};
 pub(super) use search::{SearchAccess, SearchHits, SearchPage, SearchRecipient};
@@ -352,6 +352,18 @@ impl WorkingTurn {
             TurnDispatch::HarnessStarted { waiting, .. } => waiting.as_deref(),
             _ => None,
         }
+    }
+
+    fn prompt_in_flight(&self) -> Option<u64> {
+        matches!(self.dispatch, TurnDispatch::PromptInFlight { .. }).then_some(self.turn)
+    }
+
+    fn ask_stop(&mut self) -> bool {
+        if self.stop_asked.is_some() {
+            return false;
+        }
+        self.stop_asked = Some(Instant::now());
+        true
     }
 
     fn apply_stop(&mut self, requested: Option<u64>) -> bool {
@@ -741,6 +753,7 @@ pub(super) struct TurnTracker {
     /// session says after their turn ended is a turn the harness began.
     subagent_threads: HashSet<String>,
     launches: HashMap<String, SessionLaunches>,
+    selected_prompts: HashMap<String, u64>,
     held_stops: HashMap<String, StopUntil>,
     current_turn_stops: HashMap<String, HashSet<u64>>,
     task_parents: HashMap<String, (String, Option<u64>)>,
@@ -1143,10 +1156,20 @@ impl TurnTracker {
         if let Some(request) = active.as_ref().and_then(|turn| turn.private_input.as_deref()) {
             self.secrets.abandon_input(request);
         }
-        if let Some(waiting) = active.as_mut().and_then(|turn| turn.take_waiting_prompt(None)) {
-            if matches!(waiting.dispatch, TurnDispatch::PromptInFlight { .. }) {
-                self.session_ran(thread_id, waiting.turn);
+        let waiting = active.as_mut().and_then(|turn| turn.take_waiting_prompt(None));
+        if let Some(parent) = &active
+            && matches!(
+                parent.dispatch,
+                TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+            )
+        {
+            let restored = waiting.as_deref().and_then(WorkingTurn::prompt_in_flight);
+            let held = self.stop_held(thread_id);
+            if let Some(launches) = self.launches.get_mut(thread_id) {
+                launches.parent_finished(restored, held);
             }
+        }
+        if let Some(waiting) = waiting {
             self.working_turns.insert(thread_id.to_owned(), *waiting);
         }
         if let Some(delivery) = active.as_mut().and_then(|turn| turn.delivery.as_mut()) {
@@ -1157,6 +1180,9 @@ impl TurnTracker {
 
     /// Tracks the turn a thread begins.
     pub(super) fn begin_working_turn(&mut self, thread_id: String, turn: WorkingTurn) -> Option<WorkingTurn> {
+        if turn.waiting_prompt().is_none() {
+            self.forget_selected_prompt(&thread_id);
+        }
         if matches!(
             turn.dispatch,
             TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
@@ -1985,6 +2011,14 @@ impl TurnTracker {
         self.launches.entry(thread.into()).or_default().observe(event)
     }
 
+    pub(super) fn stopped_while_waiting(&self, thread: &str, turn: u64) -> bool {
+        self.selected_prompts.get(thread) == Some(&turn)
+    }
+
+    pub(super) fn forget_selected_prompt(&mut self, thread: &str) {
+        self.selected_prompts.remove(thread);
+    }
+
     pub(super) fn launch_stopped(&self, thread: &str, turn: u64) -> bool {
         self.launches
             .get(thread)
@@ -2000,7 +2034,7 @@ impl TurnTracker {
     }
 
     pub(super) fn session_ran(&mut self, thread: &str, turn: u64) {
-        self.launches.entry(thread.into()).or_default().root = Some(turn);
+        self.launches.entry(thread.into()).or_default().reset_parent(Some(turn));
     }
 
     pub(super) fn session_turn(&self, thread: &str) -> Option<u64> {
@@ -3092,6 +3126,18 @@ impl Service {
         self.stop_turn_work(thread_id, requested_turn, current, true, log)
     }
 
+    pub(super) fn stop_selected_turn(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        let waiting = self.turns.working_turn(thread).and_then(WorkingTurn::waiting_prompt);
+        let in_flight = waiting.and_then(WorkingTurn::prompt_in_flight);
+        if waiting.is_some_and(|prompt| prompt.turn == turn) {
+            self.turns.selected_prompts.insert(thread.into(), turn);
+        }
+        if let Some(launches) = self.turns.launches.get_mut(thread) {
+            launches.select_turn(turn, in_flight);
+        }
+        self.stop_turn(thread, Some(turn), false, log)
+    }
+
     pub(super) fn stop_unprompted(&mut self, sender: &str, sent_in: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         let unprompted: Vec<_> = self
             .turns
@@ -3197,7 +3243,7 @@ impl Service {
                 && !has_working_turn
                 && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string)
             {
-                cancel_running_prompt(harness.as_mut(), &parent_sid, current, None);
+                self.cancel_parent(thread_id, &parent_sid, current, requested_turn);
             }
         }
 
@@ -3390,6 +3436,49 @@ impl Service {
         events
     }
 
+    fn cancel_parent_prompt(&mut self, thread: &str, session: &str, turn: u64) {
+        if let Some(harness) = self.thread_harness_mut(thread) {
+            harness.cancel_prompt(session, Some(turn));
+            self.turns
+                .launches
+                .entry(thread.into())
+                .or_default()
+                .prompt_cancelled(turn);
+        }
+    }
+
+    fn cancel_parent(&mut self, thread: &str, session: &str, whole_thread: bool, turn: Option<u64>) {
+        if self.thread_harness(thread).is_none() {
+            return;
+        }
+        let waiting = self
+            .turns
+            .working_turn(thread)
+            .and_then(WorkingTurn::waiting_prompt)
+            .map(|prompt| prompt.turn);
+        let launches = self.turns.launches.entry(thread.into()).or_default();
+        let stop = launches.cancel_parent(whole_thread, turn, waiting);
+        if whole_thread && turn.is_none() {
+            let pending = self.turns.pending_helpers.get(thread);
+            for helper in self.turns.working_subagents.values() {
+                if helper.thread_id == thread
+                    && helper.thread_stop().is_some()
+                    && !pending.is_some_and(|ids| ids.contains_key(&helper.subagent_id))
+                {
+                    launches.remember_coverage(helper.turn);
+                }
+            }
+        }
+        if let Some(stop) = stop
+            && let Some(harness) = self.thread_harness_mut(thread)
+        {
+            match stop {
+                ParentStop::Session => harness.cancel_session(session),
+                ParentStop::Turn => harness.cancel_prompt(session, None),
+            }
+        }
+    }
+
     fn stop_working_turn(
         &mut self,
         thread_id: &str,
@@ -3397,6 +3486,7 @@ impl Service {
         whole_thread: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        self.record().retry_turn_stops(thread_id, log);
         let mut ended = Vec::new();
         let target = requested_turn.filter(|_| !whole_thread);
         if let Some(WorkingTurn {
@@ -3410,10 +3500,11 @@ impl Service {
             let turn = prompt.turn;
             if let TurnDispatch::PromptInFlight { session_id } = &prompt.dispatch {
                 let session = session_id.clone();
-                prompt.stop_asked.get_or_insert_with(Instant::now);
-                self.record().save_turn_stop(thread_id, turn, log);
-                if !whole_thread && let Some(harness) = self.thread_harness_mut(thread_id) {
-                    harness.cancel_prompt(&session, Some(turn));
+                if prompt.ask_stop() {
+                    self.record().save_turn_stop(thread_id, turn, log);
+                    if !whole_thread {
+                        self.cancel_parent_prompt(thread_id, &session, turn);
+                    }
                 }
             } else {
                 ended = self.finish_waiting_prompt(thread_id, turn, crate::harness::TurnOutcome::Stopped, log);
@@ -3430,12 +3521,16 @@ impl Service {
         match &active.dispatch {
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {
                 let sid = session_id.clone();
-                let prompt = matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }).then_some(active.turn);
+                let prompt = matches!(active.dispatch, TurnDispatch::PromptInFlight { .. });
                 let turn = active.turn;
-                active.stop_asked.get_or_insert_with(Instant::now);
-                self.record().save_turn_stop(thread_id, turn, log);
-                if let Some(harness) = self.thread_harness_mut(thread_id) {
-                    cancel_running_prompt(harness.as_mut(), &sid, whole_thread, prompt);
+                let first = active.ask_stop();
+                if first {
+                    self.record().save_turn_stop(thread_id, turn, log);
+                }
+                if whole_thread || !prompt {
+                    self.cancel_parent(thread_id, &sid, whole_thread, requested_turn);
+                } else if first {
+                    self.cancel_parent_prompt(thread_id, &sid, turn);
                 }
                 ended
             }
@@ -5099,9 +5194,6 @@ impl Service {
         }
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.own_turn_recorded(turn);
-            if held {
-                cancel_running_prompt(harness.as_mut(), &session_id, thread_stopped, None);
-            }
         }
         let report_from = if let Some((source, reference)) = report
             && source < turn
@@ -5146,18 +5238,22 @@ impl Service {
             None
         };
         let dispatch = TurnDispatch::HarnessStarted {
-            session_id,
+            session_id: session_id.clone(),
             report_from,
             waiting,
             last_heard: Instant::now(),
             open_acts: HashSet::new(),
         };
         let mut active = WorkingTurn::harness(turn, meta, dispatch);
-        active.stop_asked = held.then(Instant::now);
-        if !held {
+        if held {
+            active.ask_stop();
+        } else {
             self.begin_process_tracking(thread_id, turn);
         }
         self.turns.begin_working_turn(thread_id.to_string(), active);
+        if held {
+            self.cancel_parent(thread_id, &session_id, thread_stopped, Some(turn));
+        }
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: WireEvent::Message {
@@ -5245,7 +5341,7 @@ impl Service {
             harness.detach_session(thread_id, retired_turn);
         }
         if let Some(launches) = self.turns.launches.get_mut(thread_id) {
-            launches.root = None;
+            launches.reset_parent(None);
         }
         self.catalog.forget_session_folder(thread_id);
         self.drop_thread_capture_sessions(thread_id);
@@ -5282,14 +5378,6 @@ impl Service {
             .ok()
             .flatten()
             .and_then(|m| m.current_turn)
-    }
-}
-
-fn cancel_running_prompt(harness: &mut dyn Harness, session: &str, whole_thread: bool, turn: Option<u64>) {
-    if whole_thread {
-        harness.cancel_session(session);
-    } else {
-        harness.cancel_prompt(session, turn);
     }
 }
 
@@ -6462,7 +6550,7 @@ mod tests {
             session_id: "root".into(),
         };
         let mut active = WorkingTurn::harness(1, meta, dispatch);
-        active.stop_asked = Some(Instant::now());
+        active.ask_stop();
         service.turns.begin_working_turn("thread".into(), active);
         assert!(stopped(&service));
         service.turns.take_working_turn("thread");

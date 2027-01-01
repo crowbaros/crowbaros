@@ -1,8 +1,16 @@
 use crate::harness::{LaunchEvent, LaunchSender};
 use std::collections::{HashMap, HashSet};
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ParentStop {
+    Turn,
+    Session,
+}
+
 #[derive(Default)]
 pub(super) struct SessionLaunches {
+    cancelled: Option<ParentStop>,
+    parent_stops: HashMap<u64, Option<ParentStop>>,
     pub(super) root: Option<u64>,
     calls: HashMap<u64, LaunchSender>,
     runs: HashMap<u64, Source>,
@@ -38,6 +46,86 @@ impl Source {
 }
 
 impl SessionLaunches {
+    pub(super) fn reset_parent(&mut self, turn: Option<u64>) {
+        if let Some(turn) = turn {
+            self.parent_stops.remove(&turn);
+        } else {
+            self.parent_stops.clear();
+        }
+        self.root = turn;
+        self.cancelled = None;
+    }
+
+    pub(super) fn parent_finished(&mut self, restored: Option<u64>, held: bool) {
+        if let Some(prompt) = restored {
+            self.root = Some(prompt);
+        }
+        if self.session_stopped(restored) {
+            self.share_interrupt(ParentStop::Session);
+        } else if !held {
+            self.cancelled = None;
+        }
+    }
+
+    fn session_stopped(&self, prompt: Option<u64>) -> bool {
+        prompt.and_then(|turn| self.parent_stops.get(&turn).copied().flatten()) == Some(ParentStop::Session)
+    }
+
+    pub(super) fn select_turn(&mut self, turn: u64, waiting: Option<u64>) {
+        if self.session_stopped(waiting) {
+            self.parent_stops.insert(turn, Some(ParentStop::Session));
+        } else {
+            self.remember_coverage(turn);
+        }
+    }
+
+    pub(super) fn prompt_cancelled(&mut self, turn: u64) {
+        self.parent_stops
+            .entry(turn)
+            .or_default()
+            .get_or_insert(ParentStop::Turn);
+    }
+
+    pub(super) fn remember_coverage(&mut self, turn: u64) -> Option<ParentStop> {
+        let scope = self.parent_stops.entry(turn).or_default();
+        *scope = self.cancelled.max(*scope);
+        *scope
+    }
+
+    fn share_interrupt(&mut self, scope: ParentStop) {
+        self.cancelled = Some(scope);
+        for requested in self.parent_stops.values_mut() {
+            requested.get_or_insert(scope);
+        }
+    }
+
+    pub(super) fn cancel_parent(
+        &mut self,
+        whole_thread: bool,
+        turn: Option<u64>,
+        waiting: Option<u64>,
+    ) -> Option<ParentStop> {
+        let requested = if whole_thread {
+            ParentStop::Session
+        } else {
+            ParentStop::Turn
+        };
+        let covered = turn.map_or(self.cancelled, |turn| self.remember_coverage(turn));
+        if covered >= Some(requested) {
+            return None;
+        }
+        if let Some(turn) = turn {
+            self.parent_stops.insert(turn, Some(requested));
+        }
+        if requested == ParentStop::Session {
+            for recipient in self.root.into_iter().chain(waiting) {
+                self.parent_stops.insert(recipient, Some(requested));
+            }
+        }
+        self.share_interrupt(requested);
+        Some(requested)
+    }
+
     pub(super) fn stop(&mut self, turn: Option<u64>) {
         if let Some(turn) = turn {
             self.stopped.insert(turn);
@@ -227,6 +315,110 @@ impl SessionLaunches {
 mod tests {
     use super::*;
     use LaunchEvent::{Finished, Matched, Sent, Started};
+
+    #[test]
+    fn only_a_shared_interrupt_covers_an_outstanding_numbered_request() {
+        for selected in [false, true] {
+            for shared in [false, true] {
+                let mut launches = SessionLaunches::default();
+                launches.reset_parent(Some(3));
+                if selected {
+                    assert!(launches.remember_coverage(2).is_none());
+                }
+                if shared {
+                    assert!(launches.cancel_parent(true, Some(3), None).is_some());
+                } else {
+                    launches.prompt_cancelled(3);
+                }
+                launches.parent_finished(None, selected);
+                launches.reset_parent(Some(4));
+                launches.parent_finished(None, false);
+                assert_eq!(
+                    launches.cancel_parent(false, Some(2), None).is_none(),
+                    selected && shared
+                );
+                assert!(launches.cancel_parent(false, Some(2), None).is_none());
+                launches.reset_parent(Some(2));
+                assert!(launches.cancel_parent(true, Some(2), None).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_covered_request_keeps_the_widest_stop_that_reached_it() {
+        for session in [false, true] {
+            for prior in [None, Some(false), Some(true)] {
+                let mut launches = SessionLaunches::default();
+                if let Some(whole) = prior {
+                    launches.reset_parent(Some(2));
+                    assert!(launches.cancel_parent(whole, Some(2), None).is_some());
+                }
+                launches.reset_parent(Some(3));
+                assert!(launches.cancel_parent(session, Some(3), None).is_some());
+                assert!(launches.cancel_parent(false, Some(2), None).is_none());
+                launches.reset_parent(Some(4));
+                launches.parent_finished(None, false);
+                assert!(launches.cancel_parent(false, Some(2), None).is_none());
+                assert_eq!(
+                    launches.cancel_parent(true, Some(2), None).is_some(),
+                    !session && prior != Some(true)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_restored_prompt_keeps_its_original_stop_scope_even_under_a_hold() {
+        for session in [false, true] {
+            for held in [false, true] {
+                let mut launches = SessionLaunches::default();
+                launches.reset_parent(Some(3));
+                if session {
+                    assert!(launches.cancel_parent(true, Some(3), None).is_some());
+                } else {
+                    launches.prompt_cancelled(3);
+                }
+                launches.reset_parent(Some(4));
+                assert!(launches.cancel_parent(false, Some(4), Some(3)).is_some());
+                launches.parent_finished(Some(3), held);
+                assert!(launches.cancel_parent(false, Some(3), None).is_none());
+                assert_eq!(launches.cancel_parent(true, None, None).is_some(), !session);
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_stop_follows_the_covered_turns_until_detach_or_reuse() {
+        for held in [false, true] {
+            for restored in [None, Some(3)] {
+                let mut launches = SessionLaunches::default();
+                launches.reset_parent(Some(4));
+                assert!(matches!(
+                    launches.cancel_parent(false, Some(4), Some(3)),
+                    Some(ParentStop::Turn)
+                ));
+                assert!(launches.cancel_parent(false, Some(4), Some(3)).is_none());
+                assert!(matches!(
+                    launches.cancel_parent(true, Some(4), Some(3)),
+                    Some(ParentStop::Session)
+                ));
+                launches.parent_finished(restored, held);
+                assert_eq!(
+                    launches.cancel_parent(true, None, None).is_some(),
+                    !held && restored.is_none()
+                );
+                launches.reset_parent(Some(5));
+                launches.parent_finished(None, false);
+                for covered in [3, 4] {
+                    assert!(launches.cancel_parent(false, Some(covered), None).is_none());
+                }
+                launches.reset_parent(Some(4));
+                assert!(launches.cancel_parent(true, Some(4), None).is_some());
+                launches.reset_parent(None);
+                assert!(launches.cancel_parent(true, Some(3), None).is_some());
+            }
+        }
+    }
 
     #[test]
     fn goal_shutdown_the_first_confirmed_candidate_owns_a_run_and_its_descendants() {
