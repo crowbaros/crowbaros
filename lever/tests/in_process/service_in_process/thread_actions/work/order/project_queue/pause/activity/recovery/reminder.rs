@@ -377,6 +377,43 @@ fn hold_admission(plan: &mut Plan, child: &str) -> impl FnOnce(&mut Service) + u
     admission.unwrap()
 }
 
+fn admission_across_pause(replaced: bool) {
+    let (mut plan, _, child) = nested_group();
+    due(&mut plan, &child);
+    let folder = plan.working.pair.project.clone();
+    let original = folder.with_extension("original");
+    if replaced {
+        std::fs::rename(&folder, &original).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+    }
+    let old = hold_admission(&mut plan, &child);
+    change(&mut plan, "pause-group");
+    if replaced {
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::rename(&original, &folder).unwrap();
+    }
+    change(&mut plan, "resume-group");
+    old(&mut plan.working.pair.service);
+    plan.wake();
+    assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0, "early claim");
+    let held = plan.working.text("SELECT held FROM waits WHERE thread_id=?1", &child);
+    assert!(held.is_empty(), "early hold: {held}");
+    let fresh = hold_admission(&mut plan, &child);
+    assert!(recipients(&plan).is_empty());
+    fresh(&mut plan.working.pair.service);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn admission_before_pause_cannot_claim_a_reminder_after_resume() {
+    admission_across_pause(false);
+}
+
+#[test]
+fn admission_before_pause_cannot_hold_a_reminder_after_the_folder_is_restored() {
+    admission_across_pause(true);
+}
+
 #[test]
 fn an_admission_timeout_keeps_the_wait_pending_for_a_fresh_check() {
     let (mut plan, _, child) = nested_group();
