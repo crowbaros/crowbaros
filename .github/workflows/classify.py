@@ -313,7 +313,7 @@ def transitive_dependents(seeds, rev_deps):
     return affected
 
 
-LEVER_SHARES = 3
+LEVER_SHARES = 4
 TESTED_OUTSIDE_CRATES = {"crowbar-lever", "xtask"}
 
 
