@@ -3938,7 +3938,7 @@ fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     store.conn.execute_batch(
-        "WITH reasons(held) AS (VALUES (NULL),('moved'),('too-often'),('stop'),('passed'),('goal-note'))
+        "WITH reasons(held) AS (VALUES (NULL),('moved'),('too-often'),('stop'),('passed'),('goal-note'),('assignment-changed'))
          INSERT INTO waits (id,thread_id,kind,spec,what,held,created_at)
          SELECT id||coalesce(held,'later'), child_thread, 'time','{}','Read again',held,11
          FROM tasks CROSS JOIN reasons;

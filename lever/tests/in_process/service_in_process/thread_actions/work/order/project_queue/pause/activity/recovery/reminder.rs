@@ -1145,3 +1145,101 @@ fn making_a_teammate_independent_during_admission_keeps_the_claim_across_restart
         survives(plan, &child, "interrupted", Recorded);
     }
 }
+
+#[test]
+fn a_persons_message_cannot_reactivate_a_refused_reminder() {
+    let (mut plan, _, child) = nested_group();
+    due(&mut plan, &child);
+    let release = hold_admission(&mut plan, &child);
+    let pair = &mut plan.working.pair;
+    let due: i64 = pair
+        .db
+        .query_row("SELECT next_at FROM waits WHERE thread_id=?1", [&child], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        pair.db
+            .execute("DELETE FROM meta WHERE key GLOB 'wait_source:*'", [])
+            .unwrap(),
+        1
+    );
+    release(&mut pair.service);
+    plan.wake();
+    assert_eq!(plan.working.pair.count("waits WHERE held='assignment-changed'"), 1);
+    plan.working.follows_up(&child, 2);
+    plan.working.finishes(&child, 2);
+    for restart in 0..=2 {
+        if restart > 0 {
+            plan = crash(plan);
+        }
+        let pair = &mut plan.working.pair;
+        pair.service.check_wait_clock_for_test(due, &mut pair.log);
+        plan.wake();
+        assert_eq!(
+            plan.working
+                .pair
+                .count("waits WHERE held='assignment-changed' AND pending IS NULL"),
+            1
+        );
+        assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+        assert!(recipients(&plan).is_empty());
+    }
+}
+
+#[test]
+fn an_independent_reminder_needs_confirmation_of_its_narrower_access() {
+    for confirmed in [true, false] {
+        let mut plan = Plan::new(FULL, "group", &[assign("codex")]);
+        let child = plan.child(0).unwrap();
+        plan.working.opens(&child, 1, "gpt");
+        plan.working.pair.harness.hold_next_prompt_check();
+        due(&mut plan, &child);
+        drive(&mut plan, "the harness checks prompt access", |p| {
+            p.working
+                .pair
+                .harness
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::PromptCheck { turn: 2 }))
+        });
+        let mode = "SELECT mode FROM threads WHERE id=?1";
+        let before = plan.working.text(mode, &child);
+        plan.working.pair.harness.set_planning(&plan.working.parent, true);
+        promote_reminder(&mut plan, &child);
+        let limited = plan.working.text(mode, &child);
+        assert_ne!(before, limited);
+        let pair = &mut plan.working.pair;
+        let requested = pair.harness.requested_access().unwrap();
+        assert!(requested.ends_with(&limited), "{requested}");
+        let reported = if confirmed { limited.clone() } else { before.clone() };
+        pair.harness.set_session_mode(&child, &reported);
+        pair.harness.buffer_events(
+            &child,
+            [
+                HarnessEvent::AccessChanged {
+                    source: None,
+                    thread_id: child.clone(),
+                    session_id: Some(child.clone()),
+                    mode: reported,
+                    configured: before,
+                },
+                HarnessEvent::PromptAccessReady {
+                    thread_id: child.clone(),
+                    session_id: child.clone(),
+                    turn: 2,
+                },
+            ],
+        );
+        pair.service.on_harness_readable(&mut pair.log);
+        assert_eq!(plan.working.text(mode, &child), limited);
+        let mut fresh = hold(&mut plan, &child);
+        assert!(recipients(&plan).is_empty());
+        evidence(&plan, &child, Unsent);
+        fresh(&mut plan);
+        if confirmed {
+            sent(&mut plan, &child);
+        } else {
+            assert!(recipients(&plan).is_empty());
+            survives(plan, &child, "failed", Unsent);
+        }
+    }
+}
