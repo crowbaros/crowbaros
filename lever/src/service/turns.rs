@@ -4180,7 +4180,8 @@ impl Service {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn expire_reminder_retry_for_test(&mut self, child: &str) {
-        let elapsed = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
+        let now = Instant::now();
+        let elapsed = now.checked_sub(Duration::from_millis(1)).unwrap_or(now);
         assert!(
             self.turns
                 .working_turn_mut(child)
