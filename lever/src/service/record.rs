@@ -1861,7 +1861,10 @@ impl<'a> Recorded<'a> {
         self.store.request_paused(thread, turn)
     }
 
-    pub(super) fn reminder_assignment(&self, wait: &WaitRecord) -> Result<Option<AssignedTurn>, String> {
+    pub(super) fn reminder_assignment(
+        &self,
+        wait: &WaitRecord,
+    ) -> Result<Option<crate::store::ReminderTarget>, String> {
         self.store.reminder_assignment(wait)
     }
 

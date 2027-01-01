@@ -21,7 +21,7 @@ use super::instances::{
 use super::journal::UNSAVED_RETRY;
 use super::later::LaterTurn;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
-use super::reminder::{Check, Effect, Event, Facts, Reminder, State};
+use super::reminder::{Check, Effect, Event, Facts, Reminder, State, decide};
 use super::secrets::PrivateMessage;
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
@@ -43,7 +43,7 @@ use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError, StartFolders};
-use crate::store::AssignedTurn;
+use crate::store::ReminderTarget;
 use crate::store::{
     Admission, CheckedFolder, DelegatePlan, GoalTurn, HandoffKind, NewThread, NoteInput, QueuedFolder, QueuedRecord,
     SavedAccess, TaskEvidence, TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
@@ -1436,7 +1436,7 @@ impl Service {
     fn admit_reminder(
         &mut self,
         start: LaterTurn,
-        owner: AssignedTurn,
+        owner: ReminderTarget,
         checked: &CheckedStarts,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
@@ -1451,30 +1451,30 @@ impl Service {
             .find(|item| item.start.thread == *child && item.start.reminder.is_some());
         let key = WaitCheck {
             id: wait.id.clone(),
-            owner: owner.clone(),
+            owner,
             pending: wait.pending.clone(),
             due: wait.next_at,
             revision: self.project_revision(),
         };
-        let mut reminder = Box::new(Reminder {
-            wait: wait.id.clone(),
-            owner,
-            state: self.turns.take_admission(child, &key),
-        });
-        let check = match reminder.state {
-            State::Checking(check) => check,
-            State::Pending => {
-                let check = self.turns.next_reminder_check(None);
-                if reminder.advance(Event::Start(check), Facts::Current) != Effect::CheckFolder {
-                    return None;
-                }
-                check
+        let mut state = self.turns.take_admission(child, &key);
+        if state == State::Pending {
+            let check = self.turns.next_reminder_check(None);
+            let (next, effect) = decide(state, Event::Start(check), Facts::Current);
+            if effect != Effect::CheckFolder {
+                return None;
             }
-            _ => return None,
+            state = next;
+        }
+        let State::Checking(check) = state else {
+            return None;
         };
-        let (folder, facts) = match self.automatic_folder(child, AutomaticWork::Reminder(check), checked) {
+        let start_folder = match key.owner {
+            ReminderTarget::Assigned(_) => self.automatic_folder(child, AutomaticWork::Reminder(check), checked),
+            ReminderTarget::Withdrawn => StartFolder::Denied,
+        };
+        let (folder, facts) = match start_folder {
             StartFolder::Checking => {
-                self.turns.keep_admission(child, key, reminder.state);
+                self.turns.keep_admission(child, key, state);
                 return None;
             }
             StartFolder::Retry
@@ -1489,8 +1489,19 @@ impl Service {
             }
             StartFolder::Ready(_) | StartFolder::Changed => (None, Facts::Moved),
         };
-        let outcome = match reminder.advance(Event::Checked(check), facts) {
-            Effect::Claim => self.claim_reminder(wait, &start.text, folder, reminder, check, log),
+        let (state, effect) = decide(state, Event::Checked(check), facts);
+        let outcome = match effect {
+            Effect::Claim => {
+                let ReminderTarget::Assigned(owner) = key.owner else {
+                    return None;
+                };
+                let reminder = Box::new(Reminder {
+                    wait: key.id,
+                    owner,
+                    state,
+                });
+                self.claim_reminder(wait, &start.text, folder, reminder, check, log)
+            }
             Effect::Defer(Facts::TimedOut) => {
                 let _ = log.write(
                     crate::log::Event::Harness,
@@ -1502,8 +1513,13 @@ impl Service {
                 store_failed(log, Facts::Storage.message());
                 RequestOutcome::default()
             }
-            Effect::Refuse(_) => {
-                match self.record().wait_held(&wait.id, "moved", unix_now()) {
+            Effect::Refuse(reason) => {
+                let held = if reason == Facts::Withdrawn {
+                    "assignment-changed"
+                } else {
+                    "moved"
+                };
+                match self.record().wait_held(&wait.id, held, unix_now()) {
                     Ok(Some(held)) => broadcasts.extend(self.moved_waits(&[held])),
                     Ok(None) => {}
                     Err(error) => self.retry_wait_after_error(&wait.id, &error, log),

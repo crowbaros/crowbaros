@@ -3,6 +3,12 @@ use crate::project::FolderFingerprint;
 use crowbar_protocol::lever::TaskChild;
 use rusqlite::{OptionalExtension, params};
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum ReminderTarget {
+    Assigned(AssignedTurn),
+    Withdrawn,
+}
+
 pub(crate) struct UnsentReminder {
     pub(crate) owner: AssignedTurn,
     pub(crate) turn: u64,
@@ -13,13 +19,14 @@ pub(crate) struct UnsentReminder {
 }
 
 impl Store {
-    pub(crate) fn reminder_assignment(&self, wait: &WaitRecord) -> Result<Option<AssignedTurn>, String> {
+    pub(crate) fn reminder_assignment(&self, wait: &WaitRecord) -> Result<Option<ReminderTarget>, String> {
         if wait.repeat || wait.kind != "time" {
             return Ok(None);
         }
         self.conn
             .query_row(
-                "SELECT m.value,t.child_turn FROM waits w JOIN threads h ON h.id=w.thread_id
+                "SELECT m.value,CASE WHEN t.replaced_turn IS NULL THEN t.child_turn END
+                 FROM waits w JOIN threads h ON h.id=w.thread_id
                  JOIN meta m ON m.key='wait_source:'||w.id
                  LEFT JOIN tasks t ON t.id=m.value AND t.child_thread=w.thread_id
                  WHERE w.id=?1 AND w.thread_id=?2 AND w.kind='time' AND NOT w.repeat
@@ -32,13 +39,16 @@ impl Store {
                    AND NOT EXISTS (SELECT 1 FROM fleet_outbox WHERE task=m.value)",
                 params![wait.id, wait.thread_id, wait.created_at, wait.next_at, wait.spec],
                 |row| {
-                    Ok(AssignedTurn {
+                    let Some(turn) = row.get::<_, Option<i64>>(1)? else {
+                        return Ok(ReminderTarget::Withdrawn);
+                    };
+                    Ok(ReminderTarget::Assigned(AssignedTurn {
                         task: row.get(0)?,
                         child: TaskChild {
                             thread: wait.thread_id.clone(),
-                            turn: row.get::<_, i64>(1)? as u64,
+                            turn: turn as u64,
                         },
-                    })
+                    }))
                 },
             )
             .optional()

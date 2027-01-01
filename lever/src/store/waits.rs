@@ -2,7 +2,7 @@
 //! thread, through a restart of Lever or the machine, until it ends.
 
 mod reminders;
-pub(crate) use reminders::UnsentReminder;
+pub(crate) use reminders::{ReminderTarget, UnsentReminder};
 
 use super::{AssignedTurn, NoteInput, Store};
 use crate::project::FolderFingerprint;
@@ -445,7 +445,7 @@ impl Store {
             self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             let assignment = self.parked_assignment(&wait.thread_id, None, Some(&wait.id))?;
             if let Some((owner, _)) = reminder
-                && (self.reminder_assignment(wait)?.as_ref() != Some(owner)
+                && (!matches!(self.reminder_assignment(wait)?, Some(ReminderTarget::Assigned(current)) if current == *owner)
                     || self.wait_paused(&wait.id)?
                     || self.assignment_paused(&wait.thread_id)?)
             {

@@ -525,33 +525,36 @@ fn a_harness_turn_during_a_reminder_check_requires_a_fresh_reply() {
 
 #[test]
 fn losing_the_original_assignment_during_admission_holds_the_occurrence() {
-    for missing in [false, true] {
+    for change in ["missing", "rebound", "replaced"] {
         let (mut plan, _, child) = nested_group();
         due(&mut plan, &child);
         let release = hold_admission(&mut plan, &child);
         let original = plan.working.task_id(&child);
         let pair = &mut plan.working.pair;
-        let changed = if missing {
-            pair.db.execute(
+        let changed = match change {
+            "missing" => pair.db.execute(
                 "UPDATE meta SET value='gone' WHERE key GLOB 'wait_source:*' AND value=?1",
                 [&original],
-            )
-        } else {
-            pair.db.execute(
+            ),
+            "rebound" => pair.db.execute(
                 "UPDATE tasks SET child_thread=?1 WHERE id=?2",
                 [&pair.target, &original],
-            )
+            ),
+            _ => pair
+                .db
+                .execute("UPDATE tasks SET replaced_turn=1 WHERE id=?1", [&original]),
         };
         assert_eq!(changed.unwrap(), 1);
         release(&mut pair.service);
         plan.wake();
-        assert_eq!(
-            plan.working
-                .pair
-                .count("waits WHERE held IS NOT NULL AND pending IS NULL"),
-            1
-        );
-        assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
-        assert!(recipients(&plan).is_empty());
+        for _ in 0..2 {
+            let waits = by_person(&mut plan.working.pair, &json!({"op":"waits","thread":child}));
+            assert_eq!(waits["waits"][0]["held"], "assignment-changed", "{change}: {waits}");
+            assert_eq!(plan.working.pair.count("waits WHERE pending IS NULL"), 1);
+            assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+            assert!(recipients(&plan).is_empty());
+            plan = crash(plan);
+            plan.wake();
+        }
     }
 }

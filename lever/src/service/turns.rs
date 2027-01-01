@@ -285,6 +285,14 @@ impl WorkingTurn {
         }
     }
 
+    fn defer_reminder_check(&mut self) {
+        if let Some(reminder) = self.reminder.as_mut()
+            && let State::Checking(check) = reminder.state
+        {
+            reminder.advance(Event::Checked(check), Facts::Paused);
+        }
+    }
+
     pub(super) fn pause_prompt(&mut self, limited: bool) {
         match &mut self.dispatch {
             TurnDispatch::PromptInFlight { .. } => return,
@@ -295,12 +303,7 @@ impl WorkingTurn {
                 return;
             }
             TurnDispatch::CheckingFolder => {
-                if let Some(reminder) = self.reminder.as_mut()
-                    && let State::Checking(check) = reminder.state
-                    && reminder.advance(Event::Checked(check), Facts::Paused) != Effect::Defer(Facts::Paused)
-                {
-                    return;
-                }
+                self.defer_reminder_check();
                 self.dispatch = TurnDispatch::ReadyForFolderCheck;
             }
             _ => {}
@@ -616,7 +619,7 @@ enum StopUntil {
 #[derive(PartialEq, Eq)]
 pub(super) struct WaitCheck {
     pub(super) id: String,
-    pub(super) owner: crate::store::AssignedTurn,
+    pub(super) owner: crate::store::ReminderTarget,
     pub(super) pending: Option<String>,
     pub(super) due: Option<i64>,
     pub(super) revision: u64,
@@ -5062,6 +5065,7 @@ impl Service {
                     | TurnDispatch::WaitingForModel
             ) {
                 self.forget_changes(thread_id, prompt.turn, log);
+                prompt.defer_reminder_check();
                 prompt.dispatch = TurnDispatch::WaitingForReport;
             }
             Some(Box::new(prompt))

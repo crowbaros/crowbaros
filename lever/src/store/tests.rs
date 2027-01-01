@@ -3586,7 +3586,9 @@ fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
         .unwrap();
     store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
     let wait = store.wait("later").unwrap().unwrap();
-    let owner = store.reminder_assignment(&wait).unwrap().unwrap();
+    let Some(super::ReminderTarget::Assigned(owner)) = store.reminder_assignment(&wait).unwrap() else {
+        panic!("the wait must belong to the first task");
+    };
     let mut other = owner.clone();
     other.task = "second".into();
     let claim = |owner| store.begin_reminder_turn(&wait, "Read again", 13, owner, None);
