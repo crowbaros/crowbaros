@@ -50,6 +50,15 @@ pub(super) struct CompactionDecision {
     pub(super) completed: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl super::Service {
+    pub fn context_usage_fresh_for_test(&self, thread: &str) -> bool {
+        self.harnesses
+            .context(&super::HarnessKey::Thread(thread.into()))
+            .is_some_and(|context| context.usage_fresh)
+    }
+}
+
 impl LiveContext {
     pub(super) fn bind(&mut self, session: &str) {
         if self.session.as_deref().is_some_and(|old| old != session) {

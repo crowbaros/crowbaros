@@ -566,8 +566,18 @@ fn a_failed_claim_leaves_the_same_occurrence_pending() {
 fn a_failed_intent_defers_the_call_until_a_fresh_check() {
     let (mut plan, child, mut check) = checking();
     fail_write(&plan, "UPDATE OF attempted ON reminder_attempts WHEN NEW.attempted");
+    plan.working.pair.selected(HarnessEvent::ContextUsage {
+        session_id: child.clone(),
+        usage: Some(crowbar_lever::harness::ContextUsage {
+            used: 800,
+            window: 1000,
+            compact_at: Some(1000),
+        }),
+    });
+    assert!(plan.working.pair.service.context_usage_fresh_for_test(&child));
     let baseline = plan.working.pair.service.wait_baseline_before_event_for_test(&child);
     check(&mut plan);
+    assert!(plan.working.pair.service.context_usage_fresh_for_test(&child));
     assert_eq!(
         plan.working.pair.service.wait_baseline_before_event_for_test(&child),
         baseline
@@ -586,6 +596,7 @@ fn a_failed_intent_defers_the_call_until_a_fresh_check() {
     assert!(recipients(&plan).is_empty());
     retry(&mut plan);
     sent(&mut plan, &child);
+    assert!(!plan.working.pair.service.context_usage_fresh_for_test(&child));
     assert_ne!(
         plan.working.pair.service.wait_baseline_before_event_for_test(&child),
         baseline

@@ -4502,7 +4502,6 @@ impl Service {
             && image_fallback_blocks.is_empty()
             && resolved_images.is_empty()
             && resolved_documents.is_empty();
-        let compacting = self.context_prompt(thread_id, &session_id, turn, &message, standalone);
         let mut context_parts = Vec::new();
         context_parts.extend(limits.as_deref());
         if let Some(handoff) = &handoff_prompt {
@@ -4576,6 +4575,7 @@ impl Service {
                 return Vec::new();
             }
         }
+        let compacting = self.context_prompt(thread_id, &session_id, turn, &message, standalone);
         self.start_turn_waits(thread_id);
         self.begin_process_tracking(thread_id, turn);
         if let Some(suggestion) = self.slot_suggestion_mut(&HarnessKey::Thread(thread_id.into())) {
