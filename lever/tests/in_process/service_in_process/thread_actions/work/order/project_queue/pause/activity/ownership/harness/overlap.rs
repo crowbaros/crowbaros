@@ -131,18 +131,20 @@ fn an_event_wait_after_two_assignments_needs_a_verified_source() {
         let event = json!({"on":"notification_arrived","app":child,"note":"Check the chapter.","repeat":true});
         let reply = plan.working.calls_tool(&child, "set_wait", event);
         assert_eq!(reply["ok"], verified, "{reply}");
-        let owner: Option<String> = plan
-            .working
-            .pair
-            .db
-            .query_row(
-                "SELECT (SELECT value FROM meta WHERE key GLOB 'wait_source:*')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(owner.as_ref(), verified.then_some(&plan.ids[0]));
+        assert_eq!(wait_owner(&plan).as_ref(), verified.then_some(&plan.ids[0]));
     }
+}
+
+fn wait_owner(plan: &Plan) -> Option<String> {
+    plan.working
+        .pair
+        .db
+        .query_row(
+            "SELECT (SELECT value FROM meta WHERE key GLOB 'wait_source:*')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
 }
 
 #[test]
@@ -192,6 +194,33 @@ fn a_personal_report_can_schedule_before_or_during_an_assignment_continuation() 
         let (plan, middle, child) = direct_turn_between_reports();
         check_personal_report(plan, &middle, &child, 2, resumed);
     }
+}
+
+#[test]
+fn returning_held_results_keeps_the_interrupted_assignment_for_waits() {
+    let (mut plan, middle, child) = nested_group();
+    plan.working.breaks_off(&middle, 1);
+    plan.working.finishes(&child, 1);
+    plan.rest();
+    assert_eq!(plan.row(0)["state"], "interrupted");
+    let row = plan.working.row_of(&middle, &child);
+    let recover = json!({"op":"recover-tasks","thread":middle,"group":row["group"],
+        "revision":row["recovery"]["revision"],"action":{"kind":"return-results"}});
+    let reply = by_person(&mut plan.working.pair, &recover);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    plan.until("the held result starts a turn", |p| {
+        p.working.pair.count("turns WHERE origin='task-result' AND state='working'") == 1
+    });
+    plan.working.opens(&middle, 2, MODEL);
+    let session = plan.working.turn_to(&middle);
+    cannot_schedule(&mut plan.working, &session);
+    finish_unpaused_command(&mut plan, &middle, 2);
+    start_report(&mut plan, &middle, 2);
+    cannot_schedule(&mut plan.working, &session);
+    plan.working.wait_for_notification(&middle, "Check the chapter.", true);
+    let plan = waiting::again(plan);
+    assert_eq!(wait_owner(&plan).as_ref(), Some(&plan.ids[0]));
+    assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 0);
 }
 
 #[test]
