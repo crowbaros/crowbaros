@@ -926,14 +926,26 @@ fn retry_after_personal_message(book: &mut Book, thread: &str, request: Value) {
 
 #[test]
 fn a_numbered_stop_covered_by_an_earlier_stop_spares_the_idle_parent_after_a_message() {
-    for (active, latest) in [(false, false), (true, false), (false, true)] {
+    enum Finish {
+        Before,
+        Between,
+        After,
+    }
+
+    for (finish, latest) in [
+        (Finish::Before, false),
+        (Finish::Before, true),
+        (Finish::Between, false),
+        (Finish::After, false),
+        (Finish::After, true),
+    ] {
         let (mut book, thread, [_, second]) = working_in(Book::open());
         book.harness.push_event(task_helper(&thread, "working"));
         compare(&mut book, &thread, &second);
         if latest {
             start_later_helper(&mut book, &thread, None);
         }
-        if !active {
+        if matches!(finish, Finish::Before) {
             finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
         }
         let mut wider = json!({"op":"stop","thread":thread});
@@ -942,12 +954,36 @@ fn a_numbered_stop_covered_by_an_earlier_stop_spares_the_idle_parent_after_a_mes
         }
         assert_eq!(book.call(wider)["reply"], "ok");
         assert_eq!(parent_cancellations(&book), 1);
-        if active {
+        if matches!(finish, Finish::Between) {
             finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
         }
         let numbered = json!({"op":"stop","thread":thread,"turn":2});
         assert_eq!(book.call(numbered.clone())["reply"], "ok");
         assert_eq!(parent_cancellations(&book), 0);
+        if matches!(finish, Finish::After) {
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+        }
         retry_after_personal_message(&mut book, &thread, numbered);
+        let whole = json!({"op":"stop","thread":thread});
+        assert_eq!(book.call(whole.clone())["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 1);
+        assert_eq!(book.call(whole)["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 0);
     }
+}
+
+#[test]
+fn a_numbered_stop_beside_an_unrelated_prompt_can_reach_the_parent_once_idle() {
+    let (mut book, thread, [_, second]) = working_in(Book::open());
+    book.harness.push_event(task_helper(&thread, "working"));
+    compare(&mut book, &thread, &second);
+    let numbered = json!({"op":"stop","thread":thread,"turn":2});
+    assert_eq!(book.call(numbered.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["helper"]);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    assert_eq!(book.call(numbered.clone())["reply"], "ok");
+    assert_eq!(parent_cancellations(&book), 1);
+    assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), None)]);
+    assert_eq!(book.call(numbered)["reply"], "ok");
+    assert_eq!(parent_cancellations(&book), 0);
 }
