@@ -49,7 +49,7 @@ impl AssignmentChoices {
                 .evidence
                 .saved
                 .iter()
-                .all(|item| review.evidence.saved.iter().any(|seen| seen.task == item.task) || unrelated(item))
+                .all(|item| review.evidence.saved.iter().any(|seen| seen.same_authority(item)) || unrelated(item))
     }
 
     pub(in crate::service) fn matches_review(&self, review: &AssignmentChoices, replaces: &[String]) -> bool {
@@ -111,7 +111,7 @@ impl ChosenTargets<'_> {
         request: &DelegateGroup,
         index: usize,
         place: Option<&Place>,
-    ) -> (Option<DelegateAccess>, Option<usize>) {
+    ) -> Option<DelegateAccess> {
         let choice = &request.assignments[index];
         let candidate = retry_index(&self.available, request, index, place, None);
         let source = candidate.map(|at| self.available[at]);
@@ -153,16 +153,15 @@ impl ChosenTargets<'_> {
                 .map(|item| &item.target),
         );
         let named = targets.clone().any(same_role);
-        let access = targets
+        targets
             .filter(|target| !named || target.saved.is_none() || same_role(target))
             .filter_map(|target| target.chosen_access(choice))
-            .reduce(|one, other| if one.exceeds(other) { other } else { one });
-        (access, candidate)
+            .reduce(|one, other| if one.exceeds(other) { other } else { one })
     }
 
-    pub(super) fn start(&mut self, candidate: Option<usize>) {
-        if let Some(index) = candidate {
-            self.available.remove(index);
+    pub(super) fn reserve(&mut self, request: &DelegateGroup, index: usize, member: &Proposed) {
+        if member.place().is_some() {
+            take_retry(&mut self.available, request, index, Some(member));
         }
     }
 }
@@ -172,8 +171,8 @@ impl AssignmentChoices {
         retries.values().any(|task| self.in_use.contains(task))
     }
 
-    pub(super) fn can_retry(&self, request: &DelegateGroup, retries: &BTreeMap<usize, String>) -> bool {
-        !request.is_outgoing() && !retries.is_empty() && !self.pending_retry(retries)
+    pub(super) fn can_retry(&self, retries: &BTreeMap<usize, String>) -> bool {
+        !retries.is_empty() && !self.pending_retry(retries)
     }
 
     pub(super) fn selection_current(
@@ -202,7 +201,7 @@ impl AssignmentChoices {
         let retries = self.retries(request, shown);
         if !request.retries.is_empty() {
             return request.retries == retries
-                && self.can_retry(request, &retries)
+                && self.can_retry(&retries)
                 && request.evidence.as_ref().is_some_and(|expected| {
                     retries.values().all(|id| {
                         let current = self.evidence.saved.iter().find(|item| &item.task == id);
@@ -261,6 +260,19 @@ fn matches_unnamed(request: &DelegateGroup, target: &TurnDelegate, choice: &Assi
         && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
 
+fn matches_return(request: &DelegateGroup, source: &StandingChoice, index: usize) -> bool {
+    let returning = source.child.as_ref().and_then(|child| {
+        request
+            .assignments
+            .iter()
+            .position(|choice| choice.continue_child.as_ref() == Some(&child.thread))
+    });
+    match returning {
+        Some(owner) => owner == index,
+        None => request.assignments[index].continue_child.is_none(),
+    }
+}
+
 fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize, proposed: Option<&Proposed>) -> bool {
     let target = &source.target;
     let choice = &request.assignments[index];
@@ -274,10 +286,7 @@ fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize,
         }
         None => {
             matches_unnamed(request, target, choice)
-                && choice
-                    .continue_child
-                    .as_ref()
-                    .is_none_or(|child| source.child.as_ref().is_some_and(|prior| &prior.thread == child))
+                && matches_return(request, source, index)
                 && choice.access.is_none_or(|access| access == target.access)
                 && match proposed {
                     Some(Proposed::Start { given, place, .. }) => given.chosen_access(place) == target.access,
@@ -306,19 +315,7 @@ fn retry_index(
     {
         return Some(at);
     }
-    remaining
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| matches(item))
-        .min_by_key(|(_, item)| {
-            request.assignments[index].continue_child.is_none()
-                && item.child.as_ref().is_some_and(|child| {
-                    request.assignments[index + 1..]
-                        .iter()
-                        .any(|next| next.continue_child.as_ref() == Some(&child.thread))
-                })
-        })
-        .map(|(at, _)| at)
+    remaining.iter().position(matches)
 }
 
 fn take_retry<'a>(
@@ -347,7 +344,7 @@ impl AssignmentChoices {
     }
 
     pub(super) fn retries(&self, request: &DelegateGroup, members: &[Proposed]) -> BTreeMap<usize, String> {
-        if self.saved.is_empty() || self.saved.iter().any(|item| item.remote.is_some()) {
+        if request.is_outgoing() || self.saved.is_empty() || self.saved.iter().any(|item| item.remote.is_some()) {
             return BTreeMap::new();
         }
         let mut remaining = self.retry_candidates();

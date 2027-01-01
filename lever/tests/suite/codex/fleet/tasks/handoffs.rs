@@ -1428,7 +1428,9 @@ fn a_paired_handoff_cannot_use_approval_from_before_a_local_failure() {
     let (_accepted, address) = owner.route(&pair);
     let _control = open(&origin, &owner, &pair, address);
     let offer = origin.offer(&owner, &pair);
-    let (turn, card) = origin.propose(json!([give(&offer, "part 1")]));
+    let mut next = give(&offer, "part 1");
+    next["arguments"]["key"] = json!("after");
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1"), next]));
     std::fs::write(origin.directory.0.join("fail-finding"), "").unwrap();
     let mut task = super::super::super::limited_task(&origin.thread, "local", "Check the draft");
     task["turn"] = json!(turn);
@@ -1436,8 +1438,14 @@ fn a_paired_handoff_cannot_use_approval_from_before_a_local_failure() {
     let given = call(&mut person, task);
     assert_eq!(given["reply"], "delegated", "{given}");
     origin.wait_for("failed", 1);
-    let replies = origin.respond(turn, &card, "once");
-    assert!(replies[0]["error"].is_string(), "{replies}");
+    origin.answer_card(&card, "once");
+    let fresh = origin.handoff_card();
+    assert!(fresh["detail"].as_str().unwrap().contains("Requested:"), "{fresh}");
     assert_eq!(origin.tasks().len(), 1);
     assert!(owner.tasks().is_empty());
+    let replies = origin.respond(turn, &fresh, "once");
+    assert!(replies[0]["error"].is_string(), "{replies}");
+    assert_eq!(replies[1]["tasks"][0]["fleet"]["state"], "working", "{replies}");
+    assert_eq!(origin.tasks().len(), 2);
+    assert_eq!(owner.tasks().len(), 1);
 }

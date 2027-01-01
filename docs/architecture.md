@@ -3719,12 +3719,14 @@ from what [Lever supports today](../lever/README.md#delegate).
   For a task, keep its ID, target, access, role and definition revision
   when named, and whether it uses a system copy. A retry links the old
   task to the new one in `task_retry:`. An unnamed continuation can
-  only use the retry for that child. Reserve that match before assigning
-  retries to fresh starts, in either order on the card. An ordinary
-  assignment and a system copy have separate retries, even for the
-  same role and Model.
+  only use the retry for that child. Reserve that match before calculating
+  access or assigning retries to fresh starts, in either order on the
+  card. An ordinary assignment and a system copy have separate retries,
+  even for the same role and Model.
   Treat the original and its retries as one chain when matching a
-  replacement. Match starts before refusals. Prefer an exact retry,
+  replacement. If the child is already busy, keep its chain available
+  for that child. A fresh start can still use a sibling’s retry.
+  Match other starts before refusals. Prefer an exact retry,
   then the same role and placement, the same role, and finally the same
   target. Leave a closer match for a refusal when a spare chain can
   cover the start. A member already refused on the card takes no retry.
@@ -3754,7 +3756,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   pending Stops and unsaved endings after approval and at admission.
   Read both the turn and position of a message member. Verify each
   displaced limit against its source task, including the original
-  target and grant. Refuse incomplete or inconsistent choices.
+  target and grant. Check even the grants a refusal keeps outside
+  the replacement list. Verify the final link before saving it and
+  again when reading it. Refuse incomplete or inconsistent choices.
   Ask again if the authority changes, another retry extends a chain
   being replaced or a failure brings a new choice into scope. Check
   for new choices on local assignments and paired handoffs even if
@@ -3764,8 +3768,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   failed target. The earlier choice stands. The new assignment
   cannot inherit it. If a child becomes busy during the checks,
   verify the original selection and every surviving start.
-  Record the refusal and start the independent assignments. The refusal
-  leaves its retry, replacement source and linked limits in place.
+  Record each refusal from the final plan and start the independent
+  assignments. A refusal leaves its retry, replacement source and
+  linked limits in place. An extra assignment the Agent proposed
+  gains no new grant if it cannot start. A refused member chosen
+  on a message keeps its position available for a later start.
+  When the person directly assigns work, their choice still covers
+  the refused member and its placement.
   [Recheck the saved evidence](../lever/src/store/threads/delegates.rs)
   inside the transaction that records the group, its retry links and
   any replacements. A failed check leaves all of them unchanged.

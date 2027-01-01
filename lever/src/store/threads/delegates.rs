@@ -778,11 +778,7 @@ impl Store {
                         ))
                         .and_then(|mut query| query.query_row(params![id, thread, turn as i64], standing_choice))
                         .map_err(failed)?;
-                    if source.system_copy
-                        || source.remote.is_some()
-                        || target.access.exceeds(source.target.access)
-                        || !source.matches_limit(&target)
-                    {
+                    if !source.supports_limit(&target) {
                         return Err("The saved limit does not match its assignment.".into());
                     }
                     let task = row.get("id").map_err(failed)?;

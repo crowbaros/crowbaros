@@ -314,7 +314,7 @@ impl Service {
     ) -> OfferedPlacement {
         let request = &proposal.request;
         let mut retries = proposal.selection.retries(request, &members);
-        let replaces = if proposal.selection.can_retry(request, &retries) {
+        let replaces = if proposal.selection.can_retry(&retries) {
             Vec::new()
         } else {
             retries.clear();
@@ -438,7 +438,7 @@ impl Service {
             });
         }
         let chosen = &choices.saved;
-        if chosen.is_empty() || choices.can_retry(request, &request.retries) {
+        if chosen.is_empty() || choices.can_retry(&request.retries) {
             return None;
         }
         let mut requested = Vec::new();

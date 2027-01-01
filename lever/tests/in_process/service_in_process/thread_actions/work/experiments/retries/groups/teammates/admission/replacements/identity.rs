@@ -342,3 +342,235 @@ fn a_fresh_system_copy_on_the_same_turn_still_needs_permission_to_edit() {
     let reply = asking::reply(&mut work.pair, asking::request("same-turn-copy", &[copy]));
     refused(&reply, "permission to edit");
 }
+
+#[test]
+fn a_fresh_assignment_never_borrows_a_continued_writers_access() {
+    for returning in [0, 1] {
+        for (busy_before, busy_after) in [(false, false), (false, true), (true, false)] {
+            let mut work = failed_group(&[asking::asks("opencode", "files-only")]);
+            let writer = asking::asks("opencode", "parent");
+            let card = group_card(&mut work, "replace", std::slice::from_ref(&writer));
+            let first = allow_group(&mut work, &card);
+            let source = &first["tasks"][0];
+            let child = source["child"].as_str().unwrap();
+            fail(&mut work, source, writer["model"].as_str().unwrap());
+            let mut choices = [asking::assign("opencode"), asking::assign("opencode")];
+            choices[returning] = with("opencode", &json!({"continue_child":child}));
+            if busy_before {
+                message_child(&mut work, child);
+            }
+            let card = group_card(&mut work, "both", &choices);
+            let detail = card["detail"].as_str().unwrap();
+            assert_eq!(
+                detail.matches("Access: Full access").count(),
+                usize::from(!busy_before),
+                "{detail}"
+            );
+            assert!(!detail.contains("more than you chose"), "{detail}");
+            assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+            if busy_after {
+                message_child(&mut work, child);
+            }
+            let given = asking::receipt(&work.pair.next());
+            let tasks = &given["tasks"];
+            let fresh = &tasks[1 - returning];
+            assert_eq!(fresh["access"], "files-only", "{given}");
+            assert!(fresh["child"].is_string() && fresh["child"] != child, "{given}");
+            let next = &tasks[returning];
+            let link = work
+                .pair
+                .db
+                .query_row(
+                    "SELECT (SELECT value FROM meta WHERE key='task_replaced_by:'||?1)",
+                    [source["task"].as_str().unwrap()],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .unwrap();
+            if busy_before || busy_after {
+                assert!(next["refusal"].as_str().unwrap().contains("busy"), "{given}");
+                assert!(link.is_none());
+            } else {
+                assert_eq!(next["child"], child, "{given}");
+                assert_eq!(next["access"], "parent", "{given}");
+                assert_eq!(next["task"], link.unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refused_reader_keeps_only_the_grant_that_was_reviewed() {
+    for sibling in [false, true] {
+        for change in [None, Some(false), Some(true)] {
+            let reader = asking::asks("opencode", "files-only");
+            let mut work = if sibling {
+                failed_group(&[asking::asks("opencode", "parent"), reader])
+            } else {
+                failed_group(&[reader])
+            };
+            let before = asking::tasks(&work.pair);
+            let card = group_card(
+                &mut work,
+                "partial",
+                &[asking::assign("fake"), missing_reviewer_for_test(false)],
+            );
+            assert!(card["detail"].as_str().unwrap().contains("Won’t start"), "{card}");
+            let alter = |work: &Working| {
+                let update = if sibling {
+                    "UPDATE tasks SET limited_to='commands' WHERE state='failed' AND limited_to='parent'"
+                } else {
+                    "UPDATE tasks SET effort='low' WHERE state='failed' AND effort='high'"
+                };
+                assert_eq!(work.pair.db.execute(update, []).unwrap(), 1);
+            };
+            if change == Some(false) {
+                alter(&work);
+            }
+            assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+            if change == Some(true) {
+                alter(&work);
+            }
+            let held = "meta WHERE key GLOB 'message_member:*' AND value->>'$.kept' IS NOT NULL";
+            if change.is_some() {
+                nothing_admitted(&mut work, before);
+                assert_eq!(work.pair.count(held), 0);
+                assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 0);
+                let fresh = group_card(&mut work, "fresh", &[asking::assign("fake")]);
+                assert!(fresh["detail"].as_str().unwrap().contains("Requested:"), "{fresh}");
+                let retry = allow_group(&mut work, &fresh);
+                assert!(retry["tasks"][0]["child"].is_string(), "{retry}");
+            } else {
+                let given = asking::receipt(&work.pair.next());
+                assert!(given["tasks"][0]["child"].is_string(), "{given}");
+                assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
+                assert_eq!(work.pair.count(held), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_busy_extra_child_on_a_replacement_card_does_not_gain_a_retry() {
+    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
+    let writer = asking::asks("opencode", "parent");
+    let given = by_person(
+        &mut work.pair,
+        &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","report":"group",
+            "assignments":[writer, asking::assign("fake")]}),
+    );
+    fail(&mut work, &given["tasks"][0], writer["model"].as_str().unwrap());
+    let child = given["tasks"][1]["child"].as_str().unwrap();
+    work.opens(child, 1, MODEL);
+    work.finishes(child, 1);
+    finish_report(&mut work, 1);
+    let extra = with("fake", &json!({"continue_child":child}));
+    let card = group_card(&mut work, "replace", &[writer, extra]);
+    assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+    message_child(&mut work, child);
+    let replacement = expect_only_first(&mut work);
+    assert_eq!(work.pair.count("tasks WHERE state='refused' AND person_chose"), 0);
+    assert_eq!(
+        work.text(
+            "SELECT value FROM meta WHERE key='task_replaced_by:'||?1",
+            given["tasks"][0]["task"].as_str().unwrap()
+        ),
+        replacement["tasks"][0]["task"]
+    );
+}
+
+#[test]
+fn a_failed_copy_leaves_the_chosen_message_member_available() {
+    for at in [0, 1] {
+        let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, true);
+        std::fs::write(work.pair.project.join("text"), "original").unwrap();
+        copies::repository(&work.pair.project);
+        send_team(&mut work, "parent");
+        refresh_parent(&mut work.pair);
+        let reviewer = named(asking::asks("opencode", "parent"), "reviewer");
+        let mut copy = reviewer.clone();
+        copy["workspace"] = json!({"type":"copy","compare_with":"0".repeat(40)});
+        let mut choices = vec![named(asking::asks("opencode", "files-only"), "researcher")];
+        choices.insert(at, copy);
+        let card = group_card(&mut work, "both", &choices);
+        assert!(!card["detail"].as_str().unwrap().contains("Won’t start"), "{card}");
+        let given = allow_group(&mut work, &card);
+        assert!(given["tasks"][1 - at]["child"].is_string(), "{given}");
+        assert!(given["tasks"][at]["refusal"].is_string(), "{given}");
+        let claims = "tasks t JOIN meta m ON m.key='message_member:'||t.id
+            WHERE m.value->>'$.turn'=2 AND m.value->>'$.member'=1 AND m.value->>'$.claim'='chosen'";
+        let refused = format!(
+            "{claims} AND t.state='refused' AND m.value->>'$.refused'
+            AND m.value->>'$.saved.members[0].role'='reviewer' AND m.value->>'$.access'='parent'"
+        );
+        assert_eq!(work.pair.count(&refused), 1);
+        let again = group_card(&mut work, "retry", &[reviewer]);
+        let retry = allow_group(&mut work, &again);
+        assert!(retry["tasks"][0]["child"].is_string(), "{retry}");
+        assert_eq!(work.pair.count(&format!("{refused} AND t.replaced_turn=2")), 1);
+        assert_eq!(
+            work.pair.count(&format!(
+                "{claims} AND t.replaced_turn IS NULL AND NOT (m.value->>'$.refused') AND t.child_thread IS NOT NULL"
+            )),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_child_already_busy_keeps_its_retry_beside_a_fresh_writer() {
+    for from in [0, 1] {
+        for at in [0, 1] {
+            check_busy_continuation(from, at, false);
+        }
+    }
+}
+
+#[test]
+fn a_child_already_busy_keeps_its_source_on_a_replacement_card() {
+    for from in [0, 1] {
+        for at in [0, 1] {
+            check_busy_continuation(from, at, true);
+        }
+    }
+}
+
+fn check_busy_continuation(from: usize, at: usize, replace: bool) {
+    let writer = asking::asks("opencode", "parent");
+    let mut work = failed_group(&[writer.clone(), writer.clone()]);
+    let child = work.text(
+        &format!("SELECT child_thread FROM tasks WHERE instance=?1 AND position={from}"),
+        "opencode",
+    );
+    message_child(&mut work, &child);
+    let returning = with("opencode", &json!({"continue_child":child}));
+    let mut choices = vec![writer];
+    choices.insert(at, returning.clone());
+    let (given, link) = if replace {
+        choices.push(asking::assign("fake"));
+        let card = group_card(&mut work, "replace", &choices);
+        (allow_group(&mut work, &card), "task_replaced_by:")
+    } else {
+        let reply = asking::reply(&mut work.pair, asking::request("retry", &choices));
+        (asking::receipt(&reply), "task_retry:")
+    };
+    assert!(
+        given["tasks"][at]["refusal"].as_str().unwrap().contains("busy"),
+        "{given}"
+    );
+    assert!(given["tasks"][1 - at]["child"].is_string(), "{given}");
+    let sibling = work.text(
+        &format!("SELECT value FROM meta JOIN tasks ON key='{link}'||id WHERE instance=?1 AND position={} AND state='failed'", 1-from),
+        "opencode",
+    );
+    assert_eq!(sibling, given["tasks"][1 - at]["task"], "{given}");
+    assert_eq!(work.pair.count("tasks WHERE state='refused' AND person_chose"), 0);
+    work.prompt_in(&child, 2).unwrap();
+    work.finishes(&child, 2);
+    let later = asking::receipt(&asking::reply(&mut work.pair, asking::request("later", &[returning])));
+    assert_eq!(later["tasks"][0]["child"], child, "{later}");
+    let taken = work.text(
+        "SELECT value FROM meta JOIN tasks ON key='task_retry:'||id WHERE child_thread=?1 AND state='failed'",
+        &child,
+    );
+    assert_eq!(taken, later["tasks"][0]["task"], "{later}");
+}

@@ -108,6 +108,17 @@ pub(super) fn bind(
                 .any(|item| item.retry_available() && matching(item, index) == Some(ChoiceMatch::Placement))
     });
     let ordinary_limit = |item: &StandingChoice| repeats_copy && !item.system_copy && item.target.access.limited();
+    let mut kept = Vec::new();
+    let mut unmatched = Vec::new();
+    for &index in refused {
+        if request.assignments[index].continue_child.is_some()
+            && let Some(item) = take_retry(&mut remaining, request, index, Some(&members[index]))
+        {
+            kept.push((index, item, take_chain(&mut remaining, item)));
+        } else {
+            unmatched.push(index);
+        }
+    }
     let mut claim = |indices: &[usize], was_refused: bool| {
         let mut claimed = Vec::new();
         let mut changed = Vec::new();
@@ -123,11 +134,11 @@ pub(super) fn bind(
             if changed.is_empty() || was_refused && !spare {
                 break;
             }
-            let reserved = if was_refused || refused.is_empty() || by == ChoiceMatch::Placement {
+            let reserved = if was_refused || unmatched.is_empty() || by == ChoiceMatch::Placement {
                 BTreeMap::new()
             } else {
                 let current: Vec<_> = remaining.iter().copied().filter(|item| !retired(item)).collect();
-                reserve_for_refusals(&current, request, members, refused, by)
+                reserve_for_refusals(&current, request, members, &unmatched, by)
             };
             changed.retain(|&index| {
                 let assignment = &request.assignments[index];
@@ -168,7 +179,7 @@ pub(super) fn bind(
         claimed
     };
     let started = claim(starts, false);
-    let kept = claim(refused, true);
+    kept.extend(claim(&unmatched, true));
     for (index, item, chain) in &started {
         let index = *index;
         let in_place = !item.system_copy && matching(item, index) == Some(ChoiceMatch::Placement);
@@ -230,21 +241,19 @@ impl AssignmentChoices {
         plans: &[DelegatePlan],
         reviewed: Option<&AssignmentChoices>,
     ) -> bool {
-        request.retries.retain(|&index, _| {
-            if matches!(plans[index], DelegatePlan::Refused { .. }) {
+        for (index, plan) in plans.iter().enumerate() {
+            if matches!(plan, DelegatePlan::Refused { .. }) {
                 request.unapproved.entry(index).or_default();
-                return false;
+                request.retries.remove(&index);
             }
-            true
-        });
+        }
         request.replaces.retain(|task| {
             let Some(&Replacement { index, in_place }) = request.replacements.get(task) else {
                 return true;
             };
-            if !matches!(plans[index], DelegatePlan::Refused { .. }) {
+            let Some(held) = request.unapproved.get_mut(&index) else {
                 return true;
-            }
-            let held = request.unapproved.entry(index).or_default();
+            };
             if in_place
                 && let Some(source) = self.saved.iter().find(|choice| &choice.task == task)
                 && source.target.access.limited()
@@ -277,7 +286,17 @@ impl AssignmentChoices {
                 request.reassigned_limits.push((task.clone(), moved));
             }
         }
-        true
+        request
+            .unapproved
+            .values()
+            .flatten()
+            .chain(request.reassigned_limits.iter().map(|(_, limit)| limit))
+            .all(|limit| {
+                self.evidence
+                    .saved
+                    .iter()
+                    .any(|source| Some(&source.task) == limit.kept.as_ref() && source.supports_limit(&limit.target))
+            })
     }
 
     fn remaining_reader(&self, source: &StandingChoice, replaces: &[String]) -> Option<&StandingChoice> {

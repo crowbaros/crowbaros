@@ -282,7 +282,14 @@ impl StandingChoice {
         self.replacement.is_some()
     }
 
-    pub(crate) fn same_grant(&self, other: &Self) -> bool {
+    pub(crate) fn supports_limit(&self, target: &TurnDelegate) -> bool {
+        !self.system_copy
+            && self.remote.is_none()
+            && !target.access.exceeds(self.target.access)
+            && self.matches_limit(target)
+    }
+
+    pub(crate) fn same_authority(&self, other: &Self) -> bool {
         self.task == other.task
             && self.parent_turn == other.parent_turn
             && self.child == other.child
@@ -291,7 +298,10 @@ impl StandingChoice {
             && self.system_copy == other.system_copy
             && self.target == other.target
             && self.machine() == other.machine()
-            && self.retry == other.retry
+    }
+
+    pub(crate) fn same_grant(&self, other: &Self) -> bool {
+        self.same_authority(other) && self.retry == other.retry
     }
 
     pub(crate) fn applies_to(&self, other: &Self) -> bool {
