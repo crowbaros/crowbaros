@@ -624,6 +624,45 @@ fn a_pending_withdrawal_must_clear_before_a_fresh_choice_can_take_effect() {
 }
 
 #[test]
+fn switching_harnesses_cannot_restore_a_withdrawn_access_choice() {
+    let (mut plan, child) = answered_reminder(true, "read-only");
+    fail_write(
+        &plan,
+        "UPDATE OF mode ON threads WHEN NEW.mode='choose-access'
+         AND OLD.harness_instance='codex' AND NEW.harness_instance='codex'",
+    );
+    let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
+    let pair = &mut plan.working.pair;
+    drive_harness_start(&mut pair.service, &mut pair.log, &child);
+    pair.harness.push_event(HarnessEvent::Initialized);
+    pair.service.on_harness_readable_for(&key, &mut pair.log);
+    pair.harness.push_event(HarnessEvent::AccessChanged {
+        source: None,
+        thread_id: child.clone(),
+        session_id: None,
+        mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),
+        configured: "read-only".into(),
+    });
+    pair.harness.push_event(HarnessEvent::SessionFailed {
+        thread_id: child.clone(),
+        turn: 2,
+        failure: "Codex could not confirm access.".into(),
+        no_models: false,
+    });
+    pair.harness.push_event(HarnessEvent::Exited);
+    pair.service.on_harness_readable_for(&key, &mut pair.log);
+    plan.wake();
+    assert_eq!(plan.working.turn_state(&child, 2), "interrupted");
+    let switch = json!({"op":"set-model","thread":child,"instance":"opencode","model":MOVED_MODEL});
+    let reply = by_person(&mut plan.working.pair, &switch);
+    assert_eq!(reply["code"], "storage-error", "{reply}");
+    restore_writes(&plan);
+    select_harness(&mut plan, &child, "opencode", MOVED_MODEL);
+    select_harness(&mut plan, &child, "codex", "gpt");
+    needs_fresh_choice(plan, &child, true);
+}
+
+#[test]
 fn a_mode_change_waits_for_the_withdrawal_and_survives_the_next_restart() {
     for independent in [false, true] {
         for restart in [false, true] {

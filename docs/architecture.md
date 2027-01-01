@@ -4282,10 +4282,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   the reminder and the running turn. Verify those writes before clearing
   the marker. If saving the marker fails, try the mode writes together.
   The journal keeps a failed withdrawal visible, blocks new messages
-  and retries it. Before accepting a mode change or an answer to an
-  access question, finish saving any withdrawal on that thread. If
-  saving still fails, report the storage error and leave the choice
-  open. At startup, finish any marked withdrawal and honor a
+  and retries it. Finish saving any withdrawal on that thread before
+  accepting an access choice or saving the old mode for a harness
+  switch. If saving still fails, report the storage error and leave
+  any waiting question open. Switching back cannot restore a withdrawn
+  choice. At startup, finish any marked withdrawal and honor a
   withdrawal on a working reminder even if the thread still has its old
   mode. A new message needs a fresh choice. If neither the marker nor the
   mode writes reach storage, a crash loses the withdrawal.
