@@ -467,7 +467,7 @@ impl Service {
                 };
                 self.check_handoff(request)?;
                 let choices = self.assignment_selection(request)?;
-                if !choices.matches_review(review, &request.replaces) {
+                if !choices.covers_card(review, request, &request.replaces) {
                     return Err(refused(CHOICE_CHANGED));
                 }
                 check.request.evidence = Some(choices.evidence);

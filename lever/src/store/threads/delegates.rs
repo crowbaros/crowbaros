@@ -62,7 +62,7 @@ const REPLACEMENT_GROUP: &str = "(SELECT other.seq FROM meta r JOIN tasks next O
 
 fn choice_columns() -> String {
     format!(
-        "t.id,t.instance,t.model,t.effort,
+        "t.id,t.instance,t.model,t.effort,g.parent_turn,
          m.key IS NOT NULL AS from_message,m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
          coalesce(m.value->>'$.access',t.limited_to) AS limited_to,
          t.system_copy IS NOT NULL AS in_system_copy,
@@ -79,6 +79,7 @@ fn choice_columns() -> String {
 fn standing_choice(row: &rusqlite::Row<'_>) -> rusqlite::Result<StandingChoice> {
     Ok(StandingChoice {
         task: row.get(0)?,
+        parent_turn: row.get::<_, i64>("parent_turn")? as u64,
         child: match row.get::<_, Option<String>>("child_thread")? {
             Some(thread) => Some(TaskChild {
                 thread,
@@ -1281,7 +1282,10 @@ impl Store {
             {
                 self.allow_unreviewed(&request.thread, mode)?;
             }
-            let person_chose = by_person || request.is_outgoing() || self.chosen_on_turn(&request.thread, request.turn)?;
+            let person_chose = by_person || request.is_outgoing() || match request.reviewed_target {
+                Some(chosen) => chosen,
+                None => self.chosen_on_turn(&request.thread, request.turn)?,
+            };
             for task in &request.replaces {
                 let updated = self.conn
                     .execute(

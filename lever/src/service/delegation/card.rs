@@ -31,7 +31,7 @@ impl Proposal {
         approved: Option<(OfferedPlacement, Box<AssignmentChoices>)>,
     ) -> bool {
         let retries = if let Some((placement, review)) = approved {
-            if !self.selection.matches_review(&review, &placement.replaces)
+            if !self.selection.covers_card(&review, &self.request, &placement.replaces)
                 || self.selection.pending_retry(&placement.retries)
                 || placement
                     .retries
@@ -55,6 +55,7 @@ impl Proposal {
                 }
                 self.members = selected;
             }
+            self.request.reviewed_target = Some(review.evidence.current.is_some() || !review.saved.is_empty());
             self.reviewed = Some(review);
             self.request.replaces = placement.replaces;
             self.request.retries.clone_from(&placement.retries);

@@ -2868,6 +2868,7 @@ fn group(key: &str) -> DelegateGroup {
         reassigned_limits: Default::default(),
         message_choice: None,
         evidence: None,
+        reviewed_target: None,
     }
 }
 

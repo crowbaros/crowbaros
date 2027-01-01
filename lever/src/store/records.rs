@@ -244,6 +244,7 @@ pub(crate) struct AssignmentLimits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
+    pub parent_turn: u64,
     pub child: Option<TaskChild>,
     pub replaced: bool,
     pub(super) admission: i64,
@@ -283,6 +284,7 @@ impl StandingChoice {
 
     pub(crate) fn same_grant(&self, other: &Self) -> bool {
         self.task == other.task
+            && self.parent_turn == other.parent_turn
             && self.child == other.child
             && self.message_member == other.message_member
             && self.admission == other.admission
@@ -435,6 +437,8 @@ pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub evidence: Option<Box<AssignmentEvidence>>,
     #[serde(skip)]
+    pub reviewed_target: Option<bool>,
+    #[serde(skip)]
     pub message_choice: Option<(u64, Box<TurnDelegate>)>,
 }
 
@@ -464,6 +468,7 @@ impl From<DelegateRequest> for DelegateGroup {
             unapproved: BTreeMap::new(),
             reassigned_limits: Vec::new(),
             evidence: None,
+            reviewed_target: None,
             message_choice: None,
         }
     }
@@ -555,6 +560,7 @@ impl DelegateGroup {
             unapproved: BTreeMap::new(),
             reassigned_limits: Vec::new(),
             evidence: None,
+            reviewed_target: None,
             message_choice: None,
         }
     }

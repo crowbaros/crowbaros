@@ -34,15 +34,28 @@ impl AssignmentChoices {
         current.zip(earlier).is_some_and(|(a, b)| a.same_grant(b))
     }
 
-    pub(in crate::service) fn matches_review(&self, review: &AssignmentChoices, replaces: &[String]) -> bool {
-        self.evidence.source == review.evidence.source
-            && self.evidence.current == review.evidence.current
-            && self.evidence.limits.report == review.evidence.limits.report
+    pub(super) fn covers_card(&self, review: &AssignmentChoices, request: &DelegateGroup, replaces: &[String]) -> bool {
+        let unrelated = |item: &StandingChoice| {
+            item.parent_turn < self.evidence.source
+                && review.saved.is_empty()
+                && !request.is_outgoing()
+                && !request.assignments.iter().any(|choice| {
+                    item.target
+                        .matches_assignment(&choice.instance, &choice.model, &choice.effort)
+                })
+        };
+        self.matches_review(review, replaces)
             && self
                 .evidence
                 .saved
                 .iter()
-                .all(|item| review.evidence.saved.iter().any(|seen| seen.task == item.task))
+                .all(|item| review.evidence.saved.iter().any(|seen| seen.task == item.task) || unrelated(item))
+    }
+
+    pub(in crate::service) fn matches_review(&self, review: &AssignmentChoices, replaces: &[String]) -> bool {
+        self.evidence.source == review.evidence.source
+            && self.evidence.current == review.evidence.current
+            && self.evidence.limits.report == review.evidence.limits.report
             && review.pending.covers(&self.pending)
             && review.evidence.limits.ordinary.iter().all(|entry| {
                 entry.1.kept.as_ref().is_none_or(|task| !replaces.contains(task))
@@ -177,7 +190,7 @@ impl AssignmentChoices {
                 return false;
             }
             self.reconcile_limits(request);
-            if !self.matches_review(review, &request.replaces) {
+            if !self.covers_card(review, request, &request.replaces) {
                 return false;
             }
         } else if !self.pending.is_empty() {

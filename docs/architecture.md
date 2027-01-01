@@ -3758,8 +3758,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   Ask again if the authority changes, another retry extends a chain
   being replaced or a failure brings a new choice into scope. Check
   for new choices on local assignments and paired handoffs even if
-  the card offered no replacements. If a child becomes busy during
-  the checks, verify the original selection and every surviving start.
+  the card offered no replacements. An unrelated failure from a
+  previous turn can leave a local approval valid when the card
+  covered no earlier choice and none of its assignments match the
+  failed target. The earlier choice stands. The new assignment
+  cannot inherit it. If a child becomes busy during the checks,
+  verify the original selection and every surviving start.
   Record the refusal and start the independent assignments. The refusal
   leaves its retry, replacement source and linked limits in place.
   [Recheck the saved evidence](../lever/src/store/threads/delegates.rs)
