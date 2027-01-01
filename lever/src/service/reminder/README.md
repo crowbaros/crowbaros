@@ -16,6 +16,7 @@ reopening the same database. A call says nothing about what a provider did.
 | The parent starts another turn, including a personal message | With the same assignment and current access, finish checking the current folders and send once to the original child. |
 | The person makes the teammate independent during admission or after claim | Discard the old check. Keep the wait or the same turn only for the matching promotion. Verify the child's own access and the promotion's folder before sending once, even after restart. |
 | The assignment changes, an attached ancestor is retried or replaced, or access is withdrawn | Refuse the original attempt with a reason. No child receives it. The replacement keeps its own retry. |
+| The person switches an independent teammate to another harness | Keep the reminder with that child. A pending move uses the handoff path. After a completed move, check the new session and the original promotion. Send once on the selected harness and retain the receipt across two restarts. |
 | The harness starts its own turn during a check | Discard that check. When the harness finishes, require a fresh reply before sending once. |
 | All folder workers are busy, or Lever cannot read the reserved folders or a note’s access | Keep the same turn unsent. Once the check can run, verify again and deliver once. |
 | Lever cannot read the session during a folder check or restart | Keep the unsent turn. Verify it again and deliver once when the record is readable. |

@@ -259,9 +259,13 @@ fn check_moved_reminder(mut plan: Plan, child: &str, turn: u64) {
     });
     assert_eq!(plan.working.pair.count("waits"), 0);
     assert!(recipients(&plan).is_empty());
+    assert_eq!(plan.working.pair.count("turns WHERE origin='wait' AND prompted"), 0);
     open_on(&mut plan.working, child, "moved", FULL, MOVED_MODEL);
     assert!(plan.working.prompt_in(child, turn).unwrap().contains(NOTE));
     assert_eq!(recipients(&plan), [(child.to_owned(), turn)]);
+    if turn == 3 {
+        assert_eq!(plan.working.pair.count("reminder_attempts WHERE attempted"), 1);
+    }
     assert_eq!(
         plan.working
             .text("SELECT session_instance FROM threads WHERE id=?1", child),

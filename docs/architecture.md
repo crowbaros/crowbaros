@@ -4199,10 +4199,15 @@ from what [Lever supports today](../lever/README.md#delegate).
   Check the destination before claiming the due wait. In one transaction,
   consume that occurrence, start its turn and bind the turn to the original
   task and child. A failed claim leaves the wait pending. Admission and
-  the claim read the same `reminder_admissions` view. If the session
-  ended and the verified recipient needs a handoff, the existing handoff
-  path checks the fresh session. A missing or changed assignment cannot
-  take that path. Check pending Stops against the owners of the wait even
+  the claim read the same `reminder_admissions` view. A retired session
+  that needs a handoff or a pending harness move on an independent thread
+  uses the existing handoff path. Missing or mismatched assignment evidence
+  cannot release the wait to that path. When the reminder itself moves
+  an independent thread, record the call only after the adapter returns.
+  For a completed move, the promotion identifies the task and child.
+  The thread and its live session identify the current harness.
+
+  Check pending Stops against the owners of the wait even
   after the teammate finishes. A group Stop must be able to hold the same
   occurrence. Include the group's pause revision in the admission check
   so a reply from before Pause cannot claim or hold the wait after Resume.

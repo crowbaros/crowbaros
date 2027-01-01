@@ -434,9 +434,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM fleet_inbox WHERE task=t.id)
            AND NOT EXISTS (SELECT 1 FROM fleet_outbox WHERE task=t.id);
          CREATE TEMP VIEW reminder_promotions AS
-         SELECT p.child_thread,p.task_id,p.child_turn,h.needs_handoff,
-                p.limited_to='parent' AND p.fleet IS NULL AND p.instance=h.harness_instance AND p.cwd=h.cwd
-                    AND NOT h.archived AS current
+         SELECT p.child_thread,p.task_id,p.child_turn,
+                h.needs_handoff OR (h.session_instance IS NOT NULL AND h.session_instance<>h.harness_instance) AS needs_handoff,
+                p.limited_to='parent' AND p.fleet IS NULL AND p.cwd=h.cwd AND NOT h.archived AS current
          FROM promotions p JOIN threads h ON h.id=p.child_thread;
          CREATE TEMP VIEW reminder_admissions AS
          SELECT * FROM (
