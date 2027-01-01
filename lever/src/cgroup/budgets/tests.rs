@@ -2891,57 +2891,129 @@ sys.stdin.read()
 
 #[test]
 fn machine_activity_keeps_adopted_session_children_after_the_harness_exits() {
-    use std::io::{BufRead, BufReader};
     if !sys::in_reaper_test() {
         return;
     }
-    let program = r#"import os, sys
+    let mut other = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    let (mut groups, mut harness, mut read_pid) = moved_worker(
+        r#"import os
 middle = os.fork()
 if middle == 0:
-    leader = os.fork()
-    if leader == 0:
-        os.setsid()
-        child = os.fork()
-        if child == 0:
-            os.execvp("sleep", ["sleep", "30"])
-        print(os.getpid(), child, flush=True)
+    print(os.getpid(), flush=True)
+    input()
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    child = os.fork()
+    if child == 0:
         os.execvp("sleep", ["sleep", "30"])
-    os._exit(0)
+    print(os.getpid(), flush=True)
+    print(child, flush=True)
+    os.execvp("sleep", ["sleep", "30"])
 os.waitpid(middle, 0)
-sys.stdin.read()
-"#;
-    let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
-    let line = BufReader::new(harness.stdout.take().unwrap())
-        .lines()
-        .next()
-        .unwrap()
-        .unwrap();
-    let pids: Vec<u32> = line.split(' ').map(|p| p.parse().unwrap()).collect();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while sys::parent_group_session(pids[0]).unwrap().0 != std::process::id() && Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    assert_eq!(sys::parent_group_session(pids[0]).unwrap().0, std::process::id());
-    let mut groups = CgroupManager::disabled();
-    groups.prepare_work("current", Some("trip"), None).unwrap();
-    let started = sys::start_time(harness.id()).unwrap();
-    groups.record_fallback_process("current", harness.id(), started);
-    drop(harness.stdin.take());
-    assert!(harness.wait().unwrap().success());
-    let live = sys::live_of_harness(harness.id(), started, &[]);
-    let listed = groups.thread_child_pids("current", None, &[]);
-    let seen: Vec<_> = pids.iter().map(|p| listed.contains(p)).collect();
-    assert_eq!(
-        seen,
-        [true, true],
-        "live={live:?} pg={:?} ps={:?}",
-        sys::parent_group_session(pids[0]),
-        sys::parent_group_session(pids[1])
+"#,
     );
-    for &pid in &pids {
-        let _ = sys::PidFd::open(pid).unwrap().terminate(true);
+    let command = read_pid();
+    groups.prepare_work("other", Some("notes"), None).unwrap();
+    groups.record_fallback_process("other", other.id(), sys::start_time(other.id()).unwrap());
+    assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(command)));
+    groups.retire("review", Some(harness.id()));
+    writeln!(harness.stdin.as_mut().unwrap()).unwrap();
+    let pids = [read_pid(), read_pid()];
+    assert!(harness.wait().unwrap().success());
+    assert_eq!(sys::parent_group_session(pids[0]).unwrap().0, std::process::id());
+    groups.check_reaped_commands(&[other.id()], std::iter::empty());
+    let claims = ["other", "review"].map(|thread| pids.map(|pid| groups.pid_belongs_to_thread(thread, pid, None, &[])));
+    groups.prune_fallback_groups("review", &[]);
+    let mut rows = [row("other", "notes"), row("review", "trip")];
+    rows[1].working = false;
+    Inspection {
+        groups: groups.clone(),
+        owners: HashMap::new(),
     }
-    reap_workers(&pids, &[]);
+    .measure(&mut rows);
+    let reserved = groups.copy_in_use("review", None, &[]);
+    let unverified = matches!(groups.retirement("review", None, &[]), EarlierWork::Unverified);
+    groups.kill_thread_group("review", &[]);
+    let alive = pids.map(|pid| {
+        let fd = sys::PidFd::open(pid).unwrap();
+        let live = !fd.has_exited();
+        let _ = fd.terminate(true);
+        live
+    });
+    reap_workers(&pids, &[other.id()]);
+    assert!(other.wait().unwrap().success());
+    groups.forget_reaped_groups();
+    assert_eq!(claims, [[false; 2]; 2]);
+    assert!(
+        rows.iter()
+            .all(|row| row.processes.iter().all(|p| !pids.contains(&p.pid)))
+    );
+    assert!(reserved && unverified && rows[1].retired && rows[1].working);
+    assert_eq!(alive, [true; 2]);
+    assert!(!groups.copy_in_use("review", None, &[]));
+}
+
+#[test]
+fn machine_activity_a_reused_leaderless_group_releases_the_earlier_copy() {
+    use crate::cgroup::tests::group_child;
+    let mut leader = group_child(0);
+    let mut worker = group_child(i32::try_from(leader.id()).unwrap());
+    assert!(leader.wait().unwrap().success());
+    let observed = sys::LiveProcess::read(worker.id()).unwrap().member();
+    let mut group = UnresolvedGroup {
+        observed,
+        members: HashSet::from([(observed.pid, observed.started)]),
+        sources: HashSet::new(),
+        handle: None,
+    };
+    assert!(group.remains((observed.group, 0)));
+    assert!(worker.wait().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while sys::boot_ticks() <= observed.started {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut replacement = group_child(0);
+    assert!(sys::start_time(replacement.id()).unwrap() > observed.started);
+    group.observed.group = replacement.id();
+    let retained = group.remains((replacement.id(), 0));
+    assert!(replacement.wait().unwrap().success());
+    assert!(!retained);
+}
+
+#[test]
+fn machine_activity_an_unverified_fallback_does_not_prevent_verified_control_group_cleanup() {
+    use crate::cgroup::tests::group_child;
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut groups = manager(root.path());
+    let leaf = groups.prepare_work("review", None, None).unwrap().unwrap();
+    groups.placement_disabled = true;
+    let mut placed = group_child(0);
+    fs::write(leaf.join("cgroup.procs"), format!("{}\n", placed.id())).unwrap();
+    fs::write(leaf.join("cgroup.events"), "populated 1\n").unwrap();
+    fs::write(leaf.join("cgroup.kill"), "").unwrap();
+    let mut leader = group_child(0);
+    let group = (leader.id(), sys::start_time(leader.id()).unwrap());
+    let mut worker = group_child(i32::try_from(group.0).unwrap());
+    assert!(leader.wait().unwrap().success());
+    groups.record_fallback_process("review", group.0, group.1);
+    groups.retire("review", Some(placed.id()));
+    assert!(groups.group_current(group).is_err());
+    assert!(matches!(
+        groups.retirement("review", None, &[]),
+        EarlierWork::Unverified
+    ));
+    groups.kill_thread_group("review", &[]);
+    fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+    let reserved = groups.copy_in_use("review", None, &[]);
+    assert!(worker.wait().unwrap().success());
+    assert!(placed.wait().unwrap().success());
+    assert!(reserved);
+    assert_eq!(fs::read(leaf.join("cgroup.kill")).unwrap(), b"1\n");
 }
 
 #[test]
@@ -3550,16 +3622,28 @@ os.read(r, 1)
 
 #[test]
 fn a_detached_earlier_peer_is_preserved_as_unresolved_work() {
-    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-    let process = crate::sys::LiveProcess::read(child.id()).unwrap();
+    use std::io::{BufRead, BufReader};
+
+    let mut child = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            "import os; input(); os.setsid(); print(os.getpid(), flush=True); input()",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let process = sys::LiveProcess::read(child.id()).unwrap();
     let identity = (process.pid, process.started);
     let history = History {
         earlier: HashMap::from([(
             identity,
             EarlierProcess {
+                group: process.group,
                 session: process.session,
                 origin: Origin::Known(Some("trip".into())),
-                role: EarlierRole::Worker,
+                role: EarlierRole::Unverified,
             },
         )]),
         ..Default::default()
@@ -3574,7 +3658,18 @@ fn a_detached_earlier_peer_is_preserved_as_unresolved_work() {
     );
     let history = groups.command_history("thread").unwrap();
     groups.keep_survivors("thread", history, identity, &[], None, ([process], None));
-    assert_eq!(history.unresolved().len(), 1);
-    child.kill().unwrap();
-    child.wait().unwrap();
+    assert!(history.unresolved().is_empty());
+    writeln!(child.stdin.as_mut().unwrap()).unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert_eq!(output.next().unwrap().unwrap(), child.id().to_string());
+    let detached = sys::LiveProcess::read(child.id()).unwrap();
+    assert_ne!(detached.session, process.session);
+    groups.keep_survivors("thread", history, identity, &[], None, ([detached], None));
+    let reserved = groups.copy_in_use("thread", None, &[]);
+    let projects: Vec<_> = groups.fallback_projects().map(|(_, id)| id.to_string()).collect();
+    writeln!(child.stdin.as_mut().unwrap()).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(reserved);
+    assert_eq!(projects, ["trip"]);
+    assert!(!groups.copy_in_use("thread", None, &[]));
 }

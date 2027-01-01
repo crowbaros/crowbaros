@@ -1343,7 +1343,7 @@ fn detached_retry(at: Retry) {
         assert_eq!(owner.as_deref(), Some("trip"));
         assert!(second.is_none() && !retired, "{second:?} {retired}");
     } else {
-        assert_eq!(owner.as_deref(), Some("thread".into()));
+        assert_eq!(owner.as_deref(), Some("thread"));
         assert!(
             second.is_some_and(|next| next > first) && retired && stopped,
             "{second:?} {retired} {stopped}"
@@ -2372,6 +2372,78 @@ fn start_moved_fork(
 }
 
 #[test]
+fn one_cleanup_pass_a_second_project_move_keeps_a_fork_before_the_exit_is_collected() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let states = ["harness", "lever"].map(second_move_before_exit);
+    assert_eq!(states, [(true, true, true, None); 2]);
+}
+
+fn second_move_before_exit(reaper: &str) -> (bool, bool, bool, Option<u64>) {
+    let StubServiceHarness { mut service, dir, .. } = test_service_with_stub_factory("move-before-exit");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    service
+        .store
+        .create_discovered_thread("thread", "Index", "/tmp", "inst-1", "Stub", "book", "ask-first", 1, 1)
+        .unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    let program = r#"import os, signal, sys
+first = os.fork()
+if first:
+    signal.alarm(30)
+    os.waitpid(first, 0)
+    signal.pause()
+if sys.argv[1] == "lever" and os.fork():
+    os._exit(0)
+signal.alarm(30)
+os.setpgid(0, 0)
+print(os.getpid(), flush=True)
+input()
+if os.fork():
+    os._exit(0)
+signal.alarm(30)
+os.setsid()
+print(os.getpid(), flush=True)
+signal.pause()
+"#;
+    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, reaper, program);
+    let key = HarnessKey::Thread("thread".into());
+    let mut stub = StubHarness::new(None).0;
+    stub.pid = Some(harness.id());
+    stub.started = Some(sys::start_time(harness.id()).unwrap());
+    service
+        .harnesses
+        .slots
+        .insert(key.clone(), managed("inst-1", stub, false, false));
+    service.harvest_reaped_orphans();
+    std::io::Write::write_all(&mut input, b"\n").unwrap();
+    let child = sys::PidFd::open(read_pid()).unwrap();
+    until(|| {
+        if reaper == "harness" {
+            sys::pid_is_dead(worker)
+        } else {
+            sys::process_state(worker) == Some('Z')
+        }
+    });
+    let _ = service.ensure_harness(key.clone(), "inst-1", &mut log);
+    service.harvest_reaped_orphans();
+    let reserved = service.processes_using_copy("thread");
+    let (row, _) = thread_activity(&service, Some("trip"));
+    let cpu = service.cgroups.resources("book", None).cpu_ms;
+    assert!(!child.has_exited());
+    assert_eq!(service.cgroups.thread_id_for_pid(child.pid()), None);
+    service.harnesses.slots.remove(&key);
+    let _ = harness.kill();
+    let _ = harness.wait();
+    child.terminate(true).unwrap();
+    assert!(reap_stopped_command(&mut service, child));
+    assert!(!service.processes_using_copy("thread"));
+    fs::remove_dir_all(dir).unwrap();
+    (reserved, row.retired, row.working, cpu)
+}
+
+#[test]
 fn one_cleanup_pass_keeps_a_moved_survivor_visible_while_the_harness_lives() {
     if !sys::in_reaper_test() {
         return;
@@ -2414,7 +2486,10 @@ signal.pause()
     let (row, _) = thread_activity(&service, Some("trip"));
     assert!(used, "the moved survivor keeps the copy reserved");
     assert!(row.working, "the moved survivor remains visible");
-    assert!(service.processes_block_end_wait("thread"), "the moved survivor blocks end wait");
+    assert!(
+        service.processes_block_end_wait("thread"),
+        "the moved survivor blocks end wait"
+    );
 
     service.cgroups.retire("thread", Some(harness.id()));
     service.kill_thread_group("thread", &[]);
@@ -2711,12 +2786,12 @@ os.read(r, 1)
         "child-group" | "child-session" | "split-group" | "split-session" | "wrapped-session"
     ) {
         let middle = read_pid();
-        assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread".into()));
+        assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread"));
         std::io::Write::write_all(&mut input, b"\n").unwrap();
         until(|| sys::live_session(worker).is_none());
         service.frames_on_wake(&mut log);
         assert!(sys::pid_is_dead(worker));
-        assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread".into()));
+        assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread"));
         std::io::Write::write_all(&mut input, b"\n").unwrap();
         middle
     } else {
@@ -3257,7 +3332,7 @@ fn surviving_generation(mode: &str) {
                 retire(&mut service, &mut log, &mut harness);
             }
         } else if generation == 0 && (live_harness || second_move) {
-            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread".into()));
+            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
             if fork_first {
                 parent = child;
                 continue;
@@ -3267,7 +3342,7 @@ fn surviving_generation(mode: &str) {
         parent = child;
         if original && generation < 2 {
             assert_eq!(sys::process_group(child), Some(leader));
-            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread".into()));
+            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
             assert!(service.processes_using_copy("thread"));
             assert_eq!(service.cgroups.resources("book", None).cpu_ms, None);
             continue;

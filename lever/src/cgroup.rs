@@ -522,8 +522,20 @@ impl CgroupManager {
         }
     }
 
+    fn earlier_control_group(&self, thread: &str, dir: &Directory) -> Membership {
+        let retirement = self.retired_groups.get(thread);
+        let departing = retirement
+            .and_then(|group| group.departing)
+            .is_some_and(|(pid, started)| !sys::identity_ended(pid, started));
+        Membership::earlier(dir, retirement.and_then(|group| group.session.as_ref()), departing)
+    }
+
     fn kill_control_group(&mut self, thread_id: &str, keep_pids: &[u32]) {
-        if matches!(self.retirement(thread_id, None, keep_pids), EarlierWork::Unverified) {
+        if matches!(self.retirement(thread_id, None, keep_pids), EarlierWork::Unverified)
+            && self
+                .thread_leaf(thread_id)
+                .is_none_or(|dir| !self.earlier_control_group(thread_id, dir).complete())
+        {
             if self.thread_leaf(thread_id).is_some_and(Directory::current)
                 && let Some(group) = self.retired_groups.get_mut(thread_id)
                 && let Some(session) = group.session.take_if(|dir| dir.current_or_missing())
@@ -1076,10 +1088,7 @@ impl CgroupManager {
         match scope {
             Members::Earlier => {
                 if let Some(dir) = self.thread_leaf(thread_id) {
-                    let departing = retirement
-                        .and_then(|group| group.departing)
-                        .is_some_and(|(pid, started)| !sys::identity_ended(pid, started));
-                    found = Membership::earlier(dir, session, departing);
+                    found = self.earlier_control_group(thread_id, dir);
                 } else if self.unverified_work(thread_id) {
                     found = Membership::unverified();
                 }
@@ -1107,23 +1116,20 @@ impl CgroupManager {
                 if matches!((scope, earlier), (Members::Earlier, false) | (Members::Current, true)) {
                     continue;
                 }
-                let live = sys::live_of_harness(pgid, started, keep_harnesses);
-                if live.is_empty() {
-                    match self.group_current((pgid, started)) {
-                        Ok(true) => {}
-                        Ok(false) => continue,
-                        Err(_) => {
-                            unresolved = true;
-                            continue;
-                        }
+                match self.group_current((pgid, started)) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => {
+                        unresolved = true;
+                        continue;
                     }
                 }
-                for pid in live {
+                for pid in sys::live_of_harness(pgid, started, keep_harnesses) {
                     let Ok(owner) = self.pid_cgroup_owner(pid) else {
                         sys::note_unreadable_process(pid);
                         continue;
                     };
-                    if owner.is_none_or(|id| id == thread_id) {
+                    if owner.map_or_else(|| self.fallback_member(pid, (pgid, started)), |id| id == thread_id) {
                         member(pid, pgid, started);
                         pids.push(pid);
                     }

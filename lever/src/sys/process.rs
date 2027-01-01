@@ -1522,7 +1522,7 @@ fn include_adopted_children(tree: &ProcessTree, found: &mut Vec<u32>, started: u
 /// detached children reparented to Lever), excluding workers and other active
 /// harnesses.
 pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Vec<u32> {
-    if started == 0 || start_time(harness).is_some_and(|birth| birth != started) {
+    if started == 0 || group_gone(harness) && start_time(harness).is_none() {
         return Vec::new();
     }
     let mut found = Vec::new();
@@ -1540,19 +1540,6 @@ pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Ve
         include_adopted_children(&tree, &mut found, started, &excluded);
     }
     found.extend(live_in_process_group(&tree, harness, started, &excluded));
-    for (&group, members) in &tree.groups {
-        for &(pid, birth) in members {
-            if pid != group || birth < started || excluded.contains(&pid) || found.contains(&pid) {
-                continue;
-            }
-            if parent_group_session(pid).is_some_and(|(parent, process_group, session)| {
-                parent == std::process::id() && process_group == pid && session == pid
-            }) {
-                found.push(pid);
-                found.extend(tree.descendants(pid));
-            }
-        }
-    }
     found.retain(|pid| !excluded.contains(pid) && is_live(*pid));
     found.sort_unstable();
     found.dedup();

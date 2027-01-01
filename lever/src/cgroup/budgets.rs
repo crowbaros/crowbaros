@@ -134,7 +134,13 @@ impl UnresolvedGroup {
     fn remains(&mut self, group: Identity) -> bool {
         self.members
             .retain(|&(pid, started)| !sys::identity_ended(pid, started));
-        !self.members.is_empty() || sys::GroupHandle::current(self.handle.as_deref(), group).unwrap_or(true)
+        if !self.members.is_empty() {
+            return true;
+        }
+        if group.1 == 0 && sys::start_time(group.0).is_some_and(|birth| birth > self.observed.started) {
+            return false;
+        }
+        sys::GroupHandle::current(self.handle.as_deref(), group).unwrap_or(true)
     }
 
     fn covered(&self, manager: &CgroupManager) -> bool {
@@ -151,6 +157,7 @@ impl UnresolvedGroup {
 
 #[derive(Clone)]
 struct EarlierProcess {
+    group: u32,
     session: u32,
     origin: Origin,
     role: EarlierRole,
@@ -809,6 +816,7 @@ impl CgroupManager {
             history.earlier.insert(
                 id,
                 EarlierProcess {
+                    group: process.group,
                     session: process.session,
                     origin,
                     role,
@@ -836,7 +844,7 @@ impl CgroupManager {
         self.groups.assigned.get(thread)?.history.as_deref()
     }
 
-    pub(super) fn has_move_history(&self, thread: &str) -> bool {
+    pub(crate) fn has_move_history(&self, thread: &str) -> bool {
         self.command_history(thread).is_some()
     }
 
@@ -923,7 +931,11 @@ impl CgroupManager {
                 if history.record_unresolved_descendant(current, id) {
                     return Ok(CommandBranch::Unresolved);
                 }
-                if history.earlier.contains_key(&current) {
+                if history
+                    .earlier
+                    .get(&current)
+                    .is_some_and(|peer| peer.session == process.session && peer.group == process.group)
+                {
                     branch = CommandBranch::EarlierPeer;
                 }
             }
@@ -1048,20 +1060,11 @@ impl CgroupManager {
             }
             if let Some((_, source)) = private.filter(|(session, _)| process.session == *session) {
                 history.commands().entry(id).or_insert(source);
-            } else {
-                let recorded = self
-                    .record_command_branch(thread, history, process, None)
-                    .is_ok_and(|branch| match branch {
-                        CommandBranch::Recorded => true,
-                        CommandBranch::EarlierPeer => matches!(
-                            self.registered_owner(process.member(), None),
-                            Ok(Some(owner)) if owner == thread
-                        ),
-                        CommandBranch::Unresolved => false,
-                    });
-                if !recorded {
-                    unresolved.entry(process.group).or_default().push(process.member());
-                }
+            } else if !self
+                .record_command_branch(thread, history, process, None)
+                .is_ok_and(|branch| matches!(branch, CommandBranch::Recorded | CommandBranch::EarlierPeer))
+            {
+                unresolved.entry(process.group).or_default().push(process.member());
             }
         }
         for (pid, observed) in unresolved {
