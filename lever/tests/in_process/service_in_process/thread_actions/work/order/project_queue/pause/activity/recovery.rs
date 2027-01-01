@@ -1,5 +1,7 @@
 use super::*;
 
+mod reminder;
+
 #[test]
 fn recovery_a_reopened_unpaused_question_checks_access_at_submission_and_at_delivery() {
     for revoke in ["before", "during", "never"] {
