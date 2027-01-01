@@ -1865,3 +1865,59 @@ fn stop_for_an_older_turn_keeps_the_independent_reminder_waiting_for_history() {
     assert!(plan.working.prompt_in(&child, 2).unwrap().contains("<thread-history"));
     survives(plan, &child, "interrupted", Recorded);
 }
+
+#[test]
+fn stop_while_history_is_unreadable_retries_a_failed_write_without_sending() {
+    let (plan, child) = scheduled_claim(true, false);
+    let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
+    fail_write(
+        &plan,
+        "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
+    );
+    plan.working
+        .pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER block_stop BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+         BEGIN SELECT RAISE(ABORT,'stop write fault'); END;",
+        )
+        .unwrap();
+    let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child,"turn":2}));
+    assert_eq!(stop["code"], "storage-error", "{stop}");
+    history_returns(&mut plan, &child);
+    assert!(recipients(&plan).is_empty());
+    restore_writes(&plan);
+    plan.working.pair.db.execute_batch("DROP TRIGGER block_stop").unwrap();
+    drive(&mut plan, "the Stop commits before the reminder can restart", |p| {
+        p.working.turn_state(&child, 2) == "stopped"
+    });
+    assert!(recipients(&plan).is_empty());
+    survives(plan, &child, "stopped", Unsent);
+}
+
+#[test]
+fn stop_can_find_an_unsent_claim_before_the_thread_record_recovers() {
+    let (plan, child) = scheduled_claim(true, false);
+    let mut plan = reopen(plan, HarnessKind::OpenCode, |db| {
+        db.execute(
+            "UPDATE threads SET harness_name=CAST(harness_name AS BLOB) WHERE id=?1",
+            [&child],
+        )
+        .unwrap();
+    });
+    plan.working
+        .pair
+        .db
+        .execute(
+            "UPDATE threads SET harness_name=CAST(harness_name AS TEXT) WHERE id=?1",
+            [&child],
+        )
+        .unwrap();
+    let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    let pair = &mut plan.working.pair;
+    pair.service.start_again_after(Duration::from_secs(3), &mut pair.log);
+    assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+    assert!(recipients(&plan).is_empty());
+    survives(plan, &child, "stopped", Unsent);
+}
