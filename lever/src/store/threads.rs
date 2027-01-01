@@ -1546,12 +1546,16 @@ impl Store {
             for id in threads {
                 self.retire_reminder_session(&id)?;
                 self.mark_handoff_in_transaction(&id, HandoffKind::Harness, None)?;
-                self.conn
+                let saved = self
+                    .conn
                     .execute(
                         "UPDATE threads SET harness_session_id = NULL, access_session_id = NULL WHERE id = ?1",
                         [id],
                     )
                     .map_err(|e| format!("could not retire the scheduled session: {e}"))?;
+                if saved != 1 {
+                    return Err("Could not retire the scheduled session.".into());
+                }
             }
             Ok(())
         })
@@ -1724,12 +1728,16 @@ impl Store {
             kind
         };
         let next_from = from_harness.map(str::to_string).or(cur_from);
-        self.conn
+        let saved = self
+            .conn
             .execute(
                 "UPDATE threads SET needs_handoff = 1, handoff_kind = ?1, handoff_from_harness = ?2 WHERE id = ?3",
                 params![next_kind.as_str(), next_from, thread_id],
             )
             .map_err(|e| format!("could not mark thread handoff needed: {e}"))?;
+        if saved != 1 {
+            return Err("Could not save the thread’s history handoff.".into());
+        }
         Ok(())
     }
 
