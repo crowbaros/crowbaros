@@ -1484,3 +1484,69 @@ fn an_independent_reminder_needs_confirmation_of_its_narrower_access() {
         }
     }
 }
+
+fn retire_claimed_session(independent: bool, before_claim: bool) {
+    let (mut plan, _, child) = nested_group();
+    if before_claim {
+        plan.working.pair.harness.set_pending_schedule(Some(child.clone()));
+    }
+    due(&mut plan, &child);
+    let _held = hold(&mut plan, &child);
+    if !before_claim {
+        let pair = &mut plan.working.pair;
+        pair.harness.set_pending_schedule(Some(child.clone()));
+        pair.harness.buffer_events(
+            &child,
+            [HarnessEvent::TextChunk {
+                thread_id: child.clone(),
+                text: String::new(),
+            }],
+        );
+        pair.service.on_harness_readable(&mut pair.log);
+    }
+    assert_eq!(plan.working.pair.count("ignored_sessions WHERE reason='scheduled'"), 1);
+    if independent {
+        promote_reminder(&mut plan, &child);
+    }
+    evidence(&plan, &child, Unsent);
+    plan = crash(plan);
+    plan.wake();
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    assert!(recipients(&plan).is_empty());
+    evidence(&plan, &child, Unsent);
+    open_on(&mut plan.working, &child, "fresh", FULL, MODEL);
+    let _fresh = hold(&mut plan, &child);
+    assert!(recipients(&plan).is_empty());
+    plan = crash(plan);
+    plan.wake();
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    evidence(&plan, &child, Unsent);
+    open_on(&mut plan.working, &child, "fresh", FULL, MODEL);
+    let mut reply = hold(&mut plan, &child);
+    reply(&mut plan);
+    reply(&mut plan);
+    sent(&mut plan, &child);
+    let prompt = plan.working.prompt_in(&child, 2).unwrap();
+    assert!(prompt.contains("<thread-history"), "{prompt}");
+    assert_eq!(
+        plan.working
+            .text("SELECT harness_session_id FROM threads WHERE id=?1", &child),
+        "fresh"
+    );
+    survives(plan, &child, "interrupted", Recorded);
+}
+
+#[test]
+fn a_claimed_reminder_outlives_a_session_with_a_job_before_claim() {
+    retire_claimed_session(false, true);
+}
+
+#[test]
+fn a_claimed_reminder_outlives_a_session_with_a_job_after_claim() {
+    retire_claimed_session(false, false);
+}
+
+#[test]
+fn an_independent_claim_outlives_a_session_with_a_job() {
+    retire_claimed_session(true, false);
+}
