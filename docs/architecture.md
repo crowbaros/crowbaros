@@ -3718,16 +3718,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   message, keep the source turn and member position in `message_member:`.
   For a task, keep its ID, target, access, role and definition revision
   when named, and whether it uses a system copy. A retry links the old
-  task to the new one in `task_retry:`. An unnamed continuation can
-  only use the retry for that child. Reserve that match before calculating
-  access or assigning retries to fresh starts, in either order on the
-  card. An ordinary assignment and a system copy have separate retries,
-  even for the same role and Model.
+  task to the new one in `task_retry:`. An ordinary assignment and
+  a system copy have separate retries, even for the same role and Model.
   Treat the original and its retries as one chain when matching a
-  replacement. Match an explicit return to the child’s chain before
-  matching other assignments, even if a sibling has narrowed its
-  access. Keep the chain available if the child is busy. A refused
-  return has no active mode. Check the saved mode when a named
+  replacement. Reserve the chain of an explicit return before calculating
+  access or assigning retries to fresh starts, in either order on the
+  card. Use the same child, role, target and placement to match a
+  replacement, even if a sibling has narrowed the child’s access.
+  Keep the chain available if the child is busy. An unnamed continuation
+  can only use the retry for that child. When a named member was chosen
+  to start fresh, returning to its child still needs approval.
+  A refused return has no active mode. Check the saved mode when a named
   member retries in the ordinary folder. For a system copy, check
   the approved placement and the read-only session outside it.
   A fresh start can still use a sibling’s retry.

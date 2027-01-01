@@ -1,7 +1,6 @@
-use super::{AssignmentChoices, Proposed, in_system_copy, take_retry};
+use super::{AssignmentChoices, ChoiceMatch, Proposed, choice_match, in_system_copy, reservation_index, take_retry};
 use crate::service::proposed::Place;
 use crate::store::{DelegateGroup, DelegatePlan, RefusedLimit, Replacement, StandingChoice};
-use crowbar_protocol::lever::Assignment;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn take_chain<'a>(remaining: &mut Vec<&'a StandingChoice>, choice: &'a StandingChoice) -> Vec<&'a str> {
@@ -20,41 +19,14 @@ fn take_chain<'a>(remaining: &mut Vec<&'a StandingChoice>, choice: &'a StandingC
     taken
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ChoiceMatch {
-    Target,
-    Role,
-    Placement,
-}
-
-fn choice_match(item: &StandingChoice, assignment: &Assignment, member: &Proposed) -> Option<ChoiceMatch> {
-    item.target.chosen_access(assignment)?;
-    Some(if item.role() != assignment.role.as_deref() {
-        ChoiceMatch::Target
-    } else if item.system_copy != in_system_copy(assignment, member.place()) {
-        ChoiceMatch::Role
-    } else {
-        ChoiceMatch::Placement
-    })
-}
-
 fn take_replacement<'a>(
     remaining: &mut Vec<&'a StandingChoice>,
     request: &DelegateGroup,
     index: usize,
     member: &Proposed,
 ) -> Option<&'a StandingChoice> {
-    let assignment = &request.assignments[index];
-    if let Some(child) = &assignment.continue_child
-        && let Some(at) = remaining.iter().position(|item| {
-            item.retry_available()
-                && item.child.as_ref().is_some_and(|source| &source.thread == child)
-                && choice_match(item, assignment, member) == Some(ChoiceMatch::Placement)
-        })
-    {
-        return Some(remaining.remove(at));
-    }
-    take_retry(remaining, request, index, Some(member))
+    let at = reservation_index(remaining, request, index, member.place(), Some(member))?;
+    Some(remaining.remove(at))
 }
 
 fn reserve_for_refusals<'a>(
@@ -87,7 +59,7 @@ fn reserve_for_refusals<'a>(
             let best = available
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| choice_match(item, &request.assignments[index], member) == Some(by))
+                .filter(|(_, item)| choice_match(item, &request.assignments[index], member.place()) == Some(by))
                 .min_by_key(|(_, item)| {
                     (
                         !item.retry_available(),
@@ -116,7 +88,7 @@ pub(super) fn bind(
     let retired = StandingChoice::replaced_in_place;
     remaining.retain(|item| item.remote.is_none() && request.replaces.contains(&item.task));
     let matching =
-        |item: &StandingChoice, index: usize| choice_match(item, &request.assignments[index], &members[index]);
+        |item: &StandingChoice, index: usize| choice_match(item, &request.assignments[index], members[index].place());
     let same_role = |item: &StandingChoice, index: usize| {
         matches!(matching(item, index), Some(ChoiceMatch::Role | ChoiceMatch::Placement))
     };

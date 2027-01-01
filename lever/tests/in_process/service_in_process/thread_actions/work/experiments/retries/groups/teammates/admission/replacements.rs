@@ -4,6 +4,13 @@ mod grants;
 mod identity;
 mod overlaps;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    Idle,
+    BusyBeforeApproval,
+    BusyDuringChecks,
+}
+
 fn message_child(work: &mut Working, child: &str) {
     let sent = by_person(
         &mut work.pair,

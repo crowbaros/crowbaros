@@ -337,57 +337,83 @@ fn a_fresh_system_copy_on_the_same_turn_still_needs_permission_to_edit() {
 
 #[test]
 fn a_fresh_assignment_never_borrows_a_continued_writers_access() {
-    for returning in [0, 1] {
-        for (busy_before, busy_after) in [(false, false), (false, true), (true, false)] {
-            let mut work = failed_group(&[asking::asks("opencode", "files-only")]);
-            let writer = asking::asks("opencode", "parent");
-            let card = group_card(&mut work, "replace", std::slice::from_ref(&writer));
-            let first = allow_group(&mut work, &card);
-            let source = &first["tasks"][0];
-            let child = source["child"].as_str().unwrap();
-            fail(&mut work, source, writer["model"].as_str().unwrap());
-            let mut choices = [asking::assign("opencode"), asking::assign("opencode")];
-            choices[returning] = with("opencode", &json!({"continue_child":child}));
-            if busy_before {
-                message_child(&mut work, child);
-            }
-            let card = group_card(&mut work, "both", &choices);
-            let detail = card["detail"].as_str().unwrap();
-            assert_eq!(
-                detail.matches("Access: Full access").count(),
-                usize::from(!busy_before),
-                "{detail}"
-            );
-            assert!(!detail.contains("more than you chose"), "{detail}");
-            assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
-            if busy_after {
-                message_child(&mut work, child);
-            }
-            let given = asking::receipt(&work.pair.next());
-            let tasks = &given["tasks"];
-            let fresh = &tasks[1 - returning];
-            assert_eq!(fresh["access"], "files-only", "{given}");
-            assert!(fresh["child"].is_string() && fresh["child"] != child, "{given}");
-            let next = &tasks[returning];
-            let link = work
-                .pair
-                .db
-                .query_row(
-                    "SELECT (SELECT value FROM meta WHERE key='task_replaced_by:'||?1)",
-                    [source["task"].as_str().unwrap()],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .unwrap();
-            if busy_before || busy_after {
-                assert!(next["refusal"].as_str().unwrap().contains("busy"), "{given}");
-                assert!(link.is_none());
-            } else {
-                assert_eq!(next["child"], child, "{given}");
-                assert_eq!(next["access"], "parent", "{given}");
-                assert_eq!(next["task"], link.unwrap());
+    for has_role in [true, false] {
+        for returning in [0, 1] {
+            for state in [Writer::Idle, Writer::BusyBeforeApproval, Writer::BusyDuringChecks] {
+                for explicit in [false, true] {
+                    check_writer_access(has_role, returning, state, explicit);
+                }
             }
         }
     }
+}
+
+fn check_writer_access(has_role: bool, returning: usize, state: Writer, explicit: bool) {
+    let reviewer = |choice| as_reviewer(choice, has_role);
+    let reader = reviewer(asking::asks("opencode", "files-only"));
+    let mut work = failed_group_in(&[reader], has_role);
+    let writer = reviewer(asking::asks("opencode", "parent"));
+    let model = writer["model"].as_str().unwrap();
+    let card = group_card(&mut work, "replace", std::slice::from_ref(&writer));
+    let first = allow_group(&mut work, &card);
+    let source = &first["tasks"][0];
+    let child = source["child"].as_str().unwrap();
+    fail(&mut work, source, model);
+    let fresh = reviewer(asking::assign("opencode"));
+    let mut choices = vec![fresh.clone()];
+    let mut continued = reviewer(with("opencode", &json!({"continue_child":child})));
+    if explicit {
+        continued["access"] = json!("parent");
+    }
+    choices.insert(returning, continued);
+    if state == Writer::BusyBeforeApproval {
+        message_child(&mut work, child);
+    }
+    let card = group_card(&mut work, "both", &choices);
+    let detail = card["detail"].as_str().unwrap();
+    assert_eq!(
+        detail.matches("Access: Full access").count(),
+        usize::from(state != Writer::BusyBeforeApproval),
+        "{detail}"
+    );
+    assert!(!detail.contains("more than you chose"), "{detail}");
+    let given = if state == Writer::BusyDuringChecks {
+        let release = overlaps::hold_approval(&mut work.pair, TOOL, &card);
+        message_child(&mut work, child);
+        release(&mut work.pair.service);
+        asking::receipt(&work.pair.next())
+    } else {
+        allow_group(&mut work, &card)
+    };
+    let other = &given["tasks"][1 - returning];
+    assert_eq!(other["access"], "files-only", "{given}");
+    let sibling = other["child"].as_str().unwrap();
+    assert_ne!(sibling, child);
+    let next = &given["tasks"][returning];
+    let id = source["task"].as_str().unwrap();
+    let link = work.text(
+        "SELECT coalesce((SELECT value FROM meta WHERE key='task_replaced_by:'||?1),'missing')",
+        id,
+    );
+    if state == Writer::Idle {
+        assert_eq!(next["child"], child, "{given}");
+        assert_eq!(next["access"], "parent", "{given}");
+        assert_eq!(next["task"], link);
+        return;
+    }
+    assert!(next["refusal"].as_str().unwrap().contains("busy"), "{given}");
+    assert_eq!(link, "missing");
+    work.opens(sibling, 1, model);
+    work.finishes(sibling, 1);
+    work.prompt_in(child, 2).unwrap();
+    work.finishes(child, 2);
+    refresh_parent(&mut work.pair);
+    let retry = asking::receipt(&asking::reply(&mut work.pair, asking::request("again", &[fresh])));
+    assert_eq!(retry["tasks"][0]["access"], "parent", "{retry}");
+    assert_eq!(
+        retry["tasks"][0]["task"],
+        work.text("SELECT value FROM meta WHERE key='task_retry:'||?1", id)
+    );
 }
 
 #[test]

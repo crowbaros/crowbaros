@@ -114,7 +114,7 @@ impl ChosenTargets<'_> {
         place: Option<&Place>,
     ) -> (Option<DelegateAccess>, Option<usize>) {
         let choice = &request.assignments[index];
-        let candidate = retry_index(&self.available, request, index, place, None);
+        let candidate = reservation_index(&self.available, request, index, place, None);
         let source = candidate.map(|at| self.available[at]);
         let copy_retry = source.is_some_and(|item| item.system_copy);
         let applies = |item: &StandingChoice| source.is_none_or(|next| item.applies_to(next));
@@ -264,22 +264,59 @@ fn matches_unnamed(request: &DelegateGroup, target: &TurnDelegate, choice: &Assi
         && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
 
-fn matches_return(request: &DelegateGroup, source: &StandingChoice, index: usize) -> bool {
-    let returning = source.child.as_ref().and_then(|child| {
-        request
-            .assignments
-            .iter()
-            .position(|choice| choice.continue_child.as_ref() == Some(&child.thread))
-    });
-    match returning {
-        Some(owner) => owner == index,
-        None => request.assignments[index].continue_child.is_none(),
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ChoiceMatch {
+    Target,
+    Role,
+    Placement,
+}
+
+fn choice_match(item: &StandingChoice, assignment: &Assignment, place: Option<&Place>) -> Option<ChoiceMatch> {
+    item.target.chosen_access(assignment)?;
+    Some(if item.role() != assignment.role.as_deref() {
+        ChoiceMatch::Target
+    } else if item.system_copy != in_system_copy(assignment, place) {
+        ChoiceMatch::Role
+    } else {
+        ChoiceMatch::Placement
+    })
+}
+
+fn return_owner(request: &DelegateGroup, source: &StandingChoice) -> Option<usize> {
+    let child = &source.child.as_ref()?.thread;
+    request
+        .assignments
+        .iter()
+        .position(|choice| choice.continue_child.as_ref() == Some(child))
+}
+
+fn reservation_index(
+    remaining: &[&StandingChoice],
+    request: &DelegateGroup,
+    index: usize,
+    place: Option<&Place>,
+    member: Option<&Proposed>,
+) -> Option<usize> {
+    let assignment = &request.assignments[index];
+    if assignment.continue_child.is_some()
+        && let Some(at) = remaining.iter().position(|item| {
+            item.retry_available()
+                && return_owner(request, item) == Some(index)
+                && choice_match(item, assignment, place) == Some(ChoiceMatch::Placement)
+        })
+    {
+        return Some(at);
     }
+    retry_index(remaining, request, index, place, member)
 }
 
 fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize, proposed: Option<&Proposed>) -> bool {
     let target = &source.target;
     let choice = &request.assignments[index];
+    let owner = return_owner(request, source);
+    if owner.is_some_and(|owner| owner != index) {
+        return false;
+    }
     match &target.saved {
         Some(saved) => {
             let start = match proposed {
@@ -298,7 +335,7 @@ fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize,
         }
         None => {
             matches_unnamed(request, target, choice)
-                && matches_return(request, source, index)
+                && (choice.continue_child.is_none() || owner == Some(index))
                 && choice.access.is_none_or(|access| access == target.access)
                 && match proposed {
                     Some(Proposed::Start { given, place, .. }) => given.chosen_access(place) == target.access,

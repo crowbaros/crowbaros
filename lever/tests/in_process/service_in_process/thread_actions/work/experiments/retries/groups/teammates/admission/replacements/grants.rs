@@ -1,12 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Writer {
-    Idle,
-    BusyBeforeApproval,
-    BusyDuringChecks,
-}
-
 #[test]
 fn a_writer_keeps_its_own_replacement_when_a_sibling_limits_access() {
     for from in [0, 1] {
