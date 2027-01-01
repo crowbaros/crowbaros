@@ -2046,3 +2046,104 @@ fn recovery_retries_a_skipped_withdrawal_before_showing_the_choice() {
     assert!(recipients(&plan).is_empty());
     survives(plan, &child, "stopped", Unsent);
 }
+
+fn unsaved_choice_stop(independent: bool, recovering: bool, all: bool, restart: bool) {
+    let (plan, child, request) = retired_choice(independent);
+    let mut plan = if recovering {
+        without_history(plan, HarnessKind::ClaudeCode, &child)
+    } else {
+        reopen(plan, HarnessKind::ClaudeCode, |_| {})
+    };
+    fail_write(
+        &plan,
+        "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
+    );
+    plan.working
+        .pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER block_stop BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+         BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    let stop = if all {
+        json!({"op":"stop-all"})
+    } else {
+        json!({"op":"stop","thread":child,"turn":2})
+    };
+    let response = person(&mut plan.working.pair, &stop);
+    assert_eq!(response["code"], "storage-error", "{response}");
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"ask-first"});
+    assert_ne!(person(&mut plan.working.pair, &answer)["reply"], "ok");
+    plan.wake();
+    assert!(recipients(&plan).is_empty());
+    let query = "SELECT state FROM requests WHERE id=?1";
+    assert_eq!(
+        plan.working.text(query, &request),
+        "waiting",
+        "{independent} {recovering} {all}"
+    );
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'held_access:*'"), 1);
+    restore_writes(&plan);
+    plan.working.pair.db.execute_batch("DROP TRIGGER block_stop").unwrap();
+    if recovering {
+        plan.working
+            .pair
+            .db
+            .execute(
+                "UPDATE turns SET message=CAST(message AS TEXT) WHERE thread_id=?1 AND turn_number=1",
+                [&child],
+            )
+            .unwrap();
+    }
+    if restart {
+        for _ in 0..2 {
+            plan = reopen(plan, HarnessKind::ClaudeCode, |_| {});
+            plan.wake();
+            assert!(recipients(&plan).is_empty());
+            assert!(plan.working.pair.harness.calls().is_empty());
+            assert_eq!(plan.working.text(query, &request), "waiting");
+            evidence(&plan, &child, Unsent);
+        }
+        if independent && !all {
+            assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
+            open_on(&mut plan.working, &child, "fresh", "ask-first", MODEL);
+            sent(&mut plan, &child);
+            return;
+        }
+        assert_eq!(
+            person(&mut plan.working.pair, &json!({"op":"stop","thread":child}))["reply"],
+            "ok"
+        );
+    }
+    drive(&mut plan, "Stop and the withdrawal are saved", |p| {
+        p.working.turn_state(&child, 2) == "stopped" && p.working.text(query, &request) == "withdrawn"
+    });
+    assert!(recipients(&plan).is_empty());
+    survives(plan, &child, "stopped", Unsent);
+}
+
+#[test]
+fn an_unsaved_stop_keeps_the_reminders_access_choice_across_restart() {
+    for independent in [true, false] {
+        for recovering in [true, false] {
+            unsaved_choice_stop(independent, recovering, false, true);
+        }
+    }
+}
+
+#[test]
+fn an_unsaved_stop_all_keeps_the_reminders_access_choice_across_restart() {
+    for independent in [true, false] {
+        for recovering in [true, false] {
+            unsaved_choice_stop(independent, recovering, true, true);
+        }
+    }
+}
+
+#[test]
+fn an_unsaved_stop_withdraws_the_reminders_access_choice_only_after_retry() {
+    for recovering in [false, true] {
+        unsaved_choice_stop(true, recovering, false, false);
+    }
+}
