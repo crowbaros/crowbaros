@@ -11508,7 +11508,7 @@ interrupted work and held results for [recovery](#recover-tasks).
 Only an explicit **Send again** can repeat an eligible uncertain prompt.
 
 A build that cannot enforce a saved pause must never open that queue.
-Group pauses use [database version 79](#which-databases-lever-opens).
+Group pauses stay in [the database for this build](#which-databases-lever-opens).
 The first start opens an empty database. Earlier threads, projects, copies
 and waits stay in their old database. Work folders stay on disk. Before
 switching builds, check unresolved sends and pending Provider key removals.
@@ -12610,11 +12610,14 @@ own version and fingerprint. It makes that one when it is missing or empty. If
 SQLite cannot read it, Lever does not start and leaves the file's contents as
 they are.
 
+Version 80 records which assignment a teammate replaced and which
+reader's access limit still applies after a refusal. Version 79 lacks
+those links. On the first start with version 80, earlier threads,
+projects and waiting work stay in their original database. Lever does
+not migrate them or run them in the new database.
+
 Version 79 saves an optional UTC deadline with a waiting assignment.
 Version 78 cannot read a waiting assignment with a deadline.
-On the first start with version 79, earlier threads, projects and
-waiting work stay in their original database. Lever does not migrate
-them or run them in the new database.
 
 Lever never looks for a database with another name. One with another version or
 fingerprint, and a `lever.sqlite`, stay as they are, and the Lever that made one

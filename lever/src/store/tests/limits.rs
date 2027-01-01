@@ -201,6 +201,22 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
 }
 
 #[test]
+fn a_database_without_replacement_links_keeps_its_assignments_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let earlier = dir.path().join(schema::file_name(79, schema::SCHEMA));
+    let store = Store::open(&earlier, 1).unwrap();
+    begin_thread(&store, "parent", "Check");
+    launch(&store, &task(), "reader");
+    store.close().unwrap();
+    let saved = std::fs::read(&earlier).unwrap();
+
+    let current = Store::open(&database_in(dir.path()), 14).unwrap();
+    assert!(current.list_threads().unwrap().is_empty());
+    current.close().unwrap();
+    assert!(std::fs::read(earlier).unwrap() == saved);
+}
+
+#[test]
 fn a_selection_changed_before_the_transaction_cannot_overwrite_a_retry_or_replacement() {
     for retry in [false, true] {
         let store = store_in_temp("choice-admission");

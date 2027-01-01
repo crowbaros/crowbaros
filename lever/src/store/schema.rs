@@ -7,7 +7,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 79;
+pub(super) const SCHEMA_VERSION: u32 = 80;
 
 /// How a subagent that worked when Lever ended is recorded: as stopped where
 /// the person had asked for a Stop, and as interrupted otherwise.
