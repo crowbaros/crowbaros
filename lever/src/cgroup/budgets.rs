@@ -834,17 +834,37 @@ impl CgroupManager {
         {
             return false;
         }
-        let mut placement = Placement::new(project);
-        placement.history = Some(Arc::new(history));
-        self.groups.assign(thread, placement);
+        self.assign_fallback(thread, project, history);
         true
+    }
+
+    fn assign_fallback(&mut self, thread: &str, project: Option<&str>, mut history: History) {
+        if let Some(previous) = self.command_history(thread) {
+            for (&id, &source) in previous.commands().iter() {
+                if history.commands().contains_key(&id)
+                    || sys::LiveProcess::read(id.0).is_some_and(|process| process.started == id.1)
+                {
+                    continue;
+                }
+                history
+                    .earlier
+                    .entry(source)
+                    .or_insert_with(|| previous.earlier[&source].clone());
+                history.commands().insert(id, source);
+            }
+        }
+        let mut placement = Placement::new(project);
+        if !history.earlier.is_empty() || !history.unresolved().is_empty() {
+            placement.history = Some(Arc::new(history));
+        }
+        self.groups.assign(thread, placement);
     }
 
     fn command_history(&self, thread: &str) -> Option<&History> {
         self.groups.assigned.get(thread)?.history.as_deref()
     }
 
-    pub(crate) fn has_move_history(&self, thread: &str) -> bool {
+    pub(super) fn has_move_history(&self, thread: &str) -> bool {
         self.command_history(thread).is_some()
     }
 
@@ -1290,7 +1310,7 @@ impl CgroupManager {
         }
         if self.placement_disabled {
             if !self.has_fallback_work(thread) {
-                self.groups.assign(thread, Placement::new(project));
+                self.assign_fallback(thread, project, History::default());
             }
             return Ok(None);
         }

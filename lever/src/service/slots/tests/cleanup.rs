@@ -2376,11 +2376,13 @@ fn one_cleanup_pass_a_second_project_move_keeps_a_fork_before_the_exit_is_collec
     if !sys::in_reaper_test() {
         return;
     }
-    let states = ["harness", "lever"].map(second_move_before_exit);
-    assert_eq!(states, [(true, true, true, None); 2]);
+    for during_scan in [false, true] {
+        let states = ["harness", "lever"].map(|reaper| second_move_before_exit(reaper, during_scan));
+        assert_eq!(states, [(true, true, true, None); 2], "during scan: {during_scan}");
+    }
 }
 
-fn second_move_before_exit(reaper: &str) -> (bool, bool, bool, Option<u64>) {
+fn second_move_before_exit(reaper: &'static str, during_scan: bool) -> (bool, bool, bool, Option<u64>) {
     let StubServiceHarness { mut service, dir, .. } = test_service_with_stub_factory("move-before-exit");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
     service
@@ -2417,16 +2419,26 @@ signal.pause()
         .slots
         .insert(key.clone(), managed("inst-1", stub, false, false));
     service.harvest_reaped_orphans();
-    std::io::Write::write_all(&mut input, b"\n").unwrap();
-    let child = sys::PidFd::open(read_pid()).unwrap();
-    until(|| {
-        if reaper == "harness" {
-            sys::pid_is_dead(worker)
-        } else {
-            sys::process_state(worker) == Some('Z')
-        }
-    });
+    let (send, child) = std::sync::mpsc::channel();
+    let mut fork = move || {
+        std::io::Write::write_all(&mut input, b"\n").unwrap();
+        send.send(sys::PidFd::open(read_pid()).unwrap()).unwrap();
+        until(|| {
+            if reaper == "harness" {
+                sys::pid_is_dead(worker)
+            } else {
+                sys::process_state(worker) == Some('Z')
+            }
+        });
+    };
+    if during_scan {
+        sys::AFTER_HARNESS_SCAN.set(Some(Box::new(fork)));
+    } else {
+        fork();
+    }
     let _ = service.ensure_harness(key.clone(), "inst-1", &mut log);
+    assert!(sys::AFTER_HARNESS_SCAN.take().is_none());
+    let child = child.try_recv().unwrap();
     service.harvest_reaped_orphans();
     let reserved = service.processes_using_copy("thread");
     let (row, _) = thread_activity(&service, Some("trip"));

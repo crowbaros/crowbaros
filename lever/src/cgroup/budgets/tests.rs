@@ -2922,9 +2922,10 @@ os.waitpid(middle, 0)
     let pids = [read_pid(), read_pid()];
     assert!(harness.wait().unwrap().success());
     assert_eq!(sys::parent_group_session(pids[0]).unwrap().0, std::process::id());
-    groups.check_reaped_commands(&[other.id()], std::iter::empty());
     let claims = ["other", "review"].map(|thread| pids.map(|pid| groups.pid_belongs_to_thread(thread, pid, None, &[])));
     groups.prune_fallback_groups("review", &[]);
+    groups.prepare_work("review", Some("trip"), None).unwrap();
+    groups.check_reaped_commands(&[other.id()], std::iter::empty());
     let mut rows = [row("other", "notes"), row("review", "trip")];
     rows[1].working = false;
     Inspection {

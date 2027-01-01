@@ -2406,12 +2406,6 @@ impl Service {
         waited_for_group: bool,
         log: &mut Log,
     ) -> Result<(), Failure> {
-        if key
-            .thread_id()
-            .is_some_and(|thread| self.cgroups.has_move_history(thread))
-        {
-            self.harvest_reaped_orphans();
-        }
         if self.harnesses.holds(&key) {
             if let Some(thread) = key.thread_id()
                 && !self.recorded().being_deleted(thread)
