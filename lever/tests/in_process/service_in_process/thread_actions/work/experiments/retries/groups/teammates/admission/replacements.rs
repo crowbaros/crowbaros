@@ -522,8 +522,8 @@ fn start_reporting_group(work: &mut Working, key: &str, assignments: &[Value]) {
 }
 
 #[test]
-fn a_same_turn_refusal_does_not_restore_a_retired_readers_limit() {
-    for has_role in [false] {
+fn a_later_refusal_does_not_restore_a_retired_readers_limit_while_the_group_reports() {
+    for has_role in [true, false] {
         let (mut work, source) = open_reporting_group(has_role);
         let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
         let researcher = asking::asks("opencode", "files-only");
@@ -1285,4 +1285,70 @@ fn an_unnamed_parent_replaces_an_unnamed_files_only_reader() {
     let given = allow_group(&mut work, &card);
     assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0, "{given}");
     assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 1, "{given}");
+}
+
+#[test]
+fn a_same_turn_refusal_keeps_the_access_of_the_approved_writers() {
+    for has_role in [true, false] {
+        for (approvals, siblings) in [(1, false), (2, false), (1, true), (2, true)] {
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+            let mut work = failed_group(&[reader]);
+            let mut first = None;
+            for n in 0..approvals {
+                let mut choices = vec![writer.clone()];
+                if siblings {
+                    choices.push(writer.clone());
+                } else if !has_role {
+                    choices.push(asking::assign("fake"));
+                }
+                let card = group_card(&mut work, &format!("write{n}"), &choices);
+                let given = allow_group(&mut work, &card);
+                let replacement = first.get_or_insert_with(|| given["tasks"][0]["task"].as_str().unwrap().to_owned());
+                assert_eq!(
+                    work.text(
+                        "SELECT CAST(count(*) AS TEXT) FROM meta m JOIN tasks t ON m.key='task_replaced_by:'||t.id
+                         WHERE t.limited_to='files-only' AND m.value=?1",
+                        replacement,
+                    ),
+                    "1",
+                    "role={has_role} approvals={approvals} siblings={siblings}"
+                );
+                for (index, choice) in choices.iter().enumerate() {
+                    let task = &given["tasks"][index];
+                    let model = choice["model"].as_str().unwrap();
+                    if choice == &writer {
+                        assert_eq!(task["access"], "parent", "{given}");
+                    }
+                    if index == usize::from(siblings) {
+                        fail(&mut work, task, model);
+                    } else {
+                        let child = task["child"].as_str().unwrap();
+                        work.opens(child, 1, model);
+                        work.finishes(child, 1);
+                    }
+                }
+            }
+            let missing = missing_reviewer_for_test(has_role);
+            let card = group_card(&mut work, "partial", &[asking::assign("fake"), missing]);
+            let given = allow_group(&mut work, &card);
+            assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
+            let child = given["tasks"][0]["child"].as_str().unwrap();
+            work.opens(child, 1, MODEL);
+            work.finishes(child, 1);
+            let saved = work
+                .pair
+                .count("meta WHERE key GLOB 'message_member:*' AND value->>'$.claim'='limit'");
+            finish_report(&mut work, 2);
+            asking::ask_before(&mut work.pair);
+            let default = as_reviewer(asking::assign("opencode"), has_role);
+            let card = group_card(&mut work, "default", &[default]);
+            let given = allow_group(&mut work, &card);
+            assert_eq!(
+                (saved, &given["tasks"][0]["access"]),
+                (0, &json!("parent")),
+                "role={has_role} approvals={approvals} siblings={siblings}"
+            );
+        }
+    }
 }

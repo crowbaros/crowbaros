@@ -359,7 +359,7 @@ fn keep_unassigned_choices(
     let chosen = &choices.saved;
     let already_replaced = |item: &StandingChoice| reviewed.is_some_and(|review| review.replaced.contains(&item.task));
     let mut remaining = choices.retry_candidates();
-    let retired = |item: &StandingChoice| item.replaced_in_place && already_replaced(item);
+    let retired = |item: &StandingChoice| item.replaced_in_place() && already_replaced(item);
     remaining.retain(|item| item.remote.is_none() && request.replaces.contains(&item.task));
     let matching =
         |item: &StandingChoice, index: usize| choice_match(item, &request.assignments[index], &members[index]);
@@ -602,7 +602,7 @@ impl AssignmentChoices {
                 {
                     return false;
                 }
-                if source.replaced_in_place {
+                if source.replaced_in_place() {
                     *held = None;
                 } else if !source.system_copy
                     && let Some(reader) = self.remaining_reader(source, &request.replaces)

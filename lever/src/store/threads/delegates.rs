@@ -55,8 +55,19 @@ const PARTIAL_ANSWER: &str = "COALESCE(
 const TOLD_TURN: &str = "COALESCE(t.return_turn,t.read_turn,(
     SELECT COALESCE(g.heard_turn,g.parent_turn) FROM task_arrivals WHERE task=t.id AND arrival='never'))";
 
+const REPLACEMENT_GROUP: &str = "(SELECT other.seq FROM meta r JOIN tasks next ON next.id=r.value
+    JOIN task_groups other ON other.id=next.group_id
+    WHERE r.key='task_replaced_by:'||t.id AND other.parent_thread=g.parent_thread
+      AND other.parent_turn=t.replaced_turn AND other.seq>g.seq)";
+
 fn standing_choices_of(columns: &str) -> String {
-    chosen_tasks(columns, "m.value->>'$.claim' IS NOT 'limit'")
+    chosen_tasks(
+        columns,
+        &format!(
+            "m.value->>'$.claim' IS NOT 'limit'
+        AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2 OR {REPLACEMENT_GROUP} IS NULL)"
+        ),
+    )
 }
 
 fn chosen_tasks(columns: &str, matches: &str) -> String {
@@ -69,21 +80,6 @@ fn chosen_tasks(columns: &str, matches: &str) -> String {
                SELECT 1 FROM turns p WHERE p.thread_id=g.parent_thread AND p.turn_number<=?2
                  AND p.turn_number>{TOLD_TURN} AND p.from_person)))"
     )
-}
-
-fn succeeds(chosen: &[StandingChoice], earlier: &StandingChoice, later: &StandingChoice) -> bool {
-    let mut next = earlier.replaced_by.as_ref();
-    for _ in chosen {
-        let Some(task) = next else { return false };
-        if task == &later.task {
-            return true;
-        }
-        next = chosen
-            .iter()
-            .find(|choice| &choice.task == task)
-            .and_then(|choice| choice.replaced_by.as_ref().or(choice.retry.as_ref()));
-    }
-    false
 }
 
 fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
@@ -625,7 +621,7 @@ impl Store {
         let failed = |e| format!("could not read the chosen targets: {e}");
         let mut chosen = self
             .conn
-            .prepare(&standing_choices_of(
+            .prepare(&standing_choices_of(&format!(
                 "t.id,t.instance,t.model,t.effort,
                  m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
                  coalesce(m.value->>'$.access',t.limited_to) AS limited_to,
@@ -635,20 +631,16 @@ impl Store {
                  m.value->>'$.saved' AS choice,
                  CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
                  t.replaced_turn IS NOT NULL AS replaced,
-                 EXISTS (SELECT 1 FROM meta r JOIN tasks next ON next.id=r.value
-                     JOIN task_groups other ON other.id=next.group_id
-                     WHERE r.key='task_replaced_by:'||t.id AND other.parent_thread=g.parent_thread
-                       AND other.parent_turn=t.replaced_turn) AS replaced_in_place,
-                 (SELECT value FROM meta WHERE key='task_replaced_by:'||t.id) AS replaced_by,
+                 g.seq AS admission, {REPLACEMENT_GROUP} AS replacement,
                  (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
-            ))
+            )))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
                 Ok(StandingChoice {
                     task: row.get(0)?,
                     replaced: row.get("replaced")?,
-                    replaced_in_place: row.get("replaced_in_place")?,
-                    replaced_by: row.get("replaced_by")?,
+                    admission: row.get("admission")?,
+                    replacement: row.get("replacement")?,
                     retry: row.get("retry")?,
                     message_member: row.get::<_, Option<i64>>("message_turn")?.zip(row.get("member")?),
                     system_copy: row.get("in_system_copy")? || row.get("refused_system_copy")?,
@@ -666,9 +658,7 @@ impl Store {
         for choice in &chosen {
             let mut access = choice.target.access;
             for other in &chosen {
-                let own_predecessor =
-                    !choice.system_copy && other.replaced_in_place && succeeds(&chosen, other, choice);
-                if !own_predecessor && access.exceeds(other.target.access) && choice.same_target(other) {
+                if access.exceeds(other.target.access) && choice.limited_by(other) {
                     access = other.target.access;
                 }
             }
@@ -1393,7 +1383,7 @@ impl Store {
                         self.conn.execute(
                             "INSERT INTO meta (key,value)
                              SELECT 'task_replaced_by:'||id,?2 FROM tasks WHERE id=?1 AND replaced_turn=?3
-                             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                             ON CONFLICT(key) DO NOTHING",
                             params![prior, id, request.turn as i64],
                         ).map_err(|e| format!("could not record the replacement assignment: {e}"))?;
                     }
@@ -1896,40 +1886,5 @@ impl Store {
                 .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
             Ok((turn, self.input_assignment(&target.parent, turn)?))
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn choice(task: &str, replaced_by: Option<&str>, retry: Option<&str>, replaced_in_place: bool) -> StandingChoice {
-        StandingChoice {
-            task: task.into(),
-            replaced: false,
-            replaced_in_place,
-            replaced_by: replaced_by.map(str::to_owned),
-            retry: retry.map(str::to_owned),
-            message_member: None,
-            system_copy: false,
-            target: TurnDelegate {
-                saved: None,
-                access: DelegateAccess::Parent,
-                instance: "example".into(),
-                name: String::new(),
-                model: "example".into(),
-                effort: "high".into(),
-            },
-            remote: None,
-        }
-    }
-
-    #[test]
-    fn a_replacement_chain_recognizes_its_successor() {
-        let first = choice("first", Some("middle"), None, true);
-        let middle = choice("middle", None, Some("last"), true);
-        let last = choice("last", None, None, false);
-        let choices = vec![first, middle, last];
-        assert!(succeeds(&choices, &choices[0], &choices[2]));
     }
 }

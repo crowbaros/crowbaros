@@ -3770,9 +3770,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   Reject a change to a limit the card already covered. A choice
   displaced by another role can still identify a limit. A choice
   replaced in place cannot. Neither can authorize another retry.
-  Record the replacement task in `task_replaced_by:`
-  when the same member starts in the same placement. Only that
-  replacement retires the member’s limit. A start can replace only
+  Record the first replacement task in `task_replaced_by:` when
+  the same member starts in the same placement. Its group’s admission
+  order (`task_groups.seq`) fixes when the old limit retires. On the
+  same turn it can still narrow earlier assignments, but leaves
+  that group and later groups with the access the person approved.
+  A start can replace only
   one such chain, even when two members are identical. If a folder
   or model check refuses the replacement, keep the chain and its
   linked limits even when a teammate starts. Remember which choices

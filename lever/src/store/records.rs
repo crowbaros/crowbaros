@@ -234,8 +234,8 @@ pub(crate) struct AssignmentLimits {
 pub(crate) struct StandingChoice {
     pub task: String,
     pub replaced: bool,
-    pub replaced_in_place: bool,
-    pub(super) replaced_by: Option<String>,
+    pub(super) admission: i64,
+    pub(super) replacement: Option<i64>,
     pub retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,
@@ -263,6 +263,14 @@ impl StandingChoice {
         let mut target = self.target.clone();
         Self::set_access(&mut target, limit.access);
         target == *limit
+    }
+
+    pub(crate) fn replaced_in_place(&self) -> bool {
+        self.replacement.is_some()
+    }
+
+    pub(super) fn limited_by(&self, other: &Self) -> bool {
+        other.replacement.is_none_or(|replaced| self.admission < replaced) && self.same_target(other)
     }
 
     pub(crate) fn retry_available(&self) -> bool {
