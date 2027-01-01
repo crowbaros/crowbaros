@@ -1954,6 +1954,86 @@ fn a_changed_inherited_start_does_not_submit_a_draft_waiting_for_folder_capabili
 }
 
 #[test]
+fn a_first_message_waits_for_the_access_a_harness_sets_itself_and_then_goes() {
+    use crate::agent::tests::harness_instance;
+    use crowbar_protocol::lever::{AccessMode, InstancesSnapshot, NewThreadStart};
+    let asks = |effects: &[AgentEffect]| has_command(effects, |cmd| matches!(cmd, AgentCommand::FetchModes { .. }));
+    let all = ["read-only", "workspace-write", AccessMode::AUTO_ID];
+    for (saved, started, offered) in [
+        (None, false, Some(&all[..])),
+        (Some("read-only"), false, Some(&all[..])),
+        (None, true, Some(&all[..])),
+        (None, false, Some(&all[..2])),
+        (None, false, None),
+    ] {
+        let mut ctrl = AgentController::new(true);
+        ctrl.handle_event(AgentEvent::Connected {
+            status: StatusInfo {
+                harness_started: started,
+                ..status(true, true)
+            },
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        });
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        let mut before = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![harness_instance("coding", "codex", "Coding")],
+            new_thread: NewThreadStart {
+                instance: Some("coding".into()),
+                mode: saved.map(Into::into),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        before.extend(act(&mut ctrl, ThreadAction::New));
+        assert!(!ctrl.state().destination_chosen() && !ctrl.state().offer_known());
+        ctrl.handle_intent(AgentIntent::DraftChanged("Check this".into()));
+        assert_eq!(ctrl.render_snapshot().send_blocker(), None, "{saved:?}");
+        let scope = ctrl.state().catalog_scope();
+        let held = ctrl.handle_intent(AgentIntent::Enter);
+        no_start(&held);
+        assert_eq!(ctrl.state().error(), None, "{saved:?}");
+        assert_eq!(
+            ctrl.render_snapshot().send_blocker(),
+            Some("Checking access for this harness…")
+        );
+        assert_eq!((asks(&before), asks(&held)), (started, !started));
+        let Some(offered) = offered else {
+            no_start(&ctrl.handle_event(AgentEvent::Disconnected));
+            assert!(!ctrl.render_snapshot().checking_start);
+            assert_eq!(ctrl.current_draft(), "Check this");
+            continue;
+        };
+        let mut offer = sample_offer();
+        offer.instance = Some("coding".into());
+        offer.modes = offered
+            .iter()
+            .map(|id| ModeInfo {
+                id: (*id).into(),
+                name: (*id).into(),
+            })
+            .collect();
+        let sent = ctrl.handle_event(AgentEvent::Catalog {
+            scope,
+            instance: Some("coding".into()),
+            reply: Box::new(AgentEvent::Offer(offer)),
+        });
+        let goes = offered.len() == all.len();
+        assert_eq!(
+            has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send { .. })),
+            goes,
+            "{saved:?}"
+        );
+        if !goes {
+            assert!(ctrl.state().error().is_some_and(|e| e.starts_with("Choose access.")));
+            assert_eq!(ctrl.current_draft(), "Check this");
+        }
+        assert!(!ctrl.render_snapshot().checking_start);
+    }
+}
+
+#[test]
 fn a_kept_auto_pick_uses_the_new_harness_mode_even_with_full_access_saved() {
     use crate::agent::slash::Run;
     use crate::agent::tests::harness_instance;

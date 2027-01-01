@@ -2699,7 +2699,7 @@ impl AgentSurface {
         } else if controller.checking_commands {
             "Checking available commands…"
         } else if controller.checking_start {
-            "Checking choices for this folder…"
+            controller.start_check()
         } else {
             return None;
         };

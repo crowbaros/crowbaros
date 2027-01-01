@@ -1374,7 +1374,7 @@ impl AgentController {
             self.send(&mut effects);
         } else if let Some(check) = resume_start
             && self.drawer_up
-            && self.state.destination_chosen()
+            && self.state.thread().is_none()
             && !self.state.list_view()
             && (!self.composer.in_conversation_draft() || check.access_unchanged(&self.state))
         {

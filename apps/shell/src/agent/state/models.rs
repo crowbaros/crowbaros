@@ -303,6 +303,15 @@ impl AgentState {
         self.new_thread.settings.permits_project_mode(instance, baseline, mode)
     }
 
+    /// Whether a first message has to wait until Lever says what access the
+    /// harness's own settings give.
+    pub(crate) fn own_access_unread(&self) -> bool {
+        let instance = self.active_instance();
+        self.thread.is_none()
+            && self.configured_access(instance)
+            && !(self.offer_known && self.offer_instance.as_deref() == instance)
+    }
+
     pub(crate) fn needs_access_choice(&self, conversation_draft: bool) -> bool {
         match self.shown_mode().as_deref() {
             Some(mode) => mode == crowbar_protocol::lever::CHOOSE_ACCESS,
