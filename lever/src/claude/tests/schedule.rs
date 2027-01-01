@@ -247,6 +247,14 @@ fn a_helper_call_has_its_own_session_after_the_main_turn_ends() {
     assert_eq!(owner(&h, "pending").as_deref(), Some("helper"));
     heard(&mut h, helper("later"));
     assert_eq!(owner(&h, "later").as_deref(), Some("helper"));
+    let ask = json!({"type":"control_request","request_id":"permission","request":{
+        "subtype":"can_use_tool","tool_name":"mcp__crowbar__set_wait","input":args,
+        "tool_use_id":"later","agent_id":"helper"
+    }});
+    assert!(matches!(
+        heard(&mut h, ask).as_slice(),
+        [HarnessEvent::PermissionRequested { harness_subagent_id: Some(id), .. }] if id == "helper"
+    ));
     send(&mut h, 2);
     assert_eq!(owner(&h, "main"), None);
     assert_eq!(owner(&h, "pending").as_deref(), Some("helper"));

@@ -1140,8 +1140,19 @@ impl ClaudeHarness {
             return;
         }
 
+        let tool = crowbar_mcp_tool_name(&req.tool_name);
+        if tool == Some(crate::mcp::TOOL_SET_WAIT) && harness_subagent_id.is_none() && !self.main_has_wait_owner() {
+            self.send_json(&deny_control_response(
+                &req.request_id,
+                "Lever couldn’t check who requested the wait.",
+                false,
+                req.tool_use_id.as_deref(),
+            ));
+            return;
+        }
+
         // Auto-allow Fulcrum-guarded/root/read-only MCP tools so Claude never double-asks.
-        if let Some(tool) = crowbar_mcp_tool_name(&req.tool_name)
+        if let Some(tool) = tool
             && crate::mcp::needs_no_second_ask(tool, &self.action_permissions)
         {
             self.send_json(&allow_control_response(

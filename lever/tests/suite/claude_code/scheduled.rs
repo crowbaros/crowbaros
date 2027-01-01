@@ -208,39 +208,85 @@ fn a_running_turn_can_still_set_waits_after_an_instance_edit() {
     assert_eq!(waits(&mut peer, thread).len(), 3);
 }
 
-#[test]
-fn a_callback_cannot_borrow_a_waiting_personal_prompts_turn_to_schedule_work() {
-    let dir = TempDir::new();
-    let gate = dir.0.join("begin");
+fn queue_behind_callback(
+    dir: &Path,
+    callback: Value,
+    personal: Value,
+    ask_first: bool,
+) -> (RunningLever, UnixStream, String, u64) {
+    let gate = dir.join("begin");
     let script = json!({"version":"2.1.354","rules":[
         {"contains":"Review fixture","steps":[
-            {"step":"background","task_id":"watch","after_ms":0,"before_init":gate,
-             "steps":[cron("abcdef12",later()),timer("callback"),
-                {"step":"call_mcp","id":"event","server":"crowbar","tool":"set_wait",
-                    "arguments":{"on":"notification_arrived","app":"editor","note":"Read the draft."}},
-                {"step":"text","text":"Reviewed."}]},
+            {"step":"background","task_id":"watch","after_ms":0,"before_init":gate,"steps":callback},
             {"step":"text","text":"Watching."}
         ]},
-        {"contains":"Separate question","steps":[cron("aabbccdd",later()),timer("personal"),{"step":"text","text":"Ready."}]}
+        {"contains":"Separate question","steps":personal}
     ]});
-    let (_lever, mut peer, parent) = parent_with_script(&dir.0, script);
+    let (lever, mut peer, parent) = parent_with_script(dir, script);
     let receipt = give_with_access(&mut peer, &parent, "work", "parent");
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(ended["task"]["state"], "done", "{ended}");
     let logged = |name: &str| {
-        live_log_entries(&dir.0.join("log"))
+        live_log_entries(&dir.join("log"))
             .iter()
             .any(|entry| entry["event"] == name)
     };
     common::wait_until("the callback to reach its gate", || logged("report_submitted"));
-    let (_, sent) = send_to(&mut peer, Some(child), None, "Separate question", &dir.0.join("work"));
+    if ask_first {
+        let changed = call(&mut peer, json!({"op":"set-mode","thread":child,"mode":"ask-first"}));
+        assert_eq!(changed["reply"], "mode-set", "{changed}");
+    }
+    let (_, sent) = send_to(&mut peer, Some(child), None, "Separate question", &dir.join("work"));
     common::wait_until("the personal prompt to queue behind the callback", || {
         logged("steer_queued")
     });
     std::fs::write(&gate, []).unwrap();
-    assert_eq!(turn_events(&mut peer, child, sent).last().unwrap()["event"], "done");
-    let saved = waits(&mut peer, child);
+    (lever, peer, child.to_owned(), sent)
+}
+
+#[test]
+fn ask_first_only_shows_the_queued_personal_prompts_own_wait() {
+    let dir = TempDir::new();
+    let requested = |id| {
+        let mut step = timer(id);
+        step["ask"] = json!(true);
+        json!([step, {"step":"text","text":"Ready."}])
+    };
+    let (_lever, mut peer, child, sent) =
+        queue_behind_callback(&dir.0, requested("callback"), requested("personal"), true);
+    let request = read_until(&mut peer, |v| {
+        v["thread"] == child
+            && (v["event"] == "request" && v["state"] == "waiting"
+                || matches!(v["event"].as_str(), Some("failed" | "done" | "stopped")))
+    });
+    assert_eq!(request["turn"], sent, "{request}");
+    assert_eq!(request["title"], "crowbar_set_wait", "{request}");
+    let args: Value = serde_json::from_str(request["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(args["note"], "personal", "{args}");
+    write_frame(
+        &mut peer,
+        &json!({"op":"answer","thread":child,"request":request["request"],"answer":"once"}),
+    )
+    .unwrap();
+    assert_eq!(turn_events(&mut peer, &child, sent).last().unwrap()["event"], "done");
+    assert_eq!(callback_calls(&dir.0), json!([["callback", false], ["personal", true]]));
+    let saved = waits(&mut peer, &child);
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0]["note"], "personal");
+}
+
+#[test]
+fn a_callback_cannot_borrow_a_waiting_personal_prompts_turn_to_schedule_work() {
+    let dir = TempDir::new();
+    let callback = json!([cron("abcdef12",later()),timer("callback"),
+        {"step":"call_mcp","id":"event","server":"crowbar","tool":"set_wait",
+            "arguments":{"on":"notification_arrived","app":"editor","note":"Read the draft."}},
+        {"step":"text","text":"Reviewed."}]);
+    let personal = json!([cron("aabbccdd",later()),timer("personal"),{"step":"text","text":"Ready."}]);
+    let (_lever, mut peer, child, sent) = queue_behind_callback(&dir.0, callback, personal, false);
+    assert_eq!(turn_events(&mut peer, &child, sent).last().unwrap()["event"], "done");
+    let saved = waits(&mut peer, &child);
     assert_eq!(
         callback_calls(&dir.0),
         json!([
