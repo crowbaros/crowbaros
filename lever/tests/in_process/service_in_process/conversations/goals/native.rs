@@ -4,7 +4,10 @@ mod origins;
 use super::*;
 
 fn working() -> (Book, String, [Value; 2]) {
-    let mut book = Book::with_stop_timeout(Duration::ZERO);
+    working_in(Book::with_stop_timeout(Duration::ZERO))
+}
+
+fn working_in(mut book: Book) -> (Book, String, [Value; 2]) {
     let thread = book.idle();
     let goals = book.two_goals(&thread);
     let start = book.goal_work(&thread, &goals[0], "working", "Check references");

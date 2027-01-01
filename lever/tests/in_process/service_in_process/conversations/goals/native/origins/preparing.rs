@@ -886,7 +886,7 @@ fn a_waiting_prompts_helper_cannot_repeat_the_parent_interrupt_on_retry() {
 
 #[test]
 fn an_idle_parent_stop_retry_spares_a_later_turn_and_the_idle_session_after_it() {
-    let (mut book, thread, [_, second]) = working();
+    let (mut book, thread, [_, second]) = working_in(Book::open());
     book.harness.push_event(task_helper(&thread, "working"));
     compare(&mut book, &thread, &second);
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
@@ -898,8 +898,12 @@ fn an_idle_parent_stop_retry_spares_a_later_turn_and_the_idle_session_after_it()
 }
 
 fn retry_after_personal_message(book: &mut Book, thread: &str, request: Value) {
+    let spawns = book.harness.spawns();
+    book.svc.on_wake(&mut book.log);
+    assert!(!book.harness.calls().contains(&RecordedCall::KilledTree));
     let sent = book.call(json!({"op":"send","thread":thread,"text":"Again"}));
     assert_eq!(sent["turn"], 4, "{sent}");
+    assert_eq!(book.harness.spawns(), spawns);
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, 4);
     let calls = book.harness.take_calls();
     assert!(
@@ -923,7 +927,7 @@ fn retry_after_personal_message(book: &mut Book, thread: &str, request: Value) {
 #[test]
 fn a_numbered_stop_covered_by_an_earlier_stop_spares_the_idle_parent_after_a_message() {
     for (active, latest) in [(false, false), (true, false), (false, true)] {
-        let (mut book, thread, [_, second]) = working();
+        let (mut book, thread, [_, second]) = working_in(Book::open());
         book.harness.push_event(task_helper(&thread, "working"));
         compare(&mut book, &thread, &second);
         if latest {
