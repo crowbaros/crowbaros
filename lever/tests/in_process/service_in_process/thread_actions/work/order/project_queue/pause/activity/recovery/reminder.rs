@@ -406,35 +406,62 @@ fn codex_reminder() -> (Plan, String) {
     (plan, child)
 }
 
+fn before_withdrawal(independent: bool, opening: bool, parked: bool) -> (Plan, String, impl FnMut(&mut Plan)) {
+    let (mut plan, child) = codex_reminder();
+    let mut check = hold(&mut plan, &child);
+    if independent {
+        promote_reminder(&mut plan, &child);
+        check(&mut plan);
+        check = hold(&mut plan, &child);
+    }
+    let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
+    if opening {
+        plan = crash(plan);
+        let pair = &mut plan.working.pair;
+        drive_harness_start(&mut pair.service, &mut pair.log, &child);
+        pair.harness.push_event(HarnessEvent::Initialized);
+        pair.service.on_harness_readable_for(&key, &mut pair.log);
+    }
+    if parked {
+        begin_scheduled_turn(&mut plan, &child);
+    }
+    let configured = plan.working.text("SELECT mode FROM threads WHERE id=?1", &child);
+    assert_eq!(configured, "unrestricted");
+    let pair = &mut plan.working.pair;
+    pair.harness.push_event(HarnessEvent::AccessChanged {
+        source: None,
+        thread_id: child.clone(),
+        session_id: (!opening).then(|| child.clone()),
+        mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),
+        configured,
+    });
+    (plan, child, check)
+}
+
+fn needs_fresh_choice(mut plan: Plan, child: &str, independent: bool) {
+    for restart in 0..=2 {
+        if restart > 0 {
+            plan = crash(plan);
+            plan.wake();
+        }
+        let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
+        assert_eq!(history["mode"], "choose-access", "{independent}");
+        assert!(recipients(&plan).is_empty());
+        evidence(&plan, child, Unsent);
+        let message = json!({"op":"send","thread":child,"text":"Carry on."});
+        let reply = person(&mut plan.working.pair, &message);
+        let expected = if independent { "invalid-mode" } else { "refused" };
+        assert_eq!(reply["code"], expected, "{independent} {restart} {reply}");
+    }
+}
+
 #[test]
 fn withdrawing_access_blocks_the_reminder_and_requires_a_new_choice() {
     for independent in [false, true] {
         for opening in [false, true] {
-            let (mut plan, child) = codex_reminder();
-            let mut check = hold(&mut plan, &child);
-            if independent {
-                promote_reminder(&mut plan, &child);
-                check(&mut plan);
-                check = hold(&mut plan, &child);
-            }
-            let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
-            if opening {
-                plan = crash(plan);
-                let pair = &mut plan.working.pair;
-                drive_harness_start(&mut pair.service, &mut pair.log, &child);
-                pair.harness.push_event(HarnessEvent::Initialized);
-                pair.service.on_harness_readable_for(&key, &mut pair.log);
-            }
-            let configured = plan.working.text("SELECT mode FROM threads WHERE id=?1", &child);
-            assert_eq!(configured, "unrestricted");
+            let (mut plan, child, mut check) = before_withdrawal(independent, opening, false);
             let pair = &mut plan.working.pair;
-            pair.harness.push_event(HarnessEvent::AccessChanged {
-                source: None,
-                thread_id: child.clone(),
-                session_id: (!opening).then(|| child.clone()),
-                mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),
-                configured,
-            });
+            let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
             if opening {
                 pair.harness.push_event(HarnessEvent::SessionFailed {
                     thread_id: child.clone(),
@@ -451,22 +478,149 @@ fn withdrawing_access_blocks_the_reminder_and_requires_a_new_choice() {
             let pair = &mut plan.working.pair;
             pair.harness.push_event(HarnessEvent::Exited);
             pair.service.on_harness_readable_for(&key, &mut pair.log);
-            for restart in 0..=2 {
-                if restart > 0 {
-                    plan = crash(plan);
-                    plan.wake();
-                }
-                let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
-                assert_eq!(history["mode"], "choose-access", "{independent} {opening}");
-                assert!(recipients(&plan).is_empty());
-                evidence(&plan, &child, Unsent);
-                let message = json!({"op":"send","thread":child,"text":"Carry on."});
-                let reply = person(&mut plan.working.pair, &message);
-                let expected = if independent { "invalid-mode" } else { "refused" };
-                assert_eq!(reply["code"], expected, "{independent} {opening} {restart} {reply}");
-            }
+            needs_fresh_choice(plan, &child, independent);
         }
     }
+}
+
+#[test]
+fn a_failed_withdrawal_blocks_a_follow_up_until_the_journal_saves_it() {
+    for (independent, opening, parked) in [(false, true, false), (true, false, false), (true, false, true)] {
+        let (mut plan, child, mut check) = before_withdrawal(independent, opening, parked);
+        fail_write(&plan, "UPDATE OF mode ON threads WHEN NEW.mode='choose-access'");
+        let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
+        let pair = &mut plan.working.pair;
+        if opening {
+            pair.harness.push_event(HarnessEvent::SessionFailed {
+                thread_id: child.clone(),
+                turn: 2,
+                failure: "Codex could not confirm access.".into(),
+                no_models: false,
+            });
+        }
+        pair.harness.push_event(HarnessEvent::Exited);
+        pair.service.on_harness_readable_for(&key, &mut pair.log);
+        if !opening {
+            check(&mut plan);
+            check(&mut plan);
+        }
+        let message = json!({"op":"send","thread":child,"text":"Carry on."});
+        let reply = person(&mut plan.working.pair, &message);
+        assert_eq!(reply["code"], "storage-error", "{reply}");
+        let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
+        assert_eq!(history["mode"], "choose-access");
+        assert!(recipients(&plan).is_empty());
+        evidence(&plan, &child, Unsent);
+        restore_writes(&plan);
+        plan.wake();
+        assert_eq!(
+            plan.working.text("SELECT mode FROM threads WHERE id=?1", &child),
+            "choose-access"
+        );
+        needs_fresh_choice(plan, &child, independent);
+    }
+}
+
+#[test]
+fn restart_keeps_a_withdrawal_before_the_session_failure_even_if_a_mode_write_was_skipped() {
+    for (independent, opening, parked, table) in [
+        (true, false, false, "threads"),
+        (true, true, false, "threads"),
+        (false, true, false, "turns"),
+        (true, false, true, "turns"),
+    ] {
+        let (mut plan, child, _) = before_withdrawal(independent, opening, parked);
+        skip_write(
+            &plan,
+            &format!("UPDATE OF mode ON {table} WHEN NEW.mode='choose-access'"),
+        );
+        let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
+        let pair = &mut plan.working.pair;
+        pair.service.on_harness_readable_for(&key, &mut pair.log);
+        assert!(recipients(&plan).is_empty());
+        restore_writes(&plan);
+        plan = crash(plan);
+        plan.wake();
+        if plan.working.turn_state(&child, 2) == "working" {
+            open_on(&mut plan.working, &child, &child, "unrestricted", "gpt");
+            drive(&mut plan, "the original reminder ends", |p| {
+                !recipients(p).is_empty() || p.working.turn_state(&child, 2) != "working"
+            });
+        }
+        assert!(recipients(&plan).is_empty());
+        assert_eq!(
+            plan.working
+                .text("SELECT mode FROM turns WHERE thread_id=?1 AND turn_number=2", &child),
+            "choose-access"
+        );
+        needs_fresh_choice(plan, &child, independent);
+    }
+}
+
+#[test]
+fn a_withdrawn_turn_cannot_restart_on_the_threads_old_confirmation() {
+    let (plan, child, _) = before_withdrawal(true, false, false);
+    let mut plan = restart(
+        plan,
+        HarnessKind::OpenCode,
+        |db| {
+            assert_eq!(
+                db.execute("UPDATE turns SET mode='choose-access' WHERE origin='wait'", [])
+                    .unwrap(),
+                1
+            );
+        },
+        |_| {},
+    );
+    plan.wake();
+    assert_ne!(plan.working.turn_state(&child, 2), "working");
+    needs_fresh_choice(plan, &child, true);
+}
+
+#[test]
+fn a_skipped_withdrawal_marker_still_requires_a_new_choice() {
+    let (mut plan, child, _) = before_withdrawal(true, false, false);
+    skip_write(
+        &plan,
+        "UPDATE OF withdrawal_turn ON reminder_attempts WHEN NEW.withdrawal_turn IS NOT NULL",
+    );
+    let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
+    let pair = &mut plan.working.pair;
+    pair.harness.push_event(HarnessEvent::Exited);
+    pair.service.on_harness_readable_for(&key, &mut pair.log);
+    assert_eq!(
+        plan.working.text("SELECT mode FROM threads WHERE id=?1", &child),
+        "choose-access"
+    );
+    restore_writes(&plan);
+    needs_fresh_choice(plan, &child, true);
+}
+
+#[test]
+fn a_pending_withdrawal_must_clear_before_a_fresh_choice_can_take_effect() {
+    let (mut plan, child, _) = before_withdrawal(true, false, false);
+    skip_write(
+        &plan,
+        "UPDATE OF withdrawal_turn ON reminder_attempts WHEN OLD.withdrawal_turn IS NOT NULL",
+    );
+    let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
+    let pair = &mut plan.working.pair;
+    pair.harness.push_event(HarnessEvent::Exited);
+    pair.service.on_harness_readable_for(&key, &mut pair.log);
+    let pending = "reminder_attempts WHERE withdrawal_turn IS NOT NULL";
+    assert_eq!(plan.working.pair.count(pending), 1);
+    let mut plan = retry_skipped_recovery(plan, HarnessKind::OpenCode);
+    assert_eq!(plan.working.pair.count(pending), 0);
+    let message = json!({"op":"send","thread":child,"text":"Carry on.","mode":"read-only"});
+    let reply = person(&mut plan.working.pair, &message);
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    assert!(recipients(&plan).is_empty());
+    let plan = crash(plan);
+    assert_eq!(
+        plan.working.text("SELECT mode FROM threads WHERE id=?1", &child),
+        "read-only"
+    );
+    evidence(&plan, &child, Unsent);
 }
 
 #[test]
