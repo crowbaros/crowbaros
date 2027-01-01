@@ -244,6 +244,80 @@ fn promote_reminder(plan: &mut Plan, child: &str) {
     assert!(recipients(plan).is_empty());
 }
 
+const MOVED_MODEL: &str = "opencode/sample-free";
+
+fn select_harness(plan: &mut Plan, child: &str, instance: &str, model: &str) {
+    let request = json!({"op":"set-model","thread":child,"instance":instance,"model":model});
+    let reply = by_person(&mut plan.working.pair, &request);
+    assert_eq!(reply["reply"], "model-set", "{reply}");
+}
+
+fn check_moved_reminder(mut plan: Plan, child: &str, turn: u64) {
+    drive(&mut plan, "admission finishes on the selected harness", |p| {
+        p.working.pair.count("turns WHERE origin='wait'") == 1
+            || p.working.pair.count("waits WHERE held IS NOT NULL") != 0
+    });
+    assert_eq!(plan.working.pair.count("waits"), 0);
+    assert!(recipients(&plan).is_empty());
+    open_on(&mut plan.working, child, "moved", FULL, MOVED_MODEL);
+    assert!(plan.working.prompt_in(child, turn).unwrap().contains(NOTE));
+    assert_eq!(recipients(&plan), [(child.to_owned(), turn)]);
+    assert_eq!(
+        plan.working
+            .text("SELECT session_instance FROM threads WHERE id=?1", child),
+        "opencode"
+    );
+    for _ in 0..2 {
+        plan = crash(plan);
+        plan.wake();
+        assert_eq!(plan.working.pair.count("turns WHERE origin='wait' AND prompted"), 1);
+        assert!(recipients(&plan).is_empty());
+    }
+}
+
+fn switched_reminder(commit: bool) {
+    let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+    let child = plan.child(0).unwrap();
+    plan.working.opens(&child, 1, MODEL);
+    set_reminder(&mut plan, &child);
+    plan.working.finishes(&child, 1);
+    promote_reminder(&mut plan, &child);
+    select_harness(&mut plan, &child, "opencode", MOVED_MODEL);
+    if commit {
+        let message = json!({"op":"send","thread":child,"text":"Carry on here.","mode":FULL});
+        let reply = by_person(&mut plan.working.pair, &message);
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        open_on(&mut plan.working, &child, "moved", FULL, MOVED_MODEL);
+        assert!(plan.working.prompt_in(&child, 2).is_some());
+        plan.working.finishes(&child, 2);
+    }
+    make_due(&plan, &child);
+    check_moved_reminder(crash(plan), &child, if commit { 3 } else { 2 });
+}
+
+#[test]
+fn an_independent_reminder_survives_a_pending_harness_move() {
+    switched_reminder(false);
+}
+
+#[test]
+fn an_independent_reminder_survives_a_completed_harness_move() {
+    switched_reminder(true);
+}
+
+#[test]
+fn an_independent_reminder_survives_a_harness_move_during_admission() {
+    let (mut plan, _, child) = nested_group();
+    due(&mut plan, &child);
+    promote_reminder(&mut plan, &child);
+    let first = hold_admission(&mut plan, &child);
+    select_harness(&mut plan, &child, "opencode", MOVED_MODEL);
+    first(&mut plan.working.pair.service);
+    plan.wake();
+    assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+    check_moved_reminder(plan, &child, 2);
+}
+
 #[test]
 fn making_the_recipient_independent_requires_a_fresh_check_on_the_same_turn() {
     for changed_mode in [false, true] {
