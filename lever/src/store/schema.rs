@@ -428,19 +428,35 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM reminder_attempts WHERE turn=t.id AND attempted)
            AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
          CREATE TEMP VIEW local_reminder_tasks AS
-         SELECT t.id,t.child_thread,t.child_turn,t.group_id,t.replaced_turn,h.archived FROM tasks t
+         SELECT t.id,t.child_thread,t.child_turn,t.group_id,t.replaced_turn,h.archived,h.needs_handoff FROM tasks t
          JOIN threads h ON h.id=t.child_thread
-         WHERE t.limited_to='parent' AND NOT h.needs_handoff
+         WHERE t.limited_to='parent'
            AND NOT EXISTS (SELECT 1 FROM fleet_inbox WHERE task=t.id)
            AND NOT EXISTS (SELECT 1 FROM fleet_outbox WHERE task=t.id);
          CREATE TEMP VIEW reminder_promotions AS
-         SELECT p.child_thread,p.task_id,p.child_turn,
+         SELECT p.child_thread,p.task_id,p.child_turn,h.needs_handoff,
                 p.limited_to='parent' AND p.fleet IS NULL AND p.instance=h.harness_instance AND p.cwd=h.cwd
-                    AND NOT h.archived AND NOT h.needs_handoff AS current
+                    AND NOT h.archived AS current
          FROM promotions p JOIN threads h ON h.id=p.child_thread;
+         CREATE TEMP VIEW reminder_admissions AS
+         SELECT * FROM (
+             SELECT w.id,w.reminder_task AS task,
+                    CASE WHEN m.value IS NOT w.reminder_task THEN NULL
+                         WHEN p.child_thread IS NOT NULL THEN
+                             CASE WHEN p.current AND p.task_id=w.reminder_task THEN p.child_turn END
+                         WHEN t.replaced_turn IS NULL AND NOT EXISTS (
+                             SELECT 1 FROM meta WHERE key='task_retry:'||t.id) THEN t.child_turn END AS child_turn,
+                    p.child_thread IS NOT NULL AS independent,
+                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_revision:'||t.group_id) AS pause_revision,
+                    coalesce(p.needs_handoff,t.needs_handoff) AS handoff
+             FROM waits w LEFT JOIN meta m ON m.key='wait_source:'||w.id
+             LEFT JOIN reminder_promotions p ON p.child_thread=w.thread_id
+             LEFT JOIN local_reminder_tasks t ON t.id=w.reminder_task AND t.child_thread=w.thread_id AND p.child_thread IS NULL
+             WHERE w.reminder_task IS NOT NULL
+         ) WHERE child_turn IS NULL OR NOT handoff;
          CREATE TEMP VIEW unsent_reminders AS
          SELECT a.*,t.thread_id,t.turn_number,t.message,
-                EXISTS (SELECT 1 FROM reminder_promotions p WHERE p.current AND p.child_thread=t.thread_id
+                EXISTS (SELECT 1 FROM reminder_promotions p WHERE p.current AND NOT p.needs_handoff AND p.child_thread=t.thread_id
                           AND p.task_id=a.task AND p.child_turn=a.assigned) AS independent
          FROM turns t JOIN reminder_attempts a ON a.turn=t.id
          WHERE t.state='working' AND t.origin='wait' AND NOT t.prompted AND NOT a.attempted

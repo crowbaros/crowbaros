@@ -30,18 +30,9 @@ impl Store {
         }
         self.conn
             .query_row(
-                "SELECT w.reminder_task,
-                        CASE WHEN m.value IS NOT w.reminder_task THEN NULL
-                        WHEN p.child_thread IS NOT NULL THEN
-                            CASE WHEN p.current AND p.task_id=w.reminder_task THEN p.child_turn END
-                        WHEN t.replaced_turn IS NULL AND NOT EXISTS (
-                            SELECT 1 FROM meta WHERE key='task_retry:'||t.id) THEN t.child_turn END,
-                        p.child_thread IS NOT NULL,
-                        (SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_revision:'||t.group_id)
-                 FROM waits w LEFT JOIN meta m ON m.key='wait_source:'||w.id
-                 LEFT JOIN reminder_promotions p ON p.child_thread=w.thread_id
-                 LEFT JOIN local_reminder_tasks t ON t.id=w.reminder_task AND t.child_thread=w.thread_id AND p.child_thread IS NULL
-                 WHERE w.id=?1 AND w.thread_id=?2 AND w.reminder_task IS NOT NULL
+                "SELECT a.task,a.child_turn,a.independent,a.pause_revision
+                 FROM waits w JOIN reminder_admissions a ON a.id=w.id
+                 WHERE w.id=?1 AND w.thread_id=?2
                    AND w.pending IS NOT NULL AND w.held IS NULL
                    AND w.created_at=?3 AND w.next_at IS ?4 AND w.spec=?5",
                 params![wait.id, wait.thread_id, wait.created_at, wait.next_at, wait.spec],
@@ -129,7 +120,7 @@ impl Store {
                        AND (r.independent OR (?6 AND EXISTS (
                          SELECT 1 FROM task_input_turns i JOIN local_reminder_tasks t ON t.id=i.task
                          WHERE i.turn=r.turn AND i.task=?3 AND t.child_thread=?1 AND t.child_turn=?4
-                           AND NOT t.archived)))
+                           AND NOT t.archived AND NOT t.needs_handoff)))
                        AND NOT EXISTS (SELECT 1 FROM paused_assignments WHERE child_thread=?1))",
                 params![
                     thread,

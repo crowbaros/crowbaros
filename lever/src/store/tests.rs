@@ -3588,6 +3588,25 @@ fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
     let wait = store.wait("later").unwrap().unwrap();
     let target = store.reminder_assignment(&wait).unwrap().unwrap();
     assert!(store.begin_wait_turn(&wait, "Read again", 13).is_err());
+    store
+        .conn
+        .execute_batch(
+            "UPDATE threads SET needs_handoff=1 WHERE id='one';
+         DELETE FROM meta WHERE key='wait_source:later';",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.reminder_assignment(&wait).unwrap(),
+        Some(super::ReminderTarget::Withdrawn)
+    ));
+    assert!(store.begin_wait_turn(&wait, "Read again", 13).is_err());
+    store
+        .conn
+        .execute_batch(
+            "UPDATE threads SET needs_handoff=0 WHERE id='one';
+         INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
+        )
+        .unwrap();
     let super::ReminderTarget::Assigned { owner, .. } = &target else {
         panic!("The original assignment must be current");
     };

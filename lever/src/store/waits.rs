@@ -516,7 +516,10 @@ impl Store {
                 )
             } else {
                 self.conn.execute(
-                    &format!("DELETE FROM waits WHERE repeat = 0 AND reminder_task IS ?5 AND {READY}"),
+                    &format!(
+                        "DELETE FROM waits WHERE repeat = 0 AND {READY}
+                           AND (SELECT task FROM reminder_admissions WHERE id=?1) IS ?5"
+                    ),
                     params![
                         wait.id,
                         wait.thread_id,
@@ -541,7 +544,7 @@ impl Store {
                          SELECT c.id,?3,?4,?5,?6 FROM turns c
                          WHERE c.thread_id=?1 AND c.turn_number=?2
                            AND (EXISTS (SELECT 1 FROM task_input_turns WHERE turn=c.id AND task=?4)
-                              OR EXISTS (SELECT 1 FROM reminder_promotions WHERE current AND child_thread=?1
+                              OR EXISTS (SELECT 1 FROM reminder_promotions WHERE current AND NOT needs_handoff AND child_thread=?1
                                          AND task_id=?4 AND child_turn=?5))
                          RETURNING turn",
                         params![
