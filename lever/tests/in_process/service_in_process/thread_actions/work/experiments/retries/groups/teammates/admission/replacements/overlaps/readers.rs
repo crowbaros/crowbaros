@@ -1,0 +1,196 @@
+use super::*;
+
+fn approve_pair(work: &mut Working, key: &str, choices: [Value; 2], refused: usize) -> String {
+    let card = group_card(work, key, &choices);
+    let given = allow_group(work, &card);
+    let task = &given["tasks"][refused];
+    assert!(task["refusal"].is_string(), "{given}");
+    if choices[refused]["workspace"]["compare_with"].is_string() {
+        assert!(task["refusal"].as_str().unwrap().contains("Commit 0000000"), "{given}");
+    }
+    let started = 1 - refused;
+    let child = given["tasks"][started]["child"].as_str().unwrap();
+    work.opens(child, 1, choices[started]["model"].as_str().unwrap());
+    work.finishes(child, 1);
+    task["task"].as_str().unwrap().to_owned()
+}
+
+fn check_default(work: &mut Working, has_role: bool, access: &str) {
+    let default = as_reviewer(asking::assign("opencode"), has_role);
+    let reply = asking::reply(&mut work.pair, asking::request("default", &[default]));
+    assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], access, "{reply}");
+}
+
+#[test]
+fn a_fresh_refusal_keeps_the_displaced_readers_limit_after_another_reader_was_replaced_in_place() {
+    for has_role in [true, false] {
+        for twin in [false, true] {
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let mut group = vec![reader; if twin { 2 } else { 1 }];
+            group.push(asking::assign("fake"));
+            let mut work = failed_group(&group);
+            let missing = with("fake", &json!({"access":"parent","workspace":{"type":"copy"}}));
+            if twin {
+                let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+                if has_role {
+                    approve_pair(&mut work, "replace", [writer, missing.clone()], 1);
+                } else {
+                    approve_with_refusals(&mut work, "replace", [writer, missing.clone(), missing.clone()]);
+                }
+            }
+            assert_eq!(standing_limits(&work), 1);
+            let displaced = standing_reader(&work);
+            let other = named(asking::asks("opencode", "parent"), "researcher");
+            approve_pair(&mut work, "displace", [other, missing], 1);
+            assert_eq!(standing_limits(&work), 0);
+            let refused = approve_pair(
+                &mut work,
+                "teammate",
+                [asking::assign("fake"), missing_reviewer(has_role)],
+                1,
+            );
+            finish_report(&mut work, 2);
+            check_default(&mut work, has_role, "files-only");
+            check_reader_limit(&work, &refused, &displaced);
+        }
+    }
+}
+
+#[test]
+fn a_refusal_cannot_move_to_the_reader_replaced_on_the_same_card() {
+    for has_role in [true, false] {
+        let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+        let mut work = failed_group(&[reader.clone(), reader]);
+        let other = named(asking::asks("opencode", "files-only"), "researcher");
+        let missing = missing_reviewer(has_role);
+        let first = approve_pair(&mut work, "displace", [other, missing.clone()], 1);
+        assert_eq!(standing_limits(&work), 1);
+        check_standing_reader(&work, &first);
+        let displaced = work.text(
+            "SELECT id FROM tasks WHERE instance=?1 AND state='failed' AND replaced_turn=2",
+            "opencode",
+        );
+        let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+        let second = approve_pair(&mut work, "replace", [writer, missing], 1);
+        assert_eq!(standing_limits(&work), 0);
+        check_reader_limit(&work, &second, &displaced);
+        finish_report(&mut work, 2);
+        check_default(&mut work, has_role, "files-only");
+    }
+}
+
+enum Partner {
+    BadCopy,
+    OtherRole,
+    Reader,
+    Writer,
+}
+
+fn displace_after_refusals(has_role: bool, partner: Partner, researcher_first: bool) {
+    let project = matches!(partner, Partner::BadCopy);
+    let count = if matches!(partner, Partner::Reader | Partner::Writer) {
+        3
+    } else {
+        2
+    };
+    let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+    let mut work = failed_group_in(&vec![reader.clone(); count], project);
+    let missing = if project {
+        std::fs::write(work.pair.project.join("text"), "original").unwrap();
+        copies::repository(&work.pair.project);
+        let mut missing = as_reviewer(asking::assign("opencode"), has_role);
+        missing["files"] = json!(["text"]);
+        missing
+    } else {
+        missing_reviewer(has_role)
+    };
+    let refusals = approve_with_refusals(&mut work, "two", [asking::assign("fake"), missing.clone(), missing]);
+    let sources = refusals.each_ref().map(|task| limit_source(&work, task));
+    assert_ne!(sources[0], sources[1]);
+    let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+    let other = named(asking::asks("opencode", "files-only"), "researcher");
+    let member = match partner {
+        Partner::BadCopy => {
+            let mut copy = writer.clone();
+            copy["workspace"] = json!({"type":"copy","compare_with":"0".repeat(40)});
+            copy
+        }
+        Partner::OtherRole => named(missing_reviewer(false), "researcher"),
+        Partner::Reader => reader,
+        Partner::Writer => writer.clone(),
+    };
+    let pair = if researcher_first {
+        [other, member]
+    } else {
+        [member, other]
+    };
+    if count == 3 {
+        approve_choices(&mut work, "pair", &pair, None);
+    } else {
+        approve_pair(&mut work, "pair", pair, usize::from(researcher_first));
+    }
+    finish_report(&mut work, 2);
+    assert_eq!(standing_limits(&work), 1);
+    let standing = standing_reader(&work);
+    for (task, source) in refusals.iter().zip(sources) {
+        let retired = work
+            .pair
+            .db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM meta WHERE key='task_replaced_by:'||?1)",
+                [&source],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap();
+        let replaced = work.text(
+            "SELECT CAST(coalesce(replaced_turn,0) AS TEXT) FROM tasks WHERE id=?1",
+            task,
+        );
+        assert_eq!(replaced, if retired { "2" } else { "0" });
+        if !retired {
+            check_reader_limit(&work, task, &standing);
+        }
+    }
+    let mut choices = vec![writer];
+    if !has_role {
+        choices.push(asking::assign("fake"));
+    }
+    let card = group_card(&mut work, "grant", &choices);
+    approve_writers(&mut work, &card, &choices);
+    finish_report(&mut work, 3);
+    assert_eq!(standing_limits(&work), 0);
+    for task in &refusals {
+        let replaced = work.text("SELECT CAST(replaced_turn AS TEXT) FROM tasks WHERE id=?1", task);
+        assert!(matches!(replaced.as_str(), "2" | "3"));
+    }
+    check_default(&mut work, has_role, "parent");
+}
+
+#[test]
+fn saved_refusals_follow_the_standing_reader_when_a_copy_fails_late() {
+    for has_role in [true, false] {
+        for first in [false, true] {
+            displace_after_refusals(has_role, Partner::BadCopy, first);
+        }
+    }
+}
+
+#[test]
+fn saved_refusals_follow_the_standing_reader_when_another_role_is_refused() {
+    for has_role in [true, false] {
+        for first in [true, false] {
+            displace_after_refusals(has_role, Partner::OtherRole, first);
+        }
+    }
+}
+
+#[test]
+fn saved_refusals_follow_the_standing_reader_when_both_teammates_start() {
+    for has_role in [true, false] {
+        for first in [false, true] {
+            for partner in [Partner::Writer, Partner::Reader] {
+                displace_after_refusals(has_role, partner, first);
+            }
+        }
+    }
+}

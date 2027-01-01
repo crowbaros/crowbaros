@@ -1780,6 +1780,24 @@ impl Service {
         }))
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn hold_assignment_for_test(&mut self, peer: u64, prepared: bool) -> Option<impl FnOnce(&mut Self) + use<>> {
+        let matches = move |job: &PendingProject| {
+            matches!(&job.request, Some((Some(id), ProjectCheck::Assign(check))) if *id == peer && check.prepared == prepared)
+        };
+        let job = self.instances.projects.iter_mut().find(|job| matches(job))?;
+        let (send, receiver) = mpsc::channel();
+        let result = std::mem::replace(&mut job.result, receiver);
+        Some(move |service: &mut Self| {
+            let projects = &mut service.instances.projects;
+            let index = projects.iter().position(matches).unwrap();
+            let mut job = projects.remove(index);
+            job.result = result;
+            projects.push(job);
+            drop(send);
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn hold_prompt_folder_for_test(&mut self, thread: &str) -> Option<impl FnOnce(&mut Self) + use<>> {
         let projects = &mut self.instances.projects;
