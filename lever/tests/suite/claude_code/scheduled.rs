@@ -57,6 +57,20 @@ fn waits(person: &mut UnixStream, thread: &str) -> Vec<Value> {
         .clone()
 }
 
+fn delegate_refusals(dir: &Path) -> Vec<Value> {
+    live_log_entries(&dir.join("log"))
+        .into_iter()
+        .filter(|entry| entry["event"] == "refusal")
+        .map(|entry| {
+            assert_eq!(
+                entry["reason"],
+                "Delegates cannot schedule future turns. They can wait for events."
+            );
+            entry["id"].clone()
+        })
+        .collect()
+}
+
 #[test]
 fn a_delegate_cannot_schedule_native_jobs_but_the_person_can_on_the_same_thread() {
     let dir = TempDir::new();
@@ -82,19 +96,8 @@ fn a_delegate_cannot_schedule_native_jobs_but_the_person_can_on_the_same_thread(
     let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(ended["task"]["state"], "done", "{ended}");
     turn_events(&mut peer, &parent, 2);
-    let denials = live_log_entries(&dir.0.join("log"))
-        .into_iter()
-        .filter(|entry| entry["event"] == "refusal")
-        .map(|entry| {
-            assert_eq!(
-                entry["reason"],
-                "Delegates cannot schedule future turns. They can wait for events."
-            );
-            entry["id"].clone()
-        })
-        .collect::<Vec<_>>();
     assert_eq!(
-        denials,
+        delegate_refusals(&dir.0),
         [json!("create-aabbccdd"), json!("wake"), json!("create-bbaaccdd")]
     );
     assert!(waits(&mut peer, child).is_empty());
@@ -117,6 +120,32 @@ fn a_delegate_cannot_schedule_native_jobs_but_the_person_can_on_the_same_thread(
                 && entry["id"] == "personal-project"
                 && entry["reason"].as_str().unwrap().contains("Use set_wait"))
     );
+}
+
+#[test]
+fn a_background_report_schedules_jobs_only_for_the_person() {
+    let dir = TempDir::new();
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[
+            {"step":"background","task_id":"read","tool_use_id":"read-now","after_ms":0,
+             "steps":[cron("abcdef12",later()),wakeup(later()),{"step":"text","text":"Reviewed."}]},
+            {"step":"text","text":"Reading."}
+        ]}
+    ]});
+    let (_lever, mut peer, parent) = parent_with_script(&dir.0, script);
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended["task"]["state"], "done", "{ended}");
+    turn_events(&mut peer, &parent, 2);
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][1]["state"], "done", "{record}");
+    assert!(waits(&mut peer, child).is_empty());
+    assert_eq!(delegate_refusals(&dir.0), [json!("create-abcdef12"), json!("wake")]);
+    let personal = ask(&mut peer, &dir.0.join("work"), None, "Review fixture");
+    assert_eq!(turn_events(&mut peer, &personal, 2).last().unwrap()["event"], "done");
+    let jobs = waits(&mut peer, &personal);
+    assert_eq!(jobs[0]["jobs"].as_array().unwrap().len(), 2, "{jobs:?}");
 }
 
 #[test]

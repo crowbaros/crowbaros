@@ -147,7 +147,7 @@ impl ClaudeHarness {
         input: &Value,
         check: &dyn Fn(u64) -> Result<(), String>,
     ) -> Result<(), String> {
-        if name == "CronCreate" || name == "ScheduleWakeup" && input["stop"] != true {
+        if schedule::creates_job(name, input) {
             let turn = self
                 .active_turn
                 .as_ref()

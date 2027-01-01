@@ -760,3 +760,51 @@ fn deleting_a_wakeup_only_ends_the_one_present_for_the_call() {
     assert_eq!(left.next, Some((now + 80_000) / 1000));
     assert_eq!(h.scheduled_session(), Some("s"));
 }
+
+#[test]
+fn a_new_native_turn_keeps_its_result_if_it_cannot_schedule() {
+    for (owner, stopped, eof) in [
+        (None, false, false),
+        (Some(4), false, false),
+        (Some(5), true, false),
+        (None, false, true),
+    ] {
+        let mut h = idle_claude();
+        let args = json!({"prompt":"Draft","cron":"12 8 * * *"});
+        h.schedule.after_start = vec![
+            init(),
+            tool("call", "CronCreate", args.clone()),
+            schedule_hook("call", "CronCreate", &args),
+            result("call", job("a", Timestamp::now().as_millisecond() + 300_000)),
+            super::reported("success"),
+        ];
+        h.workflow_exit = eof.then(std::time::Instant::now);
+        let mut events = h.read_with_schedule_check(&|_| panic!("unrecorded turn"));
+        if !eof {
+            assert!(matches!(events.as_slice(), [HarnessEvent::OwnTurnBegan { .. }]));
+            assert!(h.has_pending_events());
+            if let Some(turn) = owner {
+                h.own_turn_recorded(turn);
+            }
+            if stopped {
+                h.stop_main_run(false);
+            }
+            events.extend(h.read_with_schedule_check(&|turn| {
+                assert_eq!(turn, 4);
+                Err("Stale turn.".into())
+            }));
+        }
+        let expected = if stopped {
+            TurnOutcome::Stopped
+        } else {
+            TurnOutcome::Done
+        };
+        assert!(
+            matches!(events.last(), Some(HarnessEvent::OwnTurnFinished { outcome, .. }) if *outcome == expected),
+            "{events:?}"
+        );
+        assert!(!h.has_pending_events());
+        assert!(h.schedule.hooks.is_empty());
+        assert!(h.scheduled_session().is_none() && !h.scheduling());
+    }
+}

@@ -4293,7 +4293,7 @@ from what [Lever supports today](../lever/README.md#delegate).
   resume it. Retry only a known safe operation with bounded backoff.
   Record the attempt and let Stop cancel it. Distinguish a lost process
   from work still running or waiting on a decision.
-- **Only a personal turn can set a timer.** A delegate can wait for
+- **An assignment cannot set a timer.** A delegate can wait for
   a process to finish or a file to change, even repeatedly. It cannot
   schedule its own next turn. Check the turn making the call, including
   a helper’s original turn, even when another turn is working in the
@@ -4304,8 +4304,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   wait and again in the transaction that saves it. Include the original
   assignment, turns that continue it and turns bound to its inputs.
   [Claude Code](../lever/src/claude/events.rs) can also schedule work in
-  its own session. Check before saving a session for a new job or letting
-  the job start. Keep cancellation available.
+  its own session. When a report and its first scheduling request arrive
+  together, record the report’s turn before checking the request. Check
+  before marking the session for a new job and again before letting the
+  tool run. Keep cancellation available.
 - **Start again only what never left Lever.** An adapter or Lever marks a
   failure that [can pass by itself](../lever/README.md#starting-an-assignment-again)
   with a typed reason. Text from a harness never decides it, and an unmarked

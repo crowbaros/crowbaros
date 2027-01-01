@@ -1063,7 +1063,7 @@ pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
 fn set_wait_definition() -> Value {
     json!({
         "name": TOOL_SET_WAIT,
-        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. On a delegated task, wait for events only. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds saved waits. The person's next message lifts a thread Stop. Waits held for a stopped goal stay held even after Resume. Returns a wait ID.",
+        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. On a delegated task, wait for events only. Your note begins the new turn. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds saved waits. The person's next message lifts a thread Stop. Waits held for a stopped goal stay held even after Resume. Returns a wait ID.",
         "inputSchema": {
             "type": "object",
             "properties": {

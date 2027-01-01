@@ -69,12 +69,29 @@ enum Source {
 pub(super) struct Schedule {
     calls: Vec<(String, Call)>,
     pub(super) hooks: Vec<String>,
+    pub(super) after_start: Vec<Value>,
     pub(super) retiring: bool,
     jobs: BTreeMap<JobId, Job>,
     pub(super) wait: Option<Arc<WaitWire>>,
     delivery: Option<(String, Source)>,
     commands: HashSet<String>,
     prompt_id: Option<String>,
+}
+
+pub(super) fn creates_job(name: &str, input: &Value) -> bool {
+    name == "CronCreate" || name == "ScheduleWakeup" && input["stop"] != true
+}
+
+pub(super) fn requests_job(message: &Value) -> bool {
+    message["type"] == "assistant"
+        && message["message"]["content"].as_array().is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                block["type"] == "tool_use"
+                    && block["name"]
+                        .as_str()
+                        .is_some_and(|name| creates_job(name, &block["input"]))
+            })
+        })
 }
 
 fn milliseconds(value: &Value) -> Option<i64> {

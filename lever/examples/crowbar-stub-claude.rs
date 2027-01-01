@@ -1880,7 +1880,12 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
 }
 
 fn run_unprompted(ctx: &StubCtx<'_>, init: &Value, steps: &[Step], origin: &Value) {
-    emit(ctx.out, init);
+    if matches!(steps.first(), Some(Step::ToolCall { tool, .. }) if matches!(tool.as_str(), "CronCreate" | "ScheduleWakeup"))
+    {
+        writeln!(ctx.out.lock().unwrap(), "{init}").unwrap();
+    } else {
+        emit(ctx.out, init);
+    }
     execute_steps(ctx, steps, None, None);
     let interrupted = std::mem::take(&mut ctx.shared.0.lock().unwrap().interrupted);
     emit(

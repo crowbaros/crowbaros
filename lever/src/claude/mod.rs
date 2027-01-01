@@ -702,17 +702,30 @@ impl Harness for ClaudeHarness {
         }) {
             self.probing_models = false;
         }
-        let mut raw_messages = Vec::new();
+        let mut raw_messages = std::mem::take(&mut self.schedule.after_start);
         let eof = if self.workflow_exit.is_some() {
             true
-        } else if let Some(transport) = self.transport.as_mut() {
+        } else if raw_messages.is_empty()
+            && let Some(transport) = self.transport.as_mut()
+        {
             transport.process.read_messages(|msg| raw_messages.push(msg))
         } else {
             false
         };
         let retried_before = self.retried_fresh;
-        for msg in raw_messages {
+        let mut messages = raw_messages.into_iter();
+        while let Some(msg) = messages.next() {
+            let before = events.len();
             self.handle_checked_message(msg, &mut events, check);
+            if !eof
+                && events[before..]
+                    .iter()
+                    .any(|ev| matches!(ev, HarnessEvent::OwnTurnBegan { .. }))
+                && messages.as_slice().iter().any(schedule::requests_job)
+            {
+                self.schedule.after_start = messages.collect();
+                return events;
+            }
         }
         let eof = eof
             || !self.workflows.is_empty() && self.transport.as_mut().is_some_and(|t| t.process.exited_after_output());
@@ -787,7 +800,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn has_exited(&mut self) -> bool {
-        if self.workflow_exit.is_some() {
+        if self.workflow_exit.is_some() || !self.schedule.after_start.is_empty() {
             return false;
         }
         let exited = self.transport.as_mut().is_some_and(|t| {
@@ -853,7 +866,9 @@ impl Harness for ClaudeHarness {
     }
 
     fn has_pending_events(&self) -> bool {
-        !self.pending_events.is_empty() || self.next_timeout() == Some(std::time::Duration::ZERO)
+        !self.pending_events.is_empty()
+            || !self.schedule.after_start.is_empty()
+            || self.next_timeout() == Some(std::time::Duration::ZERO)
     }
 
     fn next_timeout(&self) -> Option<std::time::Duration> {
