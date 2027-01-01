@@ -693,3 +693,26 @@ fn a_prompt_stop_retry_after_both_turns_end_keeps_the_other_goal_queued() {
         assert!(page["goals"][0]["scope"].is_null(), "{page}");
     }
 }
+
+#[test]
+fn a_report_after_a_numbered_stop_preserves_the_prompts_session_cancellation() {
+    for whole in [false, true] {
+        let (mut book, thread, [_, second]) = working();
+        book.harness.push_event(task_helper(&thread, "working"));
+        compare(&mut book, &thread, &second);
+        let request = json!({"op":"stop","thread":thread,"turn":3});
+        assert_eq!(book.call(request.clone())["reply"], "ok");
+        assert_eq!(task_cancellations(&book.harness), ["book"]);
+        begin(&mut book, &thread, Start::Report(2));
+        finish(&mut book, &thread, "done");
+        assert!(task_cancellations(&book.harness).is_empty());
+        let retry = if whole {
+            json!({"op":"stop","thread":thread})
+        } else {
+            request
+        };
+        assert_eq!(book.call(retry)["reply"], "ok");
+        let expected: &[&str] = if whole { &["helper"] } else { &[] };
+        assert_eq!(task_cancellations(&book.harness), expected);
+    }
+}
