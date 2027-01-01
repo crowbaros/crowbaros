@@ -4757,18 +4757,25 @@ impl Service {
         events
     }
 
-    pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
-        self.turns.working_turns().filter(|(thread, active)| {
-            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck)
-                && active.reminder_retry.is_none_or(|due| due <= std::time::Instant::now())
-                && (active.system_copy.is_none() || !self.has_pending_act(thread, active.turn))
-                && !self.parent_starting(thread, active)
-                && (active.reminder.is_none() || !self.starting_own_turn(thread))
-                && self
-                    .recorded()
-                    .assignment_paused(thread)
-                    .map_or(active.reminder.is_some(), |paused| !paused)
-        })
+    pub(super) fn folder_check_wait(&self, thread: &str, active: &WorkingTurn) -> Option<std::time::Duration> {
+        use std::time::{Duration, Instant};
+        if active.system_copy.is_some() && self.has_pending_act(thread, active.turn)
+            || self.parent_starting(thread, active)
+            || self
+                .recorded()
+                .assignment_paused(thread)
+                .unwrap_or(active.reminder.is_none())
+        {
+            return None;
+        }
+        if active.reminder.is_none() {
+            return Some(Duration::ZERO);
+        }
+        let wait = self.own_turn_wait(thread)?;
+        let retry = active
+            .reminder_retry
+            .map_or(Duration::ZERO, |due| due.saturating_duration_since(Instant::now()));
+        Some(wait.max(retry))
     }
 
     fn returning_to_goal(&self, thread: &str, active: &WorkingTurn) -> bool {
@@ -4787,7 +4794,12 @@ impl Service {
     pub(super) fn check_prompt_folders(&mut self, log: &mut Log) -> Vec<Broadcast> {
         self.invalidate_held_isolation_checks();
         let ready: Vec<_> = self
-            .ready_for_folder_check()
+            .turns
+            .working_turns()
+            .filter(|(thread, active)| {
+                matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck)
+                    && self.folder_check_wait(thread, active) == Some(std::time::Duration::ZERO)
+            })
             .map(|(thread, active)| {
                 (
                     thread.clone(),

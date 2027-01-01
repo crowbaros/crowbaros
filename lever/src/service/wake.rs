@@ -130,7 +130,11 @@ impl Service {
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
     /// nothing but its peers and its harnesses.
     pub fn poll_timeout_ms(&self) -> libc::c_int {
-        if self.harness_events_pending() || self.ready_for_folder_check().next().is_some() {
+        if self.harness_events_pending() {
+            return 0;
+        }
+        let prompt = self.next_authorized_prompt();
+        if prompt == Some(std::time::Duration::ZERO) {
             return 0;
         }
         let idle = self.next_idle_wait();
@@ -158,7 +162,7 @@ impl Service {
             self.next_preparing(),
             self.next_thread_action(),
             self.next_discussion_wait(),
-            self.next_authorized_prompt(),
+            prompt,
             self.next_start_again(),
             self.next_task_start(),
             self.next_steer_check(),

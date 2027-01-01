@@ -903,3 +903,23 @@ fn a_pending_parent_cancellation_before_a_fresh_reminder_check() {
     survives(plan, &child, &saved, Unsent);
     assert_eq!((pending.as_str(), saved.as_str()), ("working", "stopped"));
 }
+
+#[test]
+fn a_reminder_retry_due_at_poll_time_wakes_only_an_unpaused_assignment() {
+    let (mut plan, child, mut check) = checking();
+    fail_write(&plan, "UPDATE OF attempted ON reminder_attempts WHEN NEW.attempted");
+    check(&mut plan);
+    restore_writes(&plan);
+    change(&mut plan, "pause-group");
+    plan.working.pair.service.expire_reminder_retry_for_test(&child);
+    assert_eq!(plan.working.pair.service.next_authorized_prompt_for_test(), None);
+    change(&mut plan, "resume-group");
+    assert_eq!(
+        plan.working.pair.service.next_authorized_prompt_for_test(),
+        Some(Duration::ZERO)
+    );
+    let mut fresh = hold(&mut plan, &child);
+    assert!(recipients(&plan).is_empty());
+    fresh(&mut plan);
+    sent(&mut plan, &child);
+}

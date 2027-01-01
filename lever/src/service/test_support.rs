@@ -366,6 +366,10 @@ impl Service {
         self.next_project_check()
     }
 
+    pub fn next_authorized_prompt_for_test(&self) -> Option<Duration> {
+        self.next_authorized_prompt()
+    }
+
     pub fn expire_copies_for_test(&mut self) {
         self.expire_pending_copies_for_test();
     }
