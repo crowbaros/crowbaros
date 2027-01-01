@@ -1,5 +1,6 @@
 use super::*;
 
+mod identity;
 mod overlaps;
 
 fn new_copy() -> Value {

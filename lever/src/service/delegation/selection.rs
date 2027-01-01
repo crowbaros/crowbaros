@@ -160,7 +160,7 @@ impl AssignmentChoices {
     pub(super) fn selection_current(
         &self,
         request: &mut DelegateGroup,
-        proposed: &[Proposed],
+        shown: &[Proposed],
         reviewed: Option<&AssignmentChoices>,
     ) -> bool {
         if request.message_choice != self.evidence.current {
@@ -178,9 +178,9 @@ impl AssignmentChoices {
             return false;
         }
         if let Some((_, requested)) = &self.evidence.current {
-            return reviewed.is_some() || !request.is_outgoing() && matches_choice(request, proposed, requested);
+            return reviewed.is_some() || !request.is_outgoing() && matches_choice(request, shown, requested);
         }
-        let retries = self.retries(request, proposed);
+        let retries = self.retries(request, shown);
         if !request.retries.is_empty() {
             return request.retries == retries
                 && self.can_retry(request, &retries)
@@ -287,7 +287,19 @@ fn retry_index(
     {
         return Some(at);
     }
-    remaining.iter().position(matches)
+    remaining
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| matches(item))
+        .min_by_key(|(_, item)| {
+            request.assignments[index].continue_child.is_none()
+                && item.child.as_ref().is_some_and(|child| {
+                    request.assignments[index + 1..]
+                        .iter()
+                        .any(|next| next.continue_child.as_ref() == Some(&child.thread))
+                })
+        })
+        .map(|(at, _)| at)
 }
 
 fn take_retry<'a>(
@@ -300,8 +312,10 @@ fn take_retry<'a>(
     Some(remaining.remove(matched))
 }
 
-fn starts_and_refusals(members: &[Proposed]) -> (Vec<usize>, Vec<usize>) {
-    (0..members.len()).partition(|&index| members[index].place().is_some())
+fn starts_and_refusals(request: &DelegateGroup, members: &[Proposed]) -> (Vec<usize>, Vec<usize>) {
+    let mut order: Vec<_> = (0..members.len()).collect();
+    order.sort_by_key(|&index| request.assignments[index].continue_child.is_none());
+    order.into_iter().partition(|&index| members[index].place().is_some())
 }
 
 impl AssignmentChoices {
@@ -322,7 +336,7 @@ impl AssignmentChoices {
             remaining.sort_by_key(|choice| !request.replaces.contains(&choice.task));
         }
         let mut retries = BTreeMap::new();
-        let (starts, refused) = starts_and_refusals(members);
+        let (starts, refused) = starts_and_refusals(request, members);
         for index in starts.into_iter().chain(refused) {
             let member = &members[index];
             let Some(choice) = take_retry(&mut remaining, request, index, Some(member)) else {
@@ -341,7 +355,7 @@ impl AssignmentChoices {
         members: &[Proposed],
         reviewed: Option<&AssignmentChoices>,
     ) {
-        let (starts, refused) = starts_and_refusals(members);
+        let (starts, refused) = starts_and_refusals(request, members);
         request.unapproved = refused.iter().map(|&index| (index, None)).collect();
         if self.evidence.current.is_some() {
             request.message_choice.clone_from(&self.evidence.current);

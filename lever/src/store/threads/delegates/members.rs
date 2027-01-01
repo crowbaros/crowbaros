@@ -340,9 +340,10 @@ impl Store {
                     self.save_message_member(&old.task, &limit)?;
                 } else {
                     self.conn
-                        .execute(
-                            "UPDATE tasks SET replaced_turn=?2 WHERE id=?1 AND replaced_turn IS NULL",
+                        .query_row(
+                            "UPDATE tasks SET replaced_turn=?2 WHERE id=?1 AND replaced_turn IS NULL RETURNING id",
                             params![old.task, request.turn as i64],
+                            |_| Ok(()),
                         )
                         .map_err(|e| format!("could not replace the chosen member: {e}"))?;
                 }

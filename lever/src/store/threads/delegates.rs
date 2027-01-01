@@ -60,6 +60,50 @@ const REPLACEMENT_GROUP: &str = "(SELECT other.seq FROM meta r JOIN tasks next O
     WHERE r.key='task_replaced_by:'||t.id AND other.parent_thread=g.parent_thread
       AND other.parent_turn=t.replaced_turn AND other.seq>g.seq)";
 
+fn choice_columns() -> String {
+    format!(
+        "t.id,t.instance,t.model,t.effort,
+         m.key IS NOT NULL AS from_message,m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
+         coalesce(m.value->>'$.access',t.limited_to) AS limited_to,
+         t.system_copy IS NOT NULL AS in_system_copy,
+         EXISTS (SELECT 1 FROM meta WHERE key='refused_system_copy:'||t.id) AS refused_system_copy,
+         (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
+         m.value->>'$.saved' AS choice,
+         CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
+         t.replaced_turn IS NOT NULL AS replaced,
+         g.seq AS admission, {REPLACEMENT_GROUP} AS replacement, t.child_thread, t.child_turn,
+         (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
+    )
+}
+
+fn standing_choice(row: &rusqlite::Row<'_>) -> rusqlite::Result<StandingChoice> {
+    Ok(StandingChoice {
+        task: row.get(0)?,
+        child: match row.get::<_, Option<String>>("child_thread")? {
+            Some(thread) => Some(TaskChild {
+                thread,
+                turn: row.get::<_, i64>("child_turn")? as u64,
+            }),
+            None => None,
+        },
+        replaced: row.get("replaced")?,
+        admission: row.get("admission")?,
+        replacement: row.get("replacement")?,
+        retry: row.get("retry")?,
+        message_member: if row.get("from_message")? {
+            Some((row.get("message_turn")?, row.get("member")?))
+        } else {
+            None
+        },
+        system_copy: row.get("in_system_copy")? || row.get("refused_system_copy")?,
+        target: chosen_target(row)?,
+        remote: row
+            .get::<_, Option<String>>("remote")?
+            .map(|value| from_json(row, "remote", &value))
+            .transpose()?,
+    })
+}
+
 fn standing_choices_of(columns: &str) -> String {
     let mut query = chosen_tasks(
         columns,
@@ -622,40 +666,9 @@ impl Store {
     pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
         self.conn
-            .prepare(&standing_choices_of(&format!(
-                "t.id,t.instance,t.model,t.effort,
-                 m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
-                 coalesce(m.value->>'$.access',t.limited_to) AS limited_to,
-                 t.system_copy IS NOT NULL AS in_system_copy,
-                 EXISTS (SELECT 1 FROM meta WHERE key='refused_system_copy:'||t.id) AS refused_system_copy,
-                 (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
-                 m.value->>'$.saved' AS choice,
-                 CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
-                 t.replaced_turn IS NOT NULL AS replaced,
-                 g.seq AS admission, {REPLACEMENT_GROUP} AS replacement, t.child_thread, t.child_turn,
-                 (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
-            )))
+            .prepare(&standing_choices_of(&choice_columns()))
             .map_err(failed)?
-            .query_map(params![thread, turn as i64], |row| {
-                Ok(StandingChoice {
-                    task: row.get(0)?,
-                    child: match row.get::<_, Option<String>>("child_thread")? {
-                        Some(thread) => Some(TaskChild { thread, turn: row.get::<_, i64>("child_turn")? as u64 }),
-                        None => None,
-                    },
-                    replaced: row.get("replaced")?,
-                    admission: row.get("admission")?,
-                    replacement: row.get("replacement")?,
-                    retry: row.get("retry")?,
-                    message_member: row.get::<_, Option<i64>>("message_turn")?.zip(row.get("member")?),
-                    system_copy: row.get("in_system_copy")? || row.get("refused_system_copy")?,
-                    target: chosen_target(row)?,
-                    remote: row
-                        .get::<_, Option<String>>("remote")?
-                        .map(|value| from_json(row, "remote", &value))
-                        .transpose()?,
-                })
-            })
+            .query_map(params![thread, turn as i64], standing_choice)
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)
@@ -740,7 +753,7 @@ impl Store {
             .prepare_cached(&chosen_tasks(
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
              m.value->>'$.saved' AS choice,NULL AS task_role,
-             m.value->>'$.turn' IS NULL AND m.value->>'$.member' IS NULL AS displaced,
+             m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
              t.id,m.value->>'$.kept' AS kept",
                 "m.value->>'$.claim'='limit' AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)",
             ))
@@ -748,12 +761,34 @@ impl Store {
         let mut rows = held.query(params![thread, turn as i64]).map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
             let target = chosen_target(row).map_err(failed)?;
-            if row.get::<_, bool>("displaced").map_err(failed)? {
-                let task = row.get("id").map_err(failed)?;
-                let kept = row.get("kept").map_err(failed)?;
-                limits.ordinary.push((task, RefusedLimit { target, kept }));
-            } else {
-                limits.report.push(target);
+            let kept: Option<String> = row.get("kept").map_err(failed)?;
+            let message: Option<i64> = row.get("message_turn").map_err(failed)?;
+            let member: Option<u16> = row.get("member").map_err(failed)?;
+            match (&kept, message, member) {
+                (Some(id), None, None) => {
+                    let source = self
+                        .conn
+                        .prepare_cached(&format!(
+                            "SELECT {} FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                             LEFT JOIN meta m ON m.key='message_member:'||t.id
+                             WHERE t.id=?1 AND g.parent_thread=?2 AND g.parent_turn<=?3 AND t.person_chose
+                               AND m.value->>'$.claim' IS NOT 'limit'",
+                            choice_columns()
+                        ))
+                        .and_then(|mut query| query.query_row(params![id, thread, turn as i64], standing_choice))
+                        .map_err(failed)?;
+                    if source.system_copy
+                        || source.remote.is_some()
+                        || target.access.exceeds(source.target.access)
+                        || !source.matches_limit(&target)
+                    {
+                        return Err("The saved limit does not match its assignment.".into());
+                    }
+                    let task = row.get("id").map_err(failed)?;
+                    limits.ordinary.push((task, RefusedLimit { target, kept }));
+                }
+                (None, Some(_), Some(_)) if target.access.limited() => limits.report.push(target),
+                _ => return Err("The saved limit has no matching member.".into()),
             }
         }
         Ok(limits)

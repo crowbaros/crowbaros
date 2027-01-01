@@ -3719,8 +3719,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   For a task, keep its ID, target, access, role and definition revision
   when named, and whether it uses a system copy. A retry links the old
   task to the new one in `task_retry:`. An unnamed continuation can
-  only use the retry for that child. An ordinary assignment and a system
-  copy have separate retries, even for the same role and Model.
+  only use the retry for that child. Reserve that match before assigning
+  retries to fresh starts, in either order on the card. An ordinary
+  assignment and a system copy have separate retries, even for the
+  same role and Model.
   Treat the original and its retries as one chain when matching a
   replacement. Match starts before refusals. Prefer an exact retry,
   then the same role and placement, the same role, and finally the same
@@ -3737,17 +3739,25 @@ from what [Lever supports today](../lever/README.md#delegate).
   one assignment leaves the limit in force unless the person replaces
   that member in place. Record the first such successor in
   `task_replaced_by:`. Its group’s admission order (`task_groups.seq`)
-  ends the old limit for that group and later grants, even on the same
-  turn. Keep the original grant for comparisons. A sibling’s narrower
-  limit can change the effective access without changing that grant.
+  determines which grants can be retried without the old limit. The
+  successor and matching grants admitted from that group onward can
+  use their approved access. A fresh assignment without a retry on
+  the same turn still takes the old limit unless the person approves
+  wider access. Keep the original grant for comparisons. A sibling’s
+  narrower limit can change effective access without changing that grant.
 - **Check the selection the person saw.** Keep the source tasks for
   each placement offered on the card. An outstanding folder check,
   a result waiting for the service loop and a copy being prepared
   all reserve their retries. Recheck the selected placement, grants,
   pending Stops and unsaved endings after approval and at admission.
-  Refuse unreadable choices. Ask again if the authority changes or
-  another retry extends a chain being replaced. A late refusal leaves
-  the proposed replacement’s source and linked limits in place.
+  Read both the turn and position of a message member. Verify each
+  displaced limit against its source task, including the original
+  target and grant. Refuse incomplete or inconsistent choices.
+  Ask again if the authority changes or another retry extends a
+  chain being replaced. If a child becomes busy during the checks,
+  verify the original selection and every surviving start. Record the
+  refusal and start the independent assignments. The refusal leaves
+  its retry, replacement source and linked limits in place.
   [Recheck the saved evidence](../lever/src/store/threads/delegates.rs)
   inside the transaction that records the group, its retry links and
   any replacements. A failed check leaves all of them unchanged.

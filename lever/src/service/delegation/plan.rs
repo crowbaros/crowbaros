@@ -158,12 +158,13 @@ impl Service {
         };
         let targets = selection.as_ref().map_or_default(AssignmentChoices::targets);
         let proposed = self.propose_with_targets(requester, parent, request, Some(&check.proposed), targets)?;
-        if proposed != check.proposed {
+        let changed = |(now, shown): (&Proposed, &Proposed)| matches!(now, Proposed::Start { .. }) && now != shown;
+        if proposed.len() != check.proposed.len() || proposed.iter().zip(&check.proposed).any(changed) {
             return Err(refused(CHANGED));
         }
         if selection
             .as_ref()
-            .is_some_and(|choices| !choices.selection_current(request, &proposed, check.reviewed.as_deref()))
+            .is_some_and(|choices| !choices.selection_current(request, &check.proposed, check.reviewed.as_deref()))
         {
             return Err(refused(CHOICE_CHANGED));
         }

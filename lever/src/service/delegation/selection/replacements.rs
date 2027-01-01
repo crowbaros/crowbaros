@@ -230,6 +230,13 @@ impl AssignmentChoices {
         plans: &[DelegatePlan],
         reviewed: Option<&AssignmentChoices>,
     ) -> bool {
+        request.retries.retain(|&index, _| {
+            if matches!(plans[index], DelegatePlan::Refused { .. }) {
+                request.unapproved.entry(index).or_default();
+                return false;
+            }
+            true
+        });
         request.replaces.retain(|task| {
             let Some(&Replacement { index, in_place }) = request.replacements.get(task) else {
                 return true;

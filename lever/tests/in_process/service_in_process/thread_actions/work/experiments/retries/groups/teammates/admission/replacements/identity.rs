@@ -1,0 +1,252 @@
+use super::*;
+
+#[test]
+fn a_fresh_writer_leaves_a_continuation_its_own_retry_or_replacement() {
+    for from in [0, 1] {
+        for at in [0, 1] {
+            for replace in [true, false] {
+                check_continuation(from, at, replace);
+            }
+        }
+    }
+}
+
+fn check_continuation(from: usize, at: usize, replace: bool) {
+    let writer = asking::asks("opencode", "parent");
+    let mut work = failed_group(&[writer.clone(), writer.clone()]);
+    let child = work.text(
+        &format!("SELECT child_thread FROM tasks WHERE instance=?1 AND position={from}"),
+        "opencode",
+    );
+    let mut choices = vec![writer.clone(), writer];
+    choices[at] = with("opencode", &json!({"continue_child":child}));
+    let (given, link) = if replace {
+        choices.push(asking::assign("fake"));
+        let card = group_card(&mut work, "replace", &choices);
+        (allow_group(&mut work, &card), "task_replaced_by:")
+    } else {
+        let reply = asking::reply(&mut work.pair, asking::request("retry", &choices));
+        (asking::receipt(&reply), "task_retry:")
+    };
+    assert_eq!(given["tasks"][at]["child"], child);
+    assert_ne!(given["tasks"][1 - at]["child"], child);
+    for (original, successor) in [(from, at), (1 - from, 1 - at)] {
+        let task = work.text(
+            &format!("SELECT value FROM meta JOIN tasks ON key='{link}'||id WHERE instance=?1 AND position={original}"),
+            "opencode",
+        );
+        assert_eq!(task, given["tasks"][successor]["task"], "{given}");
+    }
+}
+
+#[test]
+fn an_incomplete_message_member_cannot_release_a_retry() {
+    for field in ["turn", "member"] {
+        let (mut work, choice) = failed_experiment(true);
+        let pair = &mut work.pair;
+        assert_eq!(
+            pair.db
+                .execute(
+                    "UPDATE meta SET value=json_remove(value,?1) WHERE key GLOB 'message_member:*' AND value->>'$.turn' IS NOT NULL",
+                    [format!("$.{field}")],
+                )
+                .unwrap(),
+            1
+        );
+        let reply = asking::reply(pair, asking::request("retry", &[choice]));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(asking::tasks(pair), 1);
+        assert_eq!(pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
+    }
+}
+
+#[test]
+fn a_damaged_limit_cannot_widen_a_displaced_readers_access() {
+    for (field, value) in [
+        ("access", "files-only"),
+        ("access", "commands"),
+        ("access", "parent"),
+        ("kept", "missing"),
+    ] {
+        let mut work = failed_group(&[asking::asks("opencode", "files-only")]);
+        let other = named(asking::asks("opencode", "files-only"), "researcher");
+        approve_choices(
+            &mut work,
+            "partial",
+            &[other, missing_reviewer_for_test(false)],
+            Some(1),
+        );
+        finish_report(&mut work, 2);
+        assert_eq!(
+            work.pair
+                .db
+                .execute(
+                    "UPDATE meta SET value=json_set(value,?1,?2)
+                 WHERE key GLOB 'message_member:*' AND value->>'$.claim'='limit'
+                  AND value->>'$.access'='files-only' AND value->>'$.kept' IS NOT NULL",
+                    (format!("$.{field}"), value),
+                )
+                .unwrap(),
+            1
+        );
+        let before = asking::tasks(&work.pair);
+        let reply = asking::reply(
+            &mut work.pair,
+            asking::request("default", &[asking::assign("opencode")]),
+        );
+        if value == "files-only" {
+            assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], "files-only", "{reply}");
+        } else {
+            assert_eq!(reply["ok"], false, "{field}={value} {reply}");
+            assert_eq!(asking::tasks(&work.pair), before);
+        }
+    }
+}
+
+#[test]
+fn a_skipped_replacement_cannot_give_two_tasks_the_same_message_member() {
+    let mut work = second_look("files-only");
+    let trial = named(experiment(), "reviewer");
+    approve_choices(&mut work, "partial", &[trial, asking::assign("fake")], Some(0));
+    refresh_parent(&mut work.pair);
+    let refused = "tasks WHERE state='refused' AND replaced_turn IS NULL";
+    let standing = "tasks t JOIN meta m ON m.key='message_member:'||t.id
+        WHERE t.replaced_turn IS NULL AND m.value->>'$.turn'=2 AND m.value->>'$.member'=1";
+    assert_eq!(work.pair.count(refused), 1);
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let card = group_card(&mut work, "read", std::slice::from_ref(&reader));
+    let before = asking::tasks(&work.pair);
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER skip_replaced BEFORE UPDATE OF replaced_turn ON tasks WHEN OLD.state='refused'
+         BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+    nothing_admitted(&mut work, before);
+    assert_eq!(work.pair.count(refused), 1);
+    assert_eq!(work.pair.count(standing), 1);
+    work.pair.db.execute_batch("DROP TRIGGER skip_replaced").unwrap();
+    let card = group_card(&mut work, "again", &[reader]);
+    let given = allow_group(&mut work, &card);
+    assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
+    assert_eq!(work.pair.count(refused), 0);
+    assert_eq!(work.pair.count(standing), 1);
+}
+
+fn message_child(work: &mut Working, child: &str) {
+    let sent = by_person(
+        &mut work.pair,
+        &json!({"op":"send","thread":child,"text":"One more question."}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+fn expect_only_first(work: &mut Working) -> Value {
+    let reply = work.pair.next();
+    assert_eq!(reply["ok"], true, "{reply}");
+    let given = asking::receipt(&reply);
+    let tasks = &given["tasks"];
+    assert!(tasks[0]["child"].is_string(), "{given}");
+    assert!(tasks[1]["refusal"].as_str().unwrap().contains("busy"), "{given}");
+    assert!(tasks[1]["child"].is_null(), "{given}");
+    given
+}
+
+#[test]
+fn a_child_busy_during_checks_does_not_block_an_independent_start() {
+    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
+    let first = by_person(
+        &mut work.pair,
+        &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","assignments":[asking::assign("fake")]}),
+    );
+    let child = first["tasks"][0]["child"].as_str().unwrap();
+    work.opens(child, 1, MODEL);
+    work.finishes(child, 1);
+    refresh_parent(&mut work.pair);
+    begin_check(
+        &mut work,
+        &[asking::assign("fake"), with("fake", &json!({"continue_child":child}))],
+    );
+    message_child(&mut work, child);
+    expect_only_first(&mut work);
+}
+
+#[test]
+fn a_child_busy_after_approval_leaves_its_source_in_place() {
+    let mut work = failed_group(&[asking::assign("fake")]);
+    let child = work.text("SELECT child_thread FROM tasks WHERE instance=?1", "fake");
+    let card = group_card(
+        &mut work,
+        "replace",
+        &[
+            asking::asks("opencode", "parent"),
+            with("fake", &json!({"continue_child":child})),
+        ],
+    );
+    assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+    message_child(&mut work, &child);
+    expect_only_first(&mut work);
+    assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 0);
+}
+
+#[test]
+fn a_child_busy_during_a_group_retry_keeps_its_own_retry() {
+    for changed in [false, true] {
+        let writer = asking::asks("opencode", "parent");
+        let mut work = failed_group(&[writer.clone(), asking::assign("fake")]);
+        let child = work.text("SELECT child_thread FROM tasks WHERE instance=?1", "fake");
+        begin_check(&mut work, &[writer, with("fake", &json!({"continue_child":child}))]);
+        message_child(&mut work, &child);
+        if changed {
+            assert_eq!(
+                work.pair
+                    .db
+                    .execute("UPDATE tasks SET limited_to='commands' WHERE child_thread=?1", [&child])
+                    .unwrap(),
+                1
+            );
+            nothing_admitted(&mut work, 2);
+        } else {
+            let given = expect_only_first(&mut work);
+            assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
+            let linked = work.text(
+                "SELECT value FROM meta JOIN tasks ON key='task_retry:'||id WHERE instance=?1",
+                "opencode",
+            );
+            assert_eq!(given["tasks"][0]["task"], linked, "{given}");
+            assert_eq!(work.pair.count("tasks WHERE state='refused' AND person_chose"), 0);
+            let again = asking::reply(&mut work.pair, asking::request("again", &[asking::assign("fake")]));
+            let retry = asking::receipt(&again);
+            let linked = work.text(
+                "SELECT value FROM meta JOIN tasks ON key='task_retry:'||id WHERE child_thread=?1",
+                &child,
+            );
+            assert_eq!(retry["tasks"][0]["task"], linked, "{retry}");
+        }
+    }
+}
+
+#[test]
+fn a_fresh_assignment_on_the_same_turn_keeps_the_limit_after_a_replacement() {
+    for wider in [false, true] {
+        let mut work = failed_group(&[asking::asks("opencode", "files-only")]);
+        let writer = asking::asks("opencode", "parent");
+        let card = group_card(&mut work, "replace", std::slice::from_ref(&writer));
+        let given = allow_group(&mut work, &card);
+        assert_eq!(given["tasks"][0]["access"], "parent", "{given}");
+        let choice = if wider { writer } else { asking::assign("opencode") };
+        let card = group_card(&mut work, "fresh", &[choice]);
+        if wider {
+            let detail = card["detail"].as_str().unwrap();
+            assert!(detail.contains("more than you chose for it: Files only"), "{detail}");
+        } else {
+            assert_eq!(
+                allow_group(&mut work, &card)["tasks"][0]["access"],
+                "files-only",
+                "{card}"
+            );
+        }
+    }
+}
