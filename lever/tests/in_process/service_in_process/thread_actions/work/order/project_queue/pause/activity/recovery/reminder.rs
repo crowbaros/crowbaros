@@ -51,8 +51,10 @@ fn evidence(plan: &Plan, child: &str, delivery: Delivery) {
         .db
         .query_row(
             "SELECT a.attempted,t.prompted FROM turns t JOIN reminder_attempts a ON a.turn=t.id
-             JOIN task_input_turns i ON i.turn=t.id AND i.task=a.task
              WHERE t.thread_id=?1 AND t.turn_number=2 AND a.assigned=1 AND t.origin='wait'
+               AND (EXISTS (SELECT 1 FROM task_input_turns i WHERE i.turn=t.id AND i.task=a.task)
+                 OR EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.thread_id
+                            AND p.task_id=a.task AND p.child_turn=a.assigned))
                AND t.message LIKE '%' || a.wait_id || '%'",
             [child],
             |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
@@ -696,7 +698,7 @@ fn a_failed_intent_defers_the_call_until_a_fresh_check() {
 
 #[test]
 fn restart_after_a_failed_receipt_shows_uncertainty_without_replaying() {
-    for recover in ["restart", "stop", "retry"] {
+    for (stop, retry) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut plan, child, mut check) = checking();
         fail_write(
             &plan,
@@ -706,25 +708,21 @@ fn restart_after_a_failed_receipt_shows_uncertainty_without_replaying() {
         check(&mut plan);
         assert_eq!(recipients(&plan), [(child.clone(), 2)]);
         evidence(&plan, &child, Uncertain);
-        if recover == "stop" {
+        if stop {
             let stop = json!({"op":"stop","thread":child,"turn":2});
             assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
             plan.working.stops(&child, 2);
         }
         restore_writes(&plan);
-        if recover == "retry" {
+        if retry {
             drive(&mut plan, "the receipt alone is saved", |p| {
                 p.working.pair.count("turns WHERE origin='wait' AND prompted") == 1
             });
-            sent(&mut plan, &child);
+            assert_eq!(recipients(&plan), [(child.clone(), 2)]);
+            evidence(&plan, &child, Recorded);
         }
-        let state = if recover == "stop" { "stopped" } else { "interrupted" };
-        survives(
-            plan,
-            &child,
-            state,
-            if recover == "retry" { Recorded } else { Uncertain },
-        );
+        let state = if stop { "stopped" } else { "interrupted" };
+        survives(plan, &child, state, if retry { Recorded } else { Uncertain });
     }
 }
 
@@ -829,13 +827,17 @@ fn a_harness_turn_during_a_reminder_check_requires_a_fresh_reply() {
 
 #[test]
 fn losing_the_original_assignment_during_admission_holds_the_occurrence() {
-    for change in ["missing", "rebound", "replaced"] {
+    for change in ["missing", "missing-key", "rebound", "replaced"] {
         let (mut plan, _, child) = nested_group();
         due(&mut plan, &child);
         let release = hold_admission(&mut plan, &child);
         let original = plan.working.task_id(&child);
         let pair = &mut plan.working.pair;
         let changed = match change {
+            "missing-key" => pair.db.execute(
+                "UPDATE meta SET key='unrelated' WHERE key GLOB 'wait_source:*' AND value=?1",
+                [&original],
+            ),
             "missing" => pair.db.execute(
                 "UPDATE meta SET value='gone' WHERE key GLOB 'wait_source:*' AND value=?1",
                 [&original],
@@ -1013,4 +1015,133 @@ fn a_reminder_retry_due_at_poll_time_wakes_only_an_unpaused_assignment() {
     assert!(recipients(&plan).is_empty());
     fresh(&mut plan);
     sent(&mut plan, &child);
+}
+
+#[test]
+fn a_session_read_failure_during_restart_rechecks_the_same_unsent_turn() {
+    let (plan, child, _check) = checking();
+    let mut plan = crash(plan);
+    plan.wake();
+    let pair = &mut plan.working.pair;
+    drive_harness_start(&mut pair.service, &mut pair.log, &child);
+    pair.db
+        .execute_batch("ALTER TABLE ignored_sessions RENAME COLUMN reason TO unavailable")
+        .unwrap();
+    pair.harness.buffer_events(&child, [HarnessEvent::Initialized]);
+    pair.service.on_harness_readable(&mut pair.log);
+    pair.db
+        .execute_batch("ALTER TABLE ignored_sessions RENAME COLUMN unavailable TO reason")
+        .unwrap();
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    assert!(recipients(&plan).is_empty());
+    evidence(&plan, &child, Unsent);
+    let pair = &mut plan.working.pair;
+    pair.service.start_again_after(Duration::from_secs(3), &mut pair.log);
+    open_on(&mut plan.working, &child, &child, FULL, MODEL);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn the_former_task_folder_cannot_confirm_a_different_promotion_folder() {
+    for restart in [false, true] {
+        let (mut plan, child, _held) = checking();
+        promote_reminder(&mut plan, &child);
+        assert_eq!(
+            plan.working
+                .pair
+                .db
+                .execute(
+                    "UPDATE promotions SET folder_id='different' WHERE child_thread=?1",
+                    [&child]
+                )
+                .unwrap(),
+            1
+        );
+        if restart {
+            plan = crash(plan);
+            open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        }
+        let mut fresh = hold(&mut plan, &child);
+        fresh(&mut plan);
+        assert!(recipients(&plan).is_empty());
+        assert_eq!(plan.working.turn_state(&child, 2), "failed");
+        survives(plan, &child, "failed", Unsent);
+    }
+}
+
+#[test]
+fn a_transient_session_read_requires_a_new_folder_check_before_sending() {
+    let (mut plan, child, mut first) = checking();
+    plan.working
+        .pair
+        .db
+        .execute_batch("ALTER TABLE ignored_sessions RENAME COLUMN reason TO unavailable")
+        .unwrap();
+    first(&mut plan);
+    plan.working
+        .pair
+        .db
+        .execute_batch("ALTER TABLE ignored_sessions RENAME COLUMN unavailable TO reason")
+        .unwrap();
+    assert!(recipients(&plan).is_empty());
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    evidence(&plan, &child, Unsent);
+    plan.working.pair.service.expire_reminder_retry_for_test(&child);
+    let mut fresh = hold(&mut plan, &child);
+    first(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    fresh(&mut plan);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn an_attached_recipient_needs_the_same_saved_and_live_session() {
+    let (mut plan, child, mut check) = checking();
+    let db = &plan.working.pair.db;
+    assert_eq!(
+        db.execute("UPDATE threads SET harness_session_id='another' WHERE id=?1", [&child])
+            .unwrap(),
+        1
+    );
+    check(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    assert_eq!(plan.working.turn_state(&child, 2), "failed");
+    survives(plan, &child, "failed", Unsent);
+}
+
+#[test]
+fn making_a_teammate_independent_during_admission_keeps_the_claim_across_restarts() {
+    for restart in [false, true] {
+        let (mut plan, _, child) = nested_group();
+        due(&mut plan, &child);
+        let first = hold_admission(&mut plan, &child);
+        promote_reminder(&mut plan, &child);
+        if restart {
+            plan = crash(plan);
+        } else {
+            first(&mut plan.working.pair.service);
+            plan.wake();
+        }
+        assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+        let fresh = hold_admission(&mut plan, &child);
+        fresh(&mut plan.working.pair.service);
+        drive(&mut plan, "the independent reminder is claimed", |p| {
+            p.working.pair.count("turns WHERE origin='wait'") == 1
+        });
+        assert!(recipients(&plan).is_empty());
+        evidence(&plan, &child, Unsent);
+        assert_eq!(
+            plan.working
+                .pair
+                .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.origin='wait'"),
+            0
+        );
+        if restart {
+            plan = crash(plan);
+            assert_eq!(plan.working.turn_state(&child, 2), "working");
+            open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        }
+        sent(&mut plan, &child);
+        survives(plan, &child, "interrupted", Recorded);
+    }
 }
