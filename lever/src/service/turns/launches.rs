@@ -1,7 +1,7 @@
 use crate::harness::{LaunchEvent, LaunchSender};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ParentStop {
     Turn,
     Session,
@@ -77,27 +77,28 @@ impl SessionLaunches {
         turn: Option<u64>,
         waiting: Option<u64>,
     ) -> Option<ParentStop> {
-        let covered = |stop: &ParentStop| *stop == ParentStop::Session || !whole_thread;
-        if self.cancelled.as_ref().is_some_and(covered)
-            || turn
-                .and_then(|turn| self.cancelled_turns.get(&turn))
-                .is_some_and(covered)
-        {
-            return None;
-        }
-        let next = if whole_thread {
-            for recipient in self.root.into_iter().chain(waiting) {
-                self.cancelled_turns.insert(recipient, ParentStop::Session);
-            }
+        let requested = if whole_thread {
             ParentStop::Session
         } else {
             ParentStop::Turn
         };
+        let previous = self
+            .cancelled
+            .max(turn.and_then(|id| self.cancelled_turns.get(&id).copied()));
+        let scope = previous.map_or(requested, |stop| stop.max(requested));
         if let Some(turn) = turn {
-            self.cancelled_turns.insert(turn, next);
+            self.cancelled_turns.insert(turn, scope);
         }
-        self.cancelled = Some(next);
-        Some(next)
+        if previous == Some(scope) {
+            return None;
+        }
+        if scope == ParentStop::Session {
+            for recipient in self.root.into_iter().chain(waiting) {
+                self.cancelled_turns.insert(recipient, scope);
+            }
+        }
+        self.cancelled = Some(scope);
+        Some(scope)
     }
 
     pub(super) fn stop(&mut self, turn: Option<u64>) {
