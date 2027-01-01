@@ -2455,6 +2455,7 @@ class FormalVerification(unittest.TestCase):
         self.assertEqual(verify.discover_verified_packages(REPO_ROOT), {
             'crowbar-compositor': 'compositor/Cargo.toml',
             'crowbar-fs': 'Cargo.toml',
+            'crowbar-lever': 'Cargo.toml',
             'crowbar-markup': 'Cargo.toml',
             'crowbar-protocol': 'Cargo.toml',
             'crowbar-remote': 'Cargo.toml',

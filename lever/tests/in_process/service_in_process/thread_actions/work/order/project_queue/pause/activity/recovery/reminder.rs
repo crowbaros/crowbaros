@@ -272,6 +272,7 @@ fn restart_during_the_folder_check_rechecks_the_same_turn() {
         for _ in 0..2 {
             plan = if graceful { waiting::again(plan) } else { crash(plan) };
             assert_eq!(plan.working.turn_state(&child, 2), "working");
+            assert!(recipients(&plan).is_empty());
             evidence(&plan, &child, Unsent);
         }
         open_on(&mut plan.working, &child, &child, FULL, MODEL);

@@ -57,6 +57,13 @@ one service loop, unique check numbers for its lifetime, atomic SQLite
 writes and truthful observations from the session and folder checks.
 These bounded tests make no claim about a provider acting on a call.
 
+Run `python3 .github/workflows/verify.py -p crowbar-lever` to check the
+two single-step [Kani contracts](proofs.rs). They cover the full identity
+width and every fact. A mismatched folder completion has no effect, a
+matching current reply advances, and exactly a successful matching intent
+completion authorizes a send. The proofs stop at the decision function.
+The service cases check how Lever supplies the facts and executes effects.
+
 The default seed is 2248. On failure use the printed command with
 `PROPTEST_RNG_SEED` set. Compare the first difference on the minimized
 trace before trying a longer run. Preserve a new failure as a regression.

@@ -1,14 +1,18 @@
 use crate::store::AssignedTurn;
 
+#[cfg(kani)]
+mod proofs;
 #[cfg(test)]
 mod tests;
 
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Check {
     pub(super) generation: u64,
     pub(super) run: Option<(u64, u64)>,
 }
 
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum State {
     Pending,
@@ -23,6 +27,7 @@ pub(super) enum State {
     Ended,
 }
 
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Event {
     Start(Check),
@@ -36,6 +41,7 @@ pub(super) enum Event {
     Stop(u64),
 }
 
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Facts {
     Current,
