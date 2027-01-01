@@ -117,7 +117,7 @@ fn each_guard_requires_current_evidence_and_preserves_the_reason() {
         } else {
             Unsent(2)
         };
-        for cause in [Storage, Paused, Recheck, Stopping] {
+        for cause in [Storage, Paused, Busy, Recheck, Stopping] {
             assert_eq!(decide(state, event, cause), (waiting, Defer(cause)));
         }
         let timeout = if state == Checking(ADMISSION) {

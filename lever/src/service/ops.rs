@@ -1574,6 +1574,7 @@ impl Service {
             return Vec::new();
         };
         let facts = match reply.refusal_code() {
+            Some(ErrorCode::Working) => Facts::Busy,
             Some(ErrorCode::StorageError) => Facts::Storage,
             Some(ErrorCode::Refused) => Facts::Withdrawn,
             _ => Facts::Missing,

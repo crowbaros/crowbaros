@@ -2036,7 +2036,7 @@ impl Service {
             return error_outcome(
                 match &check {
                     ProjectCheck::Folders(_) | ProjectCheck::Destination { .. } => ErrorCode::ProjectError,
-                    ProjectCheck::Fleet { .. } => ErrorCode::Working,
+                    ProjectCheck::Fleet { .. } | ProjectCheck::Prompt { reminder: Some(_), .. } => ErrorCode::Working,
                     ProjectCheck::Assign(check) if check.incoming.is_some() => ErrorCode::Working,
                     _ => ErrorCode::Refused,
                 },

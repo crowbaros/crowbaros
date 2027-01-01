@@ -46,6 +46,7 @@ pub(super) enum Event {
 pub(super) enum Facts {
     Current,
     Paused,
+    Busy,
     Recheck,
     Storage,
     Withdrawn,
@@ -79,7 +80,7 @@ pub(super) fn decide(state: State, event: Event, facts: Facts) -> (State, Effect
     use State::*;
     let blocked = |turn: Option<u64>| match facts {
         Facts::Stopped => (Ended, Effect::Stop),
-        Facts::Paused | Facts::Recheck | Facts::Storage | Facts::Stopping => {
+        Facts::Paused | Facts::Busy | Facts::Recheck | Facts::Storage | Facts::Stopping => {
             (turn.map_or(Pending, Unsent), Defer(facts))
         }
         _ => (Ended, Refuse(facts)),
@@ -150,7 +151,7 @@ impl Facts {
             Self::Withdrawn => "The assignment or its access changed. Nothing was sent.",
             Self::Missing => "Lever couldn’t verify the assignment or its folder. Nothing was sent.",
             Self::Stopped => "The reminder was stopped.",
-            Self::Paused | Self::Stopping | Self::Recheck | Self::Current => {
+            Self::Paused | Self::Busy | Self::Stopping | Self::Recheck | Self::Current => {
                 "The reminder is waiting for the assignment."
             }
         }

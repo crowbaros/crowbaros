@@ -4226,7 +4226,7 @@ impl Service {
             Effect::Defer(reason) => {
                 if let Some(active) = self.turns.working_turn_mut(thread) {
                     active.dispatch = TurnDispatch::ReadyForFolderCheck;
-                    if matches!(reason, Facts::Storage | Facts::Stopping) {
+                    if matches!(reason, Facts::Storage | Facts::Stopping | Facts::Busy) {
                         active.reminder_retry = Some(Instant::now() + super::journal::UNSAVED_RETRY);
                     }
                 }
