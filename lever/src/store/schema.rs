@@ -87,6 +87,39 @@ pub(super) fn withdraw_all_waiting(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("could not withdraw waiting requests: {e}"))
 }
 
+fn recover_turns_and_requests(conn: &Connection, now: i64) -> Result<(), String> {
+    let failed = |e| format!("could not recover turns and requests: {e}");
+    let tx = conn.unchecked_transaction().map_err(failed)?;
+    end_lost_turns(&tx, None, now)?;
+    tx.execute(
+        "INSERT INTO notes(id,thread_id,turn_number,raw_json,plain_text,after_turn,seq)
+         SELECT m.id,m.thread_id,m.turn_number,'{}',?1,1,
+                (SELECT coalesce(max(seq),0) FROM notes WHERE thread_id=m.thread_id)
+                  + row_number() OVER (PARTITION BY m.thread_id ORDER BY m.turn_number)
+         FROM missing_reminder_notes m",
+        ["Lever couldn’t confirm whether this reminder was sent. It won’t be sent again automatically."],
+    )
+    .map_err(failed)?;
+    withdraw_all_waiting(&tx)?;
+    if tx
+        .prepare(
+            "SELECT 1 FROM missing_reminder_notes
+             UNION ALL
+             SELECT 1 FROM turns t JOIN reminder_attempts a ON a.turn=t.id
+             WHERE t.state='working' AND t.id NOT IN (SELECT turn FROM unsent_reminders)
+             UNION ALL
+             SELECT 1 FROM requests r JOIN turns t USING(thread_id,turn_number)
+             JOIN reminder_attempts a ON a.turn=t.id
+             WHERE r.state='waiting' AND r.id NOT IN (SELECT request_id FROM held_access)",
+        )
+        .and_then(|mut query| query.exists([]))
+        .map_err(failed)?
+    {
+        return Err("Lever couldn’t save the outcome of a reminder. Try starting Lever again.".into());
+    }
+    tx.commit().map_err(failed)
+}
+
 pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
     let failed = |e| format!("could not initialize database {}: {e}", path.display());
     conn.execute_batch(
@@ -466,6 +499,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          FROM turns t JOIN reminder_attempts a ON a.turn=t.id JOIN threads h ON h.id=t.thread_id
          WHERE t.state='working' AND t.origin='wait' AND NOT t.prompted AND NOT a.attempted
            AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
+         CREATE TEMP VIEW missing_reminder_notes AS
+         SELECT 'note-reminder-'||t.id AS id,t.thread_id,t.turn_number
+         FROM reminder_attempts a JOIN turns t ON t.id=a.turn
+         WHERE a.attempted AND NOT t.prompted
+           AND NOT EXISTS (SELECT 1 FROM notes WHERE id='note-reminder-'||t.id
+                           AND thread_id=t.thread_id AND turn_number=t.turn_number);
          CREATE TEMP VIEW resumable_turns AS
          SELECT turn_id FROM held_access UNION ALL SELECT turn FROM unsent_reminders",
     )
@@ -480,18 +519,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(failed)?;
 
     // Recover stale working/waiting rows left behind by an abrupt exit.
-    end_lost_turns(conn, None, now)?;
-    conn.execute(
-        "INSERT INTO notes(id,thread_id,turn_number,raw_json,plain_text,after_turn,seq)
-         SELECT 'note-reminder-'||t.id,t.thread_id,t.turn_number,'{}',?1,1,
-                (SELECT coalesce(max(seq),0) FROM notes WHERE thread_id=t.thread_id)
-                  + row_number() OVER (PARTITION BY t.thread_id ORDER BY t.turn_number)
-         FROM reminder_attempts a JOIN turns t ON t.id=a.turn
-         WHERE a.attempted AND NOT t.prompted
-           AND NOT EXISTS (SELECT 1 FROM notes WHERE id='note-reminder-'||t.id)",
-        ["Lever couldn’t confirm whether this reminder was sent. It won’t be sent again automatically."],
-    )
-    .map_err(failed)?;
+    recover_turns_and_requests(conn, now)?;
     conn.execute(
         "UPDATE subagents SET pending_launch = NULL WHERE pending_launch IS NOT NULL",
         [],
@@ -517,7 +545,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         params![now],
     )
     .map_err(|e| format!("could not recover in-progress compactions: {e}"))?;
-    withdraw_all_waiting(conn)?;
     conn.execute(
         "UPDATE queued SET state = 'uncertain' WHERE state IN ('steering','confirming')",
         [],

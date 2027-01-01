@@ -4262,9 +4262,15 @@ from what [Lever supports today](../lever/README.md#delegate).
   before acknowledging Stop. The journal retries failed writes.
   Explain a delay if the harness is unavailable.
   Intent without a receipt puts a note about uncertain delivery in the
-  thread. Keep the turn's ending separate. Neither that attempt nor a
-  recorded dispatch sends again on restart. A receipt establishes a call
-  to the adapter. Only the harness can say what happened beyond it.
+  thread. Keep the turn's ending separate. At startup, recover turn
+  endings, uncertainty notes and request withdrawals in one transaction.
+  Verify that only unsent reminders can still be working, that each
+  unconfirmed attempt has its note and that only held access choices
+  can still be waiting on reminder turns. An incomplete recovery rolls
+  back and fails to open the store. The next start retries it.
+  Neither an uncertain attempt nor a recorded dispatch sends again on
+  restart. A receipt establishes a call to the adapter. Only the harness
+  can say what happened beyond it.
   [Replay the cases](../lever/src/service/reminder/README.md) with a
   scripted harness.
 - **Start again only what never left Lever.** An adapter or Lever marks a

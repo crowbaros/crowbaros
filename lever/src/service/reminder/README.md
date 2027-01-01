@@ -29,6 +29,7 @@ reopening the same database. A call says nothing about what a provider did.
 | Restart before intent | Recheck the same unsent turn. With successful checks and writes it reaches the original teammate once. |
 | A scheduled job retires the session after claim | Keep the original turn for the attached or independent teammate. Require fresh checks and history on the same harness, even after another restart. Roll back an incomplete retirement. Retry a failed history read even while the person chooses access. A changed or cleared handoff cannot release the prompt. |
 | Restart after intent, before or after the call, without a receipt | Show that delivery is uncertain, even if the turn was stopped. Never send it again automatically. |
+| SQLite skips an ending, an uncertainty note or an access withdrawal during restart | Opening the store fails and rolls back the recovery writes. Once writes succeed, show the stopped or interrupted turn with the correct note and request state. No prompt is sent. |
 | The call returns but saving the receipt fails | While running, retry the receipt alone. A recorded send stays recorded. |
 
 Reopen twice at each boundary. The second restart must preserve the

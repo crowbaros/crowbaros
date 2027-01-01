@@ -1942,8 +1942,7 @@ fn stop_all_includes_a_reminder_waiting_for_its_history() {
     survives(plan, &child, "stopped", Unsent);
 }
 
-#[test]
-fn a_skipped_stop_cannot_release_an_unsent_reminder_after_restart() {
+fn skipped_stop() -> (Plan, String) {
     let (plan, child) = scheduled_claim(true, false);
     let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
     skip_write(
@@ -1953,6 +1952,12 @@ fn a_skipped_stop_cannot_release_an_unsent_reminder_after_restart() {
     let reply = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
     assert_eq!(reply["reply"], "ok", "{reply}");
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'stopping_turn:*'"), 1);
+    (plan, child)
+}
+
+#[test]
+fn a_skipped_stop_cannot_release_an_unsent_reminder_after_restart() {
+    let (mut plan, child) = skipped_stop();
     restore_writes(&plan);
     history_returns(&mut plan, &child);
     survives(plan, &child, "stopped", Unsent);
@@ -1965,10 +1970,22 @@ fn retry_skipped_recovery(plan: Plan, kind: HarnessKind) -> Plan {
         kind,
         |db| {
             let path = std::path::Path::new(db.path().unwrap());
+            let saved = || {
+                db.query_row(
+                    "SELECT state, (SELECT count(*) FROM notes WHERE id='note-reminder-'||t.id),
+                            EXISTS (SELECT 1 FROM meta WHERE key='stopping_turn:'||t.id)
+                     FROM turns t WHERE origin='wait'",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, bool>(2)?)),
+                )
+                .unwrap()
+            };
+            let original = saved();
             let error = Store::open(path, unix_now())
                 .err()
                 .expect("incomplete recovery cannot open the store");
             assert!(error.contains("reminder"), "{error}");
+            assert_eq!(saved(), original);
             db.execute_batch("DROP TRIGGER fail_reminder").unwrap();
         },
         |_| {},
@@ -1980,14 +1997,7 @@ fn retry_skipped_recovery(plan: Plan, kind: HarnessKind) -> Plan {
 
 #[test]
 fn recovery_retries_a_skipped_stop_before_showing_the_turn() {
-    let (plan, child) = scheduled_claim(true, false);
-    let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
-    skip_write(
-        &plan,
-        "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
-    );
-    let reply = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
-    assert_eq!(reply["reply"], "ok", "{reply}");
+    let (mut plan, child) = skipped_stop();
     history_returns(&mut plan, &child);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'stopping_turn:*'"), 1);
     let plan = retry_skipped_recovery(plan, HarnessKind::OpenCode);
