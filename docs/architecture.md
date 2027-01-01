@@ -3714,6 +3714,42 @@ from what [Lever supports today](../lever/README.md#delegate).
   can require capabilities the child already has. Check all members
   before accepting a team. Keep the person's exact choices, including
   access and any return, through the queue and confirmation.
+- **A retry belongs to one member in one placement.** For a choice on a
+  message, keep the source turn and member position in `message_member:`.
+  For a task, keep its ID, target, access, role and definition revision
+  when named, and whether it uses a system copy. A retry links the old
+  task to the new one in `task_retry:`. An ordinary assignment and a
+  system copy have separate retries, even for the same role and Model.
+  Treat the original and its retries as one chain when matching a
+  replacement. Match starts before refusals. Prefer an exact retry,
+  then the same role and placement, the same role, and finally the same
+  target. Leave a closer match for a refusal when a spare chain can
+  cover the start. A member already refused on the card takes no retry.
+- **Keep an access limit independent of a retry.** The
+  [selection](../lever/src/service/delegation/selection.rs) uses the
+  saved grants to calculate access for the proposal, confirmation and
+  admission. An eligible system-copy retry can set aside an ordinary
+  limit for that copy alone. Message and report limits still apply.
+  If another member takes a refused reader’s place, link the limit to
+  its source task in `message_member:`. Keep it with an identical
+  reader that still stands when one is available. A wider grant for
+  one assignment leaves the limit in force unless the person replaces
+  that member in place. Record the first such successor in
+  `task_replaced_by:`. Its group’s admission order (`task_groups.seq`)
+  ends the old limit for that group and later grants, even on the same
+  turn. Keep the original grant for comparisons. A sibling’s narrower
+  limit can change the effective access without changing that grant.
+- **Check the selection the person saw.** Keep the source tasks for
+  each placement offered on the card. An outstanding folder check,
+  a result waiting for the service loop and a copy being prepared
+  all reserve their retries. Recheck the selected placement, grants,
+  pending Stops and unsaved endings after approval and at admission.
+  Refuse unreadable choices. Ask again if the authority changes or
+  another retry extends a chain being replaced. A late refusal leaves
+  the proposed replacement’s source and linked limits in place.
+  [Recheck the saved evidence](../lever/src/store/threads/delegates.rs)
+  inside the transaction that records the group, its retry links and
+  any replacements. A failed check leaves all of them unchanged.
 - **Return by thread identity.** A saved name carries no history. Keep
   the role and sources on the task. Only the same parent in the same
   project can explicitly continue an idle member with the same role,
