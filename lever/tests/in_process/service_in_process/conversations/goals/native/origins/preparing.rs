@@ -987,3 +987,44 @@ fn a_numbered_stop_beside_an_unrelated_prompt_can_reach_the_parent_once_idle() {
     assert_eq!(book.call(numbered)["reply"], "ok");
     assert_eq!(parent_cancellations(&book), 0);
 }
+
+#[test]
+fn a_whole_stop_after_a_numbered_stop_covers_the_earlier_turn_on_retry() {
+    enum Parent {
+        Working,
+        WriteFailed,
+        Stopping,
+        Idle,
+    }
+
+    for parent in [Parent::Working, Parent::WriteFailed, Parent::Stopping, Parent::Idle] {
+        let (mut book, thread, [_, second]) = working_in(Book::open());
+        book.harness.push_event(task_helper(&thread, "working"));
+        compare(&mut book, &thread, &second);
+        let numbered = json!({"op":"stop","thread":thread,"turn":2});
+        assert_eq!(book.call(numbered.clone())["reply"], "ok");
+        assert_eq!(task_cancellations(&book.harness), ["helper"]);
+        if matches!(parent, Parent::Idle) {
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+        }
+        if matches!(parent, Parent::Stopping) {
+            assert_eq!(book.call(json!({"op":"stop","thread":thread,"turn":3}))["reply"], "ok");
+            assert_eq!(task_cancellations(&book.harness), ["book"]);
+        }
+        let whole = json!({"op":"stop","thread":thread});
+        request_stop(&mut book, &whole, matches!(parent, Parent::WriteFailed));
+        assert_eq!(
+            parent_cancellations(&book),
+            usize::from(!matches!(parent, Parent::Stopping))
+        );
+        assert!(book.harness.take_cancelled_prompts().is_empty());
+        if !matches!(parent, Parent::Idle) {
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+        }
+        retry_after_personal_message(&mut book, &thread, numbered);
+        assert_eq!(book.call(whole.clone())["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 1);
+        assert_eq!(book.call(whole)["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 0);
+    }
+}
