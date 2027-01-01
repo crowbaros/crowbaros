@@ -3595,7 +3595,7 @@ fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
         independent: false,
         pause_revision: None,
     };
-    let claim = |target| store.begin_reminder_turn(&wait, "Read again", 13, target, None);
+    let claim = |target: &super::ReminderTarget| store.begin_reminder_turn(&wait, "Read again", 13, target, None);
     assert!(claim(&changed).is_err());
     for (independent, pause_revision) in [(true, None), (false, Some(1))] {
         assert!(
