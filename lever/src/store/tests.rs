@@ -3651,7 +3651,7 @@ fn the_calling_turn_controls_whether_a_wait_can_use_the_clock() {
 
 #[test]
 fn a_session_callback_cannot_claim_the_origin_of_a_verified_personal_report() {
-    use TurnContextSource::{Report, Session};
+    use TurnContextSource::{Report, Scheduled, Session};
 
     let store = three_assignments_with_queued_questions();
     store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
@@ -3684,6 +3684,9 @@ fn a_session_callback_cannot_claim_the_origin_of_a_verified_personal_report() {
     check(Report(report), true);
     check(Session(personal), false);
     check(Session(report), false);
+    let job = check(Scheduled, true);
+    check(Report(job), true);
+    check(Session(job), false);
     for assigned in [1, reply, resumed] {
         let report = check(Report(assigned), false);
         assert_eq!(store.input_assignment("one", report).unwrap(), Some(resumed));

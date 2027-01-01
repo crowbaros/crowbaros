@@ -4915,7 +4915,7 @@ impl Service {
         };
         let separate = separate_prompt || ends_its_own_turns || !matches!(source, OwnTurnSource::Callback);
         let (origin, report) = match source {
-            OwnTurnSource::Scheduled => (None, None),
+            OwnTurnSource::Scheduled => (Some(TurnContextSource::Scheduled), None),
             OwnTurnSource::Report { turn, reference }
                 if !reference.is_empty()
                     && meta.latest_turn.is_some_and(|latest| (1..=latest).contains(&turn))
@@ -4933,7 +4933,9 @@ impl Service {
         };
         let thread_stopped = self.turns.stop_held(thread_id);
         let held = thread_stopped
-            || origin.is_some_and(|source| self.recorded().harness_source_stopped(thread_id, source.turn()));
+            || origin
+                .and_then(TurnContextSource::turn)
+                .is_some_and(|turn| self.recorded().harness_source_stopped(thread_id, turn));
         let report_mode = if self.choosing_access(thread_id) {
             self.thread_harness(thread_id)
                 .and_then(|harness| harness.session_current_mode(&session_id))

@@ -959,15 +959,17 @@ pub(crate) struct RecoveryPlan {
 
 #[derive(Clone, Copy)]
 pub(crate) enum TurnContextSource {
+    Scheduled,
     Session(u64),
     Report(u64),
     PrivateInput(u64),
 }
 
 impl TurnContextSource {
-    pub(crate) fn turn(self) -> u64 {
+    pub(crate) fn turn(self) -> Option<u64> {
         match self {
-            Self::Session(turn) | Self::Report(turn) | Self::PrivateInput(turn) => turn,
+            Self::Scheduled => None,
+            Self::Session(turn) | Self::Report(turn) | Self::PrivateInput(turn) => Some(turn),
         }
     }
 }

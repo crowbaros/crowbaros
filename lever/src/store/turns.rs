@@ -2591,14 +2591,24 @@ impl Store {
     }
 
     fn inherit_turn_context(&self, thread: &str, turn: u64, source: TurnContextSource) -> Result<(), String> {
-        if let Some(assignment) = self.input_assignment(thread, source.turn())? {
+        let Some(original) = source.turn() else {
+            return self
+                .conn
+                .query_row(
+                    "UPDATE turns SET personal_origin=turn_number WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
+                    params![thread, turn as i64],
+                    |_| Ok(()),
+                )
+                .map_err(|e| format!("could not save the scheduled turn’s origin: {e}"));
+        };
+        if let Some(assignment) = self.input_assignment(thread, original)? {
             self.bind_input_turn(thread, turn, assignment)?;
-        } else if let TurnContextSource::Report(original) = source {
+        } else if matches!(source, TurnContextSource::Report(_)) {
             self.conn
                 .query_row(
-                    "UPDATE turns SET personal_report_from=(
+                    "UPDATE turns SET personal_origin=(
                          SELECT CASE WHEN from_person AND sent_by IS NULL AND origin IS NULL AND continues IS NULL
-                                     THEN turn_number ELSE personal_report_from END
+                                     THEN turn_number ELSE personal_origin END
                          FROM turns WHERE thread_id=?1 AND turn_number=?3)
                      WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
                     params![thread, turn as i64, original as i64],
@@ -2606,6 +2616,6 @@ impl Store {
                 )
                 .map_err(|e| format!("could not save the report’s origin: {e}"))?;
         }
-        self.inherit_goal(thread, turn, source.turn())
+        self.inherit_goal(thread, turn, original)
     }
 }

@@ -110,6 +110,46 @@ fn finish_unpaused_command(plan: &mut Plan, child: &str, turn: u64) {
 }
 
 #[test]
+fn a_personal_job_can_schedule_again_after_a_nested_report() {
+    use crowbar_lever::harness::OwnTurnSource;
+
+    let report = |turn| OwnTurnSource::Report {
+        turn,
+        reference: format!("report-{turn}"),
+    };
+    for (source, personal) in [
+        (OwnTurnSource::Callback, false),
+        (report(1), false),
+        (report(2), true),
+        (OwnTurnSource::Scheduled, true),
+    ] {
+        let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+        plan.working.pair.harness.report_own_turns();
+        let middle = plan.child(0).unwrap();
+        plan.working.opens(&middle, 1, MODEL);
+        let (first, _) = plan.working.child_of(&middle, "index", &assign("fake"));
+        plan.working.child_of(&middle, "second", &assign("fake"));
+        plan.working.finishes(&middle, 1);
+        plan.working.follows_up(&middle, 2);
+        carry_report(&mut plan, &middle, &first);
+        plan.working.finishes(&middle, 3);
+        plan.rest();
+        assert_eq!(plan.row(0)["state"], "working");
+        plan.working.pair.harness.push_event(HarnessEvent::OwnTurnBegan {
+            thread_id: middle.clone(),
+            message: "Check the index".into(),
+            source: source.clone(),
+        });
+        plan.rest();
+        assert_eq!(plan.working.turn_state(&middle, 4), "working");
+        let reply = plan.working.calls_tool(&middle, "set_wait", time_waits()[0].clone());
+        assert_eq!(reply["ok"], personal, "{source:?} {reply}");
+        assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), i64::from(personal));
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
+    }
+}
+
+#[test]
 fn a_personal_report_can_schedule_before_or_during_an_assignment_continuation() {
     for resumed in [false, true] {
         let (mut plan, middle, child) = direct_turn_between_reports();
