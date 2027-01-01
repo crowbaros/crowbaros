@@ -957,9 +957,24 @@ pub(crate) struct RecoveryPlan {
     pub turns: Vec<RecoveryTurn>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TurnContextSource {
+    Session(u64),
+    Report(u64),
+    PrivateInput(u64),
+}
+
+impl TurnContextSource {
+    pub(crate) fn turn(self) -> u64 {
+        match self {
+            Self::Session(turn) | Self::Report(turn) | Self::PrivateInput(turn) => turn,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct HarnessTurnContext<'a> {
-    pub(crate) source: Option<u64>,
+    pub(crate) source: Option<TurnContextSource>,
     pub(crate) waiting: Option<u64>,
     pub(crate) mode: Option<&'a str>,
     pub(crate) stopping: bool,

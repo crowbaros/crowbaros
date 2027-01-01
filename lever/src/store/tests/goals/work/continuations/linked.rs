@@ -73,7 +73,7 @@ fn overtaken(state: &TurnState, expected: &str) {
             "book",
             "",
             crate::store::HarnessTurnContext {
-                source: Some(earlier),
+                source: Some(crate::store::TurnContextSource::Report(earlier)),
                 waiting: Some(prompt),
                 ..Default::default()
             },
@@ -124,7 +124,7 @@ fn reopened(declined: bool) {
             "book",
             "",
             crate::store::HarnessTurnContext {
-                source: Some(source),
+                source: Some(crate::store::TurnContextSource::Session(source)),
                 ..Default::default()
             },
             7,

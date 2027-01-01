@@ -4137,7 +4137,7 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         start: HarnessStart,
         message: &str,
-        source: Option<u64>,
+        source: Option<crate::store::TurnContextSource>,
         mode: Option<&str>,
         log: &mut Log,
     ) -> Result<u64, ()> {

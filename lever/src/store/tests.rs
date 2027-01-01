@@ -3650,6 +3650,48 @@ fn the_calling_turn_controls_whether_a_wait_can_use_the_clock() {
 }
 
 #[test]
+fn a_session_callback_cannot_claim_the_origin_of_a_verified_personal_report() {
+    use TurnContextSource::{Report, Session};
+
+    let store = three_assignments_with_queued_questions();
+    store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+    let personal = store.begin_turn("one", None, "Check the wording", None, 13).unwrap();
+    store.finish_turn("one", personal, &TurnState::Done, None, 14).unwrap();
+    let reply = store.begin_turn("one", None, "Use the draft", None, 15).unwrap();
+    store.bind_input_turn("one", reply, 1).unwrap();
+    store.finish_turn("one", reply, &TurnState::Done, None, 16).unwrap();
+    let resumed = store.begin_turn("one", None, "Continue", None, 17).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "UPDATE turns SET continues=1 WHERE thread_id='one' AND turn_number=4;
+         UPDATE tasks SET child_turn=4 WHERE id='first';",
+        )
+        .unwrap();
+    store.finish_turn("one", resumed, &TurnState::Done, None, 18).unwrap();
+    let check = |source, allowed| {
+        let context = HarnessTurnContext {
+            source: Some(source),
+            ..Default::default()
+        };
+        let turn = store.begin_harness_turn_from("one", "", context, 19).unwrap();
+        store.bind_turn_reference("one", turn, &format!("turn-{turn}")).unwrap();
+        assert_eq!(store.check_time_wait("one", turn).is_ok(), allowed);
+        store.finish_turn("one", turn, &TurnState::Done, None, 20).unwrap();
+        turn
+    };
+    let report = check(Report(personal), true);
+    check(Report(report), true);
+    check(Session(personal), false);
+    check(Session(report), false);
+    for assigned in [1, reply, resumed] {
+        let report = check(Report(assigned), false);
+        assert_eq!(store.input_assignment("one", report).unwrap(), Some(resumed));
+    }
+    discard(store);
+}
+
+#[test]
 fn finishing_or_continuing_an_assignment_keeps_its_turns_distinct_from_a_promotion() {
     let store = three_assignments_with_queued_questions();
     store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();

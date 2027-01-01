@@ -95,18 +95,44 @@ fn unpaused_command() -> (Plan, String) {
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
     plan.open(1);
-    finish_unpaused_command(&mut plan, &child);
+    finish_unpaused_command(&mut plan, &child, 1);
+    assert_eq!(plan.row(0)["state"], "done");
     (plan, child)
 }
 
-fn finish_unpaused_command(plan: &mut Plan, child: &str) {
+fn finish_unpaused_command(plan: &mut Plan, child: &str, turn: u64) {
     plan.working.pair.harness.report_own_turns();
     let [_, command] = work_beside_a_turn(child);
     plan.working.pair.harness.push_events(command);
-    plan.working.finishes(child, 1);
+    plan.working.finishes(child, turn);
     plan.working.pair.harness.push_event(moved_command(child, "done"));
     plan.rest();
-    assert_eq!(plan.row(0)["state"], "done");
+}
+
+#[test]
+fn a_personal_report_can_schedule_before_or_during_an_assignment_continuation() {
+    for resumed in [false, true] {
+        let (mut plan, middle, child) = direct_turn_between_reports();
+        finish_unpaused_command(&mut plan, &middle, 2);
+        if resumed {
+            plan.working.finishes(&child, 1);
+            assert!(plan.working.prompt_in(&middle, 3).is_some());
+            assert_eq!(plan.row(0)["child"]["turn"], 3);
+        }
+        start_report(&mut plan, &middle, 2);
+        let report = if resumed { 4 } else { 3 };
+        assert_eq!(plan.working.turn_state(&middle, report), "working");
+        if resumed {
+            assert_eq!(
+                plan.working.pair.count("turns WHERE turn_number=3 AND resume_after=4"),
+                1
+            );
+        }
+        let reply = plan.working.calls_tool(&middle, "set_wait", time_waits()[0].clone());
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 1);
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
+    }
 }
 
 #[test]
@@ -354,7 +380,8 @@ fn after_manual_result() -> (Plan, String) {
     let mut plan = limited(&[assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
-    finish_unpaused_command(&mut plan, &child);
+    finish_unpaused_command(&mut plan, &child, 1);
+    assert_eq!(plan.row(0)["state"], "done");
     assert_eq!(plan.call("task_result", json!({"task":plan.ids[0]}))["ok"], true);
     assert_eq!(plan.working.pair.count("task_groups WHERE delivery='manual'"), 1);
     (plan, child)

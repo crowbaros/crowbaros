@@ -15,7 +15,7 @@ fn report(tree: &Tree, waiting: Option<u64>) -> u64 {
             "book",
             "",
             crate::store::HarnessTurnContext {
-                source: Some(1),
+                source: Some(crate::store::TurnContextSource::Report(1)),
                 waiting,
                 ..Default::default()
             },
@@ -135,7 +135,7 @@ fn goal_ordering_store_a_stale_waiting_message_cannot_displace_a_running_one() {
                     "book",
                     "",
                     crate::store::HarnessTurnContext {
-                        source: Some(1),
+                        source: Some(crate::store::TurnContextSource::Report(1)),
                         waiting: Some(stale),
                         ..Default::default()
                     },

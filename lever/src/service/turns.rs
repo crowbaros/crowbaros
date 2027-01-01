@@ -26,7 +26,7 @@ use crate::harness::{Failure, Harness, LaunchEvent, OwnTurnSource, task_failure}
 use crate::log::Log;
 use crate::store::{
     AttachedDelegate, CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession,
-    Speaker, SubagentRecord, ThreadMeta, ThreadPlace,
+    Speaker, SubagentRecord, ThreadMeta, ThreadPlace, TurnContextSource,
 };
 use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, DelegateAccess, ErrorCode, Event as WireEvent, FailureCause, HarnessKind,
@@ -4921,16 +4921,19 @@ impl Service {
                     && meta.latest_turn.is_some_and(|latest| (1..=latest).contains(&turn))
                     && matches!(self.recorded().turn_state(thread_id, turn), Ok(Some(_))) =>
             {
-                (Some(turn), Some((turn, reference)))
+                (Some(TurnContextSource::Report(turn)), Some((turn, reference)))
             }
             OwnTurnSource::Report { .. } if separate_prompt => {
                 self.request_kill_for_thread(thread_id, "could not verify the source of a report");
                 return None;
             }
-            OwnTurnSource::Callback | OwnTurnSource::Report { .. } => (self.turns.session_turn(thread_id), None),
+            OwnTurnSource::Callback | OwnTurnSource::Report { .. } => {
+                (self.turns.session_turn(thread_id).map(TurnContextSource::Session), None)
+            }
         };
         let thread_stopped = self.turns.stop_held(thread_id);
-        let held = thread_stopped || origin.is_some_and(|turn| self.recorded().harness_source_stopped(thread_id, turn));
+        let held = thread_stopped
+            || origin.is_some_and(|source| self.recorded().harness_source_stopped(thread_id, source.turn()));
         let report_mode = if self.choosing_access(thread_id) {
             self.thread_harness(thread_id)
                 .and_then(|harness| harness.session_current_mode(&session_id))
