@@ -8,9 +8,12 @@ reopening the same database. A call says nothing about what a provider did.
 | What happens | What to observe |
 | --- | --- |
 | The reminder comes due | A pending wait survives a slow or timed-out admission check and a failed claim. Only that occurrence can start a turn. |
+| The assignment disappears or changes during admission | Hold the occurrence with the reason `assignment-changed`. After two restarts there is still no turn or prompt. |
 | The claim commits | The wait is gone. One working turn keeps the original task, input and message. It is still safe to check again. |
 | The parent starts another turn, including a personal message | With the same assignment and current access, finish checking the current folders and send once to the original child. |
 | The assignment changes or an ancestor loses access | Refuse the original attempt with a reason. No child receives it. The replacement keeps its own retry. |
+| The harness starts its own turn during a check | Discard that check. When the harness finishes, require a fresh reply before sending once. |
+| Lever cannot read the reserved folders | Keep the same turn unsent. Once the read succeeds, check again and deliver once. |
 | A check arrives late or twice, even during another check on the same turn | It cannot release, cancel or consume the new check. |
 | The assignment pauses | Wait for resume and fresh checks. Missing evidence, a timeout and a failed write each have their own reason. None permits a send. |
 | Stop covers this run | Block delivery even while saving Stop. Acknowledge only a saved Stop. Retain the stopped reason. Stop for an earlier run leaves this one alone. |

@@ -585,15 +585,16 @@ fn losing_the_original_assignment_during_admission_holds_the_occurrence() {
         };
         assert_eq!(changed.unwrap(), 1);
         release(&mut pair.service);
-        plan.wake();
-        for _ in 0..2 {
+        for restart in 0..=2 {
+            if restart > 0 {
+                plan = crash(plan);
+            }
+            plan.wake();
             let waits = by_person(&mut plan.working.pair, &json!({"op":"waits","thread":child}));
             assert_eq!(waits["waits"][0]["held"], "assignment-changed", "{change}: {waits}");
             assert_eq!(plan.working.pair.count("waits WHERE pending IS NULL"), 1);
             assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
             assert!(recipients(&plan).is_empty());
-            plan = crash(plan);
-            plan.wake();
         }
     }
 }

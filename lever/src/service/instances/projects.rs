@@ -2099,11 +2099,14 @@ impl Service {
                 });
             }
         }
+        let reminder = matches!(check, ProjectCheck::Prompt { reminder: Some(_), .. });
         let parent_roots = if parents.is_empty() {
             None
         } else {
-            let Ok(roots) = self.recorded().reserved_project_folders() else {
-                return failed();
+            let roots = match self.recorded().reserved_project_folders() {
+                Ok(roots) => roots,
+                Err(error) if reminder => return error_outcome(error.code(), error.message()),
+                Err(_) => return failed(),
             };
             self.catalog_needs_folder(&roots).then_some(roots)
         };
@@ -2151,6 +2154,7 @@ impl Service {
                 ..
             } => match self.recorded().reserved_project_folders() {
                 Ok(roots) => (*needs_checked_folder || self.catalog_needs_folder(&roots)).then(|| (cwd.clone(), roots)),
+                Err(error) if reminder => return error_outcome(error.code(), error.message()),
                 Err(_) => return failed(),
             },
             ProjectCheck::Capability(check)

@@ -4192,14 +4192,16 @@ from what [Lever supports today](../lever/README.md#delegate).
   and brings its result back as an event. Check the destination before
   claiming the due wait. In one transaction, consume that occurrence, start
   its turn and bind the turn to the original task and child. A failed claim
-  leaves the wait pending.
+  leaves the wait pending. If the original assignment is gone at admission,
+  hold the wait.
 
   Check the live session, the child's folder and the attached chain of
   delegated access before sending. Each folder check has its own number.
   A reply for another check, turn or harness slot gives no authority. If
-  the parent advances on the same assignment, check again as needed. Pause
-  waits for resume and fresh checks. A pending Stop blocks the work it
-  covers. A replacement or withdrawn access ends the attempt.
+  the parent advances on the same assignment, check again as needed.
+  A pause or the harness starting its own turn invalidates a pending
+  check. Recheck on resume. A pending Stop blocks the work it covers.
+  A replacement or withdrawn access ends the attempt.
 
   Only a successful [conditional write](../lever/src/store/waits/reminders.rs)
   of intent lets the service call the harness. Make that write after the
