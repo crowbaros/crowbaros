@@ -84,7 +84,7 @@ impl WaitRecord {
     }
 
     pub(crate) fn lifts_on_message(&self) -> bool {
-        !matches!(self.held.as_deref(), None | Some("passed")) && !self.held_by_goal()
+        !matches!(self.held.as_deref(), None | Some("passed" | "assignment-changed")) && !self.held_by_goal()
     }
 }
 

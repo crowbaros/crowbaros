@@ -11939,7 +11939,7 @@ waits on in words, its full `note` if it has one, whether it waits again after
 its turn (`repeat`), when it was `set` and how many `turns` it has started.
 When present, `held` says why it is held (`stop`, `moved`, `too-often`,
 `passed` or `assignment-changed`). The last means the original assignment
-is gone or changed and Lever won’t send the reminder.
+is gone or changed. Lever won’t send the reminder, even after a new message.
 `next` says when a schedule comes and `came` means its event came
 and its turn has yet to start. The thread may be busy or a repeating wait
 may be inside the minute between turns. `set` and `next` are in seconds since
