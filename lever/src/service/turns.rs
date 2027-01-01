@@ -354,6 +354,16 @@ impl WorkingTurn {
         }
     }
 
+    fn apply_stop(&mut self, requested: Option<u64>) -> bool {
+        let turn = requested.unwrap_or(self.turn);
+        match self.reminder.as_mut() {
+            Some(reminder) if !matches!(reminder.state, State::Ended | State::Attempted(_)) => {
+                reminder.advance(Event::Stop(turn), Facts::Stopped) == Effect::Stop
+            }
+            _ => turn == self.turn,
+        }
+    }
+
     fn covered_by_stop(&self, requested: Option<u64>) -> bool {
         self.stop_asked.is_some() || requested.is_none_or(|turn| turn == self.turn)
     }
@@ -3395,33 +3405,25 @@ impl Service {
             },
             ..
         }) = self.turns.working_turn_mut(thread_id)
-            && target.is_none_or(|turn| prompt.turn == turn)
-            && let TurnDispatch::PromptInFlight { session_id } = &prompt.dispatch
+            && prompt.apply_stop(target)
         {
-            let session = session_id.clone();
             let turn = prompt.turn;
-            prompt.stop_asked.get_or_insert_with(Instant::now);
-            self.record().save_turn_stop(thread_id, turn, log);
-            if !whole_thread && let Some(harness) = self.thread_harness_mut(thread_id) {
-                harness.cancel_prompt(&session, Some(turn));
+            if let TurnDispatch::PromptInFlight { session_id } = &prompt.dispatch {
+                let session = session_id.clone();
+                prompt.stop_asked.get_or_insert_with(Instant::now);
+                self.record().save_turn_stop(thread_id, turn, log);
+                if !whole_thread && let Some(harness) = self.thread_harness_mut(thread_id) {
+                    harness.cancel_prompt(&session, Some(turn));
+                }
+            } else {
+                ended = self.finish_waiting_prompt(thread_id, turn, crate::harness::TurnOutcome::Stopped, log);
             }
-        } else if let Some(waiting) = self.turns.working_turn(thread_id).and_then(WorkingTurn::waiting_prompt)
-            && target.is_none_or(|turn| waiting.turn == turn)
-        {
-            ended = self.finish_waiting_prompt(thread_id, waiting.turn, crate::harness::TurnOutcome::Stopped, log);
         }
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
             ended.extend(self.stop_recovering_reminder(thread_id, requested_turn, log));
             return ended;
         };
-        let target = requested_turn.unwrap_or(active.turn);
-        if let Some(reminder) = active.reminder.as_mut()
-            && !matches!(reminder.state, State::Ended | State::Attempted(_))
-        {
-            if reminder.advance(Event::Stop(target), Facts::Stopped) != Effect::Stop {
-                return ended;
-            }
-        } else if target != active.turn {
+        if !active.apply_stop(requested_turn) {
             return ended;
         }
         let stop_uncommitted_move = active.move_commit.as_ref().is_some_and(|mc| !mc.committed);

@@ -2395,6 +2395,14 @@ fn stop_withdraws_the_reminders_access_choice_behind_a_harness_turn() {
         for scope in ["turn", "thread", "all"] {
             let (mut plan, child, request) = waiting_choice(independent);
             begin_scheduled_turn(&mut plan, &child);
+            let earlier = json!({"op":"stop","thread":child,"turn":1});
+            assert_eq!(person(&mut plan.working.pair, &earlier)["reply"], "ok");
+            assert_eq!(plan.working.turn_state(&child, 2), "working");
+            assert_eq!(plan.working.turn_state(&child, 3), "working");
+            assert_eq!(
+                plan.working.text("SELECT state FROM requests WHERE id=?1", &request),
+                "waiting"
+            );
             let stop = match scope {
                 "turn" => json!({"op":"stop","thread":child,"turn":2}),
                 "thread" => json!({"op":"stop","thread":child}),
@@ -2431,6 +2439,8 @@ fn a_failed_stop_behind_a_harness_turn_preserves_the_choice_until_saved() {
         assert_eq!(reply["code"], "storage-error", "{reply}");
         plan.wake();
         let query = "SELECT state FROM requests WHERE id=?1";
+        let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
+        assert_eq!(history["turns"][1]["requests"][0]["state"], "withdrawn");
         assert_eq!(plan.working.text(query, &request), "waiting");
         assert!(recipients(&plan).is_empty());
         restore_writes(&plan);

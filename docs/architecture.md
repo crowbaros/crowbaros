@@ -4263,10 +4263,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   before acknowledging Stop. The journal retries failed writes.
 
   Keep a waiting access choice with its saved request. Confirm the chosen
-  mode on the thread before recording the answer. Stop can withdraw that
-  choice only after the turn ends or its Stop marker is saved. If neither
-  write commits before a crash, the choice still waits on restart. Losing
-  a Stop must never let a reminder start with automatic access.
+  mode on the thread before recording the answer. The same Stop decision
+  covers the reminder while it waits behind a harness turn. A pending
+  Stop makes the choice unavailable in the running service. Only save
+  the withdrawal after the turn ends or its Stop marker commits. If
+  neither write succeeds, report a storage error. A crash before retry
+  leaves the question waiting on restart. Losing a Stop must never let
+  a reminder start with automatic access.
 
   If Lever restarts after an answer but before the harness confirms
   access, ask the harness for the chosen mode again. Require the latest
