@@ -119,8 +119,7 @@ impl Service {
             && (call.session.is_empty()
                 || harness.bridge_requires_confirmation().is_some()
                 || harness.requires_session_token()
-                    && (matches!(call.tool, mcp::TOOL_REQUEST_THREAD | mcp::TOOL_READ_THREAD)
-                        || mcp::is_time_wait(call.tool, call.arguments)))
+                    && matches!(call.tool, mcp::TOOL_REQUEST_THREAD | mcp::TOOL_READ_THREAD))
         {
             return Err(RESTRICTED);
         }

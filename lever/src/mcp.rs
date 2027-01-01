@@ -2055,11 +2055,12 @@ fn serve_input(
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let named = |prefix| extra_meta_session_key.is_some_and(|key: &str| key.starts_with(prefix));
-                let named_call = names_read_caller(tool_name, &arguments) || is_time_wait(tool_name, &arguments);
+                let named_read = names_read_caller(tool_name, &arguments);
                 let meta_session = if is_main_tool(tool_name)
-                    || named_call && extra_meta_session_key.is_some()
-                    || matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
-                        && named(CALL_META_KEY)
+                    || named_read && extra_meta_session_key.is_some()
+                    || named(CALL_META_KEY)
+                        && (matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
+                            || is_time_wait(tool_name, &arguments))
                     || matches!(tool_name, TOOL_MAKE_PROJECT | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
                         && named(CONVERSATION_META_KEY)
                 {
@@ -2078,7 +2079,7 @@ fn serve_input(
                         };
                         meta.get(key)?.as_str().filter(|v| !v.is_empty()).map(str::to_owned)
                     })
-                } else if named_call
+                } else if named_read
                     && let Some(meta) = params.get("_meta")
                     && let (Some(first), Some(second)) = (meta.get("sessionId"), meta.get("session_id"))
                     && first != second
@@ -2392,7 +2393,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_an_explicit_read_and_a_timer_need_unambiguous_caller_evidence() {
+    fn a_search_and_an_explicit_read_need_unambiguous_caller_evidence() {
         let (_, call) = call_meta_key("vendor/toolUseId");
         for (key, meta, named, ordinary) in [
             (
@@ -2425,7 +2426,6 @@ mod tests {
             let input = [
                 (TOOL_LIST_THREADS, json!({"search":"words"})),
                 (TOOL_READ_THREAD, json!({"thread_id":"t-other"})),
-                (TOOL_SET_WAIT, json!({"on":"time"})),
                 (TOOL_LIST_THREADS, json!({})),
                 (TOOL_READ_THREAD, json!({})),
             ].into_iter().map(|(name, arguments)| {
@@ -2443,7 +2443,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 seen,
-                [named, named, named, ordinary, ordinary].map(|id| id.map(str::to_owned)),
+                [named, named, ordinary, ordinary].map(|id| id.map(str::to_owned)),
                 "{meta}"
             );
         }
@@ -2492,7 +2492,6 @@ mod tests {
             None,
         ];
         for &tool in MAIN_TOOLS.iter().chain(&[
-            TOOL_SET_WAIT,
             TOOL_MAKE_PROJECT,
             TOOL_REQUEST_THREAD,
             TOOL_KEEP_NOTE,
@@ -2503,7 +2502,7 @@ mod tests {
                 .iter()
                 .map(|meta| {
                     json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"_meta":meta,
-                        "arguments":{"on":"time","search":"words","thread_id":"main","_meta":{"antigravity.google/conversation_id":"main",
+                        "arguments":{"search":"words","thread_id":"main","_meta":{"antigravity.google/conversation_id":"main",
                             "antigravity.google/root_conversation_id":"main"}}}})
                     .to_string()
                         + "\n"
@@ -2524,7 +2523,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_use_id_identifies_main_only_calls_and_private_requests() {
+    fn a_tool_use_id_identifies_main_only_calls_private_requests_and_timers() {
         let (_, key) = call_meta_key("vendor/toolUseId");
         let input = [
             ("delegate", json!({"vendor/toolUseId":"one"})),
@@ -2534,10 +2533,14 @@ mod tests {
             ("list_threads", json!({"vendor/toolUseId":"three"})),
             ("request_secret", json!({"vendor/toolUseId":"four"})),
             ("keep_note", json!({"vendor/toolUseId":"five"})),
+            ("set_wait", json!({"vendor/toolUseId":"six"})),
+            ("set_wait", json!({"vendor/toolUseId":"seven","sessionId":"main"})),
+            ("set_wait", json!({"session_id":"main"})),
         ]
         .into_iter()
         .map(|(tool, meta)| {
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"_meta":meta}}).to_string() + "\n"
+            let arguments = if tool == TOOL_SET_WAIT { json!({"on":"time"}) } else { json!({}) };
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":arguments,"_meta":meta}}).to_string() + "\n"
         })
         .collect::<String>();
         let mut seen = Vec::new();
@@ -2559,7 +2562,10 @@ mod tests {
                 None,
                 None,
                 Some("four".into()),
-                Some("five".into())
+                Some("five".into()),
+                Some("six".into()),
+                None,
+                None
             ]
         );
     }
