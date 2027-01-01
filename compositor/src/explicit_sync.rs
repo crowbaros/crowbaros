@@ -263,6 +263,12 @@ impl State {
         Ok(())
     }
 
+    /// Takes the frame callbacks of a commit that still waits for its buffer.
+    pub(crate) fn take_held_frames(&mut self, id: SurfaceId) -> Vec<u32> {
+        let held = self.explicit_sync.held.get_mut(&id);
+        held.map_or_else(Vec::new, |held| std::mem::take(&mut held.state.frames))
+    }
+
     /// Holds a commit whose acquire point or implicit dma-buf read fence is
     /// not signalled yet, or one that must wait behind a held commit. `None`
     /// if it was held, `Some((pending, held_buffer))` if ready to apply now

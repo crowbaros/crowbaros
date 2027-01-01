@@ -292,7 +292,12 @@ fn the_xdg_shell_errors() {
 
 /// A popup with its positioner's size and anchor rectangle, from its
 /// parent.
-fn popup(client: &mut Client, parent: &Toplevel, anchor: (i32, i32, i32, i32), size: (i32, i32)) -> (u32, u32, u32) {
+pub(crate) fn popup(
+    client: &mut Client,
+    parent: &Toplevel,
+    anchor: (i32, i32, i32, i32),
+    size: (i32, i32),
+) -> (u32, u32, u32) {
     let wm_base = client.bind(xdg_wm_base::NAME, 6).unwrap();
     let positioner = client.new_id(xdg_positioner::NAME);
     client

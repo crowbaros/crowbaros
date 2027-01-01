@@ -262,6 +262,17 @@ impl State {
         if pending.input == Some(Some(Region::default())) {
             self.layer_input_cleared(id);
         }
+        if pending.attached() == Some(None)
+            && self.surface(id).is_some_and(|surface| {
+                surface.current.content.is_none()
+                    && surface
+                        .cached
+                        .as_ref()
+                        .is_some_and(|cached| cached.attached().flatten().is_some())
+            })
+        {
+            self.answer_unmapped_frames(id);
+        }
         let held = self.surface_mut(id).cached.take();
         let (state, discarded) = match held {
             Some(held) => pending.over(held),
@@ -288,6 +299,9 @@ impl State {
     /// Holds a commit whose acquire point or implicit dma-buf fence is not
     /// signalled yet, or applies it now. Returns `None` if it was held.
     fn apply_or_hold(&mut self, id: SurfaceId, state: Pending) -> Result<Option<Applied>, ProtocolError> {
+        if state.attached() == Some(None) && self.explicit_sync.held.contains_key(&id) {
+            self.answer_unmapped_frames(id);
+        }
         match self.hold_commit(id, state)? {
             Some((state, held_buffer)) => {
                 let result = self.apply(id, state);
@@ -572,6 +586,7 @@ impl State {
         }
         if before.0.is_some() && after.0.is_none() {
             self.drag_surface_unmapped(id);
+            self.answer_unmapped_frames(id);
         }
         if let Some(serial) = state.layer_resize {
             self.apply_layer_resize(id, serial);

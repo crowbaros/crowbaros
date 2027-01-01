@@ -42,6 +42,7 @@ mod fractional_scale;
 mod gles;
 mod gpu_import;
 mod grabs;
+mod hidden_frames;
 mod identity_check;
 mod idle_art;
 mod idle_inhibit;
