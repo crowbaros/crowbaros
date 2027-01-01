@@ -2603,7 +2603,10 @@ impl Store {
         };
         if let Some(assignment) = self.input_assignment(thread, original)? {
             self.bind_input_turn(thread, turn, assignment)?;
-        } else if matches!(source, TurnContextSource::Report(_)) {
+        } else if matches!(
+            source,
+            TurnContextSource::Report(_) | TurnContextSource::PrivateInput(_)
+        ) {
             self.conn
                 .query_row(
                     "UPDATE turns SET personal_origin=(
@@ -2615,7 +2618,7 @@ impl Store {
                     params![thread, turn as i64, original as i64],
                     |_| Ok(()),
                 )
-                .map_err(|e| format!("could not save the report’s origin: {e}"))?;
+                .map_err(|e| format!("could not save the turn’s origin: {e}"))?;
         }
         self.inherit_goal(thread, turn, original)
     }

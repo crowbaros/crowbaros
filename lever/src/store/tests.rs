@@ -3674,13 +3674,22 @@ fn a_session_callback_cannot_claim_the_origin_of_a_verified_personal_report() {
     let reply = store.begin_turn("one", None, "Use the draft", None, 15).unwrap();
     store.bind_input_turn("one", reply, 1).unwrap();
     store.finish_turn("one", reply, &TurnState::Done, None, 16).unwrap();
+    let private_input = |source| {
+        let turn = store
+            .begin_private_input_turn("one", source, "Private input", 16)
+            .unwrap();
+        store.finish_turn("one", turn, &TurnState::Done, None, 17).unwrap();
+        turn
+    };
+    let personal_input = private_input(personal);
+    let assigned_input = private_input(reply);
     let resumed = store.begin_turn("one", None, "Continue", None, 17).unwrap();
     store
         .conn
-        .execute_batch(
-            "UPDATE turns SET continues=1 WHERE thread_id='one' AND turn_number=4;
-         UPDATE tasks SET child_turn=4 WHERE id='first';",
-        )
+        .execute_batch(&format!(
+            "UPDATE turns SET continues=1 WHERE thread_id='one' AND turn_number={resumed};
+         UPDATE tasks SET child_turn={resumed} WHERE id='first';"
+        ))
         .unwrap();
     store.finish_turn("one", resumed, &TurnState::Done, None, 18).unwrap();
     let check = |source, allowed| {
@@ -3698,10 +3707,12 @@ fn a_session_callback_cannot_claim_the_origin_of_a_verified_personal_report() {
     check(Report(report), true);
     check(Session(personal), false);
     check(Session(report), false);
+    check(Report(personal_input), true);
+    check(Session(personal_input), false);
     let job = check(Scheduled, true);
     check(Report(job), true);
     check(Session(job), false);
-    for assigned in [1, reply, resumed] {
+    for assigned in [1, reply, assigned_input, resumed] {
         let report = check(Report(assigned), false);
         assert_eq!(store.input_assignment("one", report).unwrap(), Some(resumed));
     }
