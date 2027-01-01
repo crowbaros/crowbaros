@@ -178,13 +178,40 @@ fn goal_overlap_a_follow_up_waits_for_both_the_report_and_the_preparing_prompt()
 }
 
 #[test]
+fn a_repeated_stop_reaches_the_waiting_prompt_report_and_whole_session_once_each() {
+    let (mut book, thread, [first, second]) = working();
+    compare(&mut book, &thread, &second);
+    begin(&mut book, &thread, Start::Report(2));
+    let prompt = json!({"op":"stop","thread":thread,"turn":3});
+    assert_eq!(book.call(prompt.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), Some(3))]);
+    assert_eq!(book.call(prompt.clone())["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
+    stop(&mut book, &thread, &first);
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), None)]);
+    let whole = json!({"op":"stop","thread":thread});
+    assert_eq!(book.call(whole.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert!(book.harness.take_cancelled_prompts().is_empty());
+    assert_eq!(book.call(whole)["reply"], "ok");
+    assert_eq!(book.call(prompt)["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
+}
+
+#[test]
 fn goal_overlap_a_thread_stop_includes_the_prompt_on_the_wire_and_the_report() {
-    for prompt_first in [true, false] {
+    for (prompt_first, helper) in [(true, false), (false, false), (true, true), (false, true)] {
         let (mut book, thread, [_, second]) = working();
+        if helper {
+            book.harness.push_event(task_helper(&thread, "working"));
+        }
         compare(&mut book, &thread, &second);
         begin(&mut book, &thread, Start::Report(2));
         assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
-        assert_eq!(task_cancellations(&book.harness), ["book"]);
+        let expected: &[&str] = if helper { &["helper", "book"] } else { &["book"] };
+        assert_eq!(task_cancellations(&book.harness), expected);
         let prompt = HarnessEvent::PromptFinished {
             thread_id: thread.clone(),
             turn: 3,
@@ -203,6 +230,12 @@ fn goal_overlap_a_thread_stop_includes_the_prompt_on_the_wire_and_the_report() {
         let history = book.call(json!({"op":"resume","thread":thread}));
         for turn in &history["turns"].as_array().unwrap()[2..] {
             assert_eq!(turn["state"], "stopped", "{history}");
+        }
+        if helper {
+            assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+            assert_eq!(parent_cancellations(&book), 0, "prompt_first = {prompt_first}");
+            book.harness.push_event(task_helper(&thread, "done"));
+            book.svc.on_harness_readable(&mut book.log);
         }
         book.assert_no_work();
     }
@@ -506,5 +539,157 @@ fn a_turn_stop_before_restart_matches_the_prompt_under_a_report() {
         );
         assert_eq!(history["turns"].as_array().unwrap().len(), 4);
         book.assert_no_work();
+    }
+}
+
+fn waiting_with_another_goal_queued() -> (Book, String, Value) {
+    let (mut book, thread, [first, second]) = working();
+    compare(&mut book, &thread, &second);
+    begin(&mut book, &thread, Start::Report(2));
+    let queued = book.goal_work(&thread, &first, "ending", "Check the ending");
+    let reply = book.call_as(TERMINAL, &queued);
+    assert_eq!(reply["reply"], "queued", "{reply}");
+    (book, thread, second)
+}
+
+#[test]
+fn a_goal_stop_does_not_narrow_the_first_thread_stop_after_a_report() {
+    let (mut book, thread, second) = waiting_with_another_goal_queued();
+    stop(&mut book, &thread, &second);
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), Some(3))]);
+    finish(&mut book, &thread, "done");
+    let page = book.call(book.goals(&thread));
+    assert_eq!(page["goals"][0]["scope"]["queued"], 1, "{page}");
+    let request = json!({"op":"stop","thread":thread,"turn":3});
+    assert_eq!(book.call(request.clone())["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    assert!(book.harness.take_cancelled_prompts().is_empty());
+    assert_eq!(book.call(request)["reply"], "ok");
+    assert!(task_cancellations(&book.harness).is_empty());
+    let page = book.call(book.goals(&thread));
+    assert!(page["goals"][0]["scope"].is_null(), "{page}");
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    book.svc.on_wake(&mut book.log);
+    book.assert_no_work();
+}
+
+#[test]
+fn a_prompt_stop_retry_after_the_report_ends_does_not_cancel_the_parent_twice() {
+    for (fail, goal_first) in [(true, false), (false, false), (false, true)] {
+        let (mut book, thread, second) = waiting_with_another_goal_queued();
+        if goal_first {
+            stop(&mut book, &thread, &second);
+        }
+        if fail {
+            book.db
+                .execute_batch(
+                    "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+                 BEGIN SELECT RAISE(ABORT,'full'); END",
+                )
+                .unwrap();
+        }
+        let prompt = json!({"op":"stop","thread":thread,"turn":3});
+        let first = book.call(prompt.clone());
+        if fail {
+            assert_eq!(first["code"], "storage-error", "{first}");
+            book.db.execute_batch("DROP TRIGGER full").unwrap();
+        } else {
+            assert_eq!(first["reply"], "ok", "{first}");
+        }
+        assert_eq!(task_cancellations(&book.harness), ["book"]);
+        assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), Some(3))]);
+        finish(&mut book, &thread, "done");
+        assert!(task_cancellations(&book.harness).is_empty());
+        let retry = book.call(prompt);
+        assert_eq!(retry["reply"], "ok", "{retry}");
+        assert!(task_cancellations(&book.harness).is_empty(), "failed write = {fail}");
+        let page = book.call(book.goals(&thread));
+        assert_eq!(page["goals"][0]["scope"]["queued"], 1, "{page}");
+        let saved: i64 = book
+            .db
+            .query_row(
+                "SELECT t.turn_number FROM turns t JOIN meta m ON m.key='stopping_turn:'||t.id WHERE t.thread_id=?1",
+                [&thread],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved, 3);
+        let whole = json!({"op":"stop","thread":thread});
+        assert_eq!(book.call(whole)["reply"], "ok");
+        assert_eq!(task_cancellations(&book.harness), ["book"]);
+        assert!(book.harness.take_cancelled_prompts().is_empty());
+    }
+}
+
+#[test]
+fn a_new_stop_reaches_the_idle_parent_after_a_stopped_run_spared_an_older_helper() {
+    for (report, whole) in [(true, false), (false, false), (true, true), (false, true)] {
+        let (mut book, thread, [_, second]) = working();
+        book.harness.push_event(task_helper(&thread, "working"));
+        compare(&mut book, &thread, &second);
+        if report {
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+            begin(&mut book, &thread, Start::Report(3));
+            stop(&mut book, &thread, &second);
+            assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), None)]);
+            finish(&mut book, &thread, "stopped");
+        } else {
+            assert_eq!(book.call(json!({"op":"stop","thread":thread,"turn":3}))["reply"], "ok");
+            book.harness.push_event(HarnessEvent::PromptFinished {
+                thread_id: thread.clone(),
+                turn: 3,
+                outcome: TurnOutcome::Stopped,
+            });
+            book.svc.on_harness_readable(&mut book.log);
+        }
+        assert_eq!(task_cancellations(&book.harness), ["book"]);
+        let mut request = json!({"op":"stop","thread":thread});
+        if !whole {
+            request["turn"] = json!(2);
+        }
+        assert_eq!(book.call(request.clone())["reply"], "ok");
+        assert_eq!(
+            task_cancellations(&book.harness),
+            ["helper", "book"],
+            "report {report}, whole {whole}"
+        );
+        assert_eq!(book.harness.take_cancelled_prompts().len(), usize::from(!whole));
+        assert_eq!(book.call(request)["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 0);
+    }
+}
+
+#[test]
+fn a_prompt_stop_retry_after_both_turns_end_keeps_the_other_goal_queued() {
+    for report_first in [true, false] {
+        let (mut book, thread, _) = waiting_with_another_goal_queued();
+        let request = json!({"op":"stop","thread":thread,"turn":3});
+        assert_eq!(book.call(request.clone())["reply"], "ok");
+        assert_eq!(task_cancellations(&book.harness), ["book"]);
+        let prompt = HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 3,
+            outcome: TurnOutcome::Stopped,
+        };
+        let report = HarnessEvent::OwnTurnFinished {
+            thread_id: thread.clone(),
+            outcome: TurnOutcome::Done,
+        };
+        book.harness.push_events(if report_first {
+            [report, prompt]
+        } else {
+            [prompt, report]
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        let page = book.call(book.goals(&thread));
+        assert_eq!(page["goals"][0]["scope"]["queued"], 1, "{page}");
+        assert_eq!(book.call(request)["reply"], "ok");
+        assert!(task_cancellations(&book.harness).is_empty());
+        let page = book.call(book.goals(&thread));
+        assert_eq!(page["goals"][0]["scope"]["queued"], 1, "{page}");
+        assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+        let page = book.call(book.goals(&thread));
+        assert!(page["goals"][0]["scope"].is_null(), "{page}");
     }
 }

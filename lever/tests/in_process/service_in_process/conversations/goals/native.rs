@@ -15,6 +15,13 @@ fn working() -> (Book, String, [Value; 2]) {
     (book, thread, goals)
 }
 
+fn parent_cancellations(book: &Book) -> usize {
+    task_cancellations(&book.harness)
+        .iter()
+        .filter(|sid| *sid == "book")
+        .count()
+}
+
 fn stop(book: &mut Book, thread: &str, goal: &Value) {
     let request = book.change(
         thread,
