@@ -4186,6 +4186,32 @@ from what [Lever supports today](../lever/README.md#delegate).
   resume it. Retry only a known safe operation with bounded backoff.
   Record the attempt and let Stop cancel it. Distinguish a lost process
   from work still running or waiting on a decision.
+- **A reminder follows the task that set it.** For an ordinary one-time
+  reminder on a local assignment, [one decision](../lever/src/service/reminder.rs)
+  takes the state, an event and verified facts. The service runs the effect
+  and brings its result back as an event. Check the destination before
+  claiming the due wait. In one transaction, consume that occurrence, start
+  its turn and bind the turn to the original task and child. A failed claim
+  leaves the wait pending.
+
+  Check the live session, the child's folder and the attached chain of
+  delegated access before sending. Each folder check has its own number.
+  A reply for another check, turn or harness slot gives no authority. If
+  the parent advances on the same assignment, check again as needed. Pause
+  waits for resume and fresh checks. A pending Stop blocks the work it
+  covers. A replacement or withdrawn access ends the attempt.
+
+  Only a successful [conditional write](../lever/src/store/waits/reminders.rs)
+  of intent lets the service call the harness. Make that write after the
+  final guards, immediately before the call. On return, save the prompted
+  receipt separately. If that write fails, the journal retries only the
+  receipt. At startup, recheck a working claim with no intent or Stop.
+  Intent without a receipt puts a note about uncertain delivery in the
+  thread. Keep the turn's ending separate. Neither that attempt nor a
+  recorded dispatch sends again on restart. A receipt establishes a call
+  to the adapter. Only the harness can say what happened beyond it.
+  [Replay the cases](../lever/src/service/reminder/README.md) with a
+  scripted harness.
 - **Start again only what never left Lever.** An adapter or Lever marks a
   failure that [can pass by itself](../lever/README.md#starting-an-assignment-again)
   with a typed reason. Text from a harness never decides it, and an unmarked

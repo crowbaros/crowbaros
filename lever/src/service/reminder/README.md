@@ -42,3 +42,33 @@ on turn 2. Check that the harness has no reminder. Reopen the disposable
 SQLite database and start the child's session. Look for “Check the chapter.”
 once on that child's turn 2. With a failed receipt after the call, reopening
 must show uncertainty and the new harness must receive no reminder.
+
+The fixture advances the service's wait clock to one second before the
+deadline and then to the deadline. It holds the actual folder result,
+changes the assignment or its parent, and supplies the result twice. The
+tests drive retries and timeouts directly. Their deadlines only catch a
+stalled test. They use disposable SQLite files and scripted sessions.
+
+The trace test starts at a pending wait. It checks the required state and
+effect after each step of a delivery, with or without a fresh check. It
+tries 512 schedules with up to 32 extra completions in arbitrary order.
+The guard cases also exercise refusal, Stop, retry and resume. They assume
+one service loop, unique check numbers for its lifetime, atomic SQLite
+writes and truthful observations from the session and folder checks.
+These bounded tests make no claim about a provider acting on a call.
+
+The default seed is 2248. On failure use the printed command with
+`PROPTEST_RNG_SEED` set. Compare the first difference on the minimized
+trace before trying a longer run. Preserve a new failure as a regression.
+
+To check the checks, use a disposable checkout. Run the focused command
+with each of these temporary edits to [the decision](../reminder.rs)
+separately. Undo each edit before the next run.
+
+1. In the `Checked` arm compare only `expected.run == check.run`. The
+   earlier reply must fail the trace and the same-turn pause scenario.
+2. Return `(Ended, Ignore)` for a current prompt check with a run. The
+   valid trace and the service's delivery to the original child must fail.
+
+With both edits gone, run the same command again and require both test
+programs to pass.
