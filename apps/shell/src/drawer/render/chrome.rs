@@ -313,6 +313,12 @@ pub(super) fn wait_line(
                 WaitTone::Held,
             );
         }
+        Some("assignment-changed") => {
+            return (
+                "The assignment changed. This reminder won’t be sent.".into(),
+                WaitTone::Held,
+            );
+        }
         Some("passed") => {
             return ("Passed while it was held. It will not come.".into(), WaitTone::Quiet);
         }

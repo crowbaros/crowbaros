@@ -8541,13 +8541,18 @@ fn usage_limit_the_terminal_wait_list_explains_how_to_replace_a_stopped_retry() 
         &mut stream,
         &json!({"reply":"waits","waits":[
             {"thread":"t-1","wait":"w-1","retry_turn":1,"on":"time","what":"Try again","held":"stop"},
-            {"thread":"t-1","wait":"w-2","on":"time","what":"Another reminder","held":"stop"}
+            {"thread":"t-1","wait":"w-2","on":"time","what":"Another reminder","held":"stop"},
+            {"thread":"t-1","wait":"w-3","on":"time","what":"Check the chapter","held":"assignment-changed"}
         ]}),
     );
     assert_eq!(client.ended(), 0);
     let shown = client.out.lock().unwrap();
     assert!(
         shown.contains("A new message cancels it.") && shown.contains("choose the reset time again."),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Check the chapter  (assignment changed, reminder will not be sent)"),
         "{shown}"
     );
     assert_eq!(shown.matches("held until your next message").count(), 1, "{shown}");
