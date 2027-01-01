@@ -1328,14 +1328,20 @@ fn a_same_turn_retry_keeps_the_access_of_the_writer_approved_in_place() {
 }
 
 #[test]
-fn continuing_an_unnamed_writer_cannot_consume_a_readers_retry() {
+fn continuing_an_unnamed_writer_cannot_consume_a_siblings_retry() {
+    for access in ["files-only", "parent"] {
+        continuing_a_writer_beside_a_failed_sibling(access);
+    }
+}
+
+fn continuing_a_writer_beside_a_failed_sibling(access: &str) {
     let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
-    let reader = asking::asks("opencode", "files-only");
+    let sibling = asking::asks("opencode", access);
     let writer = asking::asks("opencode", "parent");
     let given = by_person(
         &mut work.pair,
         &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","report":"group",
-            "assignments":[reader, writer]}),
+            "assignments":[sibling, writer]}),
     );
     let model = writer["model"].as_str().unwrap();
     fail(&mut work, &given["tasks"][0], model);
@@ -1350,7 +1356,29 @@ fn continuing_an_unnamed_writer_cannot_consume_a_readers_retry() {
     assert_eq!(continued["tasks"][0]["access"], "parent");
     assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
     assert_eq!(standing_limits(&work), 0);
+    assert_eq!(work.pair.count("tasks WHERE replaced_turn=2"), 1);
     assert!(card["detail"].as_str().unwrap().starts_with("Requested:"), "{card}");
+}
+
+#[test]
+fn continuing_the_second_of_two_failed_writers_uses_its_own_retry() {
+    let writer = asking::asks("opencode", "parent");
+    let mut work = failed_group(&[writer.clone(), writer]);
+    let child = work.text(
+        "SELECT child_thread FROM tasks WHERE instance=?1 AND position=1",
+        "opencode",
+    );
+    let again = with("opencode", &json!({"continue_child":child}));
+    let given = asking::receipt(&asking::reply(&mut work.pair, asking::request("again", &[again])));
+    assert_eq!(given["tasks"][0]["child"], child);
+    assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
+    assert_eq!(
+        work.text(
+            "SELECT value FROM meta JOIN tasks ON key='task_retry:'||id WHERE child_thread=?1 AND position=1",
+            &child
+        ),
+        given["tasks"][0]["task"]
+    );
 }
 
 #[test]

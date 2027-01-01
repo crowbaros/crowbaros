@@ -244,6 +244,7 @@ pub(crate) struct AssignmentLimits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
+    pub child: Option<TaskChild>,
     pub replaced: bool,
     pub(super) admission: i64,
     pub(super) replacement: Option<i64>,
@@ -282,6 +283,7 @@ impl StandingChoice {
 
     pub(crate) fn same_grant(&self, other: &Self) -> bool {
         self.task == other.task
+            && self.child == other.child
             && self.message_member == other.message_member
             && self.admission == other.admission
             && self.system_copy == other.system_copy

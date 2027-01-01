@@ -3718,8 +3718,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   message, keep the source turn and member position in `message_member:`.
   For a task, keep its ID, target, access, role and definition revision
   when named, and whether it uses a system copy. A retry links the old
-  task to the new one in `task_retry:`. An ordinary assignment and a
-  system copy have separate retries, even for the same role and Model.
+  task to the new one in `task_retry:`. An unnamed continuation can
+  only use the retry for that child. An ordinary assignment and a system
+  copy have separate retries, even for the same role and Model.
   Treat the original and its retries as one chain when matching a
   replacement. Match starts before refusals. Prefer an exact retry,
   then the same role and placement, the same role, and finally the same

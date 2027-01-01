@@ -632,13 +632,17 @@ impl Store {
                  m.value->>'$.saved' AS choice,
                  CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
                  t.replaced_turn IS NOT NULL AS replaced,
-                 g.seq AS admission, {REPLACEMENT_GROUP} AS replacement,
+                 g.seq AS admission, {REPLACEMENT_GROUP} AS replacement, t.child_thread, t.child_turn,
                  (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
             )))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
                 Ok(StandingChoice {
                     task: row.get(0)?,
+                    child: match row.get::<_, Option<String>>("child_thread")? {
+                        Some(thread) => Some(TaskChild { thread, turn: row.get("child_turn")? }),
+                        None => None,
+                    },
                     replaced: row.get("replaced")?,
                     admission: row.get("admission")?,
                     replacement: row.get("replacement")?,

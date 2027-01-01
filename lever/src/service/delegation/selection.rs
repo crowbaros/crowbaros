@@ -118,7 +118,7 @@ impl ChosenTargets<'_> {
                 self.standing
                     .iter()
                     .find(|item| limit.kept.as_ref() == Some(&item.task))
-                    .is_none_or(&applies)
+                    .is_none_or(applies)
             })
             .map(|(_, limit)| &limit.target);
         let targets = self.limits.iter().chain(ordinary).chain(
@@ -242,24 +242,23 @@ fn matches_unnamed(request: &DelegateGroup, target: &TurnDelegate, choice: &Assi
         && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
 
-fn matches_retry(
-    request: &DelegateGroup,
-    target: &TurnDelegate,
-    index: usize,
-    system_copy: bool,
-    proposed: Option<&Proposed>,
-) -> bool {
+fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize, proposed: Option<&Proposed>) -> bool {
+    let target = &source.target;
     let choice = &request.assignments[index];
     match &target.saved {
         Some(saved) => {
             saved.messages == request.messages
                 && (request.team.is_none() || matches_team(saved, request))
                 && matches!(saved.members.as_slice(), [pick]
-                    if (pick.access.limited() || pick.mode.is_some() || system_copy)
+                    if (pick.access.limited() || pick.mode.is_some() || source.system_copy)
                         && matches_member(request, pick, index, proposed))
         }
         None => {
             matches_unnamed(request, target, choice)
+                && choice
+                    .continue_child
+                    .as_ref()
+                    .is_none_or(|child| source.child.as_ref().is_some_and(|prior| &prior.thread == child))
                 && choice.access.is_none_or(|access| access == target.access)
                 && match proposed {
                     Some(Proposed::Start { given, place, .. }) => given.chosen_access(place) == target.access,
@@ -279,9 +278,7 @@ fn retry_index(
 ) -> Option<usize> {
     let system_copy = in_system_copy(&request.assignments[index], place);
     let matches = |item: &&StandingChoice| {
-        item.retry_available()
-            && item.system_copy == system_copy
-            && matches_retry(request, &item.target, index, system_copy, member)
+        item.retry_available() && item.system_copy == system_copy && matches_retry(request, item, index, member)
     };
     if let Some(expected) = request.retries.get(&index)
         && let Some(at) = remaining
