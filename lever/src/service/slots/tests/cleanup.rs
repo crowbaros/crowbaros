@@ -1343,7 +1343,7 @@ fn detached_retry(at: Retry) {
         assert_eq!(owner.as_deref(), Some("trip"));
         assert!(second.is_none() && !retired, "{second:?} {retired}");
     } else {
-        assert_eq!(owner.as_deref(), Some("thread"));
+        assert_eq!(owner.as_deref(), Some("thread".into()));
         assert!(
             second.is_some_and(|next| next > first) && retired && stopped,
             "{second:?} {retired} {stopped}"
@@ -2372,6 +2372,64 @@ fn start_moved_fork(
 }
 
 #[test]
+fn one_cleanup_pass_keeps_a_moved_survivor_visible_while_the_harness_lives() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("live-moved-survivor");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_fallback_projects(&mut service, &dir, &mut log);
+    let program = r#"import os, signal, sys
+ready, release = os.pipe()
+worker = os.fork()
+signal.alarm(30)
+if worker:
+    if not os.fork():
+        signal.alarm(30)
+        os.setpgid(0, 0)
+        os.write(release, str(os.getpid()).encode())
+        signal.pause()
+    os.waitpid(worker, 0)
+    signal.pause()
+os.setpgid(0, 0)
+peer = int(os.read(ready, 32))
+print(os.getpid(), flush=True)
+print(peer, flush=True)
+input()
+if os.fork():
+    os._exit(0)
+signal.alarm(30)
+os.setsid()
+print(os.getpid(), flush=True)
+signal.pause()
+"#;
+    let (mut harness, worker, mut input, mut read_pid) = start_moved_fork(&mut service, "session", program);
+    let peer = sys::PidFd::open(read_pid()).unwrap();
+    std::io::Write::write_all(&mut input, b"\n").unwrap();
+    let child = sys::PidFd::open(read_pid()).unwrap();
+    until(|| sys::pid_is_dead(worker));
+    service.frames_on_wake(&mut log);
+
+    let used = service.processes_using_copy("thread");
+    let (row, _) = thread_activity(&service, Some("trip"));
+    assert!(used, "the moved survivor keeps the copy reserved");
+    assert!(row.working, "the moved survivor remains visible");
+    assert!(service.processes_block_end_wait("thread"), "the moved survivor blocks end wait");
+
+    service.cgroups.retire("thread", Some(harness.id()));
+    service.kill_thread_group("thread", &[]);
+    harness.kill().unwrap();
+    harness.wait().unwrap();
+    service.frames_on_wake(&mut log);
+    let _ = reap_stopped_command(&mut service, child);
+    if !peer.has_exited() {
+        peer.terminate(true).unwrap();
+        assert!(reap_stopped_command(&mut service, peer));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn one_cleanup_pass_keeps_an_adopted_group_when_the_harness_reaps_the_moved_command() {
     if sys::in_reaper_test() {
         harness_reaps_command("group", true);
@@ -2653,12 +2711,12 @@ os.read(r, 1)
         "child-group" | "child-session" | "split-group" | "split-session" | "wrapped-session"
     ) {
         let middle = read_pid();
-        assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread"));
+        assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread".into()));
         std::io::Write::write_all(&mut input, b"\n").unwrap();
         until(|| sys::live_session(worker).is_none());
         service.frames_on_wake(&mut log);
         assert!(sys::pid_is_dead(worker));
-        assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread"));
+        assert_eq!(service.cgroups.thread_id_for_pid(middle).as_deref(), Some("thread".into()));
         std::io::Write::write_all(&mut input, b"\n").unwrap();
         middle
     } else {
@@ -3196,7 +3254,7 @@ fn surviving_generation(mode: &str) {
                 retire(&mut service, &mut log, &mut harness);
             }
         } else if generation == 0 && (live_harness || second_move) {
-            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
+            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread".into()));
             if fork_first {
                 parent = child;
                 continue;
@@ -3206,7 +3264,7 @@ fn surviving_generation(mode: &str) {
         parent = child;
         if original && generation < 2 {
             assert_eq!(sys::process_group(child), Some(leader));
-            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread"));
+            assert_eq!(service.cgroups.thread_id_for_pid(child).as_deref(), Some("thread".into()));
             assert!(service.processes_using_copy("thread"));
             assert_eq!(service.cgroups.resources("book", None).cpu_ms, None);
             continue;

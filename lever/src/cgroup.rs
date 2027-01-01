@@ -386,7 +386,11 @@ impl CgroupManager {
     }
 
     fn retired_background(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Background {
-        if self.retired(thread) || self.expected_dir(thread) == Some(None) {
+        if self.retired(thread)
+            || self.expected_dir(thread) == Some(None)
+            || !self.moved_commands(thread).is_empty()
+            || self.unresolved_commands(thread)
+        {
             self.background(thread, active, keep)
         } else {
             Background::default()
@@ -1123,7 +1127,7 @@ impl CgroupManager {
                 }
             }
         }
-        if matches!(scope, Members::All) || matches!(scope, Members::Earlier) && retirement.is_some() {
+        if matches!(scope, Members::All | Members::Earlier) {
             unresolved |= self.unresolved_commands(thread_id);
             let commands = self.moved_commands(thread_id);
             if !commands.is_empty() {
