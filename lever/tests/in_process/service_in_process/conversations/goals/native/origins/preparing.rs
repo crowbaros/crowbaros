@@ -1045,3 +1045,38 @@ fn a_session_stop_after_a_numbered_stop_covers_the_earlier_turn_on_retry() {
         assert_eq!(parent_cancellations(&book), 0);
     }
 }
+
+#[test]
+fn a_numbered_stop_during_a_report_keeps_the_waiting_prompts_session_interrupt() {
+    for report_first in [false, true] {
+        for (session, fail) in [(true, false), (true, true), (false, false)] {
+            let (mut book, thread, [_, second]) = working_in(Book::open());
+            book.harness.push_event(task_helper(&thread, "working"));
+            compare(&mut book, &thread, &second);
+            if session {
+                request_stop(&mut book, &json!({"op":"stop","thread":thread,"turn":3}), fail);
+                assert!(book.harness.take_cancelled_prompts().is_empty());
+            } else {
+                stop(&mut book, &thread, &second);
+                assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), Some(3))]);
+            }
+            assert_eq!(task_cancellations(&book.harness), ["book"]);
+            begin(&mut book, &thread, Start::Report(2));
+            let earlier = json!({"op":"stop","thread":thread,"turn":2});
+            assert_eq!(book.call(earlier.clone())["reply"], "ok");
+            assert_eq!(task_cancellations(&book.harness), ["helper"]);
+            for event in prompt_and_report_endings(&thread, report_first) {
+                book.harness.push_event(event);
+                book.svc.on_harness_readable(&mut book.log);
+            }
+            let history = book.call(json!({"op":"resume","thread":thread}));
+            assert_eq!(history["turns"][2]["state"], "stopped");
+            assert_eq!(history["turns"][3]["state"], "done");
+            assert_eq!(book.call(earlier.clone())["reply"], "ok");
+            assert_eq!(parent_cancellations(&book), usize::from(!session));
+            assert_eq!(book.harness.take_cancelled_prompts().len(), usize::from(!session));
+            assert_eq!(book.call(earlier)["reply"], "ok");
+            assert_eq!(parent_cancellations(&book), 0);
+        }
+    }
+}
