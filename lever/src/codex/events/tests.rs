@@ -144,6 +144,38 @@ fn only_an_explicit_start_refusal_rules_out_prompt_delivery() {
 }
 
 #[test]
+fn an_outstanding_prompt_check_uses_the_current_access_when_the_reply_arrives() {
+    let mut codex = test_codex("cat >/dev/null", None);
+    codex.protocol.session = Some("main".into());
+    codex.protocol.mode = "unrestricted".into();
+    codex.prepare_access("given:unrestricted", None);
+    assert!(codex.prepare_prompt_access(PromptCheck { turn: 2 }).is_pending());
+    let access = Access::read(&json!({"config":{}})).unwrap().for_cwd("/tmp");
+    let pending = Pending::Requirements(Box::new(access));
+    codex.prepare_access("given:read-only", None);
+    codex.reply(2, pending, json!({"requirements":null}), None).unwrap();
+    assert_eq!(codex.session_current_mode("main"), Some("read-only"));
+    let events = codex.on_readable();
+    let [
+        Event::AccessChanged {
+            mode,
+            session_id: Some(changed),
+            ..
+        },
+        Event::PromptAccessReady {
+            session_id, turn: 2, ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(mode, "read-only");
+    assert_eq!(changed, "main");
+    assert_eq!(session_id, changed);
+    finish_departing(Box::new(codex).stop());
+}
+
+#[test]
 fn a_prompt_that_fails_its_last_check_never_reaches_codex() {
     let mut codex = test_codex("cat > /dev/null", None);
     for checked in [1, 2] {

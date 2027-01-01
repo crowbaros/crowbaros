@@ -29,7 +29,7 @@ pub(super) fn end_lost_turns(conn: &Connection, thread: Option<&str>, now: i64) 
                           AND (report.state='interrupted' OR (report.state='working' AND NOT EXISTS (
                               SELECT 1 FROM stopping_turns WHERE id=report.id))))
                     THEN NULL ELSE resume_after END
-             WHERE state='working' AND (thread_id=?2 OR (?2 IS NULL AND id NOT IN (SELECT turn_id FROM held_access)))"
+             WHERE state='working' AND (thread_id=?2 OR (?2 IS NULL AND id NOT IN (SELECT turn_id FROM resumable_turns)))"
         ),
         params![now, thread],
     )
@@ -85,6 +85,39 @@ pub(super) fn withdraw_all_waiting(conn: &Connection) -> Result<(), String> {
     )
     .map(drop)
     .map_err(|e| format!("could not withdraw waiting requests: {e}"))
+}
+
+fn recover_turns_and_requests(conn: &Connection, now: i64) -> Result<(), String> {
+    let failed = |e| format!("could not recover turns and requests: {e}");
+    let tx = conn.unchecked_transaction().map_err(failed)?;
+    end_lost_turns(&tx, None, now)?;
+    tx.execute(
+        "INSERT INTO notes(id,thread_id,turn_number,raw_json,plain_text,after_turn,seq)
+         SELECT m.id,m.thread_id,m.turn_number,'{}',?1,1,
+                (SELECT coalesce(max(seq),0) FROM notes WHERE thread_id=m.thread_id)
+                  + row_number() OVER (PARTITION BY m.thread_id ORDER BY m.turn_number)
+         FROM missing_reminder_notes m",
+        ["Lever couldn’t confirm whether this reminder was sent. It won’t be sent again automatically."],
+    )
+    .map_err(failed)?;
+    withdraw_all_waiting(&tx)?;
+    if tx
+        .prepare(
+            "SELECT 1 FROM missing_reminder_notes
+             UNION ALL
+             SELECT 1 FROM turns t JOIN reminder_attempts a ON a.turn=t.id
+             WHERE t.state='working' AND t.id NOT IN (SELECT turn FROM unsent_reminders)
+             UNION ALL
+             SELECT 1 FROM requests r JOIN turns t USING(thread_id,turn_number)
+             JOIN reminder_attempts a ON a.turn=t.id
+             WHERE r.state='waiting' AND r.id NOT IN (SELECT request_id FROM held_access)",
+        )
+        .and_then(|mut query| query.exists([]))
+        .map_err(failed)?
+    {
+        return Err("Lever couldn’t save the outcome of a reminder. Try starting Lever again.".into());
+    }
+    tx.commit().map_err(failed)
 }
 
 pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
@@ -292,16 +325,18 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              JOIN tasks t ON t.id=m.value AND t.child_thread=q.thread_id
          WHERE q.state='queued' AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=q.thread_id);
          CREATE TEMP VIEW releasable_inputs AS
-         SELECT i.thread_id,i.group_id,i.task,i.key FROM (
-             SELECT thread_id,group_id,task,'wait_source:'||id AS key FROM assignment_waits WHERE held IS NULL
+         SELECT i.thread_id,i.group_id,i.task,i.key,i.wait_id FROM (
+             SELECT thread_id,group_id,task,'wait_source:'||id AS key,id AS wait_id FROM assignment_waits WHERE held IS NULL
              UNION ALL
-             SELECT thread_id,group_id,task,'queued_assignment:'||id FROM assignment_messages q
+             SELECT thread_id,group_id,task,'queued_assignment:'||id,NULL FROM assignment_messages q
              WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='stopping_queued:'||q.id)
          ) i JOIN stopped_assignments s ON s.id=i.task WHERE s.ended_at IS NOT NULL;
          CREATE TEMP TRIGGER release_input INSTEAD OF DELETE ON releasable_inputs BEGIN
+             UPDATE waits SET reminder_task=NULL WHERE id=OLD.wait_id AND reminder_task=OLD.task;
              DELETE FROM meta WHERE key=OLD.key;
              SELECT RAISE(ABORT,'Could not release the assignment input') WHERE EXISTS (
-                 SELECT 1 FROM meta WHERE key=OLD.key);
+                 SELECT 1 FROM meta WHERE key=OLD.key
+                 UNION ALL SELECT 1 FROM waits WHERE id=OLD.wait_id AND reminder_task=OLD.task);
          END;
          CREATE TEMP VIEW deferred_steers AS
          SELECT m.key,t.id,t.thread_id,t.turn_number,t.state FROM meta m CROSS JOIN turns t ON t.id=m.value
@@ -423,7 +458,55 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          FROM requests r JOIN turns t USING(thread_id,turn_number)
          JOIN meta m ON m.key='held_access:'||r.id
          WHERE r.kind='choose-access' AND r.state='waiting' AND t.state='working' AND NOT t.prompted
-           AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id)",
+           AND NOT EXISTS (SELECT 1 FROM reminder_attempts WHERE turn=t.id AND attempted)
+           AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
+         CREATE TEMP VIEW local_reminder_tasks AS
+         SELECT t.id,t.child_thread,t.child_turn,t.group_id,t.replaced_turn,h.archived,h.needs_handoff FROM tasks t
+         JOIN threads h ON h.id=t.child_thread
+         WHERE t.limited_to='parent'
+           AND NOT EXISTS (SELECT 1 FROM fleet_inbox WHERE task=t.id)
+           AND NOT EXISTS (SELECT 1 FROM fleet_outbox WHERE task=t.id);
+         CREATE TEMP VIEW reminder_promotions AS
+         SELECT p.child_thread,p.task_id,p.child_turn,p.folder_id AS promotion_folder,
+                h.needs_handoff OR (h.session_instance IS NOT NULL AND h.session_instance<>h.harness_instance) AS needs_handoff,
+                p.limited_to='parent' AND p.fleet IS NULL AND p.cwd=h.cwd AND NOT h.archived AS current
+         FROM promotions p JOIN threads h ON h.id=p.child_thread;
+         CREATE TEMP VIEW reminder_admissions AS
+         SELECT * FROM (
+             SELECT w.id,w.reminder_task AS task,
+                    CASE WHEN m.value IS NOT w.reminder_task THEN NULL
+                         WHEN p.child_thread IS NOT NULL THEN
+                             CASE WHEN p.current AND p.task_id=w.reminder_task THEN p.child_turn END
+                         WHEN t.replaced_turn IS NULL AND NOT EXISTS (
+                             SELECT 1 FROM meta WHERE key='task_retry:'||t.id) THEN t.child_turn END AS child_turn,
+                    p.child_thread IS NOT NULL AS independent,p.promotion_folder,
+                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_revision:'||t.group_id) AS pause_revision,
+                    coalesce(p.needs_handoff,t.needs_handoff) AS handoff
+             FROM waits w LEFT JOIN meta m ON m.key='wait_source:'||w.id
+             LEFT JOIN reminder_promotions p ON p.child_thread=w.thread_id
+             LEFT JOIN local_reminder_tasks t ON t.id=w.reminder_task AND t.child_thread=w.thread_id AND p.child_thread IS NULL
+             WHERE w.reminder_task IS NOT NULL
+         ) WHERE child_turn IS NULL OR independent OR NOT handoff;
+         CREATE TEMP VIEW unsent_reminders AS
+         SELECT a.*,t.thread_id,t.turn_number,t.message,
+                EXISTS (SELECT 1 FROM reminder_promotions p WHERE p.current AND p.child_thread=t.thread_id
+                          AND p.task_id=a.task AND p.child_turn=a.assigned) AS independent,
+                a.retired_instance IS NOT NULL OR h.needs_handoff
+                  OR (h.session_instance IS NOT NULL AND h.session_instance<>h.harness_instance) AS needs_handoff,
+                a.retired_instance IS h.harness_instance AND h.session_instance IS h.harness_instance
+                  AND h.needs_handoff AND h.handoff_kind IS 'harness'
+                  AND h.handoff_from_harness IS NULL AND NOT h.needs_history AS retired
+         FROM turns t JOIN reminder_attempts a ON a.turn=t.id JOIN threads h ON h.id=t.thread_id
+         WHERE t.state='working' AND t.origin='wait' AND NOT t.prompted AND NOT a.attempted
+           AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
+         CREATE TEMP VIEW missing_reminder_notes AS
+         SELECT 'note-reminder-'||t.id AS id,t.thread_id,t.turn_number
+         FROM reminder_attempts a JOIN turns t ON t.id=a.turn
+         WHERE a.attempted AND NOT t.prompted
+           AND NOT EXISTS (SELECT 1 FROM notes WHERE id='note-reminder-'||t.id
+                           AND thread_id=t.thread_id AND turn_number=t.turn_number);
+         CREATE TEMP VIEW resumable_turns AS
+         SELECT turn_id FROM held_access UNION ALL SELECT turn FROM unsent_reminders",
     )
     .map_err(failed)?;
     recover_tasks(conn, now)?;
@@ -436,7 +519,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(failed)?;
 
     // Recover stale working/waiting rows left behind by an abrupt exit.
-    end_lost_turns(conn, None, now)?;
+    recover_turns_and_requests(conn, now)?;
     conn.execute(
         "UPDATE subagents SET pending_launch = NULL WHERE pending_launch IS NOT NULL",
         [],
@@ -462,7 +545,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         params![now],
     )
     .map_err(|e| format!("could not recover in-progress compactions: {e}"))?;
-    withdraw_all_waiting(conn)?;
     conn.execute(
         "UPDATE queued SET state = 'uncertain' WHERE state IN ('steering','confirming')",
         [],
@@ -1457,6 +1539,7 @@ CREATE TABLE waits (
     created_at INTEGER NOT NULL,
     goal_source INTEGER REFERENCES goal_turns(id) ON DELETE SET NULL,
     note_input INTEGER REFERENCES goal_note_inputs(id) ON DELETE CASCADE,
+    reminder_task TEXT,
     retry_after_stop INTEGER CHECK(retry_after_stop IS NULL OR (kind='time' AND repeat=0 AND retry_after_stop IN (0,1)))
 );
 CREATE UNIQUE INDEX wait_retry ON waits(thread_id) WHERE retry_after_stop IS NOT NULL;
@@ -1583,6 +1666,16 @@ CREATE INDEX tasks_with_parent_access ON tasks(group_id) WHERE limited_to='paren
 CREATE TABLE task_input_turns (
     turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
+);
+CREATE TABLE reminder_attempts (
+    turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    wait_id TEXT NOT NULL,
+    task TEXT NOT NULL,
+    assigned INTEGER NOT NULL,
+    retired_instance TEXT,
+    withdrawal_turn INTEGER,
+    folder BLOB CHECK(folder IS NULL OR typeof(folder)='blob' AND length(folder)=32),
+    attempted INTEGER NOT NULL DEFAULT 0 CHECK(attempted IN (0,1))
 );
 CREATE VIEW open_assignment_turns AS
 SELECT c.thread_id,c.turn_number,c.id AS turn,t.id AS task

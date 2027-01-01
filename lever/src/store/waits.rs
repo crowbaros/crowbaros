@@ -1,7 +1,11 @@
 //! Waits that outlast their turn: each is kept with its
 //! thread, through a restart of Lever or the machine, until it ends.
 
-use super::{NoteInput, Store};
+mod reminders;
+pub(crate) use reminders::{ReminderTarget, UnsentReminder};
+
+use super::{AssignedTurn, NoteInput, Store};
+use crate::project::FolderFingerprint;
 use crowbar_protocol::lever::TurnOrigin;
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -80,7 +84,7 @@ impl WaitRecord {
     }
 
     pub(crate) fn lifts_on_message(&self) -> bool {
-        !matches!(self.held.as_deref(), None | Some("passed")) && !self.held_by_goal()
+        !matches!(self.held.as_deref(), None | Some("passed" | "assignment-changed")) && !self.held_by_goal()
     }
 }
 
@@ -149,25 +153,46 @@ impl Store {
             let note_input = if retry {
                 None
             } else {
-                self.conn.prepare_cached(
-                    "SELECT last_input FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2
+                self.conn
+                    .prepare_cached(
+                        "SELECT last_input FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2
                        AND CASE WHEN json_valid(?3) THEN json_type(?3,'$.note')='text' END",
-                ).and_then(|mut q| q.query_row(params![wait.thread_id, turn, wait.spec], |r| r.get(0)).optional())
+                    )
+                    .and_then(|mut q| {
+                        q.query_row(params![wait.thread_id, turn, wait.spec], |r| r.get(0))
+                            .optional()
+                    })
                     .map_err(|e| format!("Could not check the wait's plan. {e}"))?
             };
             if let Some(source) = note_input
                 && !Self::goal_notes_visible(&self.conn, source, &wait.thread_id, unavailable)
                     .map_err(|e| format!("Could not check the wait's notes. {e}"))?
             {
-                return Err("A project note used for this plan changed or is unavailable. Check the notes and set a new wait.".into());
+                return Err(
+                    "A project note used for this plan changed or is unavailable. Check the notes and set a new wait."
+                        .into(),
+                );
             }
+            let (goal, assignment): (Option<i64>, Option<String>) = self
+                .conn
+                .query_row(
+                    "SELECT (SELECT id FROM goal_turns WHERE thread=?1 AND turn=?2),
+                            (SELECT task FROM assignment_inputs WHERE thread_id=?1 AND turn_number=?2
+                             UNION ALL SELECT task FROM open_assignment_turns WHERE thread_id=?1 AND turn_number=?2
+                             LIMIT 1)",
+                    params![wait.thread_id, turn],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| format!("could not read the wait’s origin: {e}"))?;
             let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
             self.conn
-                .execute(
+                .query_row(
                     &format!(
-                        "INSERT INTO waits ({COLUMNS},goal_source,note_input,retry_after_stop) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                          (SELECT id FROM goal_turns WHERE thread=?2 AND turn=?15),?16,
-                          CASE WHEN ?17 THEN (SELECT waits_stopped FROM threads WHERE id=?2) END)"
+                        "INSERT INTO waits ({COLUMNS},goal_source,note_input,retry_after_stop,reminder_task)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,
+                            CASE WHEN ?17 THEN (SELECT waits_stopped FROM threads WHERE id=?2) END,
+                            CASE WHEN ?3='time' AND NOT ?6 AND NOT ?17 AND ?15 IS NULL
+                                 THEN (SELECT id FROM local_reminder_tasks WHERE id=?18 AND child_thread=?2) END) RETURNING id"
                     ),
                     params![
                         wait.id,
@@ -184,22 +209,23 @@ impl Store {
                         fired,
                         wait.turns as i64,
                         wait.created_at,
-                        turn,
+                        goal,
                         note_input,
                         retry,
+                        assignment,
                     ],
+                    |_| Ok(()),
                 )
                 .map_err(|e| format!("could not keep the wait: {e}"))?;
-            self.conn
-                .execute(
-                    "INSERT INTO meta(key,value) SELECT 'wait_source:'||?1,task FROM (
-                         SELECT task FROM assignment_inputs WHERE thread_id=?2 AND turn_number=?3
-                         UNION ALL SELECT task FROM open_assignment_turns WHERE thread_id=?2 AND turn_number=?3
-                         LIMIT 1
-                     )",
-                    params![wait.id, wait.thread_id, turn],
-                )
-                .map_err(|e| format!("could not keep the wait’s assignment: {e}"))?;
+            if let Some(task) = assignment {
+                self.conn
+                    .query_row(
+                        "INSERT INTO meta(key,value) VALUES ('wait_source:'||?1,?2) RETURNING value",
+                        params![wait.id, task],
+                        |_| Ok(()),
+                    )
+                    .map_err(|e| format!("could not keep the wait’s assignment: {e}"))?;
+            }
             if retry {
                 self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             }
@@ -319,7 +345,13 @@ impl Store {
                 params![id, reason, now],
             )
             .map_err(|e| format!("could not hold the wait: {e}"))?;
-        self.wait(id)
+        let wait = self.wait(id)?;
+        if wait.as_ref().is_some_and(|wait| {
+            wait.held.as_deref() != Some(reason) || wait.held_at != Some(now) || wait.pending.is_some()
+        }) {
+            return Err("Could not confirm the hold on the wait.".into());
+        }
+        Ok(wait)
     }
 
     pub(crate) fn waits_to_lift(&self, thread_id: &str, lift: WaitLift) -> Result<Vec<WaitRecord>, String> {
@@ -412,6 +444,27 @@ impl Store {
     }
 
     pub(crate) fn begin_wait_turn(&self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
+        self.claim_wait(wait, message, now, None)
+    }
+
+    pub(crate) fn begin_reminder_turn(
+        &self,
+        wait: &WaitRecord,
+        message: &str,
+        now: i64,
+        target: &ReminderTarget,
+        folder: Option<FolderFingerprint>,
+    ) -> Result<u64, String> {
+        self.claim_wait(wait, message, now, Some((target, folder)))
+    }
+
+    fn claim_wait(
+        &self,
+        wait: &WaitRecord,
+        message: &str,
+        now: i64,
+        reminder: Option<(&ReminderTarget, Option<FolderFingerprint>)>,
+    ) -> Result<u64, String> {
         const READY: &str = "id = ?1 AND thread_id = ?2 AND pending = ?3 AND turns = ?4 AND held IS NULL \
              AND EXISTS (SELECT 1 FROM threads WHERE id = ?2 AND waits_stopped = 0 AND archived = 0) \
              AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id = ?2 AND state IN ('queued','steering','confirming')) \
@@ -419,6 +472,23 @@ impl Store {
         self.all_or_none("begin a wait turn", || {
             self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             let assignment = self.parked_assignment(&wait.thread_id, None, Some(&wait.id))?;
+            let claim = if let Some((target, folder)) = reminder {
+                let (owner, independent) = match target {
+                    ReminderTarget::Assigned { owner, independent, .. } => (owner, *independent),
+                    ReminderTarget::Handoff { owner, .. } if folder.is_some() => (owner, true),
+                    _ => return Err("The reminder’s assignment changed.".into()),
+                };
+                if self.reminder_assignment(wait)?.as_ref() != Some(target)
+                    || assignment != (!independent).then_some(owner.child.turn)
+                    || self.wait_paused(&wait.id)?
+                    || self.assignment_paused(&wait.thread_id)?
+                {
+                    return Err("The reminder is no longer ready for this assignment.".into());
+                }
+                Some(&owner.task)
+            } else {
+                None
+            };
             let note_input = self
                 .conn
                 .query_row("SELECT note_input FROM waits WHERE id=?1", [&wait.id], |r| {
@@ -455,8 +525,17 @@ impl Store {
                 )
             } else {
                 self.conn.execute(
-                    &format!("DELETE FROM waits WHERE repeat = 0 AND {READY}"),
-                    params![wait.id, wait.thread_id, wait.pending, wait.turns as i64],
+                    &format!(
+                        "DELETE FROM waits WHERE repeat = 0 AND {READY}
+                           AND (SELECT task FROM reminder_admissions WHERE id=?1) IS ?5"
+                    ),
+                    params![
+                        wait.id,
+                        wait.thread_id,
+                        wait.pending,
+                        wait.turns as i64,
+                        claim
+                    ],
                 )
             }
             .map_err(|e| format!("could not consume the pending wait: {e}"))?;
@@ -466,6 +545,28 @@ impl Store {
             let turn = self.create_turn(&wait.thread_id, message, Some(TurnOrigin::Wait), now)?;
             if let Some(assigned) = assignment {
                 self.bind_input_turn(&wait.thread_id, turn, assigned)?;
+            }
+            if let Some((ReminderTarget::Assigned { owner, .. }, folder)) = reminder {
+                self.conn
+                    .query_row(
+                        "INSERT INTO reminder_attempts(turn,wait_id,task,assigned,folder)
+                         SELECT c.id,?3,?4,?5,?6 FROM turns c
+                         WHERE c.thread_id=?1 AND c.turn_number=?2
+                           AND (EXISTS (SELECT 1 FROM task_input_turns WHERE turn=c.id AND task=?4)
+                              OR EXISTS (SELECT 1 FROM reminder_promotions WHERE current AND NOT needs_handoff AND child_thread=?1
+                                         AND task_id=?4 AND child_turn=?5))
+                         RETURNING turn",
+                        params![
+                            wait.thread_id,
+                            turn as i64,
+                            wait.id,
+                            owner.task,
+                            owner.child.turn as i64,
+                            folder.map(|f| f.0)
+                        ],
+                        |_| Ok(()),
+                    )
+                    .map_err(|e| format!("Could not save the reminder’s assignment. {e}"))?;
             }
             if let Some(note_input) = note_input {
                 self.inherit_goal_notes(note_input, &wait.thread_id, turn)?;

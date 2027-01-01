@@ -11,6 +11,7 @@ const REMEMBER: &str = "remember-";
 struct HeldAccess {
     folder: Option<crate::project::FolderFingerprint>,
     wait_spec: Option<String>,
+    reminder_handoff: Option<Box<crate::service::reminder::ReminderHandoff>>,
     check_launch: bool,
     first: bool,
     handoff: bool,
@@ -49,6 +50,7 @@ impl WorkingTurn {
         let held = HeldAccess {
             folder: self.folder,
             wait_spec: self.wait_spec.clone(),
+            reminder_handoff: self.reminder_handoff.clone(),
             check_launch: self.launch.is_some(),
             first: self.launch.as_ref().is_some_and(|launch| launch.session.is_some()),
             handoff: self.is_handoff(),
@@ -118,11 +120,18 @@ impl Service {
         Ok(self.instances_broadcast())
     }
 
-    pub(in crate::service) fn restore_access_choices(&mut self) {
+    pub(in crate::service) fn restore_unsent_turns(&mut self) {
+        let reminders = self.recorded().unsent_reminders();
         for (thread, turn, binding) in self.recorded().held_access().unwrap_or_default() {
+            if self.turns.has_working_turn(&thread) {
+                continue;
+            }
             let Ok(held) = serde_json::from_str::<HeldAccess>(&binding) else {
                 continue;
             };
+            if !held.from_person && reminders.is_err() {
+                continue;
+            }
             let Ok(Some(meta)) = self.recorded().meta(&thread) else {
                 continue;
             };
@@ -150,6 +159,7 @@ impl Service {
             active.scheduled_retry = held.scheduled_retry;
             active.folder = held.folder;
             active.wait_spec = held.wait_spec;
+            active.reminder_handoff = held.reminder_handoff;
             active.desired_model = held.model.or_else(|| meta.model.clone());
             active.desired_effort = held.effort;
             active.effort_required = held.effort_required.unwrap_or(active.desired_effort.is_some());
@@ -194,7 +204,19 @@ impl Service {
             active.user_images = message.images;
             active.user_documents = message.documents;
             active.delegate = message.delegate;
-            if !active.harness_command
+            let retired = reminders.as_ref().is_ok_and(|claims| {
+                claims
+                    .iter()
+                    .any(|claim| claim.retired && claim.turn == turn && claim.owner.child.thread == thread)
+            });
+            if retired {
+                if self
+                    .restore_reminder_history(&thread, &mut active, &meta.harness_name)
+                    .is_err()
+                {
+                    continue;
+                }
+            } else if !active.harness_command
                 && let Some((kind, from)) = history_source(
                     meta.effective_handoff_kind(),
                     meta.handoff_from_harness.as_deref(),
@@ -219,6 +241,7 @@ impl Service {
                 },
             );
         }
+        self.restore_reminders(reminders);
     }
 
     pub(in crate::service) fn answer_access(
@@ -229,6 +252,9 @@ impl Service {
         answer: &str,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let Err(message) = self.record().save_before_access_choice(thread) {
+            return error_outcome(ErrorCode::StorageError, message);
+        }
         let Some(active) = self
             .turns
             .working_prompt(thread, turn)

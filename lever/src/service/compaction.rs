@@ -51,6 +51,11 @@ pub(super) struct CompactionDecision {
 }
 
 impl LiveContext {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn usage_fresh_for_test(&self) -> bool {
+        self.usage_fresh
+    }
+
     pub(super) fn bind(&mut self, session: &str) {
         if self.session.as_deref().is_some_and(|old| old != session) {
             *self = Self::default();

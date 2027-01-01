@@ -2,10 +2,12 @@
 //! left Lever. The turn stays open while it waits, so Stop, its queue and a
 //! restart of Lever treat it as any turn whose prompt was not sent.
 
-use super::{HarnessKey, Service, SessionStart, TurnDispatch, TurnTracker};
+use super::{HarnessKey, Service, SessionStart, TaskContext, TurnDispatch, TurnTracker, WorkingTurn};
 use crate::harness::Failure;
 use crate::harness::task_failure::{INDEPENDENT, UNAVAILABLE};
 use crate::log::Log;
+use crate::project::ProjectError;
+use crate::service::reminder::{Authority, Effect, Event, Facts, Reminder, State};
 use crate::service::wire::{Broadcast, store_failed};
 use crate::store::NextStart;
 use crowbar_protocol::lever::{FailureCause, StartFailure, TaskSummary};
@@ -41,6 +43,7 @@ fn wait_before_copy(first: Duration, lost: u32) -> Duration {
 pub(super) struct TaskStarts {
     put_off: HashMap<String, PutOff>,
     look_again: Option<Instant>,
+    restore_reminders: Option<Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -174,12 +177,16 @@ impl Service {
         self.turns
             .working_turns()
             .filter_map(|(thread, active)| match active.dispatch {
-                TurnDispatch::WaitingToStartAgain { due } if self.recorded().assignment_paused(thread) == Ok(false) => {
-                    Some(due.saturating_duration_since(now))
-                }
+                TurnDispatch::WaitingToStartAgain { due } => match self.recorded().assignment_paused(thread) {
+                    Ok(false) => Some(due),
+                    Err(_) if active.reminder.is_some() => Some(due),
+                    _ => None,
+                },
                 _ => None,
             })
+            .chain(self.turns.task_starts.restore_reminders)
             .min()
+            .map(|due| due.saturating_duration_since(now))
     }
 
     pub(in crate::service) fn next_task_start(&self) -> Option<Duration> {
@@ -201,6 +208,7 @@ impl Service {
             active.turn == turn
                 && active.stop_asked.is_none()
                 && active.recovery.is_none()
+                && active.reminder.is_none()
                 && !active.unsaved
                 && !matches!(
                     active.dispatch,
@@ -291,10 +299,236 @@ impl Service {
         }
     }
 
+    pub(in crate::service) fn restore_due_reminders(&mut self, now: Instant) {
+        if self.turns.task_starts.restore_reminders.is_some_and(|due| due <= now) {
+            self.restore_unsent_turns();
+        }
+    }
+
+    pub(in crate::service) fn restore_reminder_history(
+        &self,
+        thread: &str,
+        active: &mut WorkingTurn,
+        harness: &str,
+    ) -> Result<(), String> {
+        let reason = crate::handoff::HandoffReason::Harness {
+            from_harness: harness,
+            to_harness: harness,
+        };
+        active.handoff_prompt = self.handoff_history(thread, active.turn, reason)?;
+        active.handoff_pending = active.handoff_prompt.is_some();
+        Ok(())
+    }
+
+    pub(in crate::service) fn restore_reminders(&mut self, saved: Result<Vec<crate::store::UnsentReminder>, String>) {
+        let due = Instant::now();
+        let retry = Some(due + START_AGAIN_AFTER);
+        let Ok(saved) = saved else {
+            self.turns.task_starts.restore_reminders = retry;
+            return;
+        };
+        self.turns.task_starts.restore_reminders = None;
+        for saved in saved {
+            let thread = saved.owner.child.thread.clone();
+            let turn = saved.turn;
+            let Some(index) = self
+                .turns
+                .recovering_reminders
+                .iter()
+                .position(|run| run.thread == thread && run.turn == turn)
+            else {
+                continue;
+            };
+            if !self.turns.has_working_turn(&thread) {
+                let Ok(Some(meta)) = self.recorded().meta(&thread) else {
+                    self.turns.task_starts.restore_reminders = retry;
+                    continue;
+                };
+                if saved.held_access {
+                    self.turns.task_starts.restore_reminders = retry;
+                    continue;
+                }
+                let mut active = WorkingTurn::harness(turn, meta.clone(), TurnDispatch::WaitingToStartAgain { due });
+                if saved.retired
+                    && self
+                        .restore_reminder_history(&thread, &mut active, &meta.harness_name)
+                        .is_err()
+                {
+                    self.turns.task_starts.restore_reminders = retry;
+                    continue;
+                }
+                active.message = saved.message;
+                active.desired_model = meta.model;
+                active.desired_effort = meta.effort;
+                active.desired_switches = meta.switches;
+                self.turns.begin_working_turn(thread.clone(), active);
+            }
+            let Some(active) = self.turns.working_prompt_mut(&thread, turn) else {
+                self.turns.task_starts.restore_reminders = retry;
+                continue;
+            };
+            if active.reminder.is_none() {
+                active.folder = saved.folder;
+                active.task_context =
+                    (!saved.independent).then_some(TaskContext::FollowUp(Some(saved.owner.child.turn)));
+                active.reminder = Some(Box::new(Reminder {
+                    owner: saved.owner,
+                    wait: saved.wait_id,
+                    state: State::Unsent(turn),
+                }));
+            }
+            self.turns.recovering_reminders.swap_remove(index);
+        }
+    }
+
+    fn restored_session(&self, thread: &str, active: &WorkingTurn) -> Result<(String, Option<String>), Facts> {
+        let storage = |_: String| Facts::Storage;
+        let record = self.recorded();
+        let authority = record.reminder_authority(thread, active.turn)?;
+        if record.assignment_paused(thread).map_err(storage)? {
+            return Err(Facts::Paused);
+        }
+        let owner = &active.reminder.as_ref().ok_or(Facts::Missing)?.owner;
+        let meta = record.meta(thread).map_err(storage)?.ok_or(Facts::Missing)?;
+        if authority == Authority::Attached {
+            let Some((_, task)) = record
+                .request_assignment(&crowbar_protocol::lever::TaskChild {
+                    thread: thread.to_owned(),
+                    turn: active.turn,
+                })
+                .map_err(storage)?
+            else {
+                return Err(Facts::Withdrawn);
+            };
+            if task.id != owner.task
+                || task.child.as_ref() != Some(&owner.child)
+                || task.independent
+                || task.access.limited()
+                || task.instance != meta.harness_instance
+                || self.delegate_permission(&task.instance, Some(&[])).is_err()
+            {
+                return Err(Facts::Withdrawn);
+            }
+        }
+        if meta.working_turn != Some(active.turn)
+            || meta.has_pending_move()
+            || meta.needs_handoff && !active.handoff_pending
+            || meta.mode != active.mode
+            || meta.cwd != active.cwd
+        {
+            return Err(Facts::Withdrawn);
+        }
+        record
+            .assignment_parents(thread, active.turn)
+            .map_err(|error| match error {
+                ProjectError::Storage(_) => Facts::Storage,
+                _ => Facts::Withdrawn,
+            })?;
+        record.check_kept_copy(thread).map_err(|error| match error {
+            ProjectError::Storage(_) => Facts::Storage,
+            _ => Facts::Moved,
+        })?;
+        let access = if self.configured_access(&meta.harness_instance) {
+            let chosen = match record.access_config(thread).map_err(storage)? {
+                Some((_, cwd)) if cwd == active.cwd => false,
+                None if crowbar_protocol::lever::AccessMode::parse(&active.mode).is_some()
+                    && record.reminder_access_choice(thread, active.turn).map_err(storage)? =>
+                {
+                    true
+                }
+                _ => return Err(Facts::Withdrawn),
+            };
+            Some(
+                record
+                    .saved_access(thread)
+                    .map_err(storage)?
+                    .next_request(&active.mode, chosen)
+                    .ok_or(Facts::Missing)?,
+            )
+        } else {
+            None
+        };
+        Ok((meta.harness_instance, access))
+    }
+
+    fn resume_reminder(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        let Some(active) = self.turns.working_turn(thread) else {
+            return Vec::new();
+        };
+        let session = self.restored_session(thread, active);
+        let unavailable = session
+            .as_ref()
+            .ok()
+            .and_then(|(instance, _)| self.resolve_send_instance(instance, true, None).err());
+        let facts = if unavailable.is_some() {
+            Facts::Busy
+        } else {
+            session.as_ref().err().copied().unwrap_or(Facts::Current)
+        };
+        let effect = self.reminder_event(thread, turn, Event::Resume(turn), facts);
+        match (effect, session) {
+            (Effect::StartSession, Ok((instance, access))) => {
+                if let Some(active) = self.turns.working_turn_mut(thread) {
+                    active.access = access;
+                }
+                self.restart_session(thread, turn, &instance, log)
+            }
+            (Effect::Defer(reason), _) => {
+                self.defer_reminder_session(thread, reason, log);
+                if let Some(message) = unavailable
+                    .as_ref()
+                    .and_then(|outcome| outcome.reply.as_ref())
+                    .and_then(|reply| reply.refusal_message())
+                {
+                    return self.record().reminder_waiting(thread, turn, message, log);
+                }
+                Vec::new()
+            }
+            _ => self.reminder_blocked(thread, turn, effect, log),
+        }
+    }
+
+    pub(super) fn session_check_failed(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        error: &ProjectError,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let facts = match error {
+            ProjectError::Storage(_) => Facts::Storage,
+            _ => Facts::Withdrawn,
+        };
+        if let Effect::Defer(reason) = self.reminder_event(thread, turn, Event::Resume(turn), facts) {
+            self.defer_reminder_session(thread, reason, log);
+            return Vec::new();
+        }
+        self.fail_turn(thread, turn, error.message().to_owned(), log)
+    }
+
+    fn defer_reminder_session(&mut self, thread: &str, reason: Facts, log: &mut Log) {
+        if reason != Facts::Paused
+            && let Some(active) = self.turns.working_turn_mut(thread)
+        {
+            active.dispatch = TurnDispatch::WaitingToStartAgain {
+                due: Instant::now() + START_AGAIN_AFTER,
+            };
+        }
+        if reason == Facts::Storage {
+            store_failed(log, reason.message());
+        }
+    }
+
     pub(in crate::service) fn start_again(&mut self, now: Instant, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for (thread, turn) in self.turns.starts_due(now) {
-            if self.recorded().assignment_paused(&thread) == Ok(false) {
+            if self
+                .turns
+                .working_turn(&thread)
+                .is_some_and(|active| active.reminder.is_some())
+            {
+                broadcasts.extend(self.resume_reminder(&thread, turn, log));
+            } else if self.recorded().assignment_paused(&thread) == Ok(false) {
                 broadcasts.extend(self.start_turn_again(&thread, turn, log));
             }
         }
@@ -338,23 +572,27 @@ impl Service {
             Err(err) => return self.fail_turn(thread, turn, &err, log),
         }
         let mut broadcasts = self.record().task_changed(thread, turn, log);
+        broadcasts.extend(self.restart_session(thread, turn, &instance, log));
+        broadcasts
+    }
+
+    fn restart_session(&mut self, thread: &str, turn: u64, instance: &str, log: &mut Log) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn_mut(thread) else {
-            return broadcasts;
+            return Vec::new();
         };
         active.dispatch = TurnDispatch::WaitingForInit;
         let folder = active.folder;
-        if let Err(failure) = self.ensure_harness(HarnessKey::Thread(thread.to_owned()), &instance, log) {
-            broadcasts.extend(self.fail_turn(thread, turn, failure, log));
-            return broadcasts;
+        if let Err(failure) = self.ensure_harness(HarnessKey::Thread(thread.to_owned()), instance, log) {
+            return self.fail_turn(thread, turn, failure, log);
         }
         self.note_starting_session_folder(thread, folder);
         if self
             .thread_harness(thread)
             .is_some_and(|harness| harness.is_initialized() && !harness.has_background_archive())
         {
-            broadcasts.extend(self.dispatch_turn(thread, log));
+            return self.dispatch_turn(thread, log);
         }
-        broadcasts
+        Vec::new()
     }
 }
 

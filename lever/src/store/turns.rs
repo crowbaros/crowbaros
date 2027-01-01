@@ -782,15 +782,28 @@ impl Store {
     }
 
     pub(crate) fn mark_turn_stopping(&self, thread: &str, turn: u64) -> Result<(), String> {
-        self.conn
+        let saved = self
+            .conn
             .prepare_cached(
                 "INSERT OR IGNORE INTO meta(key,value)
                  SELECT 'stopping_turn:'||id,'1' FROM turns
                  WHERE thread_id=?1 AND turn_number=?2 AND state='working'",
             )
             .and_then(|mut stmt| stmt.execute(params![thread, turn as i64]))
-            .map(drop)
-            .map_err(|e| format!("could not save the turn’s Stop: {e}"))
+            .map_err(|e| format!("could not save the turn’s Stop: {e}"))?;
+        if saved == 0
+            && self
+                .conn
+                .prepare_cached(
+                    "SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND state='working'
+                     AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=turns.id)",
+                )
+                .and_then(|mut query| query.exists(params![thread, turn as i64]))
+                .map_err(|e| format!("could not verify the turn’s Stop: {e}"))?
+        {
+            return Err("The turn’s Stop was not saved.".into());
+        }
+        Ok(())
     }
 
     pub fn finish_turn(
@@ -803,7 +816,8 @@ impl Store {
     ) -> Result<(), String> {
         self.save_text(Some(thread_id))?;
         let safe_error = error.map(|e| super::strip_base64_png_payloads(e).into_owned());
-        self.conn
+        let saved = self
+            .conn
             .execute(
                 "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3,
                     resume_after=CASE WHEN resume_after IS NOT NULL AND NOT EXISTS (
@@ -821,6 +835,9 @@ impl Store {
                 ],
             )
             .map_err(|e| format!("could not finish turn: {e}"))?;
+        if saved == 0 && self.turn_state(thread_id, turn_number)? == Some(TurnState::Working) {
+            return Err("The turn’s ending was not saved.".into());
+        }
         // Only autonomous turn completions/failures mark the thread unread.
         if matches!(state, TurnState::Done | TurnState::Failed) {
             self.conn
@@ -973,8 +990,8 @@ impl Store {
             .map_err(|e| format!("could not read subagent session ID row: {e}"))
     }
 
-    /// Ends working turns and subagents as stopped when asked, interrupted
-    /// otherwise, and returns the affected `(thread_id, turn_number)` pairs.
+    /// Ends non-resumable working turns and subagents as stopped when asked,
+    /// interrupted otherwise, and returns the affected `(thread_id, turn_number)` pairs.
     pub fn interrupt_all_working(&self, now: i64) -> Result<Vec<(String, u64)>, String> {
         self.save_text(None)?;
         super::schema::recover_tasks(&self.conn, now)?;
@@ -982,7 +999,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT thread_id, turn_number FROM turns WHERE state = 'working'
-                      AND id NOT IN (SELECT turn_id FROM held_access) ORDER BY id ASC",
+                      AND id NOT IN (SELECT turn_id FROM resumable_turns) ORDER BY id ASC",
             )
             .map_err(|e| format!("could not prepare working turns query: {e}"))?;
         let rows = stmt
@@ -2118,10 +2135,14 @@ impl Store {
 
     /// Whether a thread already has a note with this text.
     pub fn has_note(&self, thread_id: &str, plain_text: &str) -> Result<bool, String> {
+        self.has_note_on_turn(thread_id, None, plain_text)
+    }
+
+    pub(crate) fn has_note_on_turn(&self, thread: &str, turn: Option<u64>, text: &str) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM notes WHERE thread_id = ?1 AND plain_text = ?2)",
-                params![thread_id, plain_text],
+                "SELECT EXISTS(SELECT 1 FROM notes WHERE thread_id=?1 AND plain_text=?2 AND (?3 IS NULL OR turn_number=?3))",
+                params![thread, text, turn.map(|number| number as i64)],
                 |r| r.get(0),
             )
             .map_err(|e| format!("could not look for a note: {e}"))
@@ -2260,9 +2281,11 @@ impl Store {
             .map_err(|e| format!("could not insert request: {e}"))?;
         if let Some(binding) = binding {
             self.conn
-                .execute(
-                    "INSERT INTO meta(key,value) VALUES('held_access:'||?1,?2)",
+                .query_row(
+                    "INSERT INTO meta(key,value)
+                     SELECT 'held_access:'||id,?2 FROM requests WHERE id=?1 AND state='waiting' RETURNING key",
                     params![id, binding],
+                    |_| Ok(()),
                 )
                 .map_err(|e| format!("could not keep the message: {e}"))?;
         }
@@ -2308,7 +2331,10 @@ impl Store {
             .conn
             .execute(
                 "UPDATE requests SET state = ?1, answer = ?2, questions = COALESCE(?4, questions) \
-                 WHERE id = ?3 AND state = 'waiting'",
+                 WHERE id = ?3 AND state = 'waiting'
+                   AND (?1<>'withdrawn' OR kind<>'choose-access' OR NOT EXISTS (
+                     SELECT 1 FROM unsent_reminders u
+                     WHERE u.thread_id=requests.thread_id AND u.turn_number=requests.turn_number))",
                 params![state.as_str(), answer, request_id, questions],
             )
             .map_err(|e| format!("could not end request: {e}"))?;

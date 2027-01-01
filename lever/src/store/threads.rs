@@ -41,6 +41,7 @@ pub(crate) use returns::ResultRead;
 use super::Store;
 use super::records::*;
 use crate::harness::{ImportedAct, SessionHistory, Switches};
+use crate::project::ProjectError;
 use crate::sys;
 use crowbar_protocol::lever::{
     AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy, TaskHistory,
@@ -1543,19 +1544,29 @@ impl Store {
                 return Err("The scheduled session no longer matches its saved owner.".into());
             }
             for id in threads {
+                self.retire_reminder_session(&id)?;
                 self.mark_handoff_in_transaction(&id, HandoffKind::Harness, None)?;
-                self.conn
+                let saved = self
+                    .conn
                     .execute(
                         "UPDATE threads SET harness_session_id = NULL, access_session_id = NULL WHERE id = ?1",
                         [id],
                     )
                     .map_err(|e| format!("could not retire the scheduled session: {e}"))?;
+                if saved != 1 {
+                    return Err("Could not retire the scheduled session.".into());
+                }
             }
             Ok(())
         })
     }
 
-    pub(crate) fn check_session_resume(&self, instance: &str, key: Option<&str>, session: &str) -> Result<(), String> {
+    pub(crate) fn check_session_resume(
+        &self,
+        instance: &str,
+        key: Option<&str>,
+        session: &str,
+    ) -> Result<(), ProjectError> {
         let retired: bool = self
             .conn
             .query_row(
@@ -1564,9 +1575,11 @@ impl Store {
                 params![session, instance, key],
                 |row| row.get(0),
             )
-            .map_err(|e| format!("could not check the session before resuming: {e}"))?;
+            .map_err(|e| ProjectError::Storage(format!("could not check the session before resuming: {e}")))?;
         if retired {
-            return Err("This session has scheduled jobs that must not start again.".into());
+            return Err(ProjectError::Refused(
+                "This session has scheduled jobs that must not start again.",
+            ));
         }
         Ok(())
     }
@@ -1715,12 +1728,16 @@ impl Store {
             kind
         };
         let next_from = from_harness.map(str::to_string).or(cur_from);
-        self.conn
+        let saved = self
+            .conn
             .execute(
                 "UPDATE threads SET needs_handoff = 1, handoff_kind = ?1, handoff_from_harness = ?2 WHERE id = ?3",
                 params![next_kind.as_str(), next_from, thread_id],
             )
             .map_err(|e| format!("could not mark thread handoff needed: {e}"))?;
+        if saved != 1 {
+            return Err("Could not save the thread’s history handoff.".into());
+        }
         Ok(())
     }
 
@@ -1982,7 +1999,7 @@ impl Store {
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
         self.all_or_none("commit thread move", || {
-            self.check_session_resume(commit.new_instance, commit.new_continuation_key, commit.new_session_id)?;
+            self.check_session_resume(commit.new_instance, commit.new_continuation_key, commit.new_session_id).map_err(|error| error.message().to_owned())?;
             let existing: Option<(bool, Option<String>, Option<String>)> = self
                 .conn
                 .query_row(
@@ -3289,6 +3306,31 @@ impl Store {
         self.save_access(child, &SavedAccess::begun(baseline.as_deref()))
     }
 
+    pub(in crate::store) fn save_effective_mode(
+        &self,
+        thread_id: &str,
+        mode: &str,
+        configured: Option<&str>,
+        cwd: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<(), String> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3, \
+                     access_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
+                     access_session_id = CASE WHEN ?2 IS NOT NULL THEN ?5 END, \
+                     baseline = ?2, baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
+                     mode_named = 0 WHERE id = ?4",
+                params![mode, configured, cwd, thread_id, session],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed != 1 {
+            return Err("Could not save the thread’s access.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_effective_access(
         &self,
         thread_id: &str,
@@ -3305,22 +3347,13 @@ impl Store {
             if let Some((before, now)) = before.and_then(AccessMode::parse).zip(AccessMode::parse(configured)) {
                 self.keep_side_choice(thread_id, before, now)?;
             }
-            self.conn
-                .execute(
-                    "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3, \
-                     access_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
-                     access_session_id = CASE WHEN ?2 IS NOT NULL THEN ?5 END, \
-                     baseline = ?2, baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
-                     mode_named = 0 WHERE id = ?4",
-                    params![
-                        mode,
-                        confirmed.then_some(configured),
-                        confirmed.then_some(cwd),
-                        thread_id,
-                        session
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
+            self.save_effective_mode(
+                thread_id,
+                mode,
+                confirmed.then_some(configured),
+                confirmed.then_some(cwd),
+                session,
+            )?;
             if let Some(source) = source.filter(|s| confirmed && (mode == configured || s.0.is_none())) {
                 self.record_access_source(thread_id, source)?;
             } else {
@@ -3404,7 +3437,11 @@ impl Store {
     fn keep_chosen_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.set_thread_mode(thread_id, mode, now)?;
         self.conn
-            .execute("UPDATE threads SET mode_named=1 WHERE id=?1", [thread_id])
+            .query_row(
+                "UPDATE threads SET mode_named=1 WHERE id=?1 AND mode=?2 RETURNING id",
+                params![thread_id, mode],
+                |_| Ok(()),
+            )
             .map_err(|e| format!("could not keep the chosen mode: {e}"))?;
         self.independent_access_choice(thread_id, mode)?;
         self.forget_side_choice(thread_id)?;
@@ -3552,7 +3589,8 @@ impl Store {
         }
 
         for instance in &effective_peers {
-            self.check_session_resume(instance, effective_ck, session_id)?;
+            self.check_session_resume(instance, effective_ck, session_id)
+                .map_err(|error| error.message().to_owned())?;
         }
 
         {

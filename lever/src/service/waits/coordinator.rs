@@ -142,6 +142,14 @@ pub(in super::super) struct WaitCoordinator {
     pub(super) machine: MachineEvents,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl super::super::Service {
+    pub fn wait_baseline_before_event_for_test(&mut self, thread: &str) -> Option<u64> {
+        self.waits.alloc_seq();
+        self.waits.turn_start_seq.get(thread).copied()
+    }
+}
+
 impl WaitCoordinator {
     /// The sequence number the next event gets, less one: an event that comes
     /// after now has a higher one.

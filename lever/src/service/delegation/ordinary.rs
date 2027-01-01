@@ -28,6 +28,10 @@ impl Giving<'_> {
     }
 }
 
+fn reminder_changed() -> RequestOutcome {
+    refused("The reminder’s session, folder or access changed. Nothing was sent.")
+}
+
 fn assignment_access<T>(checked: Result<T, RequestOutcome>) -> Result<AssignmentAccess, String> {
     match checked {
         Ok(_) => Ok(AssignmentAccess::Current),
@@ -76,7 +80,7 @@ impl Service {
             .filter(|instance| instance.enabled)
             .ok_or_else(|| refused(UNCONFIRMED))?;
         if !sides::known(&parent.mode)
-            || !thread_access::live_session(self, thread, parent)
+            || !thread_access::checked_live_session(self, thread, parent).map_err(storage)?
             || !self
                 .access_confirmed(thread, instance.kind, &parent.cwd)
                 .map_err(storage)?
@@ -114,7 +118,66 @@ impl Service {
             .slot_instance_id(&crate::service::HarnessKey::Thread(child.into()))
             .ok_or_else(changed)?;
         let assigned = self.verify_delegate_access(child, active, &instance, folders, result)?;
-        let harness = self.thread_harness(child).ok_or_else(changed)?;
+        self.confirmed_prompt_session(child, active, assigned, changed)
+    }
+
+    pub(in crate::service) fn verified_attached_reminder(
+        &self,
+        child: &str,
+        active: &crate::service::turns::WorkingTurn,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<String, RequestOutcome> {
+        let session = self.verified_delegate_session(child, active.into(), folders, result)?;
+        let meta = self
+            .recorded()
+            .meta(child)
+            .map_err(storage)?
+            .ok_or_else(reminder_changed)?;
+        if meta.working_turn != Some(active.turn)
+            || meta.cwd != active.cwd
+            || meta.has_pending_move()
+            || self.configured_access(&meta.harness_instance)
+                && !self.recorded().source_access(child, &active.cwd).map_err(storage)?
+            || !thread_access::checked_live_session(self, child, &meta).map_err(storage)?
+        {
+            return Err(reminder_changed());
+        }
+        Ok(session)
+    }
+
+    pub(in crate::service) fn verified_promoted_reminder(
+        &self,
+        child: &str,
+        active: &crate::service::turns::WorkingTurn,
+        result: &ProjectResult,
+    ) -> Result<String, RequestOutcome> {
+        let assigned = active.reminder.as_ref().ok_or_else(reminder_changed)?.owner.child.turn;
+        let folder = result.folder().ok_or_else(reminder_changed)?;
+        self.delegate_directory(Some(child), &active.cwd, result)?;
+        let session = self.confirmed_prompt_session(child, active.into(), assigned, reminder_changed)?;
+        self.checked_task_recipient(
+            child,
+            active,
+            &session,
+            folder,
+            TaskEvidence::PromotedReminder(active.turn),
+        )
+        .map_err(|error| match error {
+            super::ProjectError::Storage(message) => storage(message),
+            _ => reminder_changed(),
+        })?;
+        Ok(session)
+    }
+
+    fn confirmed_prompt_session(
+        &self,
+        child: &str,
+        active: DelegateSession<'_>,
+        assigned: u64,
+        changed: impl Fn() -> RequestOutcome,
+    ) -> Result<String, RequestOutcome> {
+        let harness = self.thread_harness(child).ok_or_else(&changed)?;
         let session = harness.session_for_thread(child).ok_or_else(changed)?;
         if harness.thread_for_session(session) != Some(child)
             || harness.is_subagent_session(session)

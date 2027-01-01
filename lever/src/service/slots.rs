@@ -2296,6 +2296,13 @@ impl Service {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn context_usage_fresh_for_test(&self, thread: &str) -> bool {
+        self.harnesses
+            .context(&HarnessKey::Thread(thread.into()))
+            .is_some_and(LiveContext::usage_fresh_for_test)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn advance_quiet_for_test(&mut self, thread: &str, elapsed: Duration) -> Option<()> {
         let key = HarnessKey::Thread(thread.into());
         let slot = self.harnesses.slots.get_mut(&key)?;

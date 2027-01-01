@@ -193,6 +193,7 @@ pub(in super::super) enum AutomaticCopy {
 
 #[derive(PartialEq, Eq)]
 pub(in super::super) struct AutomaticStart {
+    pub(in super::super) reminder: Option<crate::service::reminder::Check>,
     pub(in super::super) thread: String,
     pub(in super::super) instance: String,
     pub(in super::super) cwd: String,
@@ -497,6 +498,7 @@ pub(in super::super) enum ProjectCheck {
         folders: FolderRules,
     },
     Prompt {
+        reminder: Option<crate::service::reminder::Check>,
         child: String,
         turn: u64,
         folders: FolderRules,
@@ -1722,6 +1724,63 @@ impl Service {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_reminder_admission_for_test(&mut self, thread: &str) -> Option<impl FnOnce(&mut Self) + use<>> {
+        let job = self.instances.projects.iter_mut().find(|job| {
+            matches!(&job.request, Some((_, ProjectCheck::Automatic { start, .. })) if start.thread == thread && start.reminder.is_some())
+        })?;
+        let result = job.result.recv_timeout(FOLDER_CHECK_TIME).ok()?;
+        let (send, receiver) = mpsc::channel();
+        job.result = receiver;
+        Some(move |_: &mut Self| {
+            let _ = send.send(result);
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn hold_reminder_result_for_test(
+        &mut self,
+        thread: &str,
+    ) -> Option<(ProjectCheck, ProjectResult, impl FnMut(&mut Self) + use<>)> {
+        let job = self.instances.projects.iter_mut().find(|job|
+            matches!(&job.request, Some((_, ProjectCheck::Prompt { child, reminder: Some(_), .. })) if child == thread)
+        )?;
+        let (
+            _,
+            ProjectCheck::Prompt {
+                child,
+                turn,
+                folders,
+                reminder: Some(check),
+                ..
+            },
+        ) = job.request.as_ref()?
+        else {
+            return None;
+        };
+        let (child, turn, check) = (child.clone(), *turn, *check);
+        let folders = FolderRules {
+            cwd: folders.cwd.clone(),
+            rules: folders.rules.clone(),
+            revision: folders.revision,
+        };
+        let result = job.result.recv_timeout(FOLDER_CHECK_TIME).ok()?;
+        let (hold, receiver) = mpsc::channel();
+        job.result = receiver;
+        let mut hold = Some(hold);
+        let prompt = ProjectCheck::Prompt {
+            child,
+            turn,
+            folders,
+            reminder: Some(check),
+            needs_checked_folder: false,
+        };
+        Some((prompt, result, move |service: &mut Self| {
+            hold.take();
+            service.instances.projects.retain(|job| !matches!(&job.request, Some((_, ProjectCheck::Prompt { reminder: Some(id), .. })) if *id == check));
+        }))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn hold_prompt_folder_for_test(&mut self, thread: &str) -> Option<impl FnOnce(&mut Self) + use<>> {
         let projects = &mut self.instances.projects;
         let index = projects
@@ -1977,7 +2036,7 @@ impl Service {
             return error_outcome(
                 match &check {
                     ProjectCheck::Folders(_) | ProjectCheck::Destination { .. } => ErrorCode::ProjectError,
-                    ProjectCheck::Fleet { .. } => ErrorCode::Working,
+                    ProjectCheck::Fleet { .. } | ProjectCheck::Prompt { reminder: Some(_), .. } => ErrorCode::Working,
                     ProjectCheck::Assign(check) if check.incoming.is_some() => ErrorCode::Working,
                     _ => ErrorCode::Refused,
                 },
@@ -2040,11 +2099,14 @@ impl Service {
                 });
             }
         }
+        let reminder = matches!(check, ProjectCheck::Prompt { reminder: Some(_), .. });
         let parent_roots = if parents.is_empty() {
             None
         } else {
-            let Ok(roots) = self.recorded().reserved_project_folders() else {
-                return failed();
+            let roots = match self.recorded().reserved_project_folders() {
+                Ok(roots) => roots,
+                Err(error) if reminder => return error_outcome(error.code(), error.message()),
+                Err(_) => return failed(),
             };
             self.catalog_needs_folder(&roots).then_some(roots)
         };
@@ -2092,6 +2154,7 @@ impl Service {
                 ..
             } => match self.recorded().reserved_project_folders() {
                 Ok(roots) => (*needs_checked_folder || self.catalog_needs_folder(&roots)).then(|| (cwd.clone(), roots)),
+                Err(error) if reminder => return error_outcome(error.code(), error.message()),
                 Err(_) => return failed(),
             },
             ProjectCheck::Capability(check)

@@ -2366,6 +2366,9 @@ impl Service {
         requested_instance: bool,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let Err(message) = self.record().save_before_access_choice(thread_id) {
+            return error_outcome(ErrorCode::StorageError, message);
+        }
         if let Err(outcome) = self.check_model_offer(instance_id, catalog, model) {
             return outcome;
         }
@@ -2606,7 +2609,9 @@ impl Service {
         mode: &str,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.record().save_endings();
+        if let Err(message) = self.record().save_before_access_choice(thread_id) {
+            return error_outcome(ErrorCode::StorageError, message);
+        }
         let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {

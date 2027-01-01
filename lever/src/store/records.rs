@@ -60,12 +60,6 @@ pub(crate) struct StoppedGroupInputs {
     pub waits: Vec<super::WaitRecord>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct AssignedTurn {
-    pub task: String,
-    pub child: TaskChild,
-}
-
 pub(crate) struct InputOwner {
     pub task: String,
     pub group: String,
@@ -74,6 +68,7 @@ pub(crate) struct InputOwner {
     pub stopped: bool,
     pub open: bool,
     pub interrupted_on_hold: bool,
+    pub superseded: bool,
     pub stops_with_task: bool,
     pub stops_with_parent_turn: bool,
 }
@@ -210,7 +205,15 @@ pub(crate) enum PostResult {
     Refused(&'static str),
 }
 
+pub(crate) struct RecoveringReminder {
+    pub(crate) thread: String,
+    pub(crate) turn: u64,
+    pub(crate) request: Option<String>,
+}
+
 pub(crate) enum TaskEvidence<'a> {
+    PromotedReminder(u64),
+    ReminderHandoff { task: &'a str, assigned: u64 },
     Assignment(u64),
     Handoff(u64),
     Report(u64),

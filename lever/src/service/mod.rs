@@ -36,6 +36,7 @@ mod proposed;
 mod queue;
 mod record;
 mod record_parts;
+mod reminder;
 mod requests;
 mod retry;
 mod root_asks;
@@ -838,7 +839,7 @@ impl Service {
     }
 
     fn build(
-        store: Store,
+        mut store: Store,
         instances: instances::InstanceCoordinator,
         harness_factory: Box<dyn HarnessFactory>,
         discovery: DiscoveryCoordinator,
@@ -864,6 +865,7 @@ impl Service {
                 let _ = catalog.verify(&store, inst, version);
             }
         }
+        let turns = TurnTracker::recovering(store.take_recovering_reminders());
         let mut service = Self {
             store,
             instances,
@@ -878,7 +880,7 @@ impl Service {
             stop_timeout,
             wake_quiet,
             in_harness_batch: None,
-            turns: TurnTracker::default(),
+            turns,
             discovery,
             catalog,
             journal: WriteBehindJournal::default(),
@@ -903,7 +905,7 @@ impl Service {
         for delegate in service.store.attached_delegates().unwrap_or_default() {
             service.turns.remember_delegate(delegate);
         }
-        service.restore_access_choices();
+        service.restore_unsent_turns();
         service.restore_queued_work();
         service
     }

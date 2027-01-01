@@ -3572,6 +3572,106 @@ fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
 }
 
 #[test]
+fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
+    let store = three_assignments_with_queued_questions();
+    store
+        .conn
+        .execute_batch(
+            "DELETE FROM queued WHERE thread_id='one';
+             UPDATE tasks SET limited_to='parent' WHERE id='first';
+             INSERT INTO waits(id,thread_id,kind,spec,what,created_at,pending,reminder_task)
+             VALUES ('later','one','time','{}','Read again',11,'{}','first');
+             INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
+        )
+        .unwrap();
+    store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+    let wait = store.wait("later").unwrap().unwrap();
+    let target = store.reminder_assignment(&wait).unwrap().unwrap();
+    assert!(store.begin_wait_turn(&wait, "Read again", 13).is_err());
+    store
+        .conn
+        .execute_batch(
+            "UPDATE threads SET needs_handoff=1 WHERE id='one';
+         DELETE FROM meta WHERE key='wait_source:later';",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.reminder_assignment(&wait).unwrap(),
+        Some(super::ReminderTarget::Withdrawn)
+    ));
+    assert!(store.begin_wait_turn(&wait, "Read again", 13).is_err());
+    store
+        .conn
+        .execute_batch(
+            "UPDATE threads SET needs_handoff=0 WHERE id='one';
+         INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
+        )
+        .unwrap();
+    let super::ReminderTarget::Assigned { owner, .. } = &target else {
+        panic!("The original assignment must be current");
+    };
+    let owner = owner.clone();
+    let mut other = owner.clone();
+    other.task = "second".into();
+    let changed = super::ReminderTarget::Assigned {
+        owner: other.clone(),
+        independent: false,
+        pause_revision: None,
+    };
+    let claim = |target: &super::ReminderTarget| store.begin_reminder_turn(&wait, "Read again", 13, target, None);
+    assert!(claim(&changed).is_err());
+    for (independent, pause_revision) in [(true, None), (false, Some(1))] {
+        assert!(
+            claim(&super::ReminderTarget::Assigned {
+                owner: owner.clone(),
+                independent,
+                pause_revision,
+            })
+            .is_err()
+        );
+    }
+    let turn = claim(&target).unwrap();
+    assert!(claim(&target).is_err());
+    let dispatch = |owner, wait| store.begin_reminder_dispatch("one", turn, owner, wait, false).unwrap();
+    assert!(!dispatch(&other, "later"));
+    assert!(!dispatch(&owner, "earlier"));
+    store.conn.execute_batch(
+        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,within_task)
+         VALUES ('nested','folder','two',1,'next','hash','collecting',11,'second');
+         UPDATE tasks SET group_id='nested' WHERE id='first';
+         UPDATE tasks SET replaced_turn=1 WHERE id='second';",
+    ).unwrap();
+    assert!(!dispatch(&owner, "later"));
+    store
+        .conn
+        .execute_batch(
+            "UPDATE tasks SET replaced_turn=NULL WHERE id='second';
+         INSERT INTO meta(key,value) VALUES('task_retry:second','third');",
+        )
+        .unwrap();
+    assert!(!dispatch(&owner, "later"));
+    store
+        .conn
+        .execute("DELETE FROM meta WHERE key='task_retry:second'", [])
+        .unwrap();
+    assert!(dispatch(&owner, "later"));
+    assert!(!dispatch(&owner, "later"));
+    let receipt = |owner, wait| {
+        store.reminder_receipt("one", turn, owner, wait).unwrap();
+        store
+            .conn
+            .query_row("SELECT prompted FROM turns WHERE origin='wait'", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    };
+    assert!(!receipt(&other, "later"));
+    assert!(!receipt(&owner, "earlier"));
+    assert!(receipt(&owner, "later"));
+    discard(store);
+}
+
+#[test]
 fn group_stop_holds_a_reminder_before_its_cancelled_assignment_settles() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
@@ -3861,7 +3961,7 @@ fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     store.conn.execute_batch(
-        "WITH reasons(held) AS (VALUES (NULL),('moved'),('too-often'),('stop'),('passed'),('goal-note'))
+        "WITH reasons(held) AS (VALUES (NULL),('moved'),('too-often'),('stop'),('passed'),('goal-note'),('assignment-changed'))
          INSERT INTO waits (id,thread_id,kind,spec,what,held,created_at)
          SELECT id||coalesce(held,'later'), child_thread, 'time','{}','Read again',held,11
          FROM tasks CROSS JOIN reasons;

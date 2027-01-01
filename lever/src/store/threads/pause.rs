@@ -230,7 +230,8 @@ impl Store {
                  SELECT g.id,g.parent_thread,g.parent_turn,t.child_thread,t.child_turn,
                         EXISTS (SELECT 1 FROM stopped_assignments s WHERE s.id=t.id AND (o.stops_with_task OR s.by_group)),
                         t.ended_at IS NULL,t.state='interrupted' AND g.delivery='held',o.stops_with_task,
-                        g.stops_with_parent_turn,t.id
+                        g.stops_with_parent_turn,t.id,
+                        t.replaced_turn IS NOT NULL OR EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id)
                  FROM owners o JOIN tasks t ON t.id=o.id JOIN reports g ON g.id=t.group_id",
             )
             .and_then(|mut query| {
@@ -252,6 +253,7 @@ impl Store {
                             stops_with_task: row.get(8)?,
                             stops_with_parent_turn: row.get(9)?,
                             task: row.get(10)?,
+                            superseded: row.get(11)?,
                         })
                     })?
                     .collect()

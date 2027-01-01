@@ -87,26 +87,30 @@ pub(super) fn live_mode(service: &Service, thread: &str, meta: &ThreadMeta) -> b
 }
 
 pub(super) fn live_session(service: &Service, thread: &str, meta: &ThreadMeta) -> bool {
+    checked_live_session(service, thread, meta).unwrap_or(false)
+}
+
+pub(super) fn checked_live_session(service: &Service, thread: &str, meta: &ThreadMeta) -> Result<bool, String> {
     let Some(harness) = service.thread_harness(thread) else {
-        return meta.working_turn.is_none();
+        return Ok(meta.working_turn.is_none());
     };
     let Some(instance) = service.task_slot(thread) else {
-        return false;
+        return Ok(false);
     };
     if instance != meta.harness_instance {
-        return false;
+        return Ok(false);
     }
     let Some(sid) = harness.session_for_thread(thread) else {
-        return meta.working_turn.is_none();
+        return Ok(meta.working_turn.is_none());
     };
-    meta.harness_session_id.as_deref() == Some(sid)
+    Ok(meta.harness_session_id.as_deref() == Some(sid)
         && meta.session_instance.as_ref() == Some(&meta.harness_instance)
         && harness.thread_for_session(sid) == Some(thread)
         && !harness.is_subagent_session(sid)
         && harness.session_current_mode(sid) == Some(meta.mode.as_str())
         && !service.session_disputed(instance, sid)
         && !service.session_owned_or_loading_elsewhere(instance, thread, sid)
-        && service.task_session_available(instance, thread, sid)
+        && service.check_task_session(instance, thread, sid)?)
 }
 
 pub(super) fn writable_mode(mode: &str) -> bool {
