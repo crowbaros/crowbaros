@@ -3650,12 +3650,13 @@ Apply these rules at each step of a
   retry any pending turn Stop writes for that thread, including the
   write for a prompt restored after a report.
   The [session](../lever/src/service/turns/launches.rs) remembers the
-  scope of each cancellation by turn. Record a numbered request
-  covered by an earlier Stop even while the parent is still finishing.
+  scope of each cancellation by turn. Keep a numbered request even
+  when it can reach only a helper. A shared parent interrupt covers
+  the request in either order, even while the parent is finishing.
+  An interrupt aimed at another prompt alone does not count.
   A whole-thread Stop also covers the confirmed turns of the helpers
-  it stops, even if the person selected one of them first. A Stop of
-  the latest turn alone cannot cover a helper it spares.
-  An unrelated prompt with no Stop cannot supply that coverage.
+  it stops. Stopping the latest turn alone leaves an older helper
+  that the person has not selected free to keep working.
   Stopping a single prompt or report still allows a later Stop of the
   whole session. A session Stop covers both the report and its waiting
   prompt. Either can finish first.

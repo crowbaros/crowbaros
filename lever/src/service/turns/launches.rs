@@ -10,7 +10,7 @@ pub(super) enum ParentStop {
 #[derive(Default)]
 pub(super) struct SessionLaunches {
     cancelled: Option<ParentStop>,
-    cancelled_turns: HashMap<u64, ParentStop>,
+    parent_stops: HashMap<u64, Option<ParentStop>>,
     pub(super) root: Option<u64>,
     calls: HashMap<u64, LaunchSender>,
     runs: HashMap<u64, Source>,
@@ -48,9 +48,9 @@ impl Source {
 impl SessionLaunches {
     pub(super) fn reset_parent(&mut self, turn: Option<u64>) {
         if let Some(turn) = turn {
-            self.cancelled_turns.remove(&turn);
+            self.parent_stops.remove(&turn);
         } else {
-            self.cancelled_turns.clear();
+            self.parent_stops.clear();
         }
         self.root = turn;
         self.cancelled = None;
@@ -60,21 +60,31 @@ impl SessionLaunches {
         if let Some(prompt) = restored {
             self.root = Some(prompt);
         }
-        if restored.is_some_and(|turn| self.cancelled_turns.get(&turn) == Some(&ParentStop::Session)) {
-            self.cancelled = Some(ParentStop::Session);
+        if restored.and_then(|turn| self.parent_stops.get(&turn).copied().flatten()) == Some(ParentStop::Session) {
+            self.share_interrupt(ParentStop::Session);
         } else if !held {
             self.cancelled = None;
         }
     }
 
     pub(super) fn prompt_cancelled(&mut self, turn: u64) {
-        self.cancelled_turns.entry(turn).or_insert(ParentStop::Turn);
+        self.parent_stops
+            .entry(turn)
+            .or_default()
+            .get_or_insert(ParentStop::Turn);
     }
 
     pub(super) fn remember_coverage(&mut self, turn: u64) -> Option<ParentStop> {
-        let scope = self.cancelled.max(self.cancelled_turns.get(&turn).copied())?;
-        self.cancelled_turns.insert(turn, scope);
-        Some(scope)
+        let scope = self.parent_stops.entry(turn).or_default();
+        *scope = self.cancelled.max(*scope);
+        *scope
+    }
+
+    fn share_interrupt(&mut self, scope: ParentStop) {
+        self.cancelled = Some(scope);
+        for requested in self.parent_stops.values_mut() {
+            requested.get_or_insert(scope);
+        }
     }
 
     pub(super) fn cancel_parent(
@@ -93,14 +103,14 @@ impl SessionLaunches {
             return None;
         }
         if let Some(turn) = turn {
-            self.cancelled_turns.insert(turn, requested);
+            self.parent_stops.insert(turn, Some(requested));
         }
         if requested == ParentStop::Session {
             for recipient in self.root.into_iter().chain(waiting) {
-                self.cancelled_turns.insert(recipient, requested);
+                self.parent_stops.insert(recipient, Some(requested));
             }
         }
-        self.cancelled = Some(requested);
+        self.share_interrupt(requested);
         Some(requested)
     }
 
