@@ -1588,15 +1588,20 @@ impl ClaudeHarness {
 
                     let is_new = self.emitted_tool_ids.insert(call_id.clone());
                     if is_new
-                        && self.main_session_works()
                         && !self.stop_requested
                         && let Some(tool) = crowbar_mcp_tool_name(name)
-                        && (matches!(
-                            tool,
+                        && match tool {
+                            crate::mcp::TOOL_SET_WAIT => {
+                                input["on"] == "time"
+                                    && (child_task.is_some() || self.main_session_works())
+                                    && caller::main_only(&value["message"])
+                                    && caller::main_only(block)
+                            }
                             crate::mcp::TOOL_REQUEST_SECRET
-                                | crate::mcp::TOOL_REQUEST_THREAD
-                                | crate::mcp::TOOL_KEEP_NOTE
-                        ) || crate::mcp::names_read_caller(tool, &input))
+                            | crate::mcp::TOOL_REQUEST_THREAD
+                            | crate::mcp::TOOL_KEEP_NOTE => self.main_session_works(),
+                            _ => self.main_session_works() && crate::mcp::names_read_caller(tool, &input),
+                        }
                         && let Some(session) = self.thread_to_session.get(&thread_id)
                         && child_task.as_ref().is_none_or(|task| {
                             self.task_to_thread

@@ -194,6 +194,58 @@ fn tool(id: &str, name: &str, input: Value) -> Value {
 }
 
 #[test]
+fn a_timer_needs_the_observed_call_and_arguments_on_the_current_turn() {
+    let input = json!({"on":"time","in_minutes":30,"note":"Check the draft."});
+    let timer = |id: &str| tool(id, "mcp__crowbar__set_wait", input.clone());
+    let owner = |h: &ClaudeHarness, id: Option<&str>, args: &Value| {
+        h.request_call_session("t", id, "set_wait", args).map(str::to_owned)
+    };
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    assert_eq!(owner(&h, Some("call"), &input), None);
+    heard(&mut h, timer("call"));
+    assert_eq!(owner(&h, Some("call"), &input).as_deref(), Some("s"));
+    assert_eq!(owner(&h, None, &input), None);
+    let mut changed = input.clone();
+    changed["in_minutes"] = json!(90);
+    assert_eq!(owner(&h, Some("call"), &changed), None);
+    heard(&mut h, result("call", Value::Null));
+    assert_eq!(owner(&h, Some("call"), &input), None);
+    heard(&mut h, timer("call"));
+    assert_eq!(owner(&h, Some("call"), &input), None);
+    for n in 1..=9 {
+        let id = format!("other-{n}");
+        heard(&mut h, other(timer(&id), n));
+        assert_eq!(owner(&h, Some(&id), &input), None, "{n}");
+    }
+}
+
+#[test]
+fn a_helper_call_has_its_own_session_after_the_main_turn_ends() {
+    let mut h = idle_claude();
+    heard(
+        &mut h,
+        json!({"type":"system","subtype":"task_started","task_id":"helper","tool_use_id":"launch",
+            "task_type":"local_agent","is_backgrounded":true}),
+    );
+    let args = json!({"on":"time","at":"07:00","note":"Check the draft."});
+    let mut call = tool("timer", "mcp__crowbar__set_wait", args.clone());
+    call["parent_tool_use_id"] = json!("launch");
+    heard(&mut h, call);
+    let owner = |h: &ClaudeHarness| {
+        h.request_call_session("t", Some("timer"), "set_wait", &args)
+            .map(str::to_owned)
+    };
+    assert_eq!(owner(&h).as_deref(), Some("helper"));
+    heard(
+        &mut h,
+        json!({"type":"system","subtype":"task_notification","task_id":"helper","tool_use_id":"launch",
+            "status":"completed"}),
+    );
+    assert_eq!(owner(&h), None);
+}
+
+#[test]
 fn a_recurring_job_stays_pending_until_its_last_scheduled_turn() {
     let mut h = idle_claude();
     send(&mut h, 1);

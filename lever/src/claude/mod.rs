@@ -948,10 +948,12 @@ impl Harness for ClaudeHarness {
         tool: &str,
         arguments: &Value,
     ) -> Option<&'a str> {
-        if self.stop_requested || !self.main_session_works() || self.active_thread_id() != Some(thread) {
+        if self.stop_requested || self.active_thread_id() != Some(thread) {
             return None;
         }
-        self.caller.request_session(evidence?, tool, arguments)
+        let owner = self.caller.request_session(evidence?, tool, arguments)?;
+        (self.main_session_works() || crate::mcp::is_time_wait(tool, arguments) && self.is_subagent_session(owner))
+            .then_some(owner)
     }
 
     fn ordinary_read_session<'a>(&'a self, thread: &str, evidence: &'a str, arguments: &Value) -> Option<&'a str> {

@@ -97,6 +97,8 @@ enum Step {
     },
     #[serde(rename = "permission_mode")]
     PermissionMode { mode: String },
+    #[serde(rename = "from_background")]
+    FromBackground { task_id: String, steps: Vec<Step> },
     #[serde(rename = "subagent")]
     Subagent {
         task_id: String,
@@ -1139,6 +1141,17 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
             }
             Step::PermissionMode { mode } => {
                 emit(out, &json!({"type":"system","subtype":"status","permissionMode":mode}));
+            }
+            Step::FromBackground { task_id, steps } => {
+                let call = lock
+                    .lock()
+                    .unwrap()
+                    .background
+                    .iter()
+                    .find(|work| work.agent && work.task_id == *task_id)
+                    .and_then(|work| work.tool_use_id.clone())
+                    .expect("running background agent");
+                execute_steps(ctx, steps, Some(&call), Some(task_id));
             }
             Step::Subagent {
                 task_id,

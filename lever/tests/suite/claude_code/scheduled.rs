@@ -149,6 +149,99 @@ fn a_background_report_schedules_jobs_only_for_the_person() {
 }
 
 #[test]
+fn a_delegates_report_helper_cannot_schedule_during_a_personal_turn() {
+    timers_from_an_earlier_helper(false);
+}
+
+#[test]
+fn a_personal_helper_can_schedule_during_a_delegates_report() {
+    timers_from_an_earlier_helper(true);
+}
+
+fn timers_from_an_earlier_helper(personal_helper: bool) {
+    let dir = TempDir::new();
+    let ready = dir.0.join("report");
+    let timer = |id: &str| {
+        json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"set_wait",
+            "arguments":{"on":"time","every_minutes":30,"note":id}})
+    };
+    let launch = json!([
+        {"step":"background","task_id":"read","agent":true,"tool_use_id":"read-now",
+            "after_ms":0,"until":dir.0.join("finish"),"steps":[]},
+        {"step":"text","text":"Checking."}
+    ]);
+    let schedule = json!([
+        {"step":"from_background","task_id":"read","steps":[timer("helper")]},
+        timer("main"), {"step":"text","text":"Ready."}
+    ]);
+    let (personal, report, report_turn) = if personal_helper {
+        (launch, schedule, 4)
+    } else {
+        (schedule, launch, 3)
+    };
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[
+            {"step":"background","task_id":"first","tool_use_id":"start","after_ms":0,"steps":[
+                {"step":"background","task_id":"check","tool_use_id":"check-now","after_ms":0,
+                    "until":ready,"steps":report},
+                {"step":"text","text":"Checking another chapter."}
+            ]},
+            {"step":"text","text":"Reading."}
+        ]},
+        {"contains":"Separate question","steps":personal}
+    ]});
+    let (mut lever, mut peer, parent) = parent_with_script(&dir.0, script.clone());
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let mut person = handshake(&lever.person);
+    let mut wait_for_report = |turn: usize| {
+        common::wait_until("the assignment report to finish", || {
+            resume(&mut person, child)["turns"][turn - 1]["state"] == "done"
+        });
+    };
+    wait_for_report(2);
+    for turn in [3, 4] {
+        if turn == report_turn {
+            std::fs::write(&ready, []).unwrap();
+            wait_for_report(turn);
+        } else {
+            let (_, sent) = send_to(&mut peer, Some(child), None, "Separate question", &dir.0.join("work"));
+            assert_eq!(sent, turn as u64);
+            assert_eq!(turn_events(&mut peer, child, sent).last().unwrap()["event"], "done");
+        }
+    }
+    let record = resume(&mut person, child);
+    let helper = &record["turns"][2]["subagents"][0];
+    assert_eq!(helper["state"], "working", "{record}");
+    assert_eq!(helper["acts"][0]["title"], "crowbar_set_wait", "{record}");
+    let assigned: bool = rusqlite::Connection::open(lever.database())
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_input_turns d JOIN turns t ON t.id=d.turn
+             WHERE t.thread_id=?1 AND t.turn_number=?2)",
+            rusqlite::params![child, report_turn as i64],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(assigned, "{record}");
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|entry| entry["event"] == "mcp")
+        .map(|entry| json!([entry["id"], entry["ok"]]))
+        .collect();
+    let before = waits(&mut person, child);
+    lever.kill_and_wait();
+    let (_again, mut watcher) = configured_parent(&dir.0, script);
+    assert_eq!(waits(&mut watcher, child), before);
+    assert_eq!(before.len(), 1, "{before:?} {helper}");
+    assert_eq!(before[0]["note"], if personal_helper { "helper" } else { "main" });
+    assert_eq!(
+        json!(calls),
+        json!([["helper", personal_helper], ["main", !personal_helper]])
+    );
+}
+
+#[test]
 fn switching_instances_cannot_discard_a_pending_job_even_when_the_account_is_shared() {
     let dir = TempDir::new();
     let cfg = dir.0.join("account");

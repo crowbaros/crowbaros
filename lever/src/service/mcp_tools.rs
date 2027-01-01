@@ -842,6 +842,11 @@ impl Service {
         };
         let (thread_id, caller_session_id, is_subagent) = if let Some((caller, _)) = &task {
             (owner_tid, Some(caller.session.clone()), false)
+        } else if mcp::is_time_wait(tool, arguments) {
+            let Ok((session, _, subagent)) = self.request_caller(&owner_tid, &call) else {
+                return mcp_error("Could not identify the calling thread for this tool call.");
+            };
+            (owner_tid, Some(session.to_owned()), subagent.is_some())
         } else if tool == mcp::TOOL_MAKE_PROJECT && meta_session == Some(mcp::OTHER_AGENT) {
             return mcp_error(NOT_A_HELPERS_PROJECT);
         } else if let Some(sid) = meta_session {
@@ -946,8 +951,7 @@ impl Service {
                         Ok(caller) => caller,
                         Err(msg) => return mcp_error(&msg),
                     };
-                if tool == mcp::TOOL_SET_WAIT
-                    && arguments["on"] == "time"
+                if mcp::is_time_wait(tool, arguments)
                     && let Err(message) = self.recorded().check_time_wait(&thread_id, turn)
                 {
                     return mcp_error(&message);

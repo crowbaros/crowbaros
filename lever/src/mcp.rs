@@ -297,6 +297,10 @@ pub(crate) fn names_read_caller(tool: &str, arguments: &Value) -> bool {
         || tool == TOOL_READ_THREAD && arguments.get("thread_id").is_some()
 }
 
+pub(crate) fn is_time_wait(tool: &str, arguments: &Value) -> bool {
+    tool == TOOL_SET_WAIT && arguments["on"] == "time"
+}
+
 pub(crate) fn is_main_tool(tool: &str) -> bool {
     MAIN_TOOLS.contains(&tool)
 }
@@ -2051,9 +2055,9 @@ fn serve_input(
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let named = |prefix| extra_meta_session_key.is_some_and(|key: &str| key.starts_with(prefix));
-                let named_read = names_read_caller(tool_name, &arguments);
+                let named_call = names_read_caller(tool_name, &arguments) || is_time_wait(tool_name, &arguments);
                 let meta_session = if is_main_tool(tool_name)
-                    || named_read && extra_meta_session_key.is_some()
+                    || named_call && extra_meta_session_key.is_some()
                     || matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
                         && named(CALL_META_KEY)
                     || matches!(tool_name, TOOL_MAKE_PROJECT | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
@@ -2074,7 +2078,7 @@ fn serve_input(
                         };
                         meta.get(key)?.as_str().filter(|v| !v.is_empty()).map(str::to_owned)
                     })
-                } else if named_read
+                } else if named_call
                     && let Some(meta) = params.get("_meta")
                     && let (Some(first), Some(second)) = (meta.get("sessionId"), meta.get("session_id"))
                     && first != second
@@ -2388,7 +2392,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_and_an_explicit_read_need_unambiguous_caller_evidence() {
+    fn a_search_an_explicit_read_and_a_timer_need_unambiguous_caller_evidence() {
         let (_, call) = call_meta_key("vendor/toolUseId");
         for (key, meta, named, ordinary) in [
             (
@@ -2421,6 +2425,7 @@ mod tests {
             let input = [
                 (TOOL_LIST_THREADS, json!({"search":"words"})),
                 (TOOL_READ_THREAD, json!({"thread_id":"t-other"})),
+                (TOOL_SET_WAIT, json!({"on":"time"})),
                 (TOOL_LIST_THREADS, json!({})),
                 (TOOL_READ_THREAD, json!({})),
             ].into_iter().map(|(name, arguments)| {
@@ -2438,7 +2443,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 seen,
-                [named, named, ordinary, ordinary].map(|id| id.map(str::to_owned)),
+                [named, named, named, ordinary, ordinary].map(|id| id.map(str::to_owned)),
                 "{meta}"
             );
         }
@@ -2487,6 +2492,7 @@ mod tests {
             None,
         ];
         for &tool in MAIN_TOOLS.iter().chain(&[
+            TOOL_SET_WAIT,
             TOOL_MAKE_PROJECT,
             TOOL_REQUEST_THREAD,
             TOOL_KEEP_NOTE,
@@ -2497,7 +2503,7 @@ mod tests {
                 .iter()
                 .map(|meta| {
                     json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"_meta":meta,
-                        "arguments":{"search":"words","thread_id":"main","_meta":{"antigravity.google/conversation_id":"main",
+                        "arguments":{"on":"time","search":"words","thread_id":"main","_meta":{"antigravity.google/conversation_id":"main",
                             "antigravity.google/root_conversation_id":"main"}}}})
                     .to_string()
                         + "\n"

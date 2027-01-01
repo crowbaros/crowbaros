@@ -4303,6 +4303,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   [Check the turn](../lever/src/store/waits.rs) before offering a time
   wait and again in the transaction that saves it. Include the original
   assignment, turns that continue it and turns bound to its inputs.
+  A verified report keeps the personal turn that started it even if the
+  assignment has resumed. For a Claude Code timer, match the tool use
+  ID and arguments to the observed call before choosing the caller’s turn.
   [Claude Code](../lever/src/claude/events.rs) can also schedule work in
   its own session. When a report and its first scheduling request arrive
   together, record the report’s turn before checking the request. Check
