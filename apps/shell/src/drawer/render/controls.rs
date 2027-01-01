@@ -633,6 +633,10 @@ impl AgentSurface {
         tracked(&self.frame, id, in_thread)
     }
 
+    pub(super) fn takes_presses(&self) -> impl IntoElement {
+        takes_presses(&self.frame)
+    }
+
     pub(super) fn subagent_area_tracker(&self) -> impl IntoElement {
         let frame = self.frame.clone();
         canvas(

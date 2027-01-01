@@ -373,7 +373,7 @@ impl AgentSurface {
                     this.close_lightbox(w, cx);
                 }),
             )
-            .child(takes_presses(&self.frame))
+            .child(self.takes_presses())
             .child(card);
         Some(deferred(layer).with_priority(3))
     }
