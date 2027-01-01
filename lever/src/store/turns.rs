@@ -782,15 +782,28 @@ impl Store {
     }
 
     pub(crate) fn mark_turn_stopping(&self, thread: &str, turn: u64) -> Result<(), String> {
-        self.conn
+        let saved = self
+            .conn
             .prepare_cached(
                 "INSERT OR IGNORE INTO meta(key,value)
                  SELECT 'stopping_turn:'||id,'1' FROM turns
                  WHERE thread_id=?1 AND turn_number=?2 AND state='working'",
             )
             .and_then(|mut stmt| stmt.execute(params![thread, turn as i64]))
-            .map(drop)
-            .map_err(|e| format!("could not save the turn’s Stop: {e}"))
+            .map_err(|e| format!("could not save the turn’s Stop: {e}"))?;
+        if saved == 0
+            && self
+                .conn
+                .prepare_cached(
+                    "SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND state='working'
+                     AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=turns.id)",
+                )
+                .and_then(|mut query| query.exists(params![thread, turn as i64]))
+                .map_err(|e| format!("could not verify the turn’s Stop: {e}"))?
+        {
+            return Err("The turn’s Stop was not saved.".into());
+        }
+        Ok(())
     }
 
     pub fn finish_turn(
@@ -803,7 +816,8 @@ impl Store {
     ) -> Result<(), String> {
         self.save_text(Some(thread_id))?;
         let safe_error = error.map(|e| super::strip_base64_png_payloads(e).into_owned());
-        self.conn
+        let saved = self
+            .conn
             .execute(
                 "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3,
                     resume_after=CASE WHEN resume_after IS NOT NULL AND NOT EXISTS (
@@ -821,6 +835,9 @@ impl Store {
                 ],
             )
             .map_err(|e| format!("could not finish turn: {e}"))?;
+        if saved == 0 && self.turn_state(thread_id, turn_number)? == Some(TurnState::Working) {
+            return Err("The turn’s ending was not saved.".into());
+        }
         // Only autonomous turn completions/failures mark the thread unread.
         if matches!(state, TurnState::Done | TurnState::Failed) {
             self.conn

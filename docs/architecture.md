@@ -4254,7 +4254,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   and begin tracking the prompt.
   On return, save the prompted receipt separately. If that write fails,
   the journal retries only the receipt. At startup, recheck a working
-  claim with no intent or Stop. Explain a delay if the harness is unavailable.
+  claim with no intent or Stop. Before reading thread details or history,
+  keep the thread, turn and any waiting access request of each such claim
+  in the turn tracker. Stop and Stop All cover these turns during a read
+  retry. Only the matching Stop or successful restoration takes the claim
+  off that list. If the ending cannot be saved, verify the Stop marker
+  before acknowledging Stop. The journal retries failed writes.
+  Explain a delay if the harness is unavailable.
   Intent without a receipt puts a note about uncertain delivery in the
   thread. Keep the turn's ending separate. Neither that attempt nor a
   recorded dispatch sends again on restart. A receipt establishes a call

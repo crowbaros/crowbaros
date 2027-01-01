@@ -904,6 +904,7 @@ impl Service {
         for delegate in service.store.attached_delegates().unwrap_or_default() {
             service.turns.remember_delegate(delegate);
         }
+        service.turns.recovering_reminders = std::mem::take(&mut service.store.recovering_reminders);
         service.restore_unsent_turns();
         service.restore_queued_work();
         service

@@ -1820,12 +1820,8 @@ fn stop_while_history_is_unreadable_ends_the_independent_claim_before_retry() {
     let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
     assert_eq!(stop["reply"], "ok", "{stop}");
     history_returns(&mut plan, &child);
-    if plan.working.turn_state(&child, 2) == "working" {
-        open_on(&mut plan.working, &child, "fresh", FULL, MODEL);
-        let _ = plan.working.prompt_in(&child, 2);
-    }
-    assert!(recipients(&plan).is_empty());
     assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+    assert!(recipients(&plan).is_empty());
     survives(plan, &child, "stopped", Unsent);
 }
 
@@ -1868,31 +1864,33 @@ fn stop_for_an_older_turn_keeps_the_independent_reminder_waiting_for_history() {
 
 #[test]
 fn stop_while_history_is_unreadable_retries_a_failed_write_without_sending() {
-    let (plan, child) = scheduled_claim(true, false);
-    let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
-    fail_write(
-        &plan,
-        "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
-    );
-    plan.working
-        .pair
-        .db
-        .execute_batch(
-            "CREATE TRIGGER block_stop BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
-         BEGIN SELECT RAISE(ABORT,'stop write fault'); END;",
-        )
-        .unwrap();
-    let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child,"turn":2}));
-    assert_eq!(stop["code"], "storage-error", "{stop}");
-    history_returns(&mut plan, &child);
-    assert!(recipients(&plan).is_empty());
-    restore_writes(&plan);
-    plan.working.pair.db.execute_batch("DROP TRIGGER block_stop").unwrap();
-    drive(&mut plan, "the Stop commits before the reminder can restart", |p| {
-        p.working.turn_state(&child, 2) == "stopped"
-    });
-    assert!(recipients(&plan).is_empty());
-    survives(plan, &child, "stopped", Unsent);
+    for fault in ["ABORT,'stop write fault'", "IGNORE"] {
+        let (plan, child) = scheduled_claim(true, false);
+        let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
+        fail_write(
+            &plan,
+            "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
+        );
+        plan.working
+            .pair
+            .db
+            .execute_batch(&format!(
+                "CREATE TRIGGER block_stop BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+             BEGIN SELECT RAISE({fault}); END;"
+            ))
+            .unwrap();
+        let stop = person(&mut plan.working.pair, &json!({"op":"stop","thread":child,"turn":2}));
+        assert_eq!(stop["code"], "storage-error", "{stop}");
+        history_returns(&mut plan, &child);
+        assert!(recipients(&plan).is_empty());
+        restore_writes(&plan);
+        plan.working.pair.db.execute_batch("DROP TRIGGER block_stop").unwrap();
+        drive(&mut plan, "the Stop commits before the reminder can restart", |p| {
+            p.working.turn_state(&child, 2) == "stopped"
+        });
+        assert!(recipients(&plan).is_empty());
+        survives(plan, &child, "stopped", Unsent);
+    }
 }
 
 #[test]
@@ -1947,33 +1945,5 @@ fn a_skipped_stop_cannot_release_an_unsent_reminder_after_restart() {
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'stopping_turn:*'"), 1);
     restore_writes(&plan);
     history_returns(&mut plan, &child);
-    survives(plan, &child, "stopped", Unsent);
-}
-
-#[test]
-fn skipping_both_stop_writes_cannot_acknowledge_or_resume_the_pending_claim() {
-    let (plan, child) = scheduled_claim(true, false);
-    let mut plan = without_history(plan, HarnessKind::OpenCode, &child);
-    fail_write(
-        &plan,
-        "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
-    );
-    plan.working
-        .pair
-        .db
-        .execute_batch(
-            "CREATE TRIGGER skip_marker BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
-         BEGIN SELECT RAISE(IGNORE); END;",
-        )
-        .unwrap();
-    let reply = person(&mut plan.working.pair, &json!({"op":"stop","thread":child}));
-    assert_eq!(reply["code"], "storage-error", "{reply}");
-    history_returns(&mut plan, &child);
-    assert!(recipients(&plan).is_empty());
-    restore_writes(&plan);
-    plan.working.pair.db.execute_batch("DROP TRIGGER skip_marker").unwrap();
-    drive(&mut plan, "the deferred Stop commits", |p| {
-        p.working.turn_state(&child, 2) == "stopped"
-    });
     survives(plan, &child, "stopped", Unsent);
 }

@@ -2825,7 +2825,9 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn held_access(&self) -> Result<Vec<(String, u64, String)>, String> {
-        self.store.held_access()
+        let mut held = self.store.held_access()?;
+        held.retain(|(thread, turn, _)| self.journal.turn_ending(thread, *turn).is_none());
+        Ok(held)
     }
 
     /// A thread's record with only its turns numbered `first` to `last`.
@@ -5847,6 +5849,23 @@ impl<'a> Recorder<'a> {
             thread_id: thread.to_owned(),
             message: request_event(thread, turn, &record),
         })
+    }
+
+    pub(super) fn withdraw_recovering_choice(&mut self, thread: &str, id: &str, log: &mut Log) -> Option<Broadcast> {
+        let state = RequestState::Withdrawn;
+        match self.store.end_request(id, &state, None, &BTreeMap::new(), unix_now()) {
+            Ok(Some((thread_id, turn, record))) => Some(Broadcast {
+                message: request_event(&thread_id, turn, &record),
+                thread_id,
+            }),
+            Ok(None) => None,
+            Err(err) => {
+                store_failed(log, &err);
+                self.journal.push_request_end(id, thread, state, None, &BTreeMap::new());
+                self.store.request_end_pending(id);
+                None
+            }
+        }
     }
 
     /// Ends a request Lever holds, in the record, and tells who watches its

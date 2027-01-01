@@ -331,6 +331,14 @@ impl Service {
         for saved in saved {
             let thread = saved.owner.child.thread.clone();
             let turn = saved.turn;
+            let Some(index) = self
+                .turns
+                .recovering_reminders
+                .iter()
+                .position(|run| run.thread == thread && run.turn == turn)
+            else {
+                continue;
+            };
             if !self.turns.has_working_turn(&thread) {
                 let Ok(Some(meta)) = self.recorded().meta(&thread) else {
                     self.turns.task_starts.restore_reminders = retry;
@@ -369,6 +377,7 @@ impl Service {
                     state: State::Unsent(turn),
                 }));
             }
+            self.turns.recovering_reminders.swap_remove(index);
         }
     }
 

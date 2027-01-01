@@ -551,6 +551,7 @@ pub struct Store {
     path: PathBuf,
     state_identity: DirectoryIdentity,
     conn: connection::StoreConnection,
+    pub(crate) recovering_reminders: Vec<RecoveringReminder>,
 }
 
 impl Store {
@@ -625,7 +626,25 @@ impl Store {
         let conn = connection::StoreConnection::new(conn)?;
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
+        let recovering_reminders = conn
+            .prepare(
+                "SELECT r.thread_id,r.turn_number,h.request_id FROM unsent_reminders r
+                 LEFT JOIN held_access h ON h.turn_id=r.turn ORDER BY r.turn",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| {
+                        Ok(RecoveringReminder {
+                            thread: row.get(0)?,
+                            turn: row.get::<_, i64>(1)? as u64,
+                            request: row.get(2)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(|e| format!("Could not identify the reminders to recover. {e}"))?;
         let store = Self {
+            recovering_reminders,
             path: database,
             state_identity,
             conn,

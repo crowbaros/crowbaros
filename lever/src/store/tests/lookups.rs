@@ -264,6 +264,7 @@ fn a_disk_too_full_for_the_lookups_leaves_the_database_open_without_them_until_a
     log.push("-wal");
     assert!(std::fs::metadata(log).unwrap().len() < 5 * 4096);
     let full = Store {
+        recovering_reminders: Vec::new(),
         path: path.clone(),
         state_identity,
         conn,

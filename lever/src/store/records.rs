@@ -205,6 +205,12 @@ pub(crate) enum PostResult {
     Refused(&'static str),
 }
 
+pub(crate) struct RecoveringReminder {
+    pub(crate) thread: String,
+    pub(crate) turn: u64,
+    pub(crate) request: Option<String>,
+}
+
 pub(crate) enum TaskEvidence<'a> {
     PromotedReminder(u64),
     ReminderHandoff { task: &'a str, assigned: u64 },

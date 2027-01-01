@@ -732,6 +732,7 @@ pub(super) struct TurnTracker {
     /// Lever's own wait.
     start_again_after: Option<Duration>,
     task_starts: retries::TaskStarts,
+    pub(super) recovering_reminders: Vec<crate::store::RecoveringReminder>,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
     harness_children: HashMap<String, HashMap<String, Vec<SubagentRun>>>,
@@ -1534,7 +1535,9 @@ impl TurnTracker {
     }
 
     pub(super) fn works(&self, thread_id: &str) -> bool {
-        self.has_working_turn(thread_id) || self.has_work_beside_a_turn(thread_id)
+        self.has_working_turn(thread_id)
+            || self.recovering_reminders.iter().any(|run| run.thread == thread_id)
+            || self.has_work_beside_a_turn(thread_id)
     }
 
     pub(super) fn has_work_beside_a_turn(&self, thread_id: &str) -> bool {
@@ -1544,6 +1547,7 @@ impl TurnTracker {
     pub(super) fn threads_at_work(&self) -> impl Iterator<Item = &String> {
         self.working_turns
             .keys()
+            .chain(self.recovering_reminders.iter().map(|run| &run.thread))
             .chain(self.working_subagents.values().map(|subagent| &subagent.thread_id))
             .chain(self.moved_commands.keys())
     }
@@ -3324,6 +3328,27 @@ impl Service {
         events
     }
 
+    fn stop_recovering_reminder(&mut self, thread: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let pending = &mut self.turns.recovering_reminders;
+        let Some(index) = pending.iter().position(|run| {
+            let event = Event::Stop(requested_turn.unwrap_or(run.turn));
+            run.thread == thread
+                && super::reminder::decide(State::Unsent(run.turn), event, Facts::Stopped).1 == Effect::Stop
+        }) else {
+            return Vec::new();
+        };
+        let run = pending.swap_remove(index);
+        let mut events = self.end_turn(thread, run.turn, TurnState::Stopped, None, log);
+        if let Some(request) = run.request {
+            events.extend(self.record().withdraw_recovering_choice(thread, &request, log));
+        }
+        events.push(Broadcast {
+            thread_id: run.thread,
+            message: turn_ended(TurnEnd::Stopped, thread, run.turn),
+        });
+        events
+    }
+
     fn stop_working_turn(
         &mut self,
         thread_id: &str,
@@ -3355,6 +3380,7 @@ impl Service {
             ended = self.finish_waiting_prompt(thread_id, waiting.turn, crate::harness::TurnOutcome::Stopped, log);
         }
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
+            ended.extend(self.stop_recovering_reminder(thread_id, requested_turn, log));
             return ended;
         };
         let target = requested_turn.unwrap_or(active.turn);
