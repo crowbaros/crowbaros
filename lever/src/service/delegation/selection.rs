@@ -227,6 +227,7 @@ fn matches_retry(request: &DelegateGroup, target: &TurnDelegate, index: usize, p
         None => {
             request.team.is_none()
                 && choice.role.is_none()
+                && choice.access.is_none_or(|access| access == target.access)
                 && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
         }
     }

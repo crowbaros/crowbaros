@@ -1275,3 +1275,14 @@ fn a_refused_dependent_leaves_the_system_copy_retry_for_an_independent_start() {
         }
     }
 }
+
+#[test]
+fn an_unnamed_parent_replaces_an_unnamed_files_only_reader() {
+    let reader = asking::asks("opencode", "files-only");
+    let mut work = failed_group(std::slice::from_ref(&reader));
+    let writer = asking::asks("opencode", "parent");
+    let card = group_card(&mut work, "write-probe", &[writer]);
+    let given = allow_group(&mut work, &card);
+    assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0, "{given}");
+    assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 1, "{given}");
+}
