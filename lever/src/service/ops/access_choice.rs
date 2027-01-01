@@ -252,6 +252,9 @@ impl Service {
         answer: &str,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let Err(message) = self.record().save_before_access_choice(thread) {
+            return error_outcome(ErrorCode::StorageError, message);
+        }
         let Some(active) = self
             .turns
             .working_prompt(thread, turn)

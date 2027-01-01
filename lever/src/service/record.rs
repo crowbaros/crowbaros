@@ -3248,6 +3248,14 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
+    pub(super) fn save_before_access_choice(&mut self, thread: &str) -> Result<(), &'static str> {
+        self.save_endings();
+        if self.journal.withdrawing_access(thread) {
+            return Err("Lever is still saving the change to this thread’s access. Try again shortly.");
+        }
+        Ok(())
+    }
+
     pub(super) fn begin_changes(&self, target: &crate::store::ChangeTarget) -> Result<(), ProjectError> {
         self.store.begin_changes(target)
     }
