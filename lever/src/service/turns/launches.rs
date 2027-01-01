@@ -11,7 +11,6 @@ pub(super) enum ParentStop {
 pub(super) struct SessionLaunches {
     cancelled: Option<ParentStop>,
     cancelled_turns: HashSet<u64>,
-    pub(super) scoped_prompt: Option<u64>,
     pub(super) root: Option<u64>,
     calls: HashMap<u64, LaunchSender>,
     runs: HashMap<u64, Source>,
@@ -51,9 +50,6 @@ impl SessionLaunches {
         self.cancelled_turns.retain(|turn| Some(*turn) == waiting);
         self.root = turn;
         self.cancelled = None;
-        if turn.is_none() {
-            self.scoped_prompt = None;
-        }
     }
 
     pub(super) fn parent_finished(&mut self, restored: Option<u64>, held: bool) {

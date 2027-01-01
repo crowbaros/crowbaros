@@ -362,6 +362,16 @@ impl WriteBehindJournal {
             .map(|ending| &ending.state)
     }
 
+    pub(super) fn pending_turn_stops(&self, id: &str) -> Vec<u64> {
+        self.stops
+            .iter()
+            .filter_map(|stop| match stop {
+                PendingStop::Turn { thread, turn, .. } if thread == id => Some(*turn),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn turn_stop_saved(&mut self, thread: &str, turn: u64) {
         self.stops.retain(|stop| !stop.is_turn(thread, turn));
     }

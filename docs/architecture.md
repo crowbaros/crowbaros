@@ -3643,15 +3643,18 @@ Apply these rules at each step of a
   receipt even for a partial result.
 - **Retry a Stop write without repeating the cancellation.** The
   [turn tracker](../lever/src/service/turns.rs) keeps the first Stop
-  time for each working prompt. [Session launches](../lever/src/service/turns/launches.rs)
-  remember which waiting prompt the person selected. Retrying that
-  numbered Stop after the report ends leaves the other goal’s queue
-  alone. A goal Stop leaves a later thread Stop free to drop the queue.
-  A session cancellation covers the current report, its waiting
-  prompt and the replies held back by that Stop. Either turn can
-  finish first. A report that starts later gets its own cancellation
-  and leaves the prompt’s Stop intact. When a run ends without a
-  hold, another turn can still ask the idle parent to stop.
+  time for each working prompt and remembers which waiting prompt
+  the person selected, even if the harness exits. Retrying that
+  numbered Stop leaves the other goal’s queue alone. A goal Stop
+  leaves a later thread Stop free to drop the queue. Before replying,
+  retry any pending turn Stop writes for that thread, including the
+  write for a prompt restored after a report.
+  A [session cancellation](../lever/src/service/turns/launches.rs)
+  covers the current report, its waiting prompt and the replies held
+  back by that Stop. Either turn can finish first. A report that starts
+  later gets its own cancellation and leaves the prompt’s Stop intact.
+  When a run ends without a hold, another turn can still ask the idle
+  parent to stop.
 - **Recover the outcome separately from cleanup.** Record Stop for the
   affected working turns and subagents before replying. A subagent can
   outlive its turn. Keep each completed outcome. On harness loss,

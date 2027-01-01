@@ -3305,6 +3305,15 @@ impl<'a> Recorder<'a> {
         self.journal.withdrawn_turn(parent, turn, side);
     }
 
+    pub(super) fn retry_turn_stops(&mut self, thread: &str, log: &mut Log) {
+        for turn in self.journal.pending_turn_stops(thread) {
+            match self.retry_turn_stop(thread, turn) {
+                Ok(()) => self.journal.turn_stop_saved(thread, turn),
+                Err(err) => store_failed(log, &err),
+            }
+        }
+    }
+
     pub(super) fn retry_turn_stop(&self, thread: &str, turn: u64) -> Result<(), String> {
         if self
             .turns
@@ -4555,6 +4564,7 @@ impl<'a> Recorder<'a> {
         self.turns.remember_parent(thread_id, None);
         self.turns.remember_side(thread_id, None);
         self.turns.forget_subagent_thread(thread_id);
+        self.turns.forget_selected_prompt(thread_id);
         self.turns.forget_deliveries(thread_id);
         self.turns.forget_notices(thread_id);
         self.turns.lift_held_stop(thread_id);
