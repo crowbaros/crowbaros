@@ -365,10 +365,10 @@ impl State {
 
     /// An xdg surface unmapped or went away: drawn away where it was.
     pub(crate) fn unmap_xdg(&mut self, surface: SurfaceId) {
+        self.answer_unmapped_frames(surface);
         let Some(client) = self.xdg_surface(surface).filter(|xdg| xdg.mapped).map(|xdg| xdg.client) else {
             return;
         };
-        self.answer_unmapped_frames(surface);
         if self.idle_art_client(client) {
             let xdg = self.xdg_mut(surface);
             xdg.mapped = false;

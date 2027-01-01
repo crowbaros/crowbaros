@@ -288,6 +288,15 @@ impl State {
     /// Holds a commit whose acquire point or implicit dma-buf fence is not
     /// signalled yet, or applies it now. Returns `None` if it was held.
     fn apply_or_hold(&mut self, id: SurfaceId, state: Pending) -> Result<Option<Applied>, ProtocolError> {
+        if state.attached() == Some(None)
+            && let Some(client) = self.surface(id).map(|surface| surface.client)
+        {
+            let waiting = self.take_held_frames(id);
+            if !waiting.is_empty() {
+                self.answer_frames(&[id]);
+                self.answer_callbacks(client, waiting);
+            }
+        }
         match self.hold_commit(id, state)? {
             Some((state, held_buffer)) => {
                 let result = self.apply(id, state);

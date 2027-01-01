@@ -6,7 +6,7 @@
 //! in `src/state/mod.rs` covers, with no device, that a destroyed timeline is
 //! let go.
 
-use crate::common;
+use crate::{common, evidence::FlipBackend};
 
 use std::{
     os::fd::{AsFd, OwnedFd},
@@ -540,26 +540,31 @@ fn synchronized_subsurface_waits_for_acquire_point_on_parent_commit_and_desync()
 
 #[test]
 fn a_frame_held_for_the_gpu_is_answered_when_its_window_is_hidden() {
+    let backend = FlipBackend::default();
     let Some((compositor, node)) = compositor() else { return };
-    for (shown, hidden_by_null) in [(true, true), (true, false), (false, true)] {
+    compositor.with(move |state| state.set_backend(backend));
+    for (shown, hidden_by_null) in [(true, true), (true, false), (false, true), (false, false)] {
         let mut synced = synced(&compositor, &node);
         let (surface, timeline) = (synced.window.surface, synced.timeline);
+        let mut waiting = Vec::new();
         if !shown {
             synced.client.show(surface, None).unwrap();
             synced.client.request(surface, wl_surface::Request::Commit).unwrap();
             synced.client.roundtrip().unwrap();
         }
-        let buffer = dmabuf_buffer(&mut synced.client, BLUE);
-        point(&mut synced.client, synced.syncobj_surface, timeline, true, 1);
-        point(&mut synced.client, synced.syncobj_surface, timeline, false, 2);
-        let callback = synced.client.new_id(wl_callback::NAME);
-        synced
-            .client
-            .request(surface, wl_surface::Request::Frame { callback })
-            .unwrap();
-        attach_and_commit(&mut synced.client, surface, buffer);
-        synced.client.roundtrip().unwrap();
-        assert!(!synced.client.callback_done(callback.0));
+        synced.handle.signal(1).unwrap();
+        for acquire in if shown { vec![1, 3] } else { vec![3] } {
+            let buffer = dmabuf_buffer(&mut synced.client, BLUE);
+            point(&mut synced.client, synced.syncobj_surface, timeline, true, acquire);
+            point(&mut synced.client, synced.syncobj_surface, timeline, false, acquire + 1);
+            let callback = synced.client.new_id(wl_callback::NAME);
+            let frame = wl_surface::Request::Frame { callback };
+            synced.client.request(surface, frame).unwrap();
+            attach_and_commit(&mut synced.client, surface, buffer);
+            synced.client.roundtrip().unwrap();
+            waiting.push(callback.0);
+        }
+        synced.client.done.clear();
         if hidden_by_null {
             synced.client.show(surface, None).unwrap();
         } else {
@@ -569,9 +574,13 @@ fn a_frame_held_for_the_gpu_is_answered_when_its_window_is_hidden() {
                 .unwrap();
         }
         synced.client.roundtrip().unwrap();
-        assert!(
-            synced.client.callback_done(callback.0),
-            "shown: {shown}, null: {hidden_by_null}"
-        );
+        let answered: Vec<u32> = synced
+            .client
+            .done
+            .iter()
+            .copied()
+            .filter(|done| waiting.contains(done))
+            .collect();
+        assert_eq!(answered, waiting, "shown: {shown}, null: {hidden_by_null}");
     }
 }

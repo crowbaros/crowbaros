@@ -368,18 +368,15 @@ impl State {
                 continue;
             };
             let client = state.client;
-            let mut waiting = Vec::new();
-            if let Some(cached) = state.cached.as_mut() {
-                waiting.append(&mut cached.frames);
-            }
-            if let Some(held) = self.explicit_sync.held.get_mut(&surface) {
-                waiting.append(&mut held.state.frames);
-            }
+            let cached = state.cached.as_mut().map(|cached| std::mem::take(&mut cached.frames));
+            let mut waiting = self.take_held_frames(surface);
+            waiting.extend(cached.into_iter().flatten());
             self.answer_callbacks(client, waiting);
         }
     }
 
-    fn answer_frames(&mut self, surfaces: &[SurfaceId]) {
+    /// Answers the callbacks of the frames these surfaces show.
+    pub(crate) fn answer_frames(&mut self, surfaces: &[SurfaceId]) {
         for &surface in surfaces {
             if let Some(state) = self.find_surface_mut(surface) {
                 let (client, callbacks) = (state.client, std::mem::take(&mut state.current.frames));

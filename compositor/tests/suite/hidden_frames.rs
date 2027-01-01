@@ -150,17 +150,27 @@ fn a_popup_or_subsurface_that_goes_away_alone_is_told_to_draw_the_next_frame() {
 
 #[test]
 fn a_subsurface_waits_for_its_parent_no_longer_once_that_is_hidden() {
-    let compositor = waiting();
-    let (mut app, window) = window(&compositor);
-    let (child, _) = child(&mut app, window.surface);
-    let buffer = app.shm_buffer((50, 50), COLOR).unwrap();
-    let callback = app.new_id(wl_callback::NAME);
-    app.request(child, wl_surface::Request::Frame { callback }).unwrap();
-    app.show(child, Some(&buffer)).unwrap();
-    app.roundtrip().unwrap();
-    assert!(!app.callback_done(callback.0));
-    app.request(window.toplevel, xdg_toplevel::Request::Destroy).unwrap();
-    hidden(&mut app, callback.0, "a parent that went away");
+    for mapped in [true, false] {
+        let compositor = waiting();
+        let (mut app, window) = window(&compositor);
+        let (child, _) = child(&mut app, window.surface);
+        if !mapped {
+            app.show(window.surface, None).unwrap();
+            app.request(window.surface, wl_surface::Request::Commit).unwrap();
+        }
+        let buffer = app.shm_buffer((50, 50), COLOR).unwrap();
+        let callback = app.new_id(wl_callback::NAME);
+        app.request(child, wl_surface::Request::Frame { callback }).unwrap();
+        app.show(child, Some(&buffer)).unwrap();
+        app.roundtrip().unwrap();
+        assert!(!app.callback_done(callback.0));
+        app.request(window.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+        hidden(
+            &mut app,
+            callback.0,
+            &format!("a parent that went away, mapped: {mapped},"),
+        );
+    }
 }
 
 #[test]
