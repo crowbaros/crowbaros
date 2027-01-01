@@ -894,9 +894,13 @@ fn an_idle_parent_stop_retry_spares_a_later_turn_and_the_idle_session_after_it()
     assert_eq!(book.call(request.clone())["reply"], "ok");
     assert_eq!(task_cancellations(&book.harness), ["helper", "book"]);
     assert_eq!(book.harness.take_cancelled_prompts(), [("book".into(), None)]);
+    retry_after_personal_message(&mut book, &thread, request);
+}
+
+fn retry_after_personal_message(book: &mut Book, thread: &str, request: Value) {
     let sent = book.call(json!({"op":"send","thread":thread,"text":"Again"}));
     assert_eq!(sent["turn"], 4, "{sent}");
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, 4);
     let calls = book.harness.take_calls();
     assert!(
         calls
@@ -909,9 +913,37 @@ fn an_idle_parent_stop_retry_spares_a_later_turn_and_the_idle_session_after_it()
             .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
     );
     assert_eq!(book.call(request.clone())["reply"], "ok");
-    assert_eq!(parent_cancellations(&book), 0);
-    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
+    assert_eq!(parent_cancellations(book), 0);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, thread, 4);
     assert_eq!(book.call(request)["reply"], "ok");
-    assert_eq!(parent_cancellations(&book), 0);
+    assert_eq!(parent_cancellations(book), 0);
     assert!(book.harness.take_cancelled_prompts().is_empty());
+}
+
+#[test]
+fn a_numbered_stop_covered_by_an_earlier_stop_spares_the_idle_parent_after_a_message() {
+    for (active, latest) in [(false, false), (true, false), (false, true)] {
+        let (mut book, thread, [_, second]) = working();
+        book.harness.push_event(task_helper(&thread, "working"));
+        compare(&mut book, &thread, &second);
+        if latest {
+            start_later_helper(&mut book, &thread, None);
+        }
+        if !active {
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+        }
+        let mut wider = json!({"op":"stop","thread":thread});
+        if latest {
+            wider["turn"] = json!(3);
+        }
+        assert_eq!(book.call(wider)["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 1);
+        if active {
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+        }
+        let numbered = json!({"op":"stop","thread":thread,"turn":2});
+        assert_eq!(book.call(numbered.clone())["reply"], "ok");
+        assert_eq!(parent_cancellations(&book), 0);
+        retry_after_personal_message(&mut book, &thread, numbered);
+    }
 }

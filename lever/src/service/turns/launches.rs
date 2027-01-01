@@ -291,6 +291,29 @@ mod tests {
     use LaunchEvent::{Finished, Matched, Sent, Started};
 
     #[test]
+    fn a_covered_request_keeps_the_widest_stop_that_reached_it() {
+        for session in [false, true] {
+            for prior in [None, Some(false), Some(true)] {
+                let mut launches = SessionLaunches::default();
+                if let Some(whole) = prior {
+                    launches.reset_parent(Some(2));
+                    assert!(launches.cancel_parent(whole, Some(2), None).is_some());
+                }
+                launches.reset_parent(Some(3));
+                assert!(launches.cancel_parent(session, Some(3), None).is_some());
+                assert!(launches.cancel_parent(false, Some(2), None).is_none());
+                launches.reset_parent(Some(4));
+                launches.parent_finished(None, false);
+                assert!(launches.cancel_parent(false, Some(2), None).is_none());
+                assert_eq!(
+                    launches.cancel_parent(true, Some(2), None).is_some(),
+                    !session && prior != Some(true)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_restored_prompt_keeps_its_original_stop_scope_even_under_a_hold() {
         for session in [false, true] {
             for held in [false, true] {
