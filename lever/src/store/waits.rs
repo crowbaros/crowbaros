@@ -424,10 +424,10 @@ impl Store {
         wait: &WaitRecord,
         message: &str,
         now: i64,
-        owner: &AssignedTurn,
+        target: &ReminderTarget,
         folder: Option<FolderFingerprint>,
     ) -> Result<u64, String> {
-        self.claim_wait(wait, message, now, Some((owner, folder)))
+        self.claim_wait(wait, message, now, Some((target, folder)))
     }
 
     fn claim_wait(
@@ -435,7 +435,7 @@ impl Store {
         wait: &WaitRecord,
         message: &str,
         now: i64,
-        reminder: Option<(&AssignedTurn, Option<FolderFingerprint>)>,
+        reminder: Option<(&ReminderTarget, Option<FolderFingerprint>)>,
     ) -> Result<u64, String> {
         const READY: &str = "id = ?1 AND thread_id = ?2 AND pending = ?3 AND turns = ?4 AND held IS NULL \
              AND EXISTS (SELECT 1 FROM threads WHERE id = ?2 AND waits_stopped = 0 AND archived = 0) \
@@ -444,13 +444,21 @@ impl Store {
         self.all_or_none("begin a wait turn", || {
             self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             let assignment = self.parked_assignment(&wait.thread_id, None, Some(&wait.id))?;
-            if let Some((owner, _)) = reminder
-                && (!matches!(self.reminder_assignment(wait)?, Some(ReminderTarget::Assigned { owner: current, .. }) if current == *owner)
+            let claim = if let Some((target, folder)) = reminder {
+                let ReminderTarget::Assigned { owner, independent, .. } = target else {
+                    return Err("The reminder’s assignment changed.".into());
+                };
+                if self.reminder_assignment(wait)?.as_ref() != Some(target)
+                    || assignment != (!independent).then_some(owner.child.turn)
                     || self.wait_paused(&wait.id)?
-                    || self.assignment_paused(&wait.thread_id)?)
-            {
-                return Err("The reminder is no longer ready for this assignment.".into());
-            }
+                    || self.assignment_paused(&wait.thread_id)?
+                {
+                    return Err("The reminder is no longer ready for this assignment.".into());
+                }
+                Some((owner, folder))
+            } else {
+                None
+            };
             let note_input = self
                 .conn
                 .query_row("SELECT note_input FROM waits WHERE id=?1", [&wait.id], |r| {
@@ -499,12 +507,16 @@ impl Store {
             if let Some(assigned) = assignment {
                 self.bind_input_turn(&wait.thread_id, turn, assigned)?;
             }
-            if let Some((owner, folder)) = reminder {
+            if let Some((owner, folder)) = claim {
                 self.conn
                     .query_row(
                         "INSERT INTO reminder_attempts(turn,wait_id,task,assigned,folder)
-                         SELECT c.id,?3,i.task,?5,?6 FROM turns c JOIN task_input_turns i ON i.turn=c.id
-                         WHERE c.thread_id=?1 AND c.turn_number=?2 AND i.task=?4 RETURNING turn",
+                         SELECT c.id,?3,?4,?5,?6 FROM turns c
+                         WHERE c.thread_id=?1 AND c.turn_number=?2
+                           AND (EXISTS (SELECT 1 FROM task_input_turns WHERE turn=c.id AND task=?4)
+                              OR EXISTS (SELECT 1 FROM reminder_promotions WHERE current AND child_thread=?1
+                                         AND task_id=?4 AND child_turn=?5))
+                         RETURNING turn",
                         params![
                             wait.thread_id,
                             turn as i64,

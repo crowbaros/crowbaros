@@ -34,10 +34,10 @@ use crate::store::{
     DiscussionPage, DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop,
     IncomingAssignment, IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
     NewThreadMove, NewVideo, NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult,
-    PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget,
-    SavedAccess, SideLink, Speaker, StandingChoice, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch,
-    SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
-    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    PriorMessage, ProjectStop, QueuedRecord, ReminderTarget, RequestRecord, ResultRead, RunningTasks, Said,
+    SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, StoppedGroupInputs, Store, SubagentActPatch,
+    SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
+    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
     ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
@@ -1865,11 +1865,37 @@ impl<'a> Recorded<'a> {
         self.store.request_paused(thread, turn)
     }
 
-    pub(super) fn reminder_assignment(
-        &self,
-        wait: &WaitRecord,
-    ) -> Result<Option<crate::store::ReminderTarget>, String> {
-        self.store.reminder_assignment(wait)
+    pub(super) fn reminder_assignment(&self, wait: &WaitRecord) -> Result<Option<ReminderTarget>, String> {
+        let current = self.store.reminder_assignment(wait)?;
+        if let Some(original) = self.turns.admission_owner(wait)
+            && current.as_ref().and_then(ReminderTarget::owner) != Some(original)
+        {
+            return Ok(Some(ReminderTarget::Withdrawn));
+        }
+        Ok(current)
+    }
+
+    pub(super) fn reminder_admission(&self, target: &ReminderTarget) -> Result<(), super::reminder::Facts> {
+        use super::reminder::Facts;
+        match target {
+            ReminderTarget::Withdrawn => Err(Facts::Withdrawn),
+            ReminderTarget::Assigned {
+                owner,
+                independent: true,
+                ..
+            } => {
+                if self
+                    .desktop_stop_pending(&owner.child.thread)
+                    .map_err(|_| Facts::Storage)?
+                {
+                    return Err(Facts::Stopping);
+                }
+                Ok(())
+            }
+            ReminderTarget::Assigned { owner, .. } => self
+                .reminder_authority(&owner.child.thread, owner.child.turn)
+                .map(|_| ()),
+        }
     }
 
     pub(super) fn unsent_reminders(&self) -> Result<Vec<crate::store::UnsentReminder>, String> {
@@ -4195,15 +4221,13 @@ impl<'a> Recorder<'a> {
         wait: &WaitRecord,
         message: &str,
         now: i64,
-        reminder: Option<&super::reminder::Reminder>,
+        reminder: Option<&ReminderTarget>,
         folder: Option<crate::project::FolderFingerprint>,
     ) -> Result<u64, String> {
         self.turns
             .remember_parent(&wait.thread_id, self.store.task_for_child(&wait.thread_id)?.as_ref());
         match reminder {
-            Some(reminder) => self
-                .store
-                .begin_reminder_turn(wait, message, now, &reminder.owner, folder),
+            Some(reminder) => self.store.begin_reminder_turn(wait, message, now, reminder, folder),
             None => self.store.begin_wait_turn(wait, message, now),
         }
     }

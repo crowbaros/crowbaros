@@ -1436,7 +1436,7 @@ impl Service {
     fn admit_reminder(
         &mut self,
         start: LaterTurn,
-        owner: ReminderTarget,
+        target: ReminderTarget,
         checked: &CheckedStarts,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
@@ -1451,7 +1451,7 @@ impl Service {
             .find(|item| item.start.thread == *child && item.start.reminder.is_some());
         let key = WaitCheck {
             id: wait.id.clone(),
-            owner,
+            target,
             pending: wait.pending.clone(),
             due: wait.next_at,
             revision: self.project_revision(),
@@ -1468,13 +1468,10 @@ impl Service {
         let State::Checking(check) = state else {
             return None;
         };
-        let start_folder = match &key.owner {
-            ReminderTarget::Assigned { owner, .. } => self
-                .recorded()
-                .reminder_authority(child, owner.child.turn)
-                .map(|_| self.automatic_folder(child, AutomaticWork::Reminder(check), checked)),
-            ReminderTarget::Withdrawn => Err(Facts::Withdrawn),
-        };
+        let start_folder = self
+            .recorded()
+            .reminder_admission(&key.target)
+            .map(|()| self.automatic_folder(child, AutomaticWork::Reminder(check), checked));
         let (folder, facts) = match start_folder {
             Err(facts) => (None, facts),
             Ok(StartFolder::Checking) => {
@@ -1495,17 +1492,7 @@ impl Service {
         };
         let (state, effect) = decide(state, Event::Checked(check), facts);
         let outcome = match effect {
-            Effect::Claim => {
-                let ReminderTarget::Assigned { owner, .. } = key.owner else {
-                    return None;
-                };
-                let reminder = Box::new(Reminder {
-                    wait: key.id,
-                    owner,
-                    state,
-                });
-                self.claim_reminder(wait, &start.text, folder, reminder, check, log)
-            }
+            Effect::Claim => self.claim_reminder(&start, folder, key.target, state, check, log),
             Effect::Defer(Facts::TimedOut) => {
                 let _ = log.write(
                     crate::log::Event::Harness,
@@ -1537,14 +1524,15 @@ impl Service {
 
     fn claim_reminder(
         &mut self,
-        wait: &WaitRecord,
-        text: &str,
+        start: &LaterTurn,
         folder: Option<FolderFingerprint>,
-        mut reminder: Box<Reminder>,
+        target: ReminderTarget,
+        state: State,
         check: Check,
         log: &mut Log,
     ) -> RequestOutcome {
-        let mut request = match self.wait_request(wait, text, folder) {
+        let wait = &start.record;
+        let mut request = match self.wait_request(wait, &start.text, folder) {
             Ok(request) => request,
             Err(outcome) => return outcome,
         };
@@ -1553,15 +1541,19 @@ impl Service {
             Ok(prepared) => prepared,
             Err(outcome) => return outcome,
         };
-        let recorded = self.record_turn(prepared, Some(&reminder), log);
+        let recorded = self.record_turn(prepared, Some(&target), log);
         let turn = recorded.as_ref().ok().map(|written| written.turn);
-        let effect = reminder.advance(Event::Claimed(check, turn), Facts::Current);
-        match (effect, recorded) {
-            (Effect::StartSession, Ok(mut recorded)) => {
-                recorded.prepared.reminder = Some(reminder);
+        let (state, effect) = decide(state, Event::Claimed(check, turn), Facts::Current);
+        match (effect, recorded, target) {
+            (Effect::StartSession, Ok(mut recorded), ReminderTarget::Assigned { owner, .. }) => {
+                recorded.prepared.reminder = Some(Box::new(Reminder {
+                    wait: wait.id.clone(),
+                    owner,
+                    state,
+                }));
                 self.launch_recorded_turn(recorded, log)
             }
-            (_, Err(outcome)) => outcome,
+            (_, Err(outcome), _) => outcome,
             _ => RequestOutcome::default(),
         }
     }
@@ -4558,7 +4550,7 @@ impl Service {
     fn record_turn<'a>(
         &mut self,
         mut prepared: PreparedTurn<'a>,
-        reminder: Option<&Reminder>,
+        reminder: Option<&ReminderTarget>,
         log: &mut Log,
     ) -> Result<RecordedTurn<'a>, RequestOutcome> {
         let target = &prepared.target;

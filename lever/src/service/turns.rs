@@ -623,7 +623,7 @@ enum StopUntil {
 #[derive(PartialEq, Eq)]
 pub(super) struct WaitCheck {
     pub(super) id: String,
-    pub(super) owner: crate::store::ReminderTarget,
+    pub(super) target: crate::store::ReminderTarget,
     pub(super) pending: Option<String>,
     pub(super) due: Option<i64>,
     pub(super) revision: u64,
@@ -635,6 +635,15 @@ impl TurnTracker {
         Check {
             generation: self.next_reminder_check,
             run,
+        }
+    }
+
+    pub(super) fn admission_owner(&self, wait: &crate::store::WaitRecord) -> Option<&crate::store::AssignedTurn> {
+        let (saved, _) = self.reminder_admissions.get(&wait.thread_id)?;
+        if saved.id == wait.id && saved.pending == wait.pending && saved.due == wait.next_at {
+            saved.target.owner()
+        } else {
+            None
         }
     }
 

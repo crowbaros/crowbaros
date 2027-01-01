@@ -3586,15 +3586,29 @@ fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
         .unwrap();
     store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
     let wait = store.wait("later").unwrap().unwrap();
-    let Some(super::ReminderTarget::Assigned { owner, .. }) = store.reminder_assignment(&wait).unwrap() else {
-        panic!("the wait must belong to the first task");
-    };
+    let target = store.reminder_assignment(&wait).unwrap().unwrap();
+    let owner = target.owner().unwrap().clone();
     let mut other = owner.clone();
     other.task = "second".into();
-    let claim = |owner| store.begin_reminder_turn(&wait, "Read again", 13, owner, None);
-    assert!(claim(&other).is_err());
-    let turn = claim(&owner).unwrap();
-    assert!(claim(&owner).is_err());
+    let changed = super::ReminderTarget::Assigned {
+        owner: other.clone(),
+        independent: false,
+        pause_revision: None,
+    };
+    let claim = |target| store.begin_reminder_turn(&wait, "Read again", 13, target, None);
+    assert!(claim(&changed).is_err());
+    for (independent, pause_revision) in [(true, None), (false, Some(1))] {
+        assert!(
+            claim(&super::ReminderTarget::Assigned {
+                owner: owner.clone(),
+                independent,
+                pause_revision,
+            })
+            .is_err()
+        );
+    }
+    let turn = claim(&target).unwrap();
+    assert!(claim(&target).is_err());
     let dispatch = |owner, wait| store.begin_reminder_dispatch("one", turn, owner, wait).unwrap();
     assert!(!dispatch(&other, "later"));
     assert!(!dispatch(&owner, "earlier"));
