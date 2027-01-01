@@ -584,3 +584,31 @@ fn a_frame_held_for_the_gpu_is_answered_when_its_window_is_hidden() {
         assert_eq!(answered, waiting, "shown: {shown}, null: {hidden_by_null}");
     }
 }
+
+#[test]
+fn what_a_window_holds_is_answered_when_it_is_hidden_before_the_gpu_drew_it() {
+    let Some((compositor, node)) = compositor() else { return };
+    let mut synced = synced(&compositor, &node);
+    let (surface, timeline) = (synced.window.surface, synced.timeline);
+    let child = synced.client.create_surface().unwrap();
+    synced.client.subsurface(child, surface).unwrap();
+    synced.client.show(surface, None).unwrap();
+    synced.client.request(surface, wl_surface::Request::Commit).unwrap();
+    synced.client.roundtrip().unwrap();
+    let buffer = dmabuf_buffer(&mut synced.client, BLUE);
+    point(&mut synced.client, synced.syncobj_surface, timeline, true, 1);
+    point(&mut synced.client, synced.syncobj_surface, timeline, false, 2);
+    attach_and_commit(&mut synced.client, surface, buffer);
+    let buffer = synced.client.shm_buffer((50, 50), RED).unwrap();
+    let callback = synced.client.new_id(wl_callback::NAME);
+    synced
+        .client
+        .request(child, wl_surface::Request::Frame { callback })
+        .unwrap();
+    synced.client.show(child, Some(&buffer)).unwrap();
+    synced.client.roundtrip().unwrap();
+    assert!(!synced.client.callback_done(callback.0));
+    synced.client.show(surface, None).unwrap();
+    synced.client.roundtrip().unwrap();
+    assert!(synced.client.callback_done(callback.0));
+}

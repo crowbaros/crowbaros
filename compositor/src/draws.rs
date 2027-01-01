@@ -375,8 +375,7 @@ impl State {
         }
     }
 
-    /// Answers the callbacks of the frames these surfaces show.
-    pub(crate) fn answer_frames(&mut self, surfaces: &[SurfaceId]) {
+    fn answer_frames(&mut self, surfaces: &[SurfaceId]) {
         for &surface in surfaces {
             if let Some(state) = self.find_surface_mut(surface) {
                 let (client, callbacks) = (state.client, std::mem::take(&mut state.current.frames));
@@ -385,7 +384,7 @@ impl State {
         }
     }
 
-    pub(crate) fn answer_callbacks(&mut self, client: ClientId, callbacks: Vec<u32>) {
+    fn answer_callbacks(&mut self, client: ClientId, callbacks: Vec<u32>) {
         let time = self.start_time.elapsed().as_millis() as u32;
         if let Some(client) = self.client_mut(client) {
             for callback in callbacks {
