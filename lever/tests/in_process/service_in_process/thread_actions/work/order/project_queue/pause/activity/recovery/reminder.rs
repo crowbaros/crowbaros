@@ -624,6 +624,52 @@ fn a_pending_withdrawal_must_clear_before_a_fresh_choice_can_take_effect() {
 }
 
 #[test]
+fn a_mode_change_waits_for_the_withdrawal_and_survives_the_next_restart() {
+    for independent in [false, true] {
+        for restart in [false, true] {
+            for clearing in [false, true] {
+                let (mut plan, child, _) = before_withdrawal(independent, false, false);
+                if clearing {
+                    skip_write(
+                        &plan,
+                        "UPDATE OF withdrawal_turn ON reminder_attempts WHEN NEW.withdrawal_turn IS NULL",
+                    );
+                } else {
+                    fail_write(&plan, "UPDATE OF mode ON threads WHEN NEW.mode='choose-access'");
+                }
+                let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
+                let pair = &mut plan.working.pair;
+                pair.harness.push_event(HarnessEvent::Exited);
+                pair.service.on_harness_readable_for(&key, &mut pair.log);
+                plan.wake();
+                let pending = "reminder_attempts WHERE withdrawal_turn IS NOT NULL";
+                assert_eq!(plan.working.pair.count(pending), 1);
+                let reply = plan.working.choose_mode(&child, "read-only");
+                assert_eq!(reply["code"], "storage-error", "{reply}");
+                let mode = "SELECT mode FROM threads WHERE id=?1";
+                assert_ne!(plan.working.text(mode, &child), "read-only");
+                restore_writes(&plan);
+                if restart {
+                    plan = crash(plan);
+                }
+                plan.wake();
+                assert_eq!(plan.working.pair.count(pending), 0);
+                assert_eq!(plan.working.text(mode, &child), "choose-access");
+                let reply = plan.working.choose_mode(&child, "read-only");
+                assert_eq!(reply["reply"], "mode-set", "{reply}");
+                for _ in 0..2 {
+                    plan = crash(plan);
+                    plan.wake();
+                    assert_eq!(plan.working.text(mode, &child), "read-only");
+                    assert!(recipients(&plan).is_empty());
+                    evidence(&plan, &child, Unsent);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_late_access_report_cannot_widen_the_promoted_reminder() {
     let (mut plan, child) = codex_reminder();
     let mut old = hold(&mut plan, &child);
@@ -2462,7 +2508,7 @@ fn a_skipped_wait_or_assignment_link_cannot_acknowledge_a_reminder() {
     }
 }
 
-fn answered_reminder(independent: bool, choice: &str) -> (Plan, String) {
+fn waiting_codex_reminder(independent: bool) -> (Plan, String, String) {
     let mut working = parent_on(HarnessKind::ClaudeCode, "auto");
     let giver = working.parent.clone();
     let given = working.give_auto(&giver, "chosen", &[assign("codex")]);
@@ -2492,6 +2538,75 @@ fn answered_reminder(independent: bool, choice: &str) -> (Plan, String) {
     if independent {
         promote_reminder(&mut plan, &child);
     }
+    (plan, child, request)
+}
+
+#[test]
+fn a_waiting_access_answer_cannot_overtake_a_pending_withdrawal() {
+    for (independent, choice) in [
+        (true, "read-only"),
+        (true, "remember-read-only"),
+        (false, "remember-read-only"),
+    ] {
+        let (mut plan, child, request) = waiting_codex_reminder(independent);
+        begin_scheduled_turn(&mut plan, &child);
+        fail_write(&plan, "UPDATE OF mode ON threads WHEN NEW.mode='choose-access'");
+        let pair = &mut plan.working.pair;
+        pair.harness.push_event(HarnessEvent::AccessChanged {
+            source: None,
+            thread_id: child.clone(),
+            session_id: Some(child.clone()),
+            mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),
+            configured: "unrestricted".into(),
+        });
+        let key = crowbar_lever::service::HarnessKey::Thread(child.clone());
+        pair.service.on_harness_readable_for(&key, &mut pair.log);
+        let answer = json!({"op":"answer","thread":child,"request":request,"answer":choice});
+        let reply = person(&mut plan.working.pair, &answer);
+        if !independent {
+            assert_eq!(reply["code"], "no-request", "{reply}");
+            assert_eq!(
+                plan.working.text("SELECT state FROM requests WHERE id=?1", &request),
+                "withdrawn"
+            );
+            restore_writes(&plan);
+            survives(plan, &child, "stopped", Unsent);
+            continue;
+        }
+        assert_eq!(reply["code"], "storage-error", "{reply}");
+        assert_eq!(
+            plan.working.text("SELECT state FROM requests WHERE id=?1", &request),
+            "waiting"
+        );
+        restore_writes(&plan);
+        plan.wake();
+        assert_eq!(
+            plan.working.text("SELECT mode FROM threads WHERE id=?1", &child),
+            "choose-access"
+        );
+        let reply = person(&mut plan.working.pair, &answer);
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        for _ in 0..2 {
+            plan = reopen(plan, HarnessKind::ClaudeCode, |_| {});
+            plan.wake();
+            assert_eq!(
+                plan.working.text("SELECT mode FROM threads WHERE id=?1", &child),
+                "read-only"
+            );
+            assert_eq!(
+                plan.working.text("SELECT answer FROM requests WHERE id=?1", &request),
+                choice
+            );
+            assert!(recipients(&plan).is_empty());
+            evidence(&plan, &child, Unsent);
+        }
+        confirm_read_only(&mut plan, &child);
+        sent(&mut plan, &child);
+    }
+}
+
+fn answered_reminder(independent: bool, choice: &str) -> (Plan, String) {
+    let (plan, child, request) = waiting_codex_reminder(independent);
     let mut plan = reopen(plan, HarnessKind::ClaudeCode, |_| {});
     let answer = json!({"op":"answer","thread":child,"request":request,"answer":choice});
     let reply = person(&mut plan.working.pair, &answer);
