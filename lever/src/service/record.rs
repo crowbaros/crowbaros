@@ -5064,7 +5064,10 @@ impl<'a> Recorder<'a> {
             return Ok(None);
         }
         let prompt = active.waiting_prompt().unwrap_or(active);
-        if prompt.reminder.is_some() && !super::thread_access::within(mode, &prompt.mode) {
+        if prompt.reminder.is_some()
+            && mode != crowbar_protocol::lever::CHOOSE_ACCESS
+            && !super::thread_access::within(mode, &prompt.mode)
+        {
             return Ok(None);
         }
         let previous = self.store.inherited_access(thread_id)?;

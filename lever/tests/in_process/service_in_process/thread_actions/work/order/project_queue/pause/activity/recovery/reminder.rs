@@ -462,7 +462,8 @@ fn withdrawing_access_blocks_the_reminder_and_requires_a_new_choice() {
                 evidence(&plan, &child, Unsent);
                 let message = json!({"op":"send","thread":child,"text":"Carry on."});
                 let reply = person(&mut plan.working.pair, &message);
-                assert_eq!(reply["code"], "invalid-mode", "{reply}");
+                let expected = if independent { "invalid-mode" } else { "refused" };
+                assert_eq!(reply["code"], expected, "{independent} {opening} {restart} {reply}");
             }
         }
     }

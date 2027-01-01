@@ -4276,7 +4276,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   access answer on this unsent turn to match the mode on both the turn
   and the thread. A saved choice cannot confirm access. Check the current
   session and folder before dispatch. A late report cannot widen the
-  chosen access. Explain a delay if the harness is unavailable.
+  chosen access. When Codex withdraws access, keep `choose-access` on
+  the thread. A new message needs a fresh choice, even after restart.
+  Explain a delay if the harness is unavailable.
   Intent without a receipt puts a note about uncertain delivery in the
   thread. Keep the turn's ending separate. At startup, recover turn
   endings, uncertainty notes and request withdrawals in one transaction.
