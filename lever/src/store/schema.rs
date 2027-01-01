@@ -1673,6 +1673,7 @@ CREATE TABLE reminder_attempts (
     task TEXT NOT NULL,
     assigned INTEGER NOT NULL,
     retired_instance TEXT,
+    withdrawal_turn INTEGER,
     folder BLOB CHECK(folder IS NULL OR typeof(folder)='blob' AND length(folder)=32),
     attempted INTEGER NOT NULL DEFAULT 0 CHECK(attempted IN (0,1))
 );

@@ -4276,8 +4276,16 @@ from what [Lever supports today](../lever/README.md#delegate).
   access answer on this unsent turn to match the mode on both the turn
   and the thread. A saved choice cannot confirm access. Check the current
   session and folder before dispatch. A late report cannot widen the
-  chosen access. When Codex withdraws access, keep `choose-access` on
-  the thread. A new message needs a fresh choice, even after restart.
+  chosen access. When Codex withdraws access, mark the reminder with
+  the number of the running turn, which may be a scheduled turn ahead
+  of it. Clear the confirmation and set `choose-access` on the thread,
+  the reminder and the running turn. Verify those writes before clearing
+  the marker. If saving the marker fails, try the mode writes together.
+  The journal keeps a failed withdrawal visible, blocks new messages
+  and retries it. At startup, finish any marked withdrawal and honor a
+  withdrawal on a working reminder even if the thread still has its old
+  mode. A new message needs a fresh choice. If neither the marker nor the
+  mode writes reach storage, a crash loses the withdrawal.
   Explain a delay if the harness is unavailable.
   Intent without a receipt puts a note about uncertain delivery in the
   thread. Keep the turn's ending separate. At startup, recover turn

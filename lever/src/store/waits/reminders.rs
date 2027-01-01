@@ -1,6 +1,6 @@
 use super::{AssignedTurn, Store, WaitRecord};
 use crate::project::{FolderFingerprint, ProjectError};
-use crowbar_protocol::lever::TaskChild;
+use crowbar_protocol::lever::{CHOOSE_ACCESS, TaskChild};
 use rusqlite::{OptionalExtension, params};
 
 #[derive(PartialEq, Eq)]
@@ -124,6 +124,81 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn withdraw_reminder_access(&self, thread: &str, turn: u64, active: u64) -> Result<(), String> {
+        let marked = self.with_full_sync(|| {
+            self.conn.query_row(
+                "UPDATE reminder_attempts SET withdrawal_turn=?3
+                 WHERE turn=(SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2) RETURNING turn",
+                params![thread, turn as i64, active as i64],
+                |_| Ok(()),
+            )
+        });
+        let publish = || {
+            self.save_effective_mode(thread, CHOOSE_ACCESS, None, None, None)?;
+            let changed = self
+                .conn
+                .execute(
+                    "UPDATE turns SET mode=?1 WHERE thread_id=?2 AND turn_number IN (?3,?4)",
+                    params![CHOOSE_ACCESS, thread, turn as i64, active as i64],
+                )
+                .map_err(|e| e.to_string())?;
+            if changed != 1 + usize::from(active != turn) {
+                return Err("Could not save the reminder’s access change.".into());
+            }
+            Ok(())
+        };
+        let failed = |e| format!("Could not finish withdrawing access for this reminder. {e}");
+        if marked.is_err() {
+            self.all_or_none("withdraw access", publish)?;
+            return self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM reminder_attempts a JOIN turns t ON t.id=a.turn
+                 WHERE t.thread_id=?1 AND t.turn_number=?2 AND a.withdrawal_turn IS NULL",
+                    params![thread, turn as i64],
+                    |_| Ok(()),
+                )
+                .map_err(failed);
+        }
+        publish()?;
+        self.conn
+            .query_row(
+                "UPDATE reminder_attempts SET withdrawal_turn=NULL
+                 WHERE turn=(SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2)
+                   AND withdrawal_turn=?3 RETURNING turn",
+                params![thread, turn as i64, active as i64],
+                |_| Ok(()),
+            )
+            .map_err(failed)
+    }
+
+    pub(in crate::store) fn recover_reminder_withdrawals(&self) -> Result<(), String> {
+        let pending = self
+            .conn
+            .prepare(
+                "SELECT t.thread_id,t.turn_number,coalesce(a.withdrawal_turn,t.turn_number)
+                 FROM reminder_attempts a JOIN turns t ON a.turn=t.id JOIN threads h ON h.id=t.thread_id
+                 WHERE a.withdrawal_turn IS NOT NULL OR
+                       (t.state='working' AND NOT a.attempted AND t.mode=?1 AND h.mode<>?1)",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([CHOOSE_ACCESS], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)? as u64,
+                            row.get::<_, i64>(2)? as u64,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(|e| e.to_string())?;
+        for (thread, turn, active) in pending {
+            self.withdraw_reminder_access(&thread, turn, active)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn reminder_access_choice(&self, thread: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .prepare_cached(
@@ -169,7 +244,7 @@ impl Store {
             }
             let eligible = "SELECT r.turn FROM unsent_reminders r
                  WHERE r.thread_id=?1 AND r.turn_number=?2 AND r.task=?3 AND r.assigned=?4 AND r.wait_id=?5
-                   AND (NOT r.needs_handoff OR (?7 AND r.retired))
+                   AND r.withdrawal_turn IS NULL AND (NOT r.needs_handoff OR (?7 AND r.retired))
                    AND (r.independent OR (?6 AND EXISTS (
                      SELECT 1 FROM task_input_turns i JOIN local_reminder_tasks t ON t.id=i.task
                      WHERE i.turn=r.turn AND i.task=?3 AND t.child_thread=?1 AND t.child_turn=?4

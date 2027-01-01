@@ -3306,6 +3306,31 @@ impl Store {
         self.save_access(child, &SavedAccess::begun(baseline.as_deref()))
     }
 
+    pub(in crate::store) fn save_effective_mode(
+        &self,
+        thread_id: &str,
+        mode: &str,
+        configured: Option<&str>,
+        cwd: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<(), String> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3, \
+                     access_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
+                     access_session_id = CASE WHEN ?2 IS NOT NULL THEN ?5 END, \
+                     baseline = ?2, baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
+                     mode_named = 0 WHERE id = ?4",
+                params![mode, configured, cwd, thread_id, session],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed != 1 {
+            return Err("Could not save the thread’s access.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_effective_access(
         &self,
         thread_id: &str,
@@ -3322,22 +3347,13 @@ impl Store {
             if let Some((before, now)) = before.and_then(AccessMode::parse).zip(AccessMode::parse(configured)) {
                 self.keep_side_choice(thread_id, before, now)?;
             }
-            self.conn
-                .execute(
-                    "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3, \
-                     access_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
-                     access_session_id = CASE WHEN ?2 IS NOT NULL THEN ?5 END, \
-                     baseline = ?2, baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
-                     mode_named = 0 WHERE id = ?4",
-                    params![
-                        mode,
-                        confirmed.then_some(configured),
-                        confirmed.then_some(cwd),
-                        thread_id,
-                        session
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
+            self.save_effective_mode(
+                thread_id,
+                mode,
+                confirmed.then_some(configured),
+                confirmed.then_some(cwd),
+                session,
+            )?;
             if let Some(source) = source.filter(|s| confirmed && (mode == configured || s.0.is_none())) {
                 self.record_access_source(thread_id, source)?;
             } else {

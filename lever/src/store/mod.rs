@@ -631,6 +631,7 @@ impl Store {
             state_identity,
             conn,
         };
+        store.recover_reminder_withdrawals()?;
         store.retire_scheduled_sessions(None)?;
         Ok(store)
     }

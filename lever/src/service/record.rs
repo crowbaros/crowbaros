@@ -1964,6 +1964,9 @@ impl<'a> Recorded<'a> {
         {
             return Err(Facts::Stopping);
         }
+        if self.journal.withdrawing_access(thread) {
+            return Err(Facts::Withdrawn);
+        }
         if owners.is_empty() {
             return self
                 .store
@@ -5040,6 +5043,9 @@ impl<'a> Recorder<'a> {
         configured: &str,
         source: Option<crowbar_protocol::lever::AccessSource>,
     ) -> Result<Option<ThreadChange>, String> {
+        if self.journal.withdrawing_access(thread_id) {
+            return Ok(None);
+        }
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
             let Some(meta) = self.store.thread_meta(thread_id)? else {
                 return Ok(None);
@@ -5064,11 +5070,29 @@ impl<'a> Recorder<'a> {
             return Ok(None);
         }
         let prompt = active.waiting_prompt().unwrap_or(active);
-        if prompt.reminder.is_some()
-            && mode != crowbar_protocol::lever::CHOOSE_ACCESS
-            && !super::thread_access::within(mode, &prompt.mode)
-        {
-            return Ok(None);
+        if prompt.reminder.is_some() {
+            if mode == crowbar_protocol::lever::CHOOSE_ACCESS {
+                let turn = prompt.turn;
+                let running = active.turn;
+                mode.clone_into(&mut active.mode);
+                active.access = None;
+                if let TurnDispatch::HarnessStarted {
+                    waiting: Some(waiting), ..
+                } = &mut active.dispatch
+                {
+                    mode.clone_into(&mut waiting.mode);
+                    waiting.access = None;
+                }
+                self.journal
+                    .withdraw_reminder_access(self.store, thread_id, turn, running)?;
+                return Ok(Some(ThreadChange {
+                    mode: Some(mode.to_owned()),
+                    ..ThreadChange::default()
+                }));
+            }
+            if !super::thread_access::within(mode, &prompt.mode) {
+                return Ok(None);
+            }
         }
         let previous = self.store.inherited_access(thread_id)?;
         let first = active

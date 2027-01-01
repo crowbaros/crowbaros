@@ -8,7 +8,7 @@ use super::wire::unix_now;
 use crate::store::{
     GroupStop, InputOwner, Store, SubagentRecord, TaskReturn, TaskStop, ThreadRecord, ThreadSummary, answer_questions,
 };
-use crowbar_protocol::lever::{RequestState, SubagentState, TaskChild, ThreadState, TurnState};
+use crowbar_protocol::lever::{CHOOSE_ACCESS, RequestState, SubagentState, TaskChild, ThreadState, TurnState};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -147,6 +147,7 @@ impl PendingStop {
 #[derive(Default)]
 pub(super) struct WriteBehindJournal {
     receipts: Vec<Reminder>,
+    withdrawing_access: BTreeMap<String, (u64, u64)>,
     /// Ends the database did not take, tried again on each wake.
     unsaved_endings: Vec<Ending>,
     incomplete_turns: BTreeSet<(String, u64)>,
@@ -182,6 +183,7 @@ impl WriteBehindJournal {
 
     pub(super) fn retry_wait(&self) -> Option<Duration> {
         (!self.receipts.is_empty()
+            || !self.withdrawing_access.is_empty()
             || !self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
             || !self.unsaved_request_ends.is_empty()
@@ -503,7 +505,8 @@ impl WriteBehindJournal {
     }
 
     pub(super) fn has_unsaved_for_thread(&self, thread_id: &str) -> bool {
-        self.unsaved_endings.iter().any(|e| e.thread_id == thread_id)
+        self.withdrawing_access.contains_key(thread_id)
+            || self.unsaved_endings.iter().any(|e| e.thread_id == thread_id)
             || self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread_id)
     }
 
@@ -580,7 +583,27 @@ impl WriteBehindJournal {
         saved
     }
 
+    pub(super) fn withdrawing_access(&self, thread: &str) -> bool {
+        self.withdrawing_access.contains_key(thread)
+    }
+
+    pub(super) fn withdraw_reminder_access(
+        &mut self,
+        store: &Store,
+        thread: &str,
+        turn: u64,
+        active: u64,
+    ) -> Result<(), String> {
+        let saved = store.withdraw_reminder_access(thread, turn, active);
+        if saved.is_err() {
+            self.withdrawing_access.insert(thread.to_owned(), (turn, active));
+        }
+        saved
+    }
+
     pub(super) fn flush(&mut self, store: &Store) {
+        self.withdrawing_access
+            .retain(|thread, (turn, active)| store.withdraw_reminder_access(thread, *turn, *active).is_err());
         for reminder in std::mem::take(&mut self.receipts) {
             let _ = self.save_reminder_receipt(store, reminder);
         }
@@ -664,11 +687,23 @@ impl WriteBehindJournal {
                 thread.state = ThreadState::Done;
             }
         }
+        if self.withdrawing_access(&thread.id) {
+            CHOOSE_ACCESS.clone_into(&mut thread.mode);
+        }
         thread.waiting = waits;
     }
 
     /// Overlays unsaved endings onto a full `ThreadRecord` for `resume`.
     pub(super) fn overlay_thread_record(&self, thread_id: &str, record: &mut ThreadRecord) {
+        if let Some(&(prompt, active)) = self.withdrawing_access.get(thread_id) {
+            CHOOSE_ACCESS.clone_into(&mut record.mode);
+            record.access_source = None;
+            for turn in &mut record.turns {
+                if turn.turn == prompt || turn.turn == active {
+                    turn.mode = Some(CHOOSE_ACCESS.to_owned());
+                }
+            }
+        }
         for ending in self.unsaved_endings.iter().filter(|e| e.thread_id == thread_id) {
             if let Some(turn) = record.turns.iter_mut().find(|turn| turn.turn == ending.turn) {
                 turn.state = ending.state.clone();
