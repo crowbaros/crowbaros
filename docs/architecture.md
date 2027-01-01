@@ -4307,10 +4307,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   assignment has resumed. For a Claude Code timer, match the tool use
   ID and arguments to the observed call before choosing the caller’s turn.
   [Claude Code](../lever/src/claude/events.rs) can also schedule work in
-  its own session. When a report and its first scheduling request arrive
-  together, record the report’s turn before checking the request. Check
-  before marking the session for a new job and again before letting the
-  tool run. Keep cancellation available.
+  its own session. A job that the harness identifies as scheduled can
+  renew itself even between assignment reports. When the start or end
+  of a report arrives with a scheduling request, record the change of
+  turn before checking the request. Check before marking the session
+  for a new job and again before letting the tool run. Keep cancellation
+  available.
 - **Start again only what never left Lever.** An adapter or Lever marks a
   failure that [can pass by itself](../lever/README.md#starting-an-assignment-again)
   with a typed reason. Text from a harness never decides it, and an unmarked

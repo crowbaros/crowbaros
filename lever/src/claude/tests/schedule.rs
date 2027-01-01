@@ -823,7 +823,7 @@ fn a_new_native_turn_keeps_its_result_if_it_cannot_schedule() {
     ] {
         let mut h = idle_claude();
         let args = json!({"prompt":"Draft","cron":"12 8 * * *"});
-        h.schedule.after_start = vec![
+        h.schedule.after_turn_change = vec![
             init(),
             tool("call", "CronCreate", args.clone()),
             schedule_hook("call", "CronCreate", &args),

@@ -69,7 +69,7 @@ enum Source {
 pub(super) struct Schedule {
     calls: Vec<(String, Call)>,
     pub(super) hooks: Vec<String>,
-    pub(super) after_start: Vec<Value>,
+    pub(super) after_turn_change: Vec<Value>,
     pub(super) retiring: bool,
     jobs: BTreeMap<JobId, Job>,
     pub(super) wait: Option<Arc<WaitWire>>,

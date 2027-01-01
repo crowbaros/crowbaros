@@ -702,7 +702,7 @@ impl Harness for ClaudeHarness {
         }) {
             self.probing_models = false;
         }
-        let mut raw_messages = std::mem::take(&mut self.schedule.after_start);
+        let mut raw_messages = std::mem::take(&mut self.schedule.after_turn_change);
         let eof = if self.workflow_exit.is_some() {
             true
         } else if raw_messages.is_empty()
@@ -718,12 +718,15 @@ impl Harness for ClaudeHarness {
             let before = events.len();
             self.handle_checked_message(msg, &mut events, check);
             if !eof
-                && events[before..]
-                    .iter()
-                    .any(|ev| matches!(ev, HarnessEvent::OwnTurnBegan { .. }))
+                && events[before..].iter().any(|ev| {
+                    matches!(
+                        ev,
+                        HarnessEvent::OwnTurnBegan { .. } | HarnessEvent::OwnTurnFinished { .. }
+                    )
+                })
                 && messages.as_slice().iter().any(schedule::requests_job)
             {
-                self.schedule.after_start = messages.collect();
+                self.schedule.after_turn_change = messages.collect();
                 return events;
             }
         }
@@ -800,7 +803,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn has_exited(&mut self) -> bool {
-        if self.workflow_exit.is_some() || !self.schedule.after_start.is_empty() {
+        if self.workflow_exit.is_some() || !self.schedule.after_turn_change.is_empty() {
             return false;
         }
         let exited = self.transport.as_mut().is_some_and(|t| {
@@ -867,7 +870,7 @@ impl Harness for ClaudeHarness {
 
     fn has_pending_events(&self) -> bool {
         !self.pending_events.is_empty()
-            || !self.schedule.after_start.is_empty()
+            || !self.schedule.after_turn_change.is_empty()
             || self.next_timeout() == Some(std::time::Duration::ZERO)
     }
 
