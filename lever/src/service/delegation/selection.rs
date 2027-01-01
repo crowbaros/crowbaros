@@ -283,6 +283,9 @@ fn choice_match(item: &StandingChoice, assignment: &Assignment, place: Option<&P
 }
 
 fn return_owner(request: &DelegateGroup, source: &StandingChoice) -> Option<usize> {
+    if source.system_copy {
+        return None;
+    }
     let child = &source.child.as_ref()?.thread;
     request
         .assignments

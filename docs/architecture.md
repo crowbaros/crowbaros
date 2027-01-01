@@ -3720,6 +3720,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   when named, and whether it uses a system copy. A retry links the old
   task to the new one in `task_retry:`. An ordinary assignment and
   a system copy have separate retries, even for the same role and Model.
+  A system experiment always needs a fresh copy. A request to return
+  to its child cannot reserve that retry.
   Treat the original and its retries as one chain when matching a
   replacement. Reserve the chain of an explicit return before calculating
   access or assigning retries to fresh starts, in either order on the

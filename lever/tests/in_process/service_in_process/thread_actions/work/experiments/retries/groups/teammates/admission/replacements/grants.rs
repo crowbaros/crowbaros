@@ -272,3 +272,38 @@ fn a_displaced_limit_cannot_move_to_a_reader_with_a_different_grant() {
         retry["tasks"][0]["task"]
     );
 }
+
+#[test]
+fn a_refused_return_leaves_the_retry_for_a_fresh_system_copy() {
+    for has_role in [true, false] {
+        for at in [0, 1] {
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let copy = as_reviewer(experiment(), has_role);
+            let mut work = failed_group(&[reader.clone(), copy.clone()]);
+            let child = work.text(
+                "SELECT child_thread FROM tasks WHERE system_copy IS NOT NULL AND instance=?1",
+                "opencode",
+            );
+            let returning = as_reviewer(with("opencode", &json!({"continue_child":child})), has_role);
+            let mut choices = vec![copy];
+            choices.insert(at, returning);
+            let card = group_card(&mut work, "both", &choices);
+            let detail = card["detail"].as_str().unwrap();
+            assert_eq!(detail.matches("Won’t start").count(), 1, "{detail}");
+            assert!(detail.contains("In a system copy"), "{detail}");
+            let given = allow_group(&mut work, &card);
+            let refused = &given["tasks"][at];
+            assert!(refused["refusal"].as_str().unwrap().contains("start fresh"), "{given}");
+            assert!(refused["child"].is_null(), "{given}");
+            let fresh = &given["tasks"][1 - at];
+            assert_eq!(fresh["system_copy"]["state"], "preparing", "{given}");
+            assert_eq!(fresh["access"], "files-only", "{given}");
+            assert_ne!(fresh["child"].as_str().unwrap(), child);
+            assert_eq!(standing_limits(&work), 1);
+            let call = tool(&work.pair, "main", "delegate", asking::request("reader", &[reader]));
+            let again = asking::receipt(&work.pair.response(&call));
+            assert_eq!(again["tasks"][0]["access"], "files-only", "{again}");
+            assert!(again["tasks"][0].get("system_copy").is_none(), "{again}");
+        }
+    }
+}
