@@ -37,6 +37,12 @@ impl AssignmentChoices {
     pub(in crate::service) fn matches_review(&self, review: &AssignmentChoices, replaces: &[String]) -> bool {
         self.evidence.source == review.evidence.source
             && self.evidence.current == review.evidence.current
+            && self.evidence.limits.report == review.evidence.limits.report
+            && self
+                .evidence
+                .saved
+                .iter()
+                .all(|item| review.evidence.saved.iter().any(|seen| seen.task == item.task))
             && review.pending.covers(&self.pending)
             && review.evidence.limits.ordinary.iter().all(|entry| {
                 entry.1.kept.as_ref().is_none_or(|task| !replaces.contains(task))

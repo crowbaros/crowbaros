@@ -1419,3 +1419,25 @@ fn a_paired_handoff_rechecks_the_persons_choice_after_approval() {
         }
     }
 }
+
+#[test]
+fn a_paired_handoff_cannot_use_approval_from_before_a_local_failure() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1")]));
+    std::fs::write(origin.directory.0.join("fail-finding"), "").unwrap();
+    let mut task = super::super::super::limited_task(&origin.thread, "local", "Check the draft");
+    task["turn"] = json!(turn);
+    let mut person = handshake(&origin.lever.person);
+    let given = call(&mut person, task);
+    assert_eq!(given["reply"], "delegated", "{given}");
+    origin.wait_for("failed", 1);
+    let replies = origin.respond(turn, &card, "once");
+    assert!(replies[0]["error"].is_string(), "{replies}");
+    assert_eq!(origin.tasks().len(), 1);
+    assert!(owner.tasks().is_empty());
+}

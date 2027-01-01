@@ -127,13 +127,21 @@ fn an_unchanged_access_label_cannot_cover_a_different_grant() {
     }
 }
 
-fn working_reader() -> (Working, String) {
+fn working_reader(prior_failure: bool) -> (Working, String) {
     let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
     let choice = asking::asks("opencode", "files-only");
+    let sibling = asking::asks("codex", "parent");
+    let mut choices = vec![choice.clone()];
+    if prior_failure {
+        choices.push(sibling.clone());
+    }
     let first = by_person(
         &mut work.pair,
-        &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","report":"group","assignments":[choice]}),
+        &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","report":"group","assignments":choices}),
     );
+    if prior_failure {
+        fail(&mut work, &first["tasks"][1], sibling["model"].as_str().unwrap());
+    }
     let task = &first["tasks"][0];
     let child = task["child"].as_str().unwrap();
     open_on(
@@ -170,7 +178,7 @@ fn fail_reader(work: &mut Working, child: String, block: bool) {
 fn a_persons_assignment_failing_during_checks_requires_a_new_decision() {
     for proposed in [asking::asks("opencode", "parent"), asking::assign("fake")] {
         for block in [false, true] {
-            let (mut work, child) = working_reader();
+            let (mut work, child) = working_reader(false);
             begin_check(&mut work, std::slice::from_ref(&proposed));
             fail_reader(&mut work, child, block);
         }
@@ -181,7 +189,7 @@ fn a_persons_assignment_failing_during_checks_requires_a_new_decision() {
 fn approval_cannot_cover_a_new_retry_or_a_new_ending_while_the_work_is_checked() {
     for access in ["files-only", "parent"] {
         for (block, pending) in [(false, false), (true, false), (true, true)] {
-            let (mut work, child) = working_reader();
+            let (mut work, child) = working_reader(false);
             asking::ask_before(&mut work.pair);
             if pending {
                 hold_ending(&mut work);

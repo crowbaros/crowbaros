@@ -3743,8 +3743,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   successor and matching grants admitted from that group onward can
   use their approved access. A fresh assignment without a retry on
   the same turn still takes the old limit unless the person approves
-  wider access. Keep the original grant for comparisons. A sibling’s
-  narrower limit can change effective access without changing that grant.
+  wider access. A fresh system copy needs permission to edit, even
+  when the person approved a writer in the ordinary folder. Keep
+  the original grant for comparisons. A sibling’s narrower limit can
+  change effective access without changing that grant.
 - **Check the selection the person saw.** Keep the source tasks for
   each placement offered on the card. An outstanding folder check,
   a result waiting for the service loop and a copy being prepared
@@ -3753,11 +3755,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   Read both the turn and position of a message member. Verify each
   displaced limit against its source task, including the original
   target and grant. Refuse incomplete or inconsistent choices.
-  Ask again if the authority changes or another retry extends a
-  chain being replaced. If a child becomes busy during the checks,
-  verify the original selection and every surviving start. Record the
-  refusal and start the independent assignments. The refusal leaves
-  its retry, replacement source and linked limits in place.
+  Ask again if the authority changes, another retry extends a chain
+  being replaced or a failure brings a new choice into scope. Check
+  for new choices on local assignments and paired handoffs even if
+  the card offered no replacements. If a child becomes busy during
+  the checks, verify the original selection and every surviving start.
+  Record the refusal and start the independent assignments. The refusal
+  leaves its retry, replacement source and linked limits in place.
   [Recheck the saved evidence](../lever/src/store/threads/delegates.rs)
   inside the transaction that records the group, its retry links and
   any replacements. A failed check leaves all of them unchanged.

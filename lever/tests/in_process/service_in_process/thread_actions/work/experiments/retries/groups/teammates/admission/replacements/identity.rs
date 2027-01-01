@@ -250,3 +250,95 @@ fn a_fresh_assignment_on_the_same_turn_keeps_the_limit_after_a_replacement() {
         }
     }
 }
+
+#[test]
+fn a_new_failure_before_or_after_approval_changes_the_choices_on_the_card() {
+    for prior in [false, true] {
+        for mixed in [false, true] {
+            for before_answer in [false, true] {
+                let (mut work, child) = working_reader(prior);
+                asking::ask_before(&mut work.pair);
+                let mut choices = vec![asking::assign("fake")];
+                if mixed {
+                    choices.insert(0, asking::asks("opencode", "files-only"));
+                }
+                let card = group_card(&mut work, "candidate", &choices);
+                let detail = card["detail"].as_str().unwrap();
+                assert_eq!(detail.starts_with("Requested:"), prior, "{detail}");
+                if !before_answer {
+                    assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+                }
+                work.pair.selected(HarnessEvent::PromptFinished {
+                    thread_id: child,
+                    turn: 1,
+                    outcome: TurnOutcome::Failed("No result".into()),
+                });
+                if before_answer {
+                    assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+                }
+                nothing_admitted(&mut work, 1 + i64::from(prior));
+                assert_eq!(work.pair.count("tasks WHERE replaced_turn IS NOT NULL"), 0);
+                let next = group_card(&mut work, "fresh", &choices);
+                let detail = next["detail"].as_str().unwrap();
+                assert!(detail.lines().next().unwrap().contains("opencode"), "{detail}");
+                let given = allow_group(&mut work, &next);
+                assert!(given["tasks"][0]["child"].is_string(), "{given}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_failed_copy_update_keeps_the_continued_childs_retry() {
+    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, true);
+    std::fs::write(work.pair.project.join("text"), "original").unwrap();
+    copies::repository(&work.pair.project);
+    let mut writer = asking::asks("opencode", "parent");
+    writer["workspace"] = json!({"type":"copy"});
+    let sibling = asking::asks("codex", "parent");
+    let first = by_person(
+        &mut work.pair,
+        &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","report":"group",
+            "assignments":[writer,sibling]}),
+    );
+    let task = &first["tasks"][0];
+    let child = task["child"].as_str().unwrap();
+    fail(&mut work, task, writer["model"].as_str().unwrap());
+    fail(&mut work, &first["tasks"][1], sibling["model"].as_str().unwrap());
+    finish_report(&mut work, 1);
+    let missing = with(
+        "opencode",
+        &json!({"continue_child":child,"workspace":{"type":"copy","start":{"revision":"0".repeat(40)}}}),
+    );
+    let reply = asking::reply(&mut work.pair, asking::request("group", &[missing, sibling]));
+    let given = asking::receipt(&reply);
+    assert!(given["tasks"][0]["refusal"].is_string(), "{given}");
+    assert!(given["tasks"][1]["child"].is_string(), "{given}");
+    assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
+    assert_eq!(work.pair.count("tasks WHERE state='refused' AND person_chose"), 0);
+    let again = with("opencode", &json!({"continue_child":child}));
+    let retry = asking::receipt(&asking::reply(&mut work.pair, asking::request("continue", &[again])));
+    assert_eq!(retry["tasks"][0]["child"], child, "{retry}");
+    assert_eq!(
+        work.text(
+            "SELECT value FROM meta WHERE key='task_retry:'||?1",
+            task["task"].as_str().unwrap()
+        ),
+        retry["tasks"][0]["task"],
+    );
+}
+
+#[test]
+fn a_fresh_system_copy_on_the_same_turn_still_needs_permission_to_edit() {
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let mut work = failed_group(&[reader]);
+    let writer = named(asking::asks("opencode", "parent"), "reviewer");
+    let card = group_card(&mut work, "replace", std::slice::from_ref(&writer));
+    let given = allow_group(&mut work, &card);
+    let child = given["tasks"][0]["child"].as_str().unwrap();
+    work.opens(child, 1, writer["model"].as_str().unwrap());
+    work.finishes(child, 1);
+    let copy = named(experiment(), "reviewer");
+    let reply = asking::reply(&mut work.pair, asking::request("same-turn-copy", &[copy]));
+    refused(&reply, "permission to edit");
+}
