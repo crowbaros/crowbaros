@@ -82,6 +82,7 @@ pub(super) fn decide(state: State, event: Event, facts: Facts) -> (State, Effect
         (Pending, Start(check)) if check.run.is_none() => (Checking(check), CheckFolder),
         (Checking(expected), Checked(check)) if expected == check => match (facts, check.run) {
             (Facts::Current, None) => (Claiming(check), Claim),
+            (Facts::TimedOut, None) => (Pending, Defer(facts)),
             (Facts::Current, Some(_)) => (Preparing(check), Prepare),
             _ => blocked(check.run.map(|run| run.0)),
         },

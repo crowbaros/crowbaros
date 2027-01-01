@@ -1491,6 +1491,17 @@ impl Service {
         };
         let outcome = match reminder.advance(Event::Checked(check), facts) {
             Effect::Claim => self.claim_reminder(wait, &start.text, folder, reminder, check, log),
+            Effect::Defer(Facts::TimedOut) => {
+                let _ = log.write(
+                    crate::log::Event::Harness,
+                    "The reminder’s folder check timed out. Lever will check again.",
+                );
+                RequestOutcome::default()
+            }
+            Effect::Defer(Facts::Storage) => {
+                store_failed(log, Facts::Storage.message());
+                RequestOutcome::default()
+            }
             Effect::Refuse(_) => {
                 match self.record().wait_held(&wait.id, "moved", unix_now()) {
                     Ok(Some(held)) => broadcasts.extend(self.moved_waits(&[held])),

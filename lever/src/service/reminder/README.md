@@ -7,7 +7,7 @@ reopening the same database. A call says nothing about what a provider did.
 
 | What happens | What to observe |
 | --- | --- |
-| The reminder comes due | A pending wait survives an outstanding admission check or failed claim. Only that occurrence can start a turn. |
+| The reminder comes due | A pending wait survives a slow or timed-out admission check and a failed claim. Only that occurrence can start a turn. |
 | The claim commits | The wait is gone. One working turn keeps the original task, input and message. It is still safe to check again. |
 | The parent starts another turn, including a personal message | With the same assignment and current access, finish checking the current folders and send once to the original child. |
 | The assignment changes or an ancestor loses access | Refuse the original attempt with a reason. No child receives it. The replacement keeps its own retry. |

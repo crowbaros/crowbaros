@@ -308,20 +308,50 @@ fn restore_writes(plan: &Plan) {
         .unwrap();
 }
 
+fn hold_admission(plan: &mut Plan, child: &str) -> impl FnOnce(&mut Service) + use<> {
+    let mut admission = None;
+    drive(plan, "the pending wait reaches its admission check", |p| {
+        admission = p.working.pair.service.hold_reminder_admission_for_test(child);
+        admission.is_some()
+    });
+    admission.unwrap()
+}
+
+#[test]
+fn an_admission_timeout_keeps_the_wait_pending_for_a_fresh_check() {
+    let (mut plan, _, child) = nested_group();
+    due(&mut plan, &child);
+    let old = hold_admission(&mut plan, &child);
+    plan.working.pair.service.expire_project_checks_for_test();
+    plan.wake();
+    old(&mut plan.working.pair.service);
+    plan.wake();
+    assert_eq!(
+        plan.working
+            .pair
+            .count("waits WHERE pending IS NOT NULL AND held IS NULL"),
+        1
+    );
+    assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+    assert!(recipients(&plan).is_empty());
+    plan = crash(plan);
+    drive(&mut plan, "the pending wait starts a turn", |p| {
+        p.working.pair.count("turns WHERE origin='wait'") == 1
+    });
+    open_on(&mut plan.working, &child, &child, FULL, MODEL);
+    sent(&mut plan, &child);
+}
+
 #[test]
 fn a_failed_claim_leaves_the_same_occurrence_pending() {
     let (mut plan, _, child) = nested_group();
     due(&mut plan, &child);
-    let mut admission = None;
-    drive(&mut plan, "the pending wait reaches its admission check", |p| {
-        admission = p.working.pair.service.hold_reminder_admission_for_test(&child);
-        admission.is_some()
-    });
+    let admission = hold_admission(&mut plan, &child);
     let pending = "SELECT id FROM waits WHERE thread_id=?1 AND pending IS NOT NULL";
     let wait = plan.working.text(pending, &child);
     assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
     fail_write(&plan, "INSERT ON reminder_attempts");
-    admission.unwrap()(&mut plan.working.pair.service);
+    admission(&mut plan.working.pair.service);
     let log = plan.working.pair._dir.0.join("lever.log");
     drive(&mut plan, "the claim write fails", |_| {
         std::fs::read_to_string(&log).unwrap().contains("reminder write fault")

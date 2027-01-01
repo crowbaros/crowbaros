@@ -120,7 +120,13 @@ fn each_guard_requires_current_evidence_and_preserves_the_reason() {
         for cause in [Storage, Paused, Recheck, Stopping] {
             assert_eq!(decide(state, event, cause), (waiting, Defer(cause)));
         }
-        for cause in [Withdrawn, Missing, TimedOut, Moved] {
+        let timeout = if state == Checking(ADMISSION) {
+            (Pending, Defer(TimedOut))
+        } else {
+            (Ended, Refuse(TimedOut))
+        };
+        assert_eq!(decide(state, event, TimedOut), timeout);
+        for cause in [Withdrawn, Missing, Moved] {
             assert_eq!(decide(state, event, cause), (Ended, Refuse(cause)));
         }
         assert_eq!(decide(state, event, Stopped), (Ended, Stop));
