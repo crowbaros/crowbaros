@@ -3310,6 +3310,25 @@ impl Service {
         }
     }
 
+    fn record_turn_ending(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        state: TurnState,
+        error: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let stopped = state == TurnState::Stopped;
+        let mut events = self.record().turn_ended(thread, turn, state, error, log);
+        if stopped {
+            events.extend(self.withdraw_requests(
+                |w| w.target == RequestTarget::Access && w.thread_id == thread && w.turn == turn,
+                log,
+            ));
+        }
+        events
+    }
+
     pub(super) fn finish_waiting_prompt(
         &mut self,
         thread: &str,
@@ -3332,7 +3351,7 @@ impl Service {
         self.hold_pending_setting(thread, &prompt);
         self.forget_changes(thread, turn, log);
         self.turns.shares_mut().turn_ended(thread, turn);
-        let mut events = self.record().turn_ended(thread, turn, state, None, log);
+        let mut events = self.record_turn_ending(thread, turn, state, None, log);
         events.push(Broadcast {
             thread_id: thread.to_owned(),
             message: turn_ended(end, thread, turn),
@@ -4681,9 +4700,7 @@ impl Service {
             self.forget_changes(thread_id, turn, log);
             self.turns.shares_mut().turn_ended(thread_id, turn);
             self.note_failure(thread_id, turn, cause, resets_at, ours, log);
-            let mut events = self
-                .record()
-                .turn_ended(thread_id, turn, TurnState::Failed, Some(message), log);
+            let mut events = self.record_turn_ending(thread_id, turn, TurnState::Failed, Some(message), log);
             events.extend(self.tell_side(sender, log));
             events.push(self.recorded().turn_unanswered(thread_id, turn, Some(message)));
             return events;
@@ -4811,14 +4828,7 @@ impl Service {
         self.turns.shares_mut().turn_ended(thread_id, turn);
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = self.queue_can_follow(thread_id, turn, &state);
-        let stopped = state == TurnState::Stopped;
-        broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
-        if stopped {
-            broadcasts.extend(self.withdraw_requests(
-                |w| w.target == RequestTarget::Access && w.thread_id == thread_id && w.turn == turn,
-                log,
-            ));
-        }
+        broadcasts.extend(self.record_turn_ending(thread_id, turn, state, error, log));
         broadcasts.extend(self.finish_ended_command_wait(thread_id, turn, log));
         broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
         if goes_on
