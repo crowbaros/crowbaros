@@ -295,6 +295,34 @@ mod tests {
     use LaunchEvent::{Finished, Matched, Sent, Started};
 
     #[test]
+    fn only_a_shared_interrupt_covers_an_outstanding_numbered_request() {
+        for selected in [false, true] {
+            for shared in [false, true] {
+                let mut launches = SessionLaunches::default();
+                launches.reset_parent(Some(3));
+                if selected {
+                    assert!(launches.remember_coverage(2).is_none());
+                }
+                if shared {
+                    assert!(launches.cancel_parent(true, Some(3), None).is_some());
+                } else {
+                    launches.prompt_cancelled(3);
+                }
+                launches.parent_finished(None, selected);
+                launches.reset_parent(Some(4));
+                launches.parent_finished(None, false);
+                assert_eq!(
+                    launches.cancel_parent(false, Some(2), None).is_none(),
+                    selected && shared
+                );
+                assert!(launches.cancel_parent(false, Some(2), None).is_none());
+                launches.reset_parent(Some(2));
+                assert!(launches.cancel_parent(true, Some(2), None).is_some());
+            }
+        }
+    }
+
+    #[test]
     fn a_covered_request_keeps_the_widest_stop_that_reached_it() {
         for session in [false, true] {
             for prior in [None, Some(false), Some(true)] {

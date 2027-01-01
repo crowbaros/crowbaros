@@ -989,18 +989,30 @@ fn a_numbered_stop_beside_an_unrelated_prompt_can_reach_the_parent_once_idle() {
 }
 
 #[test]
-fn a_whole_stop_after_a_numbered_stop_covers_the_earlier_turn_on_retry() {
+fn a_session_stop_after_a_numbered_stop_covers_the_earlier_turn_on_retry() {
     enum Parent {
         Working,
         WriteFailed,
         Stopping,
         Idle,
+        Latest,
+        LatestWithHelper,
     }
 
-    for parent in [Parent::Working, Parent::WriteFailed, Parent::Stopping, Parent::Idle] {
+    for parent in [
+        Parent::Working,
+        Parent::WriteFailed,
+        Parent::Stopping,
+        Parent::Idle,
+        Parent::Latest,
+        Parent::LatestWithHelper,
+    ] {
         let (mut book, thread, [_, second]) = working_in(Book::open());
         book.harness.push_event(task_helper(&thread, "working"));
         compare(&mut book, &thread, &second);
+        if matches!(parent, Parent::LatestWithHelper) {
+            start_later_helper(&mut book, &thread, None);
+        }
         let numbered = json!({"op":"stop","thread":thread,"turn":2});
         assert_eq!(book.call(numbered.clone())["reply"], "ok");
         assert_eq!(task_cancellations(&book.harness), ["helper"]);
@@ -1012,7 +1024,12 @@ fn a_whole_stop_after_a_numbered_stop_covers_the_earlier_turn_on_retry() {
             assert_eq!(task_cancellations(&book.harness), ["book"]);
         }
         let whole = json!({"op":"stop","thread":thread});
-        request_stop(&mut book, &whole, matches!(parent, Parent::WriteFailed));
+        let request = if matches!(parent, Parent::Latest | Parent::LatestWithHelper) {
+            json!({"op":"stop","thread":thread,"turn":3})
+        } else {
+            whole.clone()
+        };
+        request_stop(&mut book, &request, matches!(parent, Parent::WriteFailed));
         assert_eq!(
             parent_cancellations(&book),
             usize::from(!matches!(parent, Parent::Stopping))
