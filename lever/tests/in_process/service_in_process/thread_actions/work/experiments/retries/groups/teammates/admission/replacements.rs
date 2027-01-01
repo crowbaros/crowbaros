@@ -1352,3 +1352,41 @@ fn a_same_turn_refusal_keeps_the_access_of_the_approved_writers() {
         }
     }
 }
+
+#[test]
+fn a_retired_refusal_cannot_limit_the_next_report_while_its_teammate_still_works() {
+    for has_role in [true, false] {
+        let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+        let mut work = failed_group(&[reader]);
+        let card = group_card(
+            &mut work,
+            "partial",
+            &[asking::assign("fake"), missing_reviewer_for_test(has_role)],
+        );
+        let given = allow_group(&mut work, &card);
+        assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
+        let teammate = given["tasks"][0]["child"].as_str().unwrap();
+        work.opens(teammate, 1, MODEL);
+        assert_eq!(
+            work.pair.count(
+                "meta WHERE key GLOB 'message_member:*' AND value->>'$.claim'='limit' AND value->>'$.kept' IS NOT NULL"
+            ),
+            1
+        );
+        let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+        approve_reporting_group(&mut work, "replace", &[writer]);
+        assert_eq!(
+            work.pair.count(
+                "tasks t JOIN meta m ON m.key='message_member:'||t.id
+                 WHERE m.value->>'$.claim'='limit' AND t.replaced_turn=2"
+            ),
+            1
+        );
+        finish_report(&mut work, 2);
+        asking::ask_before(&mut work.pair);
+        let default = as_reviewer(asking::assign("opencode"), has_role);
+        let card = group_card(&mut work, "default", &[default]);
+        let given = allow_group(&mut work, &card);
+        assert_eq!(given["tasks"][0]["access"], "parent", "role={has_role} {given}");
+    }
+}

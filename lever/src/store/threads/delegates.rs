@@ -726,7 +726,7 @@ impl Store {
              m.value->>'$.saved' AS choice,NULL AS task_role,
              m.value->>'$.turn' IS NULL AND m.value->>'$.member' IS NULL AS displaced,
              t.id,m.value->>'$.kept' AS kept",
-                "m.value->>'$.claim'='limit'",
+                "m.value->>'$.claim'='limit' AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)",
             ))
             .map_err(failed)?;
         let mut rows = held.query(params![thread, turn as i64]).map_err(failed)?;
