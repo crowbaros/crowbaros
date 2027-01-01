@@ -4305,8 +4305,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   assignment, turns that continue it and turns bound to its inputs.
   A verified report keeps the personal turn that started it, including
   a wait or the result of work the person gave out, even if the assignment
-  has resumed. The last prompt alone cannot establish that
-  a callback in an attached child is personal. Without a verified source,
+  has resumed. A callback can follow the last prompt for Stop without
+  establishing who requested a wait. Without a verified source,
   keep its event wait with the child’s sole assignment, even after it
   ends. Refuse the wait if several assignments could own it.
   Match each Claude Code `set_wait` request

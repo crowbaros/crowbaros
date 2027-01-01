@@ -3672,12 +3672,20 @@ fn the_calling_turn_controls_whether_a_wait_can_use_the_clock() {
         ))
         .unwrap();
     store.finish_turn("one", next, &TurnState::Done, None, 18).unwrap();
-    let unknown = store
-        .begin_harness_turn_from("one", "Check", Default::default(), 19)
-        .unwrap();
-    assert!(store.check_time_wait("one", unknown).is_err());
+    let callback = store.begin_harness_turn("one", "Check", 19).unwrap();
+    store.finish_turn("one", callback, &TurnState::Done, None, 20).unwrap();
+    let answer = store.begin_private_input_turn("one", callback, "Answer", 21).unwrap();
     assert!(store.delete_wait(&event.id).unwrap());
-    assert!(store.insert_wait_on(&event, Some(unknown), &[]).is_err());
+    assert_eq!(store.input_assignment("one", callback).unwrap(), Some(next));
+    assert_eq!(store.input_assignment("one", answer).unwrap(), Some(next));
+    store.finish_turn("one", answer, &TurnState::Done, None, 22).unwrap();
+    let unbound = store
+        .begin_harness_turn_from("one", "Check", Default::default(), 23)
+        .unwrap();
+    for unknown in [callback, answer, unbound] {
+        assert!(store.check_time_wait("one", unknown).is_err());
+        assert!(store.insert_wait_on(&event, Some(unknown), &[]).is_err());
+    }
     store.insert_wait_on(&event, Some(report), &[]).unwrap();
     assert_eq!(store.parked_assignment("one", None, Some(&event.id)).unwrap(), Some(1));
     discard(store);

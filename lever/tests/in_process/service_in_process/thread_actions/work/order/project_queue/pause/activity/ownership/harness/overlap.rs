@@ -110,6 +110,42 @@ fn finish_unpaused_command(plan: &mut Plan, child: &str, turn: u64) {
 }
 
 #[test]
+fn an_event_wait_after_two_assignments_needs_a_verified_source() {
+    for verified in [true, false] {
+        let (mut plan, child) = unpaused_command();
+        let second = continue_in_new_group(&mut plan, &child, false);
+        assert_ne!(plan.ids[0], second);
+        assert!(plan.working.prompt_in(&child, 2).is_some());
+        plan.working.finishes(&child, 2);
+        if verified {
+            start_report(&mut plan, &child, 1);
+        } else {
+            plan.working.pair.harness.push_event(HarnessEvent::OwnTurnBegan {
+                thread_id: child.clone(),
+                message: String::new(),
+                source: crowbar_lever::harness::OwnTurnSource::Callback,
+            });
+            plan.rest();
+        }
+        assert_eq!(plan.working.turn_state(&child, 3), "working");
+        let event = json!({"on":"notification_arrived","app":child,"note":"Check the chapter.","repeat":true});
+        let reply = plan.working.calls_tool(&child, "set_wait", event);
+        assert_eq!(reply["ok"], verified, "{reply}");
+        let owner: Option<String> = plan
+            .working
+            .pair
+            .db
+            .query_row(
+                "SELECT (SELECT value FROM meta WHERE key GLOB 'wait_source:*')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(owner.as_ref(), verified.then_some(&plan.ids[0]));
+    }
+}
+
+#[test]
 fn a_personal_job_can_schedule_again_after_a_nested_report() {
     use crowbar_lever::harness::OwnTurnSource;
 

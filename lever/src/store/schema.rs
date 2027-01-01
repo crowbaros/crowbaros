@@ -1214,7 +1214,7 @@ CREATE TABLE turns (
     sender TEXT,
     prompted INTEGER NOT NULL DEFAULT 0,
     continues INTEGER,
-    personal_origin INTEGER CHECK(personal_origin BETWEEN 1 AND turn_number),
+    wait_origin INTEGER CHECK(wait_origin BETWEEN 1 AND turn_number),
     resume_after INTEGER CHECK(resume_after>turn_number),
     UNIQUE(thread_id, turn_number)
 );
@@ -1591,7 +1591,7 @@ CREATE VIEW open_assignment_turns AS
 SELECT c.thread_id,c.turn_number,c.id AS turn,t.id AS task
 FROM turns c JOIN tasks t ON t.child_thread=c.thread_id
 WHERE t.ended_at IS NULL AND t.child_turn<=c.turn_number
-  AND c.personal_origin IS NULL
+  AND c.wait_origin IS NULL
   AND NOT EXISTS (SELECT 1 FROM turns l WHERE l.thread_id=c.thread_id AND l.turn_number>t.child_turn
                   AND l.turn_number<=c.turn_number AND l.origin IS NOT 'harness')
   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.thread_id);

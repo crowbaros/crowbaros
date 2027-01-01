@@ -2595,27 +2595,30 @@ impl Store {
             return self
                 .conn
                 .query_row(
-                    "UPDATE turns SET personal_origin=turn_number WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
+                    "UPDATE turns SET wait_origin=turn_number WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
                     params![thread, turn as i64],
                     |_| Ok(()),
                 )
                 .map_err(|e| format!("could not save the scheduled turn’s origin: {e}"));
         };
-        if let Some(assignment) = self.input_assignment(thread, original)? {
+        let assigned = self.input_assignment(thread, original)?;
+        if let Some(assignment) = assigned {
             self.bind_input_turn(thread, turn, assignment)?;
-        } else if matches!(
+        }
+        if matches!(
             source,
             TurnContextSource::Report(_) | TurnContextSource::PrivateInput(_)
         ) {
             self.conn
                 .query_row(
-                    "UPDATE turns SET personal_origin=(
-                         SELECT CASE WHEN sent_by IS NULL AND continues IS NULL
-                                          AND (origin IN ('wait','task-result') OR (origin IS NULL AND from_person))
-                                     THEN turn_number ELSE personal_origin END
+                    "UPDATE turns SET wait_origin=(
+                         SELECT CASE WHEN origin IN ('harness','private-input') THEN wait_origin
+                                     WHEN ?4 OR (sent_by IS NULL AND continues IS NULL AND
+                                          (origin IN ('wait','task-result') OR (origin IS NULL AND from_person)))
+                                     THEN turn_number END
                          FROM turns WHERE thread_id=?1 AND turn_number=?3)
                      WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
-                    params![thread, turn as i64, original as i64],
+                    params![thread, turn as i64, original as i64, assigned.is_some()],
                     |_| Ok(()),
                 )
                 .map_err(|e| format!("could not save the turn’s origin: {e}"))?;
