@@ -1954,7 +1954,9 @@ impl Store {
             self.bind_note_inputs(&target.parent, turn, inputs.iter().copied())?;
             self.conn.execute("UPDATE goal_wakes SET failures=0,held=NULL WHERE group_id=?1", [&target.group])
                 .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
-            Ok((turn, self.input_assignment(&target.parent, turn)?))
+            let assignment = self.input_assignment(&target.parent, turn)?;
+            self.inherit_wait_origin(&target.parent, turn, target.turn, assignment.is_some())?;
+            Ok((turn, assignment))
         })
     }
 }

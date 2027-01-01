@@ -206,21 +206,70 @@ fn decline_desktop_ask(plan: &mut Plan, thread: &str, turn: u64) {
     plan.until("the desktop answer is queued", |p| p.working.pair.count(&queued) == 1);
 }
 
-#[test]
-fn a_desktop_answer_cannot_give_a_callback_permission_to_schedule() {
+fn desktop_answer_after_an_assignment(personal: bool) -> (Plan, String, u64) {
     let (mut plan, child) = unpaused_command();
     plan.working.follows_up(&child, 2);
-    plan.working.finishes(&child, 2);
-    plan.working.pair.harness.push_event(HarnessEvent::OwnTurnBegan {
-        thread_id: child.clone(),
-        message: String::new(),
-        source: crowbar_lever::harness::OwnTurnSource::Callback,
-    });
-    plan.rest();
-    decline_desktop_ask(&mut plan, &child, 3);
-    finish_report(&mut plan, &child, 3, "done");
-    assert!(plan.working.prompt_in(&child, 4).is_some());
-    check_assignment_report(plan, &child, 4);
+    let answer = if personal {
+        decline_desktop_ask(&mut plan, &child, 2);
+        plan.working.finishes(&child, 2);
+        3
+    } else {
+        plan.working.finishes(&child, 2);
+        plan.working.pair.harness.push_event(HarnessEvent::OwnTurnBegan {
+            thread_id: child.clone(),
+            message: String::new(),
+            source: crowbar_lever::harness::OwnTurnSource::Callback,
+        });
+        plan.rest();
+        decline_desktop_ask(&mut plan, &child, 3);
+        finish_report(&mut plan, &child, 3, "done");
+        4
+    };
+    assert!(plan.working.prompt_in(&child, answer).is_some());
+    (plan, child, answer)
+}
+
+#[test]
+fn a_desktop_answer_cannot_give_a_callback_permission_to_schedule() {
+    let (plan, child, answer) = desktop_answer_after_an_assignment(false);
+    check_assignment_report(plan, &child, answer);
+}
+
+#[test]
+fn a_nested_result_and_its_event_keep_the_origin_of_the_desktop_question() {
+    for (personal, event) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut plan, child, answer) = desktop_answer_after_an_assignment(personal);
+        let (nested, _) = plan.working.child_of(&child, "second", &assign("fake"));
+        plan.working.finishes(&child, answer);
+        plan.working.finishes(&nested, 1);
+        assert!(plan.working.prompt_in(&child, answer + 1).is_some());
+        if event {
+            plan.working.wait_for_notification(&child, "Check the chapter.", true);
+            plan.working.finishes(&child, answer + 1);
+            plan.rest();
+            plan = waiting::again(plan);
+            assert_eq!(wait_owner(&plan).as_ref(), (!personal).then_some(&plan.ids[0]));
+            plan.working.notify_wait(&child);
+            plan.until("the notification starts a turn", |p| {
+                p.working.pair.count("turns WHERE origin='wait'") == 1
+            });
+            plan.working.opens(&child, answer + 2, MODEL);
+        }
+        let reply = plan.working.calls_tool(&child, "set_wait", time_waits()[2].clone());
+        assert_eq!(reply["ok"], personal, "{reply}");
+        let plan = waiting::again(plan);
+        assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), i64::from(personal));
+    }
+}
+
+#[test]
+fn a_continuing_assignments_desktop_answer_stays_with_its_task() {
+    let (mut plan, middle, child) = direct_turn_between_reports();
+    carry_report(&mut plan, &middle, &child);
+    decline_desktop_ask(&mut plan, &middle, 3);
+    plan.working.finishes(&middle, 3);
+    assert!(plan.working.prompt_in(&middle, 4).is_some());
+    check_assignment_report(plan, &middle, 4);
 }
 
 #[test]

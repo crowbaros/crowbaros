@@ -240,7 +240,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              OR within_task IS NOT NULL AND delivery='suppressed' AND NOT stopped;
          CREATE TEMP VIEW wait_callers AS
          SELECT id,thread_id,turn_number,origin,continues,sent_by,from_person,wait_origin,
-             origin IN ('harness','private-input') OR
+             origin IN ('harness','private-input','task-result') OR
              (origin IS NULL AND NOT from_person AND sent_by IS NULL AND continues IS NULL) AS inherits_origin
          FROM turns;
          CREATE TEMP VIEW assignment_waits AS
@@ -1596,7 +1596,7 @@ CREATE VIEW open_assignment_turns AS
 SELECT c.thread_id,c.turn_number,c.id AS turn,t.id AS task
 FROM turns c JOIN tasks t ON t.child_thread=c.thread_id
 WHERE t.ended_at IS NULL AND t.child_turn<=c.turn_number
-  AND c.wait_origin IS NULL
+  AND (c.turn_number=t.child_turn OR c.wait_origin IS NULL)
   AND NOT EXISTS (SELECT 1 FROM turns l WHERE l.thread_id=c.thread_id AND l.turn_number>t.child_turn
                   AND l.turn_number<=c.turn_number AND l.origin IS NOT 'harness')
   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.thread_id);

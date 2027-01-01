@@ -2619,13 +2619,19 @@ impl Store {
         self.inherit_goal(thread, turn, original)
     }
 
-    fn inherit_wait_origin(&self, thread: &str, turn: u64, source: u64, assigned: bool) -> Result<(), String> {
+    pub(super) fn inherit_wait_origin(
+        &self,
+        thread: &str,
+        turn: u64,
+        source: u64,
+        assigned: bool,
+    ) -> Result<(), String> {
         self.conn
             .query_row(
                 "UPDATE turns SET wait_origin=(
                      SELECT CASE WHEN inherits_origin THEN wait_origin
                                  WHEN ?4 OR (sent_by IS NULL AND continues IS NULL AND
-                                      (origin IN ('wait','task-result') OR (origin IS NULL AND from_person)))
+                                      (origin='wait' OR (origin IS NULL AND from_person)))
                                  THEN turn_number END
                      FROM wait_callers WHERE thread_id=?1 AND turn_number=?3)
                  WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
