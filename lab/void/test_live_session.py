@@ -1019,20 +1019,21 @@ class Driving(unittest.TestCase):
                  at('share-once', 10, 200, 20, 20), at('share-target:window', 0, 190, 300, 50),
                  at('thread-menu:copy', 100, 90, 100, 40), at('thread-menu:edit', 100, 130, 100, 40)]
         expected = {name['id']: None for name in shown} | {'burst:1': 'thread-menu:copy'}
-        self.assertEqual({control['id']: live_session.covering(shown, control) for control in shown}, expected)
-        self.assertIsNone(live_session.covering([shown[0], at('thread:1', 0, 0, 300, 40)], shown[0]))
+        self.assertEqual({control['id']: live_session.covering(dict(controls=shown), control) for control in shown}, expected)
+        row = dict(controls=[shown[0], at('thread:1', 0, 0, 300, 40)])
+        self.assertIsNone(live_session.covering(row, shown[0]))
 
     def test_an_open_menu_takes_every_press_on_the_drawer(self):
-        for strip in ('resize', 'resize-threads'):
-            view = drawer(controls=['send', 'pop-out', strip, 'thread-menu:copy', 'thread-menu:edit'])
+        for menu, cover in ((['thread-menu:copy', 'thread-menu:edit'], 'thread-menu:copy'), ([], 'an open panel')):
+            view = drawer(controls=['send', 'pop-out', *menu]) | dict(behind=2)
             session = self.session(view)
-            for name in ('send', 'pop-out', strip):
-                with self.subTest(name), self.assertRaisesRegex(LookupError, f"'{name}' is under 'thread-menu:copy'"):
+            for name in ('send', 'pop-out'):
+                with self.subTest(name), self.assertRaisesRegex(LookupError, f"'{name}' is under '{cover}'"):
                     session.do_press(name)
             session.input.click.assert_not_called()
-            session.do_press('thread-menu:edit')
-            session.input.click.assert_called_once()
-            view['controls'][3:] = []
+            for name in menu:
+                session.do_press(name)
+            del view['behind']
             session.do_press('send')
 
     def test_a_second_press_on_one_place_is_no_double_click(self):

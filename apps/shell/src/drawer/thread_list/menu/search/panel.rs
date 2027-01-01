@@ -365,6 +365,7 @@ impl AgentSurface {
                         MouseButton::Right,
                         cx.listener(|this, _, w, cx| this.dismiss_search(w, cx)),
                     )
+                    .child(takes_presses(&self.frame))
                     .child(panel),
             )
             .with_priority(2),

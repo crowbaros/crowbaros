@@ -579,6 +579,7 @@ impl AgentSurface {
                     .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Left, cx.listener(outside))
                     .on_mouse_down(MouseButton::Right, cx.listener(outside))
+                    .child(takes_presses(&self.frame))
                     .child(card),
             )
             .with_priority(2),

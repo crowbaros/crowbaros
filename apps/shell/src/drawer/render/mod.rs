@@ -8,9 +8,10 @@ pub(super) use gpui::{prelude::*, *};
 
 pub(super) use super::{
     AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, ShimmerArea, bar_mark_asset, code, columns,
-    controls_on_display, project_sources, rows, should_answer_with_alt_digit, should_take_composer_enter,
+    controls_behind, controls_on_display, project_sources, rows, should_answer_with_alt_digit,
+    should_take_composer_enter,
     style::{self, Layout},
-    thread_list, track_shimmer, tracked,
+    takes_presses, thread_list, track_shimmer, tracked,
 };
 pub(super) use crate::{
     agent::{
@@ -486,6 +487,7 @@ impl Render for AgentSurface {
             self.frame.borrow_mut().behind_file_picker = true;
             if let Ok(mut view) = model.agent_view.lock() {
                 view.controls.clear();
+                view.behind = None;
                 view.list = None;
             }
         }
@@ -2482,9 +2484,13 @@ impl Render for AgentSurface {
                     frame
                 },
                 move |_, frame, _, _| {
-                    let controls = controls_on_display(&frame.borrow(), left);
+                    let (controls, behind) = {
+                        let frame = frame.borrow();
+                        (controls_on_display(&frame, left), controls_behind(&frame))
+                    };
                     if let Ok(mut view) = agent_view.lock() {
                         view.controls = controls;
+                        view.behind = behind;
                         view.drawer_output = output;
                         view.popped_out = popped;
                         view.list = list;

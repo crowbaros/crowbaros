@@ -2062,7 +2062,9 @@ exercise the choices and verify which prompts reach the harness.
   mode, what the message box holds (`draft`), the list open above it
   (`list`: what it is a list of, its rows in order, and the row the keys are
   on), and `controls`, the bounds of each control the drawer shows, in the
-  display's logical pixels, for checks to click: `answer:<request>:<answer>`,
+  display's logical pixels, in the order it draws them, and how many of them,
+  from the first, are behind an open menu or panel that takes every press
+  (`behind`, left out while there is none), for checks to click: `answer:<request>:<answer>`,
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
   `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,

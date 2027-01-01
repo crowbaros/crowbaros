@@ -85,7 +85,6 @@ START_LIMIT = 60
 APPEAR_LIMIT = 3
 STILL = 0.25
 HOLD_OTHERS = 'filter', 'share-target:', 'thread:'
-STRIPS = 'resize', 'resize-threads'
 DOUBLE_CLICK = 0.45
 SCROLL = 'Scroll to it, or start with a larger --size'
 UNCOVER = 'Close what is over it first, as with: key escape'
@@ -187,16 +186,16 @@ def shortened(text, limit):
     return text if len(text) <= limit else text[:limit] + f'… ({len(text)} characters)'
 
 
-def covering(controls, target):
+def covering(view, target):
     """The ID of what would take a press on a control of the drawer in its place, or None.
 
-    The drawer lists its controls in the order it draws them. Its last own one is the strip that resizes it. What comes
-    after belongs to a menu or panel that takes every press on the drawer, also beside itself.
+    The drawer lists its controls in the order it draws them, and says how many are behind a menu or panel that takes
+    every press, also beside itself.
     """
-    at = controls.index(target)
-    strip = max((place for place, control in enumerate(controls) if control['id'] in STRIPS), default=len(controls))
-    if at <= strip < len(controls) - 1:
-        return controls[strip + 1]['id']
+    controls = view['controls']
+    at, behind = controls.index(target), view.get('behind') or 0
+    if at < behind:
+        return controls[behind]['id'] if behind < len(controls) else 'an open panel'
     x, y = target['x'] + target['w'] / 2, target['y'] + target['h'] / 2
     return next((control['id'] for control in controls[at + 1:] if not control['id'].startswith(HOLD_OTHERS)
                  and control['x'] <= x < control['x'] + control['w'] and control['y'] <= y < control['y'] + control['h']), None)
@@ -578,7 +577,7 @@ class Session:
             missed = self.app_missed(app, control, self.frame(), view)
         else:
             entry = next((entry for entry in view['controls'] if entry['id'] == name), None)
-            cover = entry and covering(view['controls'], entry)
+            cover = entry and covering(view, entry)
             missed = (f'under {cover!r}', UNCOVER) if cover else self.off_display(*spot)
         if missed:
             raise LookupError('{!r} is {}. {}'.format(name, *missed))
@@ -631,7 +630,7 @@ class Session:
         else:
             under = {}
             for control in view['controls']:
-                under.setdefault(covering(view['controls'], control), []).append(control['id'])
+                under.setdefault(covering(view, control), []).append(control['id'])
             controls = [*under.pop(None, ()), *(f"\nunder {cover}: {' '.join(names)}" for cover, names in under.items())]
         before, self.listed = self.listed, controls
         if app:

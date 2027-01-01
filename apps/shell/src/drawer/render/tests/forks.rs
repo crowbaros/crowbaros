@@ -1383,6 +1383,49 @@ fn the_request_chooser_puts_the_header_and_share_menus_away_and_keeps_tab(cx: &m
 }
 
 #[gpui::test]
+fn the_control_socket_tells_which_controls_a_menu_keeps_presses_from(cx: &mut TestAppContext) {
+    for width in [360., 760., 1200.] {
+        let (view, win) = drawer(cx, width, "child", Some(2));
+        let listed = |win: &mut VisualTestContext| {
+            view.read_with(win, |v, cx| {
+                let shown = v.model.read(cx).agent_view.lock().unwrap().clone();
+                let ids: Vec<_> = shown.controls.into_iter().map(|control| control.id).collect();
+                (ids, shown.behind)
+            })
+        };
+        let (own, behind) = listed(win);
+        assert!(own.iter().any(|id| id == "send"));
+        assert_eq!(behind, None, "{width}");
+        click_drawer_control(&view, win, "share-clipboard");
+        assert_eq!(listed(win).1, None, "{width}");
+        press(win, "escape");
+        win.simulate_keystrokes("ctrl-k");
+        win.run_until_parked();
+        for (opener, item) in [
+            (None, "thread-menu:"),
+            (Some("thread-more"), "make-project"),
+            (Some("show-activity"), "activity-close"),
+        ] {
+            if let Some(opener) = opener {
+                if !own.iter().any(|id| id == opener) {
+                    continue;
+                }
+                click_drawer_control(&view, win, opener);
+            }
+            let (ids, behind) = listed(win);
+            let (under, over) = ids.split_at(behind.unwrap_or_else(|| panic!("{width} {opener:?}")));
+            assert!(own.iter().all(|id| under.contains(id)), "{width} {opener:?} {under:?}");
+            assert!(
+                over.iter().any(|id| id.starts_with(item)),
+                "{width} {opener:?} {over:?}"
+            );
+            press(win, "escape");
+            assert_eq!(listed(win), (own.clone(), None), "{width} {opener:?}");
+        }
+    }
+}
+
+#[gpui::test]
 fn tab_stays_with_the_commands_over_a_header_menu(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "child", Some(2));
     win.simulate_keystrokes("ctrl-k");
