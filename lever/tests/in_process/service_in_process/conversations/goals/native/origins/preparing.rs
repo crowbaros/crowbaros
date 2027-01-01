@@ -666,7 +666,7 @@ fn a_new_stop_reaches_the_idle_parent_after_a_stopped_run_spared_an_older_helper
 
 #[test]
 fn a_prompt_stop_retry_after_both_turns_end_keeps_the_other_goal_queued() {
-    for report_first in [true, false] {
+    for (report_first, exit) in [(true, false), (false, false), (true, true), (false, true)] {
         let (mut book, thread, _) = waiting_with_another_goal_queued();
         let request = json!({"op":"stop","thread":thread,"turn":3});
         assert_eq!(book.call(request.clone())["reply"], "ok");
@@ -686,6 +686,10 @@ fn a_prompt_stop_retry_after_both_turns_end_keeps_the_other_goal_queued() {
             [prompt, report]
         });
         book.svc.on_harness_readable(&mut book.log);
+        if exit {
+            book.harness.push_event(HarnessEvent::Exited);
+            book.svc.on_harness_readable(&mut book.log);
+        }
         let page = book.call(book.goals(&thread));
         assert_eq!(page["goals"][0]["scope"]["queued"], 1, "{page}");
         assert_eq!(book.call(request)["reply"], "ok");
@@ -775,4 +779,27 @@ fn a_report_stop_retry_does_not_interrupt_the_idle_parent_after_both_runs_end() 
         );
         assert!(book.harness.take_cancelled_prompts().is_empty());
     }
+}
+
+#[test]
+fn a_report_stop_retry_saves_the_restored_prompts_stop_before_replying() {
+    let (mut book, thread, [_, second]) = working();
+    compare(&mut book, &thread, &second);
+    begin(&mut book, &thread, Start::Report(2));
+    let stop = json!({"op":"stop","thread":thread,"turn":4});
+    request_stop(&mut book, &stop, true);
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    finish(&mut book, &thread, "stopped");
+    let reply = book.call(stop);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert!(task_cancellations(&book.harness).is_empty());
+    let saved: i64 = book
+        .db
+        .query_row(
+            "SELECT t.turn_number FROM turns t JOIN meta m ON m.key='stopping_turn:'||t.id WHERE t.thread_id=?1",
+            [&thread],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, 3);
 }
