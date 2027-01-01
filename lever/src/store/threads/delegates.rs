@@ -64,11 +64,26 @@ fn chosen_tasks(columns: &str, matches: &str) -> String {
         "SELECT {columns} FROM task_groups g JOIN tasks t ON t.group_id=g.id
          LEFT JOIN meta m ON m.key='message_member:'||t.id
          WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND {CHOICE_CAN_STAND} AND {matches}
-           AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)
-           AND ({STILL_REPORTS} OR EXISTS (SELECT 1 FROM tasks r WHERE r.group_id=g.id AND r.return_turn=?2) OR NOT EXISTS (
+           AND ({STILL_REPORTS} OR (t.replaced_turn IS NULL OR t.replaced_turn>=?2)
+             AND (EXISTS (SELECT 1 FROM tasks r WHERE r.group_id=g.id AND r.return_turn=?2) OR NOT EXISTS (
                SELECT 1 FROM turns p WHERE p.thread_id=g.parent_thread AND p.turn_number<=?2
-                 AND p.turn_number>{TOLD_TURN} AND p.from_person))"
+                 AND p.turn_number>{TOLD_TURN} AND p.from_person)))"
     )
+}
+
+fn succeeds(chosen: &[StandingChoice], earlier: &StandingChoice, later: &StandingChoice) -> bool {
+    let mut next = earlier.replaced_by.as_ref();
+    for _ in chosen {
+        let Some(task) = next else { return false };
+        if task == &later.task {
+            return true;
+        }
+        next = chosen
+            .iter()
+            .find(|choice| &choice.task == task)
+            .and_then(|choice| choice.replaced_by.as_ref().or(choice.retry.as_ref()));
+    }
+    false
 }
 
 fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
@@ -652,7 +667,7 @@ impl Store {
             let mut access = choice.target.access;
             for other in &chosen {
                 let own_predecessor =
-                    !choice.system_copy && other.replaced_in_place && other.replaced_by.as_ref() == Some(&choice.task);
+                    !choice.system_copy && other.replaced_in_place && succeeds(&chosen, other, choice);
                 if !own_predecessor && access.exceeds(other.target.access) && choice.same_target(other) {
                     access = other.target.access;
                 }
@@ -1881,5 +1896,40 @@ impl Store {
                 .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
             Ok((turn, self.input_assignment(&target.parent, turn)?))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(task: &str, replaced_by: Option<&str>, retry: Option<&str>, replaced_in_place: bool) -> StandingChoice {
+        StandingChoice {
+            task: task.into(),
+            replaced: false,
+            replaced_in_place,
+            replaced_by: replaced_by.map(str::to_owned),
+            retry: retry.map(str::to_owned),
+            message_member: None,
+            system_copy: false,
+            target: TurnDelegate {
+                saved: None,
+                access: DelegateAccess::Parent,
+                instance: "example".into(),
+                name: String::new(),
+                model: "example".into(),
+                effort: "high".into(),
+            },
+            remote: None,
+        }
+    }
+
+    #[test]
+    fn a_replacement_chain_recognizes_its_successor() {
+        let first = choice("first", Some("middle"), None, true);
+        let middle = choice("middle", None, Some("last"), true);
+        let last = choice("last", None, None, false);
+        let choices = vec![first, middle, last];
+        assert!(succeeds(&choices, &choices[0], &choices[2]));
     }
 }
