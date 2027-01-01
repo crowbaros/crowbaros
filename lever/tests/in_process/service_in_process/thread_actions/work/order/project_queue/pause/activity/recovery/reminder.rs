@@ -494,3 +494,64 @@ fn missing_evidence_and_timeout_leave_distinct_reasons() {
         survives(plan, &child, "failed", Unsent);
     }
 }
+
+#[test]
+fn a_harness_turn_during_a_reminder_check_requires_a_fresh_reply() {
+    let (mut plan, child, mut first) = checking();
+    let pair = &mut plan.working.pair;
+    pair.harness.report_own_turns();
+    pair.harness.push_event(HarnessEvent::OwnTurnBegan {
+        thread_id: child.clone(),
+        message: String::new(),
+        source: crowbar_lever::harness::OwnTurnSource::Scheduled,
+    });
+    pair.service.on_harness_readable(&mut pair.log);
+    assert_eq!(plan.working.turn_state(&child, 3), "working");
+    first(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    let pair = &mut plan.working.pair;
+    pair.harness.push_event(HarnessEvent::OwnTurnFinished {
+        thread_id: child.clone(),
+        outcome: TurnOutcome::Done,
+    });
+    pair.service.on_harness_readable(&mut pair.log);
+    assert_eq!(plan.working.turn_state(&child, 3), "done");
+    let mut fresh = hold(&mut plan, &child);
+    first(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    fresh(&mut plan);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn losing_the_original_assignment_during_admission_holds_the_occurrence() {
+    for missing in [false, true] {
+        let (mut plan, _, child) = nested_group();
+        due(&mut plan, &child);
+        let release = hold_admission(&mut plan, &child);
+        let original = plan.working.task_id(&child);
+        let pair = &mut plan.working.pair;
+        let changed = if missing {
+            pair.db.execute(
+                "UPDATE meta SET value='gone' WHERE key GLOB 'wait_source:*' AND value=?1",
+                [&original],
+            )
+        } else {
+            pair.db.execute(
+                "UPDATE tasks SET child_thread=?1 WHERE id=?2",
+                [&pair.target, &original],
+            )
+        };
+        assert_eq!(changed.unwrap(), 1);
+        release(&mut pair.service);
+        plan.wake();
+        assert_eq!(
+            plan.working
+                .pair
+                .count("waits WHERE held IS NOT NULL AND pending IS NULL"),
+            1
+        );
+        assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+        assert!(recipients(&plan).is_empty());
+    }
+}
