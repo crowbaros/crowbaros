@@ -66,7 +66,7 @@ impl Service {
             Err(Facts::Recheck)
         };
         let session = access.map(|authority| match authority {
-            Authority::Attached => self.verified_delegate_session(child, active.into(), folders, result),
+            Authority::Attached => self.verified_attached_reminder(child, active, folders, result),
             Authority::Independent => self.verified_promoted_reminder(child, active, result),
         });
         let facts = match &session {

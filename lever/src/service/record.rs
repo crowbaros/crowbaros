@@ -2383,7 +2383,12 @@ impl<'a> Recorded<'a> {
         self.store.thread_meta(thread_id)
     }
 
-    pub(super) fn check_session_resume(&self, instance: &str, key: Option<&str>, session: &str) -> Result<(), String> {
+    pub(super) fn check_session_resume(
+        &self,
+        instance: &str,
+        key: Option<&str>,
+        session: &str,
+    ) -> Result<(), ProjectError> {
         self.store.check_session_resume(instance, key, session)
     }
 

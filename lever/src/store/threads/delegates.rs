@@ -755,6 +755,12 @@ impl Store {
         evidence: TaskEvidence<'_>,
     ) -> Result<bool, String> {
         match evidence {
+            TaskEvidence::PromotedReminder(turn) => self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM unsent_reminders r JOIN promotions p ON p.child_thread=r.thread_id
+                 WHERE r.thread_id=?1 AND r.turn_number=?3 AND r.independent AND p.folder_id=?2)",
+                params![thread, identity, turn as i64],
+                |row| row.get(0),
+            ),
             TaskEvidence::Assignment(turn) => self.conn.query_row(
                 &format!(
                     "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id

@@ -41,6 +41,7 @@ pub(crate) use returns::ResultRead;
 use super::Store;
 use super::records::*;
 use crate::harness::{ImportedAct, SessionHistory, Switches};
+use crate::project::ProjectError;
 use crate::sys;
 use crowbar_protocol::lever::{
     AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy, TaskHistory,
@@ -1555,7 +1556,12 @@ impl Store {
         })
     }
 
-    pub(crate) fn check_session_resume(&self, instance: &str, key: Option<&str>, session: &str) -> Result<(), String> {
+    pub(crate) fn check_session_resume(
+        &self,
+        instance: &str,
+        key: Option<&str>,
+        session: &str,
+    ) -> Result<(), ProjectError> {
         let retired: bool = self
             .conn
             .query_row(
@@ -1564,9 +1570,11 @@ impl Store {
                 params![session, instance, key],
                 |row| row.get(0),
             )
-            .map_err(|e| format!("could not check the session before resuming: {e}"))?;
+            .map_err(|e| ProjectError::Storage(format!("could not check the session before resuming: {e}")))?;
         if retired {
-            return Err("This session has scheduled jobs that must not start again.".into());
+            return Err(ProjectError::Refused(
+                "This session has scheduled jobs that must not start again.",
+            ));
         }
         Ok(())
     }
@@ -1982,7 +1990,7 @@ impl Store {
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
         self.all_or_none("commit thread move", || {
-            self.check_session_resume(commit.new_instance, commit.new_continuation_key, commit.new_session_id)?;
+            self.check_session_resume(commit.new_instance, commit.new_continuation_key, commit.new_session_id).map_err(|error| error.message().to_owned())?;
             let existing: Option<(bool, Option<String>, Option<String>)> = self
                 .conn
                 .query_row(
@@ -3552,7 +3560,8 @@ impl Store {
         }
 
         for instance in &effective_peers {
-            self.check_session_resume(instance, effective_ck, session_id)?;
+            self.check_session_resume(instance, effective_ck, session_id)
+                .map_err(|error| error.message().to_owned())?;
         }
 
         {

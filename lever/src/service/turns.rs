@@ -3691,7 +3691,7 @@ impl Service {
                     session,
                 )
             {
-                return self.fail_turn(thread_id, turn, error, log);
+                return self.session_check_failed(thread_id, turn, &error, log);
             }
             if self.awaits_instructions(thread_id, turn, &cwd) {
                 return Vec::new();
@@ -3701,7 +3701,7 @@ impl Service {
             }
             let copy = match self.recorded().delegates_copy(&cwd) {
                 Ok(copy) => copy,
-                Err(error) => return self.fail_turn(thread_id, turn, error.message().to_owned(), log),
+                Err(error) => return self.session_check_failed(thread_id, turn, &error, log),
             };
             let thread_key = HarnessKey::Thread(thread_id.to_string());
             self.park_and_clear_pending_fork_discards(&thread_key);

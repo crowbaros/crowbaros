@@ -1051,7 +1051,7 @@ impl Service {
         self.check_task_session(instance, thread, session).unwrap_or(false)
     }
 
-    fn check_task_session(&self, instance: &str, thread: &str, session: &str) -> Result<bool, String> {
+    pub(super) fn check_task_session(&self, instance: &str, thread: &str, session: &str) -> Result<bool, String> {
         if session.is_empty() || self.instance_has_harness_child(instance, session) {
             return Ok(false);
         }

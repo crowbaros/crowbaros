@@ -438,16 +438,7 @@ impl Service {
                 self.restart_session(thread, turn, &instance, log)
             }
             (Effect::Defer(reason), _) => {
-                if reason != Facts::Paused
-                    && let Some(active) = self.turns.working_turn_mut(thread)
-                {
-                    active.dispatch = TurnDispatch::WaitingToStartAgain {
-                        due: Instant::now() + START_AGAIN_AFTER,
-                    };
-                }
-                if reason == Facts::Storage {
-                    store_failed(log, reason.message());
-                }
+                self.defer_reminder_session(thread, reason, log);
                 if let Some(message) = unavailable
                     .as_ref()
                     .and_then(|outcome| outcome.reply.as_ref())
@@ -458,6 +449,37 @@ impl Service {
                 Vec::new()
             }
             _ => self.reminder_blocked(thread, turn, effect, log),
+        }
+    }
+
+    pub(super) fn session_check_failed(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        error: &ProjectError,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let facts = match error {
+            ProjectError::Storage(_) => Facts::Storage,
+            _ => Facts::Withdrawn,
+        };
+        if let Effect::Defer(reason) = self.reminder_event(thread, turn, Event::Resume(turn), facts) {
+            self.defer_reminder_session(thread, reason, log);
+            return Vec::new();
+        }
+        self.fail_turn(thread, turn, error.message().to_owned(), log)
+    }
+
+    fn defer_reminder_session(&mut self, thread: &str, reason: Facts, log: &mut Log) {
+        if reason != Facts::Paused
+            && let Some(active) = self.turns.working_turn_mut(thread)
+        {
+            active.dispatch = TurnDispatch::WaitingToStartAgain {
+                due: Instant::now() + START_AGAIN_AFTER,
+            };
+        }
+        if reason == Facts::Storage {
+            store_failed(log, reason.message());
         }
     }
 
