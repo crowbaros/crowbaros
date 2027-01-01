@@ -213,6 +213,12 @@ fn matches_member(request: &DelegateGroup, pick: &SavedMember, index: usize, pro
         })
 }
 
+fn matches_unnamed(request: &DelegateGroup, target: &TurnDelegate, choice: &Assignment) -> bool {
+    request.team.is_none()
+        && choice.role.is_none()
+        && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
+}
+
 fn matches_retry(request: &DelegateGroup, target: &TurnDelegate, index: usize, proposed: Option<&Proposed>) -> bool {
     let choice = &request.assignments[index];
     match &target.saved {
@@ -224,12 +230,7 @@ fn matches_retry(request: &DelegateGroup, target: &TurnDelegate, index: usize, p
                     if (pick.access.limited() || pick.mode.is_some() || experiment)
                         && matches_member(request, pick, index, proposed))
         }
-        None => {
-            request.team.is_none()
-                && choice.role.is_none()
-                && choice.access.is_none_or(|access| access == target.access)
-                && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
-        }
+        None => matches_unnamed(request, target, choice) && choice.access.is_none_or(|access| access == target.access),
     }
 }
 
@@ -649,6 +650,7 @@ pub(super) fn matches_choice(request: &DelegateGroup, members: &[Proposed], targ
                     .enumerate()
                     .all(|(index, pick)| matches_member(request, pick, index, members.get(index)))
         }
-        None => request.assignments.len() == 1 && matches_retry(request, target, 0, members.first()),
+        None => matches!(request.assignments.as_slice(), [choice] if matches_unnamed(request, target, choice)
+            && choice.access.is_none_or(|access| !access.exceeds(target.access))),
     }
 }
