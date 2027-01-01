@@ -97,6 +97,8 @@ enum Step {
     },
     #[serde(rename = "permission_mode")]
     PermissionMode { mode: String },
+    #[serde(rename = "from_background")]
+    FromBackground { task_id: String, steps: Vec<Step> },
     #[serde(rename = "subagent")]
     Subagent {
         task_id: String,
@@ -823,7 +825,16 @@ fn apply_permission_updates(guard: &mut SharedState, resp: &Value, fallback_tool
 
 fn callback(ctx: &StubCtx<'_>, event: &str, mut input: Value) -> Option<Value> {
     let guard = ctx.shared.0.lock().unwrap();
-    let callback = guard.hooks[event][0]["hookCallbackIds"][0].as_str()?.to_string();
+    let hook = if event == "PreToolUse" && matches!(input["tool_name"].as_str(), Some("CronCreate" | "ScheduleWakeup"))
+    {
+        guard.hooks[event]
+            .as_array()?
+            .iter()
+            .find(|hook| hook["matcher"] == "^(CronCreate|ScheduleWakeup)$")?
+    } else {
+        &guard.hooks[event][0]
+    };
+    let callback = hook["hookCallbackIds"][0].as_str()?.to_string();
     input["hook_event_name"] = json!(event);
     input["session_id"] = json!(guard.session_id);
     input["prompt_id"] = json!(guard.prompt_id());
@@ -1031,7 +1042,23 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
 
                 let mut result = content.clone().unwrap_or_else(|| json!(output));
                 let mut result_err = *is_error;
-                if needs_ask {
+                if matches!(tool.as_str(), "CronCreate" | "ScheduleWakeup")
+                    && let Some(response) = callback(
+                        ctx,
+                        "PreToolUse",
+                        json!({
+                            "tool_name":tool,"tool_input":input,"tool_use_id":id
+                        }),
+                    )
+                    && response["hookSpecificOutput"]["permissionDecision"] == "deny"
+                {
+                    result_err = true;
+                    result = response["hookSpecificOutput"]["permissionDecisionReason"].clone();
+                    append_log(
+                        lock.lock().unwrap().log_path.as_deref(),
+                        &json!({"event":"refusal","id":id,"reason":result}),
+                    );
+                } else if needs_ask {
                     let Some(resp) = send_can_use_tool(ctx, tool, id, input, suggestions, blocked_path.as_deref())
                     else {
                         return;
@@ -1114,6 +1141,17 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
             }
             Step::PermissionMode { mode } => {
                 emit(out, &json!({"type":"system","subtype":"status","permissionMode":mode}));
+            }
+            Step::FromBackground { task_id, steps } => {
+                let call = lock
+                    .lock()
+                    .unwrap()
+                    .background
+                    .iter()
+                    .find(|work| work.agent && work.task_id == *task_id)
+                    .and_then(|work| work.tool_use_id.clone())
+                    .unwrap();
+                execute_steps(ctx, steps, Some(&call), Some(task_id));
             }
             Step::Subagent {
                 task_id,
@@ -1855,7 +1893,12 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
 }
 
 fn run_unprompted(ctx: &StubCtx<'_>, init: &Value, steps: &[Step], origin: &Value) {
-    emit(ctx.out, init);
+    if matches!(steps.first(), Some(Step::ToolCall { tool, .. }) if matches!(tool.as_str(), "CronCreate" | "ScheduleWakeup"))
+    {
+        writeln!(ctx.out.lock().unwrap(), "{init}").unwrap();
+    } else {
+        emit(ctx.out, init);
+    }
     execute_steps(ctx, steps, None, None);
     let interrupted = std::mem::take(&mut ctx.shared.0.lock().unwrap().interrupted);
     emit(

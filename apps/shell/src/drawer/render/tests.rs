@@ -281,17 +281,6 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
     );
     assert_eq!(
         wait_line(
-            &wait("time", false, Some("assignment-changed"), Some(at(4, 9)), 0, false),
-            today,
-            twelve
-        ),
-        (
-            "The assignment changed. This reminder won’t be sent.".into(),
-            WaitTone::Held
-        )
-    );
-    assert_eq!(
-        wait_line(
             &wait("time", false, Some("passed"), Some(at(4, 9)), 0, false),
             today,
             twelve

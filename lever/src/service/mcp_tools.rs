@@ -842,6 +842,11 @@ impl Service {
         };
         let (thread_id, caller_session_id, is_subagent) = if let Some((caller, _)) = &task {
             (owner_tid, Some(caller.session.clone()), false)
+        } else if tool == mcp::TOOL_SET_WAIT {
+            let Ok((session, _, subagent)) = self.request_caller(&owner_tid, &call) else {
+                return mcp_error("Could not identify the calling thread for this tool call.");
+            };
+            (owner_tid, Some(session.to_owned()), subagent.is_some())
         } else if tool == mcp::TOOL_MAKE_PROJECT && meta_session == Some(mcp::OTHER_AGENT) {
             return mcp_error(NOT_A_HELPERS_PROJECT);
         } else if let Some(sid) = meta_session {
@@ -946,6 +951,11 @@ impl Service {
                         Ok(caller) => caller,
                         Err(msg) => return mcp_error(&msg),
                     };
+                if tool == mcp::TOOL_SET_WAIT
+                    && let Err(message) = self.recorded().check_wait_owner(&thread_id, turn, arguments)
+                {
+                    return mcp_error(&message);
+                }
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
@@ -1342,6 +1352,9 @@ impl Service {
                     caller_session,
                     "The person stopped this thread. No wait is set until their next message.",
                 ) {
+                    Ok((turn, _)) if confirmed.is_some_and(|expected| expected != turn) => {
+                        return mcp_error("This permission belonged to an earlier turn.");
+                    }
                     Ok(caller) => caller,
                     Err(msg) => return mcp_error(&msg),
                 };

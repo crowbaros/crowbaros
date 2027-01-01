@@ -35,11 +35,11 @@ use crate::store::{
     DiscussionPage, DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop,
     IncomingAssignment, IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
     NewThreadMove, NewVideo, NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult,
-    PriorMessage, ProjectStop, QueuedRecord, ReminderTarget, RequestRecord, ResultRead, RunningTasks, Said,
-    SameSessionTarget, SavedAccess, SideLink, Speaker, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch,
-    SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
-    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
-    ViewedFiles, WaitRecord, WaitingTask,
+    PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget,
+    SavedAccess, SideLink, Speaker, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch, SubagentRecord,
+    SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta,
+    ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles,
+    WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
@@ -1870,38 +1870,6 @@ impl<'a> Recorded<'a> {
         self.store.request_paused(thread, turn)
     }
 
-    pub(super) fn reminder_assignment(&self, wait: &WaitRecord) -> Result<Option<ReminderTarget>, String> {
-        self.store.reminder_assignment(wait)
-    }
-
-    pub(super) fn reminder_admission(&self, target: &ReminderTarget) -> Result<(), super::reminder::Facts> {
-        use super::reminder::Facts;
-        match target {
-            ReminderTarget::Withdrawn => Err(Facts::Withdrawn),
-            ReminderTarget::Handoff { owner, .. }
-            | ReminderTarget::Assigned {
-                owner,
-                independent: true,
-                ..
-            } => {
-                if self
-                    .desktop_stop_pending(&owner.child.thread)
-                    .map_err(|_| Facts::Storage)?
-                {
-                    return Err(Facts::Stopping);
-                }
-                Ok(())
-            }
-            ReminderTarget::Assigned { owner, .. } => self
-                .reminder_authority(&owner.child.thread, owner.child.turn)
-                .map(|_| ()),
-        }
-    }
-
-    pub(super) fn unsent_reminders(&self) -> Result<Vec<crate::store::UnsentReminder>, String> {
-        self.store.unsent_reminders()
-    }
-
     pub(super) fn wait_paused(&self, id: &str) -> Result<bool, String> {
         self.store.wait_paused(id)
     }
@@ -1912,6 +1880,21 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn queue_needs_recovery(&self, thread: &str) -> Result<bool, String> {
         self.store.queue_needs_recovery(thread)
+    }
+
+    pub(super) fn check_wait_owner(
+        &self,
+        thread: &str,
+        turn: u64,
+        arguments: &serde_json::Value,
+    ) -> Result<(), String> {
+        self.store
+            .check_wait_owner(thread, turn, arguments["on"] == "time")
+            .map(drop)
+    }
+
+    pub(super) fn check_time_wait(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.store.check_time_wait(thread, turn)
     }
 
     pub(super) fn input_assignment(&self, thread: &str, turn: u64) -> Result<Option<u64>, String> {
@@ -1929,61 +1912,6 @@ impl<'a> Recorded<'a> {
                     .threads_above(thread)?
                     .iter()
                     .any(|parent| self.stop_pending(Some(parent))))
-    }
-
-    pub(super) fn reminder_access_choice(&self, thread: &str, turn: u64) -> Result<bool, String> {
-        self.store.reminder_access_choice(thread, turn)
-    }
-
-    pub(super) fn promoted_reminder_access(&self, thread: &str, mode: &str) -> Result<Option<String>, ProjectError> {
-        let Some(active) = self.turns.working_turn(thread) else {
-            return Ok(None);
-        };
-        let prompt = active.waiting_prompt().unwrap_or(active);
-        if prompt.reminder.is_none() || prompt.access.is_none() {
-            return Ok(None);
-        }
-        self.saved_access(thread)
-            .map_err(ProjectError::Storage)?
-            .next_request(mode, false)
-            .map(Some)
-            .ok_or(ProjectError::Refused(
-                "Check the thread’s access before making it independent.",
-            ))
-    }
-
-    pub(super) fn reminder_authority(
-        &self,
-        thread: &str,
-        turn: u64,
-    ) -> Result<super::reminder::Authority, super::reminder::Facts> {
-        use super::reminder::{Authority, Facts};
-        let owners = self.store.authority_owners(thread, turn).map_err(|_| Facts::Storage)?;
-        if self.turn_stop_asked(thread, turn) || owners.iter().any(|owner| owner.stopped) {
-            return Err(Facts::Stopped);
-        }
-        if owners
-            .iter()
-            .any(|owner| self.journal.input_stop_pending(self.store, owner))
-            || self.desktop_stop_pending(thread).map_err(|_| Facts::Storage)?
-        {
-            return Err(Facts::Stopping);
-        }
-        if self.journal.withdrawing_access(thread) {
-            return Err(Facts::Withdrawn);
-        }
-        if owners.is_empty() {
-            return self
-                .store
-                .promoted_reminder(thread, turn)
-                .map_err(|_| Facts::Storage)?
-                .then_some(Authority::Independent)
-                .ok_or(Facts::Withdrawn);
-        }
-        if owners.iter().any(|owner| owner.superseded) {
-            return Err(Facts::Withdrawn);
-        }
-        Ok(Authority::Attached)
     }
 
     pub(super) fn input_source(&self, thread: &str, turn: u64) -> Result<InputSource, String> {
@@ -3242,14 +3170,6 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
-    pub(super) fn save_before_access_choice(&mut self, thread: &str) -> Result<(), &'static str> {
-        self.save_endings();
-        if self.journal.withdrawing_access(thread) {
-            return Err("Lever is still saving the change to this thread’s access. Try again shortly.");
-        }
-        Ok(())
-    }
-
     pub(super) fn begin_changes(&self, target: &crate::store::ChangeTarget) -> Result<(), ProjectError> {
         self.store.begin_changes(target)
     }
@@ -3835,37 +3755,7 @@ impl<'a> Recorder<'a> {
         self.store.deliver_goal_handoff(thread, turn)
     }
 
-    pub(super) fn begin_reminder_dispatch(&mut self, thread: &str, turn: u64) -> Result<bool, String> {
-        let Some(active) = self.turns.working_prompt(thread, turn) else {
-            return Ok(false);
-        };
-        let Some(reminder) = &active.reminder else {
-            return Ok(false);
-        };
-        self.store.begin_reminder_dispatch(
-            thread,
-            turn,
-            &reminder.owner,
-            &reminder.wait,
-            active.handoff_pending && active.handoff_prompt.is_some(),
-        )
-    }
-
     pub(super) fn prompt_sent(&mut self, thread: &str, turn: u64, log: &mut Log) {
-        use super::reminder::{Effect, Event, Facts, State};
-        if let Some(mut reminder) = self
-            .turns
-            .working_prompt_mut(thread, turn)
-            .and_then(|active| active.reminder.take())
-        {
-            if let State::Attempted(check) = reminder.state
-                && reminder.advance(Event::Called(check), Facts::Current) == Effect::SaveReceipt
-                && let Err(error) = self.journal.save_reminder_receipt(self.store, *reminder)
-            {
-                store_failed(log, &error);
-            }
-            return;
-        }
         if let Err(err) = self.store.prompt_sent(thread, turn) {
             store_failed(log, &err);
         }
@@ -4235,20 +4125,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn wait_turn_begun(
-        &mut self,
-        wait: &WaitRecord,
-        message: &str,
-        now: i64,
-        reminder: Option<&ReminderTarget>,
-        folder: Option<crate::project::FolderFingerprint>,
-    ) -> Result<u64, String> {
+    pub(super) fn wait_turn_begun(&mut self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
         self.turns
             .remember_parent(&wait.thread_id, self.store.task_for_child(&wait.thread_id)?.as_ref());
-        match reminder {
-            Some(reminder) => self.store.begin_reminder_turn(wait, message, now, reminder, folder),
-            None => self.store.begin_wait_turn(wait, message, now),
-        }
+        self.store.begin_wait_turn(wait, message, now)
     }
 
     pub(super) fn private_input_turn_begun(
@@ -4268,7 +4148,7 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         start: HarnessStart,
         message: &str,
-        source: Option<u64>,
+        source: Option<crate::store::TurnContextSource>,
         mode: Option<&str>,
         log: &mut Log,
     ) -> Result<u64, ()> {
@@ -5055,9 +4935,6 @@ impl<'a> Recorder<'a> {
         configured: &str,
         source: Option<crowbar_protocol::lever::AccessSource>,
     ) -> Result<Option<ThreadChange>, String> {
-        if self.journal.withdrawing_access(thread_id) {
-            return Ok(None);
-        }
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
             let Some(meta) = self.store.thread_meta(thread_id)? else {
                 return Ok(None);
@@ -5080,31 +4957,6 @@ impl<'a> Recorder<'a> {
                 .filter(|sid| !sid.is_empty() && mode == active.mode && mode != crowbar_protocol::lever::CHOOSE_ACCESS)
                 .map(|sid| (sid.to_owned(), configured.to_owned()));
             return Ok(None);
-        }
-        let prompt = active.waiting_prompt().unwrap_or(active);
-        if prompt.reminder.is_some() {
-            if mode == crowbar_protocol::lever::CHOOSE_ACCESS {
-                let turn = prompt.turn;
-                let running = active.turn;
-                mode.clone_into(&mut active.mode);
-                active.access = None;
-                if let TurnDispatch::HarnessStarted {
-                    waiting: Some(waiting), ..
-                } = &mut active.dispatch
-                {
-                    mode.clone_into(&mut waiting.mode);
-                    waiting.access = None;
-                }
-                self.journal
-                    .withdraw_reminder_access(self.store, thread_id, turn, running)?;
-                return Ok(Some(ThreadChange {
-                    mode: Some(mode.to_owned()),
-                    ..ThreadChange::default()
-                }));
-            }
-            if !super::thread_access::within(mode, &prompt.mode) {
-                return Ok(None);
-            }
         }
         let previous = self.store.inherited_access(thread_id)?;
         let first = active
@@ -5349,19 +5201,6 @@ impl<'a> Recorder<'a> {
         }
         self.check_assignment_operation(thread_id, turn);
         broadcasts
-    }
-
-    pub(super) fn reminder_waiting(&mut self, thread: &str, turn: u64, reason: &str, log: &mut Log) -> Vec<Broadcast> {
-        let text = format!("The reminder is waiting. {reason}");
-        let text = self.turns.secrets().redact(thread, &text);
-        match self.store.has_note_on_turn(thread, Some(turn), &text) {
-            Ok(false) => self.note(thread, turn, "{}", &text, false, log),
-            Ok(true) => Vec::new(),
-            Err(error) => {
-                store_failed(log, &error);
-                Vec::new()
-            }
-        }
     }
 
     pub(super) fn has_note(&self, thread_id: &str, plain_text: &str) -> bool {
@@ -5889,23 +5728,6 @@ impl<'a> Recorder<'a> {
             thread_id: thread.to_owned(),
             message: request_event(thread, turn, &record),
         })
-    }
-
-    pub(super) fn withdraw_recovering_choice(&mut self, thread: &str, id: &str, log: &mut Log) -> Option<Broadcast> {
-        let state = RequestState::Withdrawn;
-        match self.store.end_request(id, &state, None, &BTreeMap::new(), unix_now()) {
-            Ok(Some((thread_id, turn, record))) => Some(Broadcast {
-                message: request_event(&thread_id, turn, &record),
-                thread_id,
-            }),
-            Ok(None) => None,
-            Err(err) => {
-                store_failed(log, &err);
-                self.journal.push_request_end(id, thread, state, None, &BTreeMap::new());
-                self.store.request_end_pending(id);
-                None
-            }
-        }
     }
 
     /// Ends a request Lever holds, in the record, and tells who watches its

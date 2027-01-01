@@ -1,9 +1,15 @@
-use super::{heard, idle_claude, init, lifecycle, send};
+use super::{idle_claude, init, lifecycle, send};
 use crate::claude::ClaudeHarness;
 use crate::harness::{Harness, HarnessEvent, OwnTurnSource, TurnOutcome};
 use jiff::Timestamp;
 use proptest::prelude::*;
 use serde_json::{Value, json};
+
+fn heard(h: &mut ClaudeHarness, message: Value) -> Vec<HarnessEvent> {
+    let mut events = Vec::new();
+    h.handle_checked_message(message, &mut events, &|_| Ok(()));
+    events
+}
 
 fn creating(id: &str, prompt: &str) -> Value {
     json!({"type":"assistant","session_id":"s","parent_tool_use_id":null,
@@ -188,6 +194,84 @@ fn tool(id: &str, name: &str, input: Value) -> Value {
 }
 
 #[test]
+fn a_timer_needs_the_observed_call_and_arguments_on_the_current_turn() {
+    let input = json!({"on":"time","in_minutes":30,"note":"Check the draft."});
+    let timer = |id: &str| tool(id, "mcp__crowbar__set_wait", input.clone());
+    let owner = |h: &ClaudeHarness, id: Option<&str>, args: &Value| {
+        h.request_call_session("t", id, "set_wait", args).map(str::to_owned)
+    };
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    assert_eq!(owner(&h, Some("call"), &input), None);
+    heard(&mut h, timer("call"));
+    assert_eq!(owner(&h, Some("call"), &input).as_deref(), Some("s"));
+    assert_eq!(owner(&h, None, &input), None);
+    let mut changed = input.clone();
+    changed["in_minutes"] = json!(90);
+    assert_eq!(owner(&h, Some("call"), &changed), None);
+    heard(&mut h, result("call", Value::Null));
+    assert_eq!(owner(&h, Some("call"), &input), None);
+    heard(&mut h, timer("call"));
+    assert_eq!(owner(&h, Some("call"), &input), None);
+    for n in 1..=9 {
+        let id = format!("other-{n}");
+        heard(&mut h, other(timer(&id), n));
+        assert_eq!(owner(&h, Some(&id), &input), None, "{n}");
+    }
+}
+
+#[test]
+fn a_helper_call_has_its_own_session_after_the_main_turn_ends() {
+    let mut h = idle_claude();
+    heard(
+        &mut h,
+        json!({"type":"system","subtype":"task_started","task_id":"helper","tool_use_id":"launch",
+            "task_type":"local_agent","is_backgrounded":true}),
+    );
+    let args = json!({"on":"time","at":"07:00","note":"Check the draft."});
+    let helper = |id: &str| {
+        let mut call = tool(id, "mcp__crowbar__set_wait", args.clone());
+        call["parent_tool_use_id"] = json!("launch");
+        call
+    };
+    let owner = |h: &ClaudeHarness, id: &str| {
+        h.request_call_session("t", Some(id), "set_wait", &args)
+            .map(str::to_owned)
+    };
+    heard(&mut h, init());
+    heard(&mut h, tool("main", "mcp__crowbar__set_wait", args.clone()));
+    heard(&mut h, helper("pending"));
+    assert_eq!(owner(&h, "main").as_deref(), Some("s"));
+    assert_eq!(owner(&h, "pending").as_deref(), Some("helper"));
+    heard(&mut h, super::reported("success"));
+    assert_eq!(owner(&h, "pending").as_deref(), Some("helper"));
+    heard(&mut h, helper("later"));
+    assert_eq!(owner(&h, "later").as_deref(), Some("helper"));
+    let ask = json!({"type":"control_request","request_id":"permission","request":{
+        "subtype":"can_use_tool","tool_name":"mcp__crowbar__set_wait","input":args,
+        "tool_use_id":"later","agent_id":"helper"
+    }});
+    assert!(matches!(
+        heard(&mut h, ask).as_slice(),
+        [HarnessEvent::PermissionRequested { harness_subagent_id: Some(id), .. }] if id == "helper"
+    ));
+    send(&mut h, 2);
+    assert_eq!(owner(&h, "main"), None);
+    assert_eq!(owner(&h, "pending").as_deref(), Some("helper"));
+    let mut done = result("pending", Value::Null);
+    done["parent_tool_use_id"] = json!("launch");
+    heard(&mut h, done);
+    assert_eq!(owner(&h, "pending"), None);
+    assert_eq!(owner(&h, "later").as_deref(), Some("helper"));
+    heard(
+        &mut h,
+        json!({"type":"system","subtype":"task_notification","task_id":"helper","tool_use_id":"launch",
+            "status":"completed"}),
+    );
+    assert_eq!(owner(&h, "later"), None);
+}
+
+#[test]
 fn a_recurring_job_stays_pending_until_its_last_scheduled_turn() {
     let mut h = idle_claude();
     send(&mut h, 1);
@@ -362,6 +446,122 @@ fn the_self_paced_loop_consumes_its_expanded_wakeup() {
     assert!(!first.jobs[0].label.contains("<<autonomous-loop-dynamic>>"));
 }
 
+fn schedule_hook(id: &str, name: &str, args: &Value) -> Value {
+    json!({
+        "type":"control_request","request_id":id,
+        "request":{"subtype":"hook_callback","callback_id":"lever-schedule","tool_use_id":id,
+            "input":{"session_id":"s","hook_event_name":"PreToolUse","tool_use_id":id,
+                     "tool_name": name,"tool_input":args}}
+    })
+}
+
+#[test]
+fn a_refused_creation_never_releases_a_hook_or_accepts_a_late_success() {
+    let next = Timestamp::now().as_millisecond() + 300_000;
+    for (name, args, data) in [
+        (
+            "CronCreate",
+            json!({"prompt":"Draft","cron":"12 8 * * *"}),
+            job("a", next),
+        ),
+        (
+            "ScheduleWakeup",
+            json!({"prompt":"Draft","delaySeconds":90}),
+            json!({"scheduledFor":next}),
+        ),
+    ] {
+        for split in [false, true] {
+            for allowed_at_first in [false, true] {
+                let mut h = idle_claude();
+                send(&mut h, 7);
+                let mut events = Vec::new();
+                let refuse = |turn| {
+                    assert_eq!(turn, 7);
+                    Err("Cannot check who requested this schedule.".into())
+                };
+                if allowed_at_first {
+                    heard(&mut h, tool("call", name, args.clone()));
+                } else {
+                    h.handle_checked_message(tool("call", name, args.clone()), &mut events, &refuse);
+                }
+                assert_eq!(
+                    h.scheduled_session().is_some(),
+                    allowed_at_first && name == "CronCreate"
+                );
+                assert_eq!(h.scheduling(), allowed_at_first);
+                if split {
+                    h.schedule_recorded(&|_| true);
+                }
+                h.handle_checked_message(schedule_hook("call", name, &args), &mut events, &refuse);
+                assert!(h.schedule.hooks.is_empty());
+                assert!(h.scheduled_session().is_none() && !h.scheduling());
+                heard(&mut h, result("call", data.clone()));
+                assert!(h.session_wait().is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_native_turn_needs_an_owner_before_suggesting_a_saved_schedule() {
+    let mut h = idle_claude();
+    heard(&mut h, init());
+    let args = json!({"prompt":"Draft","cron":"12 8 * * *","durable":true});
+    let personal = |turn| {
+        assert_eq!(turn, 8);
+        Ok(())
+    };
+    let delegate = |turn| {
+        assert_eq!(turn, 8);
+        Err("Cannot schedule.".into())
+    };
+    assert!(h.check_schedule("CronCreate", &args, &personal).is_err());
+    h.own_turn_recorded(8);
+    assert_eq!(
+        h.check_schedule("CronCreate", &args, &delegate).unwrap_err(),
+        "Cannot schedule."
+    );
+    assert_eq!(
+        h.check_schedule("CronCreate", &args, &personal).unwrap_err(),
+        "Project jobs can run in other threads. Use set_wait for reminders and anything that must outlast a restart."
+    );
+    h.retiring_after_move();
+    assert_eq!(
+        h.check_schedule("CronCreate", &args, &delegate).unwrap_err(),
+        "Cannot schedule."
+    );
+    assert_eq!(
+        h.check_schedule("CronCreate", &args, &personal).unwrap_err(),
+        "This session ends after the project move. Use set_wait for work that should continue."
+    );
+}
+
+#[test]
+fn a_turn_that_cannot_schedule_can_still_cancel_jobs() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let next = Timestamp::now().as_millisecond() + 300_000;
+    heard(&mut h, creating("create", "Draft"));
+    heard(&mut h, result("create", job("a", next)));
+    heard(&mut h, tool("wake", "ScheduleWakeup", json!({"prompt":"Draft"})));
+    heard(&mut h, result("wake", json!({"scheduledFor":next})));
+    assert_eq!(h.session_wait().unwrap().jobs.len(), 2);
+    let cancel = json!({"stop":true});
+    for msg in [
+        tool("delete", "CronDelete", json!({"id":"a"})),
+        result("delete", json!({"id":"a"})),
+        tool("stop", "ScheduleWakeup", cancel.clone()),
+        schedule_hook("stop", "ScheduleWakeup", &cancel),
+    ] {
+        h.handle_checked_message(msg, &mut Vec::new(), &|_| panic!("cancelling a job"));
+    }
+    assert_eq!(h.schedule.hooks, ["stop"]);
+    assert!(h.scheduled_session().is_none());
+    h.schedule_recorded(&|_| true);
+    heard(&mut h, result("stop", json!({"stopped":true,"cancelledWakeups":1})));
+    assert!(h.session_wait().is_none());
+}
+
 #[test]
 fn only_owned_schedule_requests_can_wait_for_acknowledgment() {
     for (name, args) in [
@@ -373,14 +573,7 @@ fn only_owned_schedule_requests_can_wait_for_acknowledgment() {
     ] {
         let mut h = idle_claude();
         send(&mut h, 1);
-        let event = |id: &str| {
-            json!({
-                "type":"control_request","request_id":id,
-                "request":{"subtype":"hook_callback","callback_id":"lever-schedule","tool_use_id":id,
-                    "input":{"session_id":"s","hook_event_name":"PreToolUse","tool_use_id":id,
-                             "tool_name": name,"tool_input":args}}
-            })
-        };
+        let event = |id: &str| schedule_hook(id, name, &args);
         heard(&mut h, other(tool("child", name, args.clone()), 4));
         let mut unrelated = event("child");
         unrelated["request"]["input"]["agent_id"] = json!("helper");
@@ -644,4 +837,52 @@ fn deleting_a_wakeup_only_ends_the_one_present_for_the_call() {
     assert_eq!(left.what, "Claude Code job");
     assert_eq!(left.next, Some((now + 80_000) / 1000));
     assert_eq!(h.scheduled_session(), Some("s"));
+}
+
+#[test]
+fn a_new_native_turn_keeps_its_result_if_it_cannot_schedule() {
+    for (owner, stopped, eof) in [
+        (None, false, false),
+        (Some(4), false, false),
+        (Some(5), true, false),
+        (None, false, true),
+    ] {
+        let mut h = idle_claude();
+        let args = json!({"prompt":"Draft","cron":"12 8 * * *"});
+        h.schedule.after_turn_change = vec![
+            init(),
+            tool("call", "CronCreate", args.clone()),
+            schedule_hook("call", "CronCreate", &args),
+            result("call", job("a", Timestamp::now().as_millisecond() + 300_000)),
+            super::reported("success"),
+        ];
+        h.workflow_exit = eof.then(std::time::Instant::now);
+        let mut events = h.read_with_schedule_check(&|_| panic!("unrecorded turn"));
+        if !eof {
+            assert!(matches!(events.as_slice(), [HarnessEvent::OwnTurnBegan { .. }]));
+            assert!(h.has_pending_events());
+            if let Some(turn) = owner {
+                h.own_turn_recorded(turn);
+            }
+            if stopped {
+                h.stop_main_run(false);
+            }
+            events.extend(h.read_with_schedule_check(&|turn| {
+                assert_eq!(turn, 4);
+                Err("Stale turn.".into())
+            }));
+        }
+        let expected = if stopped {
+            TurnOutcome::Stopped
+        } else {
+            TurnOutcome::Done
+        };
+        assert!(
+            matches!(events.last(), Some(HarnessEvent::OwnTurnFinished { outcome, .. }) if *outcome == expected),
+            "{events:?}"
+        );
+        assert!(!h.has_pending_events());
+        assert!(h.schedule.hooks.is_empty());
+        assert!(h.scheduled_session().is_none() && !h.scheduling());
+    }
 }

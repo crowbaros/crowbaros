@@ -96,9 +96,6 @@ impl Service {
         // Start watching Base's service report at turn start so in-turn waits see changes since the turn began.
         self.sync_machine_sources();
         self.drain_machine_sources();
-    }
-
-    pub(super) fn start_turn_waits(&mut self, thread_id: &str) {
         let primed = self.waits.thread_watchers.contains_key(thread_id);
         self.waits.on_turn_started(thread_id, primed);
     }

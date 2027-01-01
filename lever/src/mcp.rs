@@ -1063,7 +1063,7 @@ pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
 fn set_wait_definition() -> Value {
     json!({
         "name": TOOL_SET_WAIT,
-        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds saved waits. The person's next message lifts a thread Stop. Waits held for a stopped goal stay held even after Resume. Returns a wait ID.",
+        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. On a delegated task, wait for events only. Your note begins the new turn. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds saved waits. The person's next message lifts a thread Stop. Waits held for a stopped goal stay held even after Resume. Returns a wait ID.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2054,8 +2054,11 @@ fn serve_input(
                 let named_read = names_read_caller(tool_name, &arguments);
                 let meta_session = if is_main_tool(tool_name)
                     || named_read && extra_meta_session_key.is_some()
-                    || matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
-                        && named(CALL_META_KEY)
+                    || named(CALL_META_KEY)
+                        && matches!(
+                            tool_name,
+                            TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE | TOOL_SET_WAIT
+                        )
                     || matches!(tool_name, TOOL_MAKE_PROJECT | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
                         && named(CONVERSATION_META_KEY)
                 {
@@ -2518,7 +2521,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_use_id_identifies_main_only_calls_and_private_requests() {
+    fn a_tool_use_id_identifies_main_only_calls_private_requests_and_waits() {
         let (_, key) = call_meta_key("vendor/toolUseId");
         let input = [
             ("delegate", json!({"vendor/toolUseId":"one"})),
@@ -2528,6 +2531,9 @@ mod tests {
             ("list_threads", json!({"vendor/toolUseId":"three"})),
             ("request_secret", json!({"vendor/toolUseId":"four"})),
             ("keep_note", json!({"vendor/toolUseId":"five"})),
+            ("set_wait", json!({"vendor/toolUseId":"six"})),
+            ("set_wait", json!({"vendor/toolUseId":"seven","sessionId":"main"})),
+            ("set_wait", json!({"session_id":"main"})),
         ]
         .into_iter()
         .map(|(tool, meta)| {
@@ -2553,7 +2559,10 @@ mod tests {
                 None,
                 None,
                 Some("four".into()),
-                Some("five".into())
+                Some("five".into()),
+                Some("six".into()),
+                None,
+                None
             ]
         );
     }

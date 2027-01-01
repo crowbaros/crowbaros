@@ -15,6 +15,10 @@ fn change(plan: &mut Plan, op: &str) {
 }
 
 fn set_reminder(plan: &mut Plan, child: &str) {
+    plan.working.wait_for_notification(child, "Check the chapter.", false);
+}
+
+fn set_personal_reminder(plan: &mut Plan, child: &str) {
     let reply = plan.working.calls_tool(
         child,
         "set_wait",

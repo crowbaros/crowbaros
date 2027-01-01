@@ -49,6 +49,7 @@ struct RequestCall {
     tool: String,
     arguments: Value,
     ordinary_only: bool,
+    helper_wait: bool,
 }
 
 #[derive(Default)]
@@ -348,6 +349,7 @@ impl ParentCalls {
                     owner: child.unwrap_or(session).to_owned(),
                     tool: tool.to_owned(),
                     arguments: input.clone(),
+                    helper_wait: child.is_some() && tool == mcp::TOOL_SET_WAIT,
                     ordinary_only: child.is_none()
                         && (crate::mcp::names_read_caller(tool, input) || tool == crate::mcp::TOOL_REQUEST_THREAD)
                         && !main_event(message),

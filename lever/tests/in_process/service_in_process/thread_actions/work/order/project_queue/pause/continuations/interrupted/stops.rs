@@ -565,11 +565,7 @@ fn ownership_group_stop_reaches_a_nested_turn_after_both_reports_were_suppressed
     for reminder in [false, true] {
         let (mut plan, child) = suppressed_reports(reminder);
         let turn = if reminder {
-            plan.working
-                .pair
-                .db
-                .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
-                .unwrap();
+            plan.working.notify_wait(&child);
             assert!(plan.working.prompt_in(&child, 2).is_some());
             2
         } else {
@@ -740,11 +736,7 @@ fn ownership_group_stop_tracks_the_last_turn_command_or_helper_under_a_stopping_
         set_reminder(&mut plan, &child);
         plan.working.finishes(&child, 1);
         plan.rest();
-        plan.working
-            .pair
-            .db
-            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
-            .unwrap();
+        plan.working.notify_wait(&child);
         assert!(plan.working.prompt_in(&child, 2).is_some());
         if !matches!(work, Turn) {
             let [subagent, command] = work_beside_a_turn(&child);
@@ -830,11 +822,7 @@ fn ownership_group_stop_tracks_the_last_nested_reminder_until_it_leaves_the_bran
             if let Some(request) = request {
                 request_and_collect_rows(&mut plan, &request);
             } else {
-                plan.working
-                    .pair
-                    .db
-                    .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
-                    .unwrap();
+                plan.working.notify_wait(&child);
                 if matches!(setup, Restarted) {
                     open_on(&mut plan.working, &child, &child, FULL, MODEL);
                 }

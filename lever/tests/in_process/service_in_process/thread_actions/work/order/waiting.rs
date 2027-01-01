@@ -1017,3 +1017,152 @@ fn a_report_says_that_tasks_after_interrupted_work_stay_on_hold() {
     );
     assert!(text.contains(&held), "{text}");
 }
+
+#[test]
+fn delegate_timers_are_refused_before_approval_and_leave_nothing_to_run_after_restart() {
+    for mode in ["ask-first", FULL] {
+        let mut work = Working::new(mode);
+        work.act_as_child();
+        if mode == "ask-first" {
+            work.pair.harness.require_bridge_confirmation();
+        }
+        cannot_schedule(&mut work, "child");
+        let child = work.child.clone();
+        work.end(&child, 1);
+        for _ in 0..2 {
+            work = work.restart();
+            let pair = &mut work.pair;
+            pair.service.on_wake(&mut pair.log);
+            assert_eq!(pair.count("waits"), 0);
+            assert_eq!(pair.count("turns WHERE origin='wait'"), 0);
+            assert!(
+                !pair
+                    .harness
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_person_can_schedule_in_an_attached_or_promoted_child() {
+    for independent in [false, true] {
+        let mut work = Working::new(FULL);
+        let child = work.child.clone();
+        work.end(&child, 1);
+        if independent {
+            assert_eq!(work.promote()["reply"], "ok");
+        }
+        work.follows_up(&child, 2);
+        work.act_as_child();
+        let waits = time_waits();
+        let count = i64::try_from(waits.len()).unwrap();
+        for time in waits {
+            let reply = work.asks("child", "set_wait", time).unwrap_err();
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
+        assert_eq!(work.pair.count("waits WHERE kind='time'"), count);
+        assert_eq!(work.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
+    }
+}
+
+#[test]
+fn a_repeating_event_keeps_its_assignment_after_restart_and_cannot_schedule_a_timer() {
+    let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+    let child = plan.child(0).unwrap();
+    plan.working.opens(&child, 1, MODEL);
+    plan.working.wait_for_notification(&child, "Check the chapter.", true);
+    plan.working.finishes(&child, 1);
+    plan.rest();
+    let mut plan = again(plan);
+    plan.working.notify_wait(&child);
+    plan.until("the notification starts a turn", |p| {
+        p.working.pair.count("turns WHERE origin='wait'") == 1
+    });
+    plan.working.opens(&child, 2, MODEL);
+    let owner =
+        "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number=2";
+    assert_eq!(plan.working.text(owner, &child), plan.ids[0]);
+    plan.working.turn_to(&child);
+    cannot_schedule(&mut plan.working, &child);
+    plan.working.finishes(&child, 2);
+    plan.rest();
+    assert_eq!(
+        plan.working
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child))
+            .count(),
+        1
+    );
+    let mut plan = again(plan);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 1);
+    assert_eq!(
+        plan.working
+            .pair
+            .count("waits WHERE kind='notification_arrived' AND turns=1"),
+        1
+    );
+    assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 0);
+}
+
+#[test]
+fn harness_permission_never_asks_or_approves_a_delegates_timer() {
+    for covered in [false, true] {
+        let mut work = Working::new(FULL);
+        let pair = &mut work.pair;
+        if covered {
+            pair.harness.cover_requests_in(FULL);
+        }
+        let timer = json!({"on":"time","every_minutes":30,"note":"Check the chapter."});
+        let event = json!({"on":"notification_arrived","note":"Check the chapter."});
+        for (handle, thread, kind, title, args, permitted) in [
+            (1, &work.child, "set_wait", "Wait", &timer, false),
+            (2, &work.child, "other", "crowbar_set_wait", &timer, false),
+            (3, &work.child, "set_wait", "Wait", &event, true),
+            (4, &work.parent, "other", "crowbar_set_wait", &timer, true),
+        ] {
+            let asked = wait_permission(pair, thread, handle, kind, title, args);
+            assert_eq!(asked, permitted && !covered, "{handle} {covered}");
+        }
+        let mut expected = vec![(1, None), (2, None)];
+        if covered {
+            expected.extend([(3, Some("once".into())), (4, Some("once".into()))]);
+        }
+        assert_eq!(permission_answers(&pair.harness), expected);
+        assert_eq!(
+            pair.count("requests WHERE state='waiting'"),
+            if covered { 0 } else { 2 }
+        );
+    }
+}
+
+pub(super) fn wait_permission(
+    pair: &mut Pair,
+    thread: &str,
+    handle: u64,
+    kind: &str,
+    title: &str,
+    args: &Value,
+) -> bool {
+    pair.harness.push_event(HarnessEvent::PermissionRequested {
+        thread_id: thread.into(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle,
+        harness_call_id: format!("wait-{handle}"),
+        kind: Some(kind.into()),
+        title: title.into(),
+        detail: Some(args.to_string()),
+        path: None,
+        answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+        questions: Vec::new(),
+    });
+    let effects = pair.service.on_harness_readable(&mut pair.log);
+    effects.broadcasts.iter().any(|e| e.message["event"] == "request")
+}

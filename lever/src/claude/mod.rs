@@ -685,6 +685,10 @@ impl Harness for ClaudeHarness {
     }
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
+        self.read_with_schedule_check(&|_| Err(caller::DENIED.into()))
+    }
+
+    fn read_with_schedule_check(&mut self, check: &dyn Fn(u64) -> Result<(), String>) -> Vec<HarnessEvent> {
         let mut events: Vec<HarnessEvent> = self.pending_events.drain(..).collect();
         if let Some(event) = self.history.as_ref().and_then(history::Load::poll) {
             self.history = None;
@@ -698,17 +702,33 @@ impl Harness for ClaudeHarness {
         }) {
             self.probing_models = false;
         }
-        let mut raw_messages = Vec::new();
+        let mut raw_messages = std::mem::take(&mut self.schedule.after_turn_change);
         let eof = if self.workflow_exit.is_some() {
             true
-        } else if let Some(transport) = self.transport.as_mut() {
+        } else if raw_messages.is_empty()
+            && let Some(transport) = self.transport.as_mut()
+        {
             transport.process.read_messages(|msg| raw_messages.push(msg))
         } else {
             false
         };
         let retried_before = self.retried_fresh;
-        for msg in raw_messages {
-            self.handle_message(msg, &mut events);
+        let mut messages = raw_messages.into_iter();
+        while let Some(msg) = messages.next() {
+            let before = events.len();
+            self.handle_checked_message(msg, &mut events, check);
+            if !eof
+                && events[before..].iter().any(|ev| {
+                    matches!(
+                        ev,
+                        HarnessEvent::OwnTurnBegan { .. } | HarnessEvent::OwnTurnFinished { .. }
+                    )
+                })
+                && messages.as_slice().iter().any(schedule::requests_job)
+            {
+                self.schedule.after_turn_change = messages.collect();
+                return events;
+            }
         }
         let eof = eof
             || !self.workflows.is_empty() && self.transport.as_mut().is_some_and(|t| t.process.exited_after_output());
@@ -783,7 +803,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn has_exited(&mut self) -> bool {
-        if self.workflow_exit.is_some() {
+        if self.workflow_exit.is_some() || !self.schedule.after_turn_change.is_empty() {
             return false;
         }
         let exited = self.transport.as_mut().is_some_and(|t| {
@@ -849,7 +869,9 @@ impl Harness for ClaudeHarness {
     }
 
     fn has_pending_events(&self) -> bool {
-        !self.pending_events.is_empty() || self.next_timeout() == Some(std::time::Duration::ZERO)
+        !self.pending_events.is_empty()
+            || !self.schedule.after_turn_change.is_empty()
+            || self.next_timeout() == Some(std::time::Duration::ZERO)
     }
 
     fn next_timeout(&self) -> Option<std::time::Duration> {
@@ -929,10 +951,14 @@ impl Harness for ClaudeHarness {
         tool: &str,
         arguments: &Value,
     ) -> Option<&'a str> {
-        if self.stop_requested || !self.main_session_works() || self.active_thread_id() != Some(thread) {
+        if self.stop_requested || self.active_thread_id() != Some(thread) {
             return None;
         }
-        self.caller.request_session(evidence?, tool, arguments)
+        let owner = self.caller.request_session(evidence?, tool, arguments)?;
+        if tool == crate::mcp::TOOL_SET_WAIT {
+            return (self.main_has_wait_owner() || self.is_subagent_session(owner)).then_some(owner);
+        }
+        self.main_session_works().then_some(owner)
     }
 
     fn ordinary_read_session<'a>(&'a self, thread: &str, evidence: &'a str, arguments: &Value) -> Option<&'a str> {

@@ -22,6 +22,7 @@ impl ParentCalls {
 
     pub(in crate::claude) fn close(&mut self) {
         self.end();
+        self.request_calls.clear();
         self.origins = Default::default();
         self.session = None;
     }
@@ -51,11 +52,11 @@ impl ParentCalls {
         self.prompt = Prompt::Idle;
         self.origins.end_prompt();
         self.calls.clear();
+        self.request_calls.retain(|_, call| call.helper_wait);
     }
 
     pub(in crate::claude) fn end(&mut self) {
         self.end_prompt();
         self.reports = None;
-        self.request_calls.clear();
     }
 }

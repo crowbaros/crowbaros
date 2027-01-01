@@ -127,7 +127,7 @@ impl Service {
             .request_call_session(thread, call.meta_session, call.tool, call.arguments)
             .ok_or(RESTRICTED)?;
         let is_subagent = harness.is_subagent_session(session);
-        self.current_bridge_session(thread, call.auth, call.session, session, is_subagent)
+        self.current_bridge_session(thread, call.auth, call.session, session, is_subagent, Some(call.tool))
             .ok_or(RESTRICTED)?;
         let record = self.recorded();
         if let Some((turn, subagent)) = record.history_turn(thread, session, is_subagent) {

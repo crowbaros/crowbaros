@@ -344,14 +344,8 @@ fn stop_after_nested_cancellation(queued_reply: bool) {
             );
             assert_eq!(plan.working.pair.count("meta WHERE key='queued_assignment:reply'"), 0);
         } else {
-            assert_eq!(
-                plan.working
-                    .pair
-                    .db
-                    .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
-                    .unwrap(),
-                1
-            );
+            plan.working.notify_wait(&child);
+            plan.rest();
         }
         let mut plan = waiting::again(plan);
         plan.rest();

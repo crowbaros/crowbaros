@@ -1,7 +1,5 @@
 use super::*;
 
-mod reminder;
-
 #[test]
 fn recovery_a_reopened_unpaused_question_checks_access_at_submission_and_at_delivery() {
     for revoke in ["before", "during", "never"] {
@@ -122,26 +120,15 @@ fn recovery_a_nested_reminder_checks_the_middle_assignment_after_its_report() {
         if revoke {
             revoke_middle(&mut plan);
         }
-        make_due(&plan, &child);
+        plan.working.notify_wait(&child);
         check_nested_delivery(plan, &child, revoke);
     }
-}
-
-fn make_due(plan: &Plan, child: &str) {
-    assert_eq!(
-        plan.working
-            .pair
-            .db
-            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [child])
-            .unwrap(),
-        1
-    );
 }
 
 fn hold_nested_reminder(plan: &mut Plan, child: &str) -> impl FnOnce(&mut Service) + use<> {
     set_reminder(plan, child);
     plan.working.finishes(child, 1);
-    make_due(plan, child);
+    plan.working.notify_wait(child);
     let mut check = None;
     plan.until("the reminder reaches its folder check", |p| {
         check = p.working.pair.service.hold_prompt_folder_for_test(child);
@@ -213,7 +200,7 @@ fn a_nested_reminder_waits_for_the_top_session_to_open() {
     let parent = plan.working.parent.clone();
     let sent = json!({"op":"send","thread":parent,"text":"Where were we?"});
     assert_eq!(person(&mut plan.working.pair, &sent)["reply"], "sent");
-    make_due(&plan, &child);
+    plan.working.notify_wait(&child);
     plan.until("the reminder starts", |p| {
         p.working.pair.count("turns WHERE turn_number=2 AND origin='wait'") == 1
     });
@@ -253,7 +240,7 @@ fn a_report_back_to_a_nested_reminder_checks_the_outer_assignment() {
         plan.working.opens(middle, 1, MODEL);
         set_reminder(&mut plan, middle);
         plan.working.finishes(middle, 1);
-        make_due(&plan, middle);
+        plan.working.notify_wait(middle);
         assert!(plan.working.prompt_in(middle, 2).is_some());
         let (leaf, _) = plan.working.child_of(middle, "check", &assign("fake"));
         plan.working.finishes(&leaf, 1);

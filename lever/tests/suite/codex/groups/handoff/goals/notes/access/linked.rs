@@ -120,7 +120,7 @@ fn goal_handoff_access_a_nested_report_cannot_reuse_a_note_after_the_passage_is_
     nested_reader(Change::Archive);
 }
 
-fn child_timer(change: Change) {
+fn child_event_wait(change: Change) {
     let dir = TempDir::new();
     let other = TempDir::new();
     let mut project = Project::new(&dir.0, receiver(&other.0));
@@ -129,21 +129,30 @@ fn child_timer(change: Change) {
         &dir.0,
         json!([
             {"name":"find_notes","arguments":{}},
-            {"name":"set_wait","arguments":{"on":"time","in_minutes":60,"note":ENTRY}}
+            {"name":"set_wait","arguments":{"on":"time","in_minutes":60,"note":ENTRY}},
+            {"name":"set_wait","arguments":{"on":"notification_arrived","note":ENTRY}}
         ]),
     );
-    let request = parent_access("timer", &["Follow plan reader"]);
+    let request = parent_access("event", &["Follow plan reader"]);
     let (child, _) = completed_child(&mut project, &dir.0, request, Route::Selected);
     let answer = first_answer(&project, &child);
     assert_eq!(answer["replies"][0]["notes"][0]["text"], ENTRY);
-    let wait = &answer["replies"][1];
-    assert!(wait["next"].is_number() && wait["wait"].is_string(), "{wait}");
+    assert!(
+        answer["replies"][1]["error"]
+            .as_str()
+            .is_some_and(|err| err.contains("Delegates cannot schedule")),
+        "{answer}"
+    );
+    let wait = &answer["replies"][2];
+    assert!(wait["wait"].is_string(), "{answer}");
     let before = call(&mut project.peer, json!({"op":"waits"}));
+    assert_eq!(before["waits"].as_array().unwrap().len(), 1);
     assert_eq!(before["waits"][0]["thread"], child);
     assert_eq!(before["waits"][0]["wait"], wait["wait"]);
     assert_eq!(before["waits"][0]["note"], ENTRY);
     atlas.change(&mut project, change);
-    waits::restart(&mut project, &dir.0, &other.0, 1);
+    waits::restart(&mut project, &dir.0, &other.0, 0);
+    plans::notify(&project);
     if change == Change::Keep {
         waits::returned_to(&mut project.peer, &child, ENTRY);
         let received = prompts(&dir.0);
@@ -161,13 +170,13 @@ fn child_timer(change: Change) {
 }
 
 #[test]
-fn goal_handoff_access_a_childs_timer_can_return_once_from_a_current_linked_note() {
-    child_timer(Change::Keep);
+fn goal_handoff_access_a_childs_event_wait_can_return_once_from_a_current_linked_note() {
+    child_event_wait(Change::Keep);
 }
 
 #[test]
-fn goal_handoff_access_a_childs_timer_loses_its_linked_plan_on_correction() {
-    child_timer(Change::Correct);
+fn goal_handoff_access_a_childs_event_wait_loses_its_linked_plan_on_correction() {
+    child_event_wait(Change::Correct);
 }
 
 fn suggested_by_child(project: &mut Project, dir: &Path) -> String {

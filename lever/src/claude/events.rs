@@ -141,7 +141,42 @@ impl ClaudeHarness {
             && input["session_id"] == *session
     }
 
-    fn observe_schedule(&mut self, value: &Value) {
+    pub(super) fn main_has_wait_owner(&self) -> bool {
+        matches!(
+            (&self.active_turn, self.own_turn),
+            (Some(_), OwnTurn::None) | (None, OwnTurn::Working)
+        )
+    }
+
+    pub(super) fn check_schedule(
+        &self,
+        name: &str,
+        input: &Value,
+        check: &dyn Fn(u64) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if schedule::creates_job(name, input) {
+            if !self.main_has_wait_owner() {
+                return Err(caller::DENIED.into());
+            }
+            let turn = self
+                .active_turn
+                .as_ref()
+                .map(|(turn, _)| *turn)
+                .or_else(|| self.caller.own_turn());
+            check(turn.ok_or(caller::DENIED)?)?;
+            if self.schedule.retiring {
+                return Err(
+                    "This session ends after the project move. Use set_wait for work that should continue.".into(),
+                );
+            }
+            if name == "CronCreate" && input["durable"] == true {
+                return Err("Project jobs can run in other threads. Use set_wait for reminders and anything that must outlast a restart.".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn observe_schedule(&mut self, value: &Value, check: &dyn Fn(u64) -> Result<(), String>) {
         if self.is_probe_slot
             || self.options.unsaved
             || self.options.limited.is_some()
@@ -191,6 +226,9 @@ impl ClaudeHarness {
                         continue;
                     }
                     let input = &block["input"];
+                    if self.check_schedule(name, input, check).is_err() {
+                        continue;
+                    }
                     let prompt = input["prompt"]
                         .as_str()
                         .map_or_default(|text| self.redact_for_thread(Some(thread), text));
@@ -226,6 +264,15 @@ impl ClaudeHarness {
     }
 
     pub(super) fn handle_message(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
+        self.handle_checked_message(value, events, &|_| Err(caller::DENIED.into()));
+    }
+
+    pub(super) fn handle_checked_message(
+        &mut self,
+        value: Value,
+        events: &mut Vec<HarnessEvent>,
+        check: &dyn Fn(u64) -> Result<(), String>,
+    ) {
         let Some(msg_type) = value.get("type").and_then(Value::as_str) else {
             return;
         };
@@ -238,10 +285,10 @@ impl ClaudeHarness {
         if !self.accepts_late_steer_frame(msg_type, &value) {
             return;
         }
-        self.observe_schedule(&value);
+        self.observe_schedule(&value, check);
         match msg_type {
             "control_response" => self.handle_control_response(&value, events),
-            "control_request" => self.handle_control_request(&value, events),
+            "control_request" => self.handle_control_request(&value, events, check),
             "control_cancel_request" => self.handle_control_cancel(&value, events),
             "stream_event" => self.handle_stream_event(&value, events),
             "rate_limit_event"
@@ -940,7 +987,29 @@ impl ClaudeHarness {
         });
     }
 
-    fn handle_control_request(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
+    fn schedule_request(&mut self, value: &Value, check: &dyn Fn(u64) -> Result<(), String>) -> Result<(), String> {
+        let req = &value["request"];
+        let input = &req["input"];
+        if !self.main_schedule_hook(value) || !self.main_session_works() || self.stop_requested {
+            return Err(caller::DENIED.into());
+        }
+        let name = input["tool_name"].as_str().ok_or(caller::DENIED)?;
+        if let Err(reason) = self.check_schedule(name, &input["tool_input"], check) {
+            self.schedule.refuse(req);
+            return Err(reason);
+        }
+        if !self.schedule.pending(req) {
+            return Err(caller::DENIED.into());
+        }
+        Ok(())
+    }
+
+    fn handle_control_request(
+        &mut self,
+        value: &Value,
+        events: &mut Vec<HarnessEvent>,
+        check: &dyn Fn(u64) -> Result<(), String>,
+    ) {
         let Some(request_id) = value.get("request_id").and_then(Value::as_str) else {
             return;
         };
@@ -956,25 +1025,12 @@ impl ClaudeHarness {
                         self.caller.stop_hook(input);
                     }
                     json!({})
-                } else if self.schedule.retiring {
+                } else if let Err(reason) = self.schedule_request(value, check) {
                     json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
-                        "permissionDecisionReason":"This session ends after the project move. Use set_wait for work that should continue."}})
-                } else if input["hook_event_name"] == "PreToolUse"
-                    && input["tool_name"] == "CronCreate"
-                    && input["tool_input"]["durable"] == true
-                {
-                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
-                        "permissionDecisionReason":"Project jobs can run in other threads. Use set_wait for reminders and anything that must outlast a restart."}})
-                } else if self.main_schedule_hook(value)
-                    && self.main_session_works()
-                    && !self.stop_requested
-                    && self.schedule.pending(req)
-                {
+                        "permissionDecisionReason":reason}})
+                } else {
                     self.schedule.hooks.push(request_id.into());
                     return;
-                } else {
-                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
-                        "permissionDecisionReason":caller::DENIED}})
                 };
                 self.send_json(&json!({"type":"control_response","response":{
                     "subtype":"success","request_id":request_id,"response":response
@@ -1084,8 +1140,19 @@ impl ClaudeHarness {
             return;
         }
 
+        let tool = crowbar_mcp_tool_name(&req.tool_name);
+        if tool == Some(crate::mcp::TOOL_SET_WAIT) && harness_subagent_id.is_none() && !self.main_has_wait_owner() {
+            self.send_json(&deny_control_response(
+                &req.request_id,
+                "Lever couldn’t check who requested the wait.",
+                false,
+                req.tool_use_id.as_deref(),
+            ));
+            return;
+        }
+
         // Auto-allow Fulcrum-guarded/root/read-only MCP tools so Claude never double-asks.
-        if let Some(tool) = crowbar_mcp_tool_name(&req.tool_name)
+        if let Some(tool) = tool
             && crate::mcp::needs_no_second_ask(tool, &self.action_permissions)
         {
             self.send_json(&allow_control_response(
@@ -1542,15 +1609,19 @@ impl ClaudeHarness {
 
                     let is_new = self.emitted_tool_ids.insert(call_id.clone());
                     if is_new
-                        && self.main_session_works()
                         && !self.stop_requested
                         && let Some(tool) = crowbar_mcp_tool_name(name)
-                        && (matches!(
-                            tool,
+                        && match tool {
+                            crate::mcp::TOOL_SET_WAIT => {
+                                (child_task.is_some() || self.main_has_wait_owner())
+                                    && caller::main_only(&value["message"])
+                                    && caller::main_only(block)
+                            }
                             crate::mcp::TOOL_REQUEST_SECRET
-                                | crate::mcp::TOOL_REQUEST_THREAD
-                                | crate::mcp::TOOL_KEEP_NOTE
-                        ) || crate::mcp::names_read_caller(tool, &input))
+                            | crate::mcp::TOOL_REQUEST_THREAD
+                            | crate::mcp::TOOL_KEEP_NOTE => self.main_session_works(),
+                            _ => self.main_session_works() && crate::mcp::names_read_caller(tool, &input),
+                        }
                         && let Some(session) = self.thread_to_session.get(&thread_id)
                         && child_task.as_ref().is_none_or(|task| {
                             self.task_to_thread

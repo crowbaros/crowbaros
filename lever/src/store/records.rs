@@ -68,7 +68,6 @@ pub(crate) struct InputOwner {
     pub stopped: bool,
     pub open: bool,
     pub interrupted_on_hold: bool,
-    pub superseded: bool,
     pub stops_with_task: bool,
     pub stops_with_parent_turn: bool,
 }
@@ -205,15 +204,7 @@ pub(crate) enum PostResult {
     Refused(&'static str),
 }
 
-pub(crate) struct RecoveringReminder {
-    pub(crate) thread: String,
-    pub(crate) turn: u64,
-    pub(crate) request: Option<String>,
-}
-
 pub(crate) enum TaskEvidence<'a> {
-    PromotedReminder(u64),
-    ReminderHandoff { task: &'a str, assigned: u64 },
     Assignment(u64),
     Handoff(u64),
     Report(u64),
@@ -966,9 +957,26 @@ pub(crate) struct RecoveryPlan {
     pub turns: Vec<RecoveryTurn>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TurnContextSource {
+    Scheduled,
+    Session(u64),
+    Report(u64),
+    PrivateInput(u64),
+}
+
+impl TurnContextSource {
+    pub(crate) fn turn(self) -> Option<u64> {
+        match self {
+            Self::Scheduled => None,
+            Self::Session(turn) | Self::Report(turn) | Self::PrivateInput(turn) => Some(turn),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct HarnessTurnContext<'a> {
-    pub(crate) source: Option<u64>,
+    pub(crate) source: Option<TurnContextSource>,
     pub(crate) waiting: Option<u64>,
     pub(crate) mode: Option<&'a str>,
     pub(crate) stopping: bool,

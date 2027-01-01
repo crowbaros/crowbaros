@@ -444,14 +444,6 @@ impl Service {
             Ok(Some(link)) => (link.mode.clone(), self.mode_alone(&link)),
             _ => Default::default(),
         };
-        let access = if mode != before {
-            match record.promoted_reminder_access(child, &mode) {
-                Ok(access) => access,
-                Err(error) => return session_error(error),
-            }
-        } else {
-            None
-        };
         let over = match self.recorded().waiting_modes(child) {
             Ok(mut named) => {
                 named.retain(|named| *named != mode && !within(named, &mode));
@@ -479,7 +471,7 @@ impl Service {
             }
             Ok(mut broadcasts) => {
                 if task.is_some() {
-                    self.release_promoted_prompt(child, &mode, access);
+                    self.release_promoted_prompt(child);
                     if mode != before {
                         broadcasts.push(thread_updated(
                             child,
@@ -1070,21 +1062,8 @@ impl Service {
         session: &str,
         folder: &CheckedFolder,
         evidence: TaskEvidence<'_>,
-    ) -> Result<(), String> {
-        self.checked_task_recipient(thread, active, session, folder, evidence)
-            .map_err(|error| error.message().to_owned())
-    }
-
-    fn checked_task_recipient(
-        &self,
-        thread: &str,
-        active: &super::turns::WorkingTurn,
-        session: &str,
-        folder: &CheckedFolder,
-        evidence: TaskEvidence<'_>,
     ) -> Result<(), ProjectError> {
         let record = self.recorded();
-        let handoff = matches!(evidence, TaskEvidence::Handoff(_));
         let invalid = || {
             ProjectError::Refused("The parent session, folder or access changed before the tasks could be handed over.")
         };
@@ -1123,21 +1102,6 @@ impl Service {
                 .map_err(ProjectError::Storage)?
         {
             return Err(invalid());
-        }
-        if handoff && let Some(saved) = &active.reminder_handoff {
-            if saved.folder_id != folder.identity {
-                return Err(ProjectError::Refused(super::reminder::Facts::Moved.message()));
-            }
-            let promotion = TaskEvidence::ReminderHandoff {
-                task: &saved.task,
-                assigned: saved.assigned,
-            };
-            if !record
-                .task_folder_matches(thread, folder, promotion)
-                .map_err(ProjectError::Storage)?
-            {
-                return Err(ProjectError::Refused(super::reminder::Facts::Withdrawn.message()));
-            }
         }
         let pending = active.move_commit.as_ref().filter(|mc| !mc.committed);
         if active.is_handoff()

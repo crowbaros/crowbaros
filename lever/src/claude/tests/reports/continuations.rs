@@ -245,8 +245,7 @@ fn goal_arrival_one_report_may_cover_two_completions_without_holding_the_next_me
     late_origin(&mut h, submit, begin);
 }
 
-#[test]
-fn a_report_leaves_a_refusal_bound_to_the_prompt_it_preceded() {
+fn prompt_behind_report() -> (ClaudeHarness, String) {
     let mut h = waiting();
     let [notification, submit, begin] = report("draft", "run", "bash", "late");
     heard(&mut h, notification);
@@ -256,11 +255,63 @@ fn a_report_leaves_a_refusal_bound_to_the_prompt_it_preceded() {
         heard(&mut h, begin).as_slice(),
         [HarnessEvent::OwnTurnBegan { .. }]
     ));
+    (h, command)
+}
+
+#[test]
+fn a_report_leaves_a_refusal_bound_to_the_prompt_it_preceded() {
+    let (mut h, command) = prompt_behind_report();
     let refused = heard(&mut h, lifecycle(&command, "refused"));
     assert!(matches!(refused.as_slice(), [HarnessEvent::PromptFinished {
         turn: 8, outcome: crate::harness::TurnOutcome::Failed(failure), ..
     }] if failure.prompt_refused));
     assert!(heard(&mut h, lifecycle(&command, "refused")).is_empty());
+}
+
+#[test]
+fn a_queued_prompt_checks_its_own_first_job_after_the_report_finishes() {
+    for split in [true, false] {
+        for allowed in [true, false] {
+            let (mut h, command) = prompt_behind_report();
+            h.own_turn_recorded(9);
+            let mut start = init();
+            start["user_message_uuids"] = json!([command]);
+            let args = json!({"prompt":"Draft","cron":"12 8 * * *"});
+            let mut schedule = hook("lever-schedule", "PreToolUse", "next");
+            schedule["request"]["tool_use_id"] = json!("call");
+            schedule["request"]["input"]["tool_use_id"] = json!("call");
+            schedule["request"]["input"]["tool_name"] = json!("CronCreate");
+            schedule["request"]["input"]["tool_input"] = args.clone();
+            let mut prompt = vec![
+                lifecycle(&command, "started"),
+                hook("lever-prompt", "UserPromptSubmit", "next"),
+                start,
+                assistant("call", "CronCreate", args),
+                schedule,
+            ];
+            h.schedule.after_turn_change.push(
+                json!({"type":"result","session_id":"s","subtype":"success","is_error":false,
+                "origin":{"kind":"task-notification","producer":"session-task","runId":"run"}}),
+            );
+            if !split {
+                h.schedule.after_turn_change.append(&mut prompt);
+            }
+            let events = h.read_with_schedule_check(&|_| panic!("the report still owns the turn"));
+            assert!(matches!(events.as_slice(), [HarnessEvent::OwnTurnFinished { .. }]));
+            h.schedule.after_turn_change.append(&mut prompt);
+            let events = h.read_with_schedule_check(&|turn| {
+                assert_eq!(turn, 8);
+                if allowed { Ok(()) } else { Err("Assignment.".into()) }
+            });
+            assert!(matches!(
+                events.first(),
+                Some(HarnessEvent::PromptAccepted { turn: 8, .. })
+            ));
+            assert_eq!(h.scheduling(), allowed);
+            assert_eq!(h.scheduled_session().is_some(), allowed);
+            assert_eq!(h.schedule.hooks.len(), usize::from(allowed));
+        }
+    }
 }
 
 #[test]

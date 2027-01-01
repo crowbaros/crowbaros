@@ -488,9 +488,13 @@ impl HarnessSlots {
     }
 
     /// Reads what a slot's harness sent.
-    pub(super) fn read(&mut self, key: &HarnessKey) -> Option<HarnessBatch> {
+    pub(super) fn read(
+        &mut self,
+        key: &HarnessKey,
+        check_schedule: &dyn Fn(u64) -> Result<(), String>,
+    ) -> Option<HarnessBatch> {
         let slot = self.slots.get_mut(key)?;
-        let events = slot.harness.on_readable();
+        let events = slot.harness.read_with_schedule_check(check_schedule);
         let probes = slot.harness.take_new_probe_sessions();
         let departing = slot.harness.take_departing();
         let instance_id = slot.instance_id.clone();
@@ -980,7 +984,7 @@ impl Service {
         session: &str,
         is_subagent: bool,
     ) -> Option<(u64, Option<String>)> {
-        self.current_bridge_session(thread, auth, token, session, is_subagent)?;
+        self.current_bridge_session(thread, auth, token, session, is_subagent, None)?;
         self.recorded().history_turn(thread, session, is_subagent)
     }
 
@@ -991,12 +995,13 @@ impl Service {
         token: &str,
         session: &str,
         is_subagent: bool,
+        tool: Option<&str>,
     ) -> Option<()> {
         let key = HarnessKey::Thread(thread.into());
         let slot = self.harnesses.slots.get(&key)?;
         let harness = &slot.harness;
         if slot.limited.is_some()
-            || slot.env_stale
+            || slot.env_stale && tool != Some(crate::mcp::TOOL_SET_WAIT)
             || slot.kill_wanted.is_some()
             || !self.mcp.owns_bridge(&key, auth, token)
             || (token.is_empty() && harness.bridge_requires_confirmation().is_some())
@@ -2293,13 +2298,6 @@ impl Service {
             && !harness.wants_write()
             && !slot.processes.has_children())
         .then_some(slot)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn context_usage_fresh_for_test(&self, thread: &str) -> bool {
-        self.harnesses
-            .context(&HarnessKey::Thread(thread.into()))
-            .is_some_and(LiveContext::usage_fresh_for_test)
     }
 
     #[cfg(any(test, feature = "test-support"))]

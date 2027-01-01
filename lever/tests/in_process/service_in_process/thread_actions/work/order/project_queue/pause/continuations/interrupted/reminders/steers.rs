@@ -63,10 +63,6 @@ fn ownership_a_late_steer_releases_inputs_only_when_the_turn_ending_is_saved() {
             "BEFORE DELETE ON meta WHEN OLD.key GLOB 'wait_source:*' BEGIN SELECT RAISE(ABORT,'full'); END;",
         ),
         (
-            true,
-            "BEFORE UPDATE OF reminder_task ON waits WHEN NEW.reminder_task IS NULL BEGIN SELECT RAISE(IGNORE); END;",
-        ),
-        (
             false,
             "BEFORE UPDATE OF state ON turns WHEN NEW.turn_number=2 AND NEW.state='done' BEGIN SELECT RAISE(ABORT,'full'); END;",
         ),
@@ -306,14 +302,7 @@ fn check_no_reminder_turn(mut plan: Plan, child: &str, turn: u64) {
     check_stopped_reminder(&plan, child);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'deferred_*'"), 0);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 1);
-    assert_eq!(
-        plan.working
-            .pair
-            .db
-            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [child])
-            .unwrap(),
-        1
-    );
+    plan.working.notify_wait(child);
     plan.rest();
     let mut plan = waiting::again(plan);
     plan.rest();
@@ -380,12 +369,7 @@ fn ownership_an_agents_later_cancellation_holds_due_reminders_after_a_steer() {
             let child = plan.child(0).unwrap();
             plan.working.opens(&child, 1, MODEL);
             plan.open(1);
-            let reply = plan.working.calls_tool(
-                &child,
-                "set_wait",
-                json!({"on":"time","in_minutes":60,"every_minutes":30,"note":"Check the chapter."}),
-            );
-            assert_eq!(reply["ok"], true, "{reply}");
+            plan.working.wait_for_notification(&child, "Check the chapter.", true);
             (plan, child)
         } else {
             reminder_with_sibling()

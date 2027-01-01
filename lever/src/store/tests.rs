@@ -3572,114 +3572,237 @@ fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
 }
 
 #[test]
-fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
+fn the_calling_turn_controls_whether_a_wait_can_use_the_clock() {
     let store = three_assignments_with_queued_questions();
+    let clock = WaitRecord {
+        id: "later".into(),
+        thread_id: "one".into(),
+        kind: "time".into(),
+        spec: "{}".into(),
+        what: "Read again".into(),
+        repeat: false,
+        held: None,
+        held_at: None,
+        lifted_at: None,
+        next_at: Some(100),
+        pending: None,
+        fired: Vec::new(),
+        turns: 0,
+        created_at: 11,
+    };
+    let refused = |turn| {
+        for repeat in [true, false] {
+            let wait = WaitRecord {
+                repeat,
+                ..clock.clone()
+            };
+            assert_eq!(
+                store.insert_wait_on(&wait, Some(turn), &[]).unwrap_err(),
+                "Delegates cannot schedule future turns. They can wait for events."
+            );
+            assert!(store.wait(&wait.id).unwrap().is_none());
+        }
+    };
+    assert!(store.insert_wait_on(&clock, Some(99), &[]).is_err());
+    refused(1);
+    store.insert_planned_wait(&clock, Some(1), &[], true).unwrap();
+    assert_eq!(
+        store.scheduled_retry("one", WaitLift::Message).unwrap().as_ref(),
+        Some(&clock)
+    );
+    assert!(store.delete_wait(&clock.id).unwrap());
+    let event = WaitRecord {
+        id: "event".into(),
+        kind: "notification_arrived".into(),
+        repeat: true,
+        next_at: None,
+        pending: Some("{}".into()),
+        ..clock.clone()
+    };
+    store.insert_wait_on(&event, Some(1), &[]).unwrap();
     store
         .conn
-        .execute_batch(
-            "DELETE FROM queued WHERE thread_id='one';
-             UPDATE tasks SET limited_to='parent' WHERE id='first';
-             INSERT INTO waits(id,thread_id,kind,spec,what,created_at,pending,reminder_task)
-             VALUES ('later','one','time','{}','Read again',11,'{}','first');
-             INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
-        )
+        .execute("DELETE FROM queued WHERE thread_id='one'", [])
         .unwrap();
     store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
-    let wait = store.wait("later").unwrap().unwrap();
-    let target = store.reminder_assignment(&wait).unwrap().unwrap();
-    assert!(store.begin_wait_turn(&wait, "Read again", 13).is_err());
-    store
-        .conn
-        .execute_batch(
-            "UPDATE threads SET needs_handoff=1 WHERE id='one';
-         DELETE FROM meta WHERE key='wait_source:later';",
+    let wake = store.begin_wait_turn(&event, "Notification arrived", 13).unwrap();
+    assert_eq!(store.input_assignment("one", wake).unwrap(), Some(1));
+    assert_eq!(store.wait(&event.id).unwrap().unwrap().turns, 1);
+    refused(wake);
+    store.finish_turn("one", wake, &TurnState::Done, None, 14).unwrap();
+    let report = store
+        .begin_harness_turn_from(
+            "one",
+            "",
+            HarnessTurnContext {
+                source: Some(TurnContextSource::Report(wake)),
+                ..Default::default()
+            },
+            14,
         )
         .unwrap();
-    assert!(matches!(
-        store.reminder_assignment(&wait).unwrap(),
-        Some(super::ReminderTarget::Withdrawn)
-    ));
-    assert!(store.begin_wait_turn(&wait, "Read again", 13).is_err());
-    store
-        .conn
-        .execute_batch(
-            "UPDATE threads SET needs_handoff=0 WHERE id='one';
-         INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
+    assert_eq!(store.input_assignment("one", report).unwrap(), Some(1));
+    refused(report);
+    store.finish_turn("one", report, &TurnState::Done, None, 14).unwrap();
+    let personal = store
+        .begin_turn_with_attachments(
+            "one",
+            None,
+            "Read again",
+            None,
+            TurnAttachments {
+                from_person: true,
+                ..Default::default()
+            },
+            15,
         )
         .unwrap();
-    let super::ReminderTarget::Assigned { owner, .. } = &target else {
-        panic!("The original assignment must be current");
-    };
-    let owner = owner.clone();
-    let mut other = owner.clone();
-    other.task = "second".into();
-    let changed = super::ReminderTarget::Assigned {
-        owner: other.clone(),
-        independent: false,
-        pause_revision: None,
-    };
-    let claim = |target: &super::ReminderTarget| store.begin_reminder_turn(&wait, "Read again", 13, target, None);
-    assert!(claim(&changed).is_err());
-    for (independent, pause_revision) in [(true, None), (false, Some(1))] {
-        assert!(
-            claim(&super::ReminderTarget::Assigned {
-                owner: owner.clone(),
-                independent,
-                pause_revision,
-            })
-            .is_err()
-        );
+    store.insert_wait_on(&clock, Some(personal), &[]).unwrap();
+    store.set_wait_pending(&clock.id, Some("{}")).unwrap();
+    assert_eq!(store.parked_assignment("one", None, Some(&clock.id)).unwrap(), None);
+    store.finish_turn("one", personal, &TurnState::Done, None, 16).unwrap();
+    let next = store
+        .create_turn("one", "Check", Some(TurnOrigin::Assignment), 17)
+        .unwrap();
+    store
+        .conn
+        .execute_batch(&format!(
+            "UPDATE tasks SET state='done',ended_at=16 WHERE id='first';
+             UPDATE tasks SET child_thread='one',child_turn={next} WHERE id='second';"
+        ))
+        .unwrap();
+    store.finish_turn("one", next, &TurnState::Done, None, 18).unwrap();
+    let callback = store.begin_harness_turn("one", "Check", 19).unwrap();
+    store.finish_turn("one", callback, &TurnState::Done, None, 20).unwrap();
+    let answer = store.begin_private_input_turn("one", callback, "Answer", 21).unwrap();
+    assert!(store.delete_wait(&event.id).unwrap());
+    assert_eq!(store.input_assignment("one", callback).unwrap(), Some(next));
+    assert_eq!(store.input_assignment("one", answer).unwrap(), Some(next));
+    store.finish_turn("one", answer, &TurnState::Done, None, 22).unwrap();
+    let unbound = store
+        .begin_harness_turn_from("one", "Check", Default::default(), 23)
+        .unwrap();
+    for unknown in [callback, answer, unbound] {
+        assert!(store.check_time_wait("one", unknown).is_err());
+        assert!(store.insert_wait_on(&event, Some(unknown), &[]).is_err());
     }
-    let turn = claim(&target).unwrap();
-    assert!(claim(&target).is_err());
-    let dispatch = |owner, wait| store.begin_reminder_dispatch("one", turn, owner, wait, false).unwrap();
-    assert!(!dispatch(&other, "later"));
-    assert!(!dispatch(&owner, "earlier"));
-    store.conn.execute_batch(
-        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,within_task)
-         VALUES ('nested','folder','two',1,'next','hash','collecting',11,'second');
-         UPDATE tasks SET group_id='nested' WHERE id='first';
-         UPDATE tasks SET replaced_turn=1 WHERE id='second';",
-    ).unwrap();
-    assert!(!dispatch(&owner, "later"));
-    store
-        .conn
-        .execute_batch(
-            "UPDATE tasks SET replaced_turn=NULL WHERE id='second';
-         INSERT INTO meta(key,value) VALUES('task_retry:second','third');",
-        )
-        .unwrap();
-    assert!(!dispatch(&owner, "later"));
-    store
-        .conn
-        .execute("DELETE FROM meta WHERE key='task_retry:second'", [])
-        .unwrap();
-    assert!(dispatch(&owner, "later"));
-    assert!(!dispatch(&owner, "later"));
-    let receipt = |owner, wait| {
-        store.reminder_receipt("one", turn, owner, wait).unwrap();
-        store
-            .conn
-            .query_row("SELECT prompted FROM turns WHERE origin='wait'", [], |row| {
-                row.get::<_, bool>(0)
-            })
-            .unwrap()
-    };
-    assert!(!receipt(&other, "later"));
-    assert!(!receipt(&owner, "earlier"));
-    assert!(receipt(&owner, "later"));
+    store.insert_wait_on(&event, Some(report), &[]).unwrap();
+    assert_eq!(store.parked_assignment("one", None, Some(&event.id)).unwrap(), Some(1));
     discard(store);
 }
 
 #[test]
-fn group_stop_holds_a_reminder_before_its_cancelled_assignment_settles() {
+fn a_session_callback_cannot_claim_the_origin_of_a_verified_personal_report() {
+    use TurnContextSource::{Report, Scheduled, Session};
+
+    let store = three_assignments_with_queued_questions();
+    store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+    let personal = store.begin_turn("one", None, "Check the wording", None, 13).unwrap();
+    store.finish_turn("one", personal, &TurnState::Done, None, 14).unwrap();
+    let reply = store.begin_turn("one", None, "Use the draft", None, 15).unwrap();
+    store.bind_input_turn("one", reply, 1).unwrap();
+    store.finish_turn("one", reply, &TurnState::Done, None, 16).unwrap();
+    let private_input = |source| {
+        let turn = store
+            .begin_private_input_turn("one", source, "Private input", 16)
+            .unwrap();
+        store.finish_turn("one", turn, &TurnState::Done, None, 17).unwrap();
+        turn
+    };
+    let assigned_input = private_input(reply);
+    let personal_input = private_input(personal);
+    let callback = store.begin_harness_turn("one", "", 17).unwrap();
+    store.finish_turn("one", callback, &TurnState::Done, None, 17).unwrap();
+    let answer = private_input(callback);
+    for turn in [callback, answer] {
+        assert!(store.check_time_wait("one", turn).is_err());
+    }
+    let resumed = store.begin_turn("one", None, "Continue", None, 17).unwrap();
+    store
+        .conn
+        .execute_batch(&format!(
+            "UPDATE turns SET continues=1 WHERE thread_id='one' AND turn_number={resumed};
+         UPDATE tasks SET child_turn={resumed} WHERE id='first';"
+        ))
+        .unwrap();
+    store.finish_turn("one", resumed, &TurnState::Done, None, 18).unwrap();
+    let check = |source, allowed| {
+        let context = HarnessTurnContext {
+            source: Some(source),
+            ..Default::default()
+        };
+        let turn = store.begin_harness_turn_from("one", "", context, 19).unwrap();
+        store.bind_turn_reference("one", turn, &format!("turn-{turn}")).unwrap();
+        assert_eq!(store.check_time_wait("one", turn).is_ok(), allowed);
+        store.finish_turn("one", turn, &TurnState::Done, None, 20).unwrap();
+        turn
+    };
+    let report = check(Report(personal), true);
+    check(Report(report), true);
+    check(Report(callback), false);
+    check(Report(answer), false);
+    check(Session(personal), false);
+    check(Session(report), false);
+    check(Report(personal_input), true);
+    check(Session(personal_input), false);
+    let job = check(Scheduled, true);
+    check(Report(job), true);
+    check(Session(job), false);
+    for assigned in [1, reply, assigned_input, resumed] {
+        let report = check(Report(assigned), false);
+        assert_eq!(store.input_assignment("one", report).unwrap(), Some(resumed));
+    }
+    discard(store);
+}
+
+#[test]
+fn finishing_or_continuing_an_assignment_keeps_its_turns_distinct_from_a_promotion() {
+    let store = three_assignments_with_queued_questions();
+    store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
+    let unbound = store
+        .begin_harness_turn_from("one", "Read", Default::default(), 12)
+        .unwrap();
+    assert!(store.check_time_wait("one", unbound).is_err());
+    store.finish_turn("one", unbound, &TurnState::Done, None, 12).unwrap();
+    let report = store
+        .create_turn("one", "Report", Some(TurnOrigin::TaskResult), 13)
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE turns SET continues=1 WHERE thread_id='one' AND turn_number=?1",
+            [report as i64],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE tasks SET child_turn=?1,state='done',ended_at=14 WHERE id='first'",
+            [report as i64],
+        )
+        .unwrap();
+    store.finish_turn("one", report, &TurnState::Done, None, 14).unwrap();
+    let native = store.begin_harness_turn("one", "Read", 15).unwrap();
+    for turn in [1, report, native] {
+        assert!(store.check_time_wait("one", turn).is_err());
+    }
+    store.conn.execute_batch(
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn,folder_id)
+         SELECT child_thread,'parent',1,group_id,id,instance,model,effort,cwd,access,limited_to,child_turn,'folder' FROM tasks WHERE id='first';",
+    ).unwrap();
+    store.check_time_wait("one", native).unwrap();
+    discard(store);
+}
+
+#[test]
+fn group_stop_holds_a_wait_before_its_cancelled_assignment_settles() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     store
         .conn
         .execute_batch(
             "INSERT INTO waits (id,thread_id,kind,spec,what,created_at)
-           VALUES ('later','one','time','{}','Read again',11);
+           VALUES ('later','one','notification_arrived','{}','Read again',11);
          INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
         )
         .unwrap();
@@ -3715,7 +3838,7 @@ fn group_stop_holds_a_reminder_before_its_cancelled_assignment_settles() {
 }
 
 #[test]
-fn a_personal_turn_stopping_at_restart_does_not_release_a_cancelled_assignments_reminder() {
+fn a_personal_turn_stopping_at_restart_does_not_release_a_cancelled_assignments_wait() {
     for stopping in [true, false] {
         let store = three_assignments_with_queued_questions();
         let path = store.path().to_owned();
@@ -3724,7 +3847,7 @@ fn a_personal_turn_stopping_at_restart_does_not_release_a_cancelled_assignments_
             .execute_batch(
                 "DELETE FROM queued WHERE thread_id='one';
              INSERT INTO waits (id,thread_id,kind,spec,what,created_at)
-             VALUES ('later','one','time','{}','Check the draft',11);
+             VALUES ('later','one','notification_arrived','{}','Check the draft',11);
              INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
             )
             .unwrap();
@@ -3799,7 +3922,7 @@ fn a_suppressed_outer_group_can_revoke_only_its_attached_deferred_hold() {
              UPDATE tasks SET state='done',ended_at=12;
              UPDATE tasks SET group_id='nested' WHERE id='first';
              INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
-             VALUES ('owned','one','time','{}','Read again','stop',12,12),
+             VALUES ('owned','one','notification_arrived','{}','Read again','stop',12,12),
                     ('independent','one','time','{}','Another chapter','stop',12,12);
              INSERT INTO meta(key,value) VALUES ('wait_source:owned','first');",
             )
@@ -3850,7 +3973,7 @@ fn stopping_an_attached_thread_revokes_its_older_groups_deferred_hold() {
          VALUES ('older','folder','two',1,'next','hash','suppressed',11);
          UPDATE tasks SET group_id='older',state='done',ended_at=12 WHERE id='first';
          INSERT INTO waits(id,thread_id,kind,spec,what,held,held_at,created_at)
-         VALUES ('owned','one','time','{}','Read again','moved',12,12);
+         VALUES ('owned','one','notification_arrived','{}','Read again','moved',12,12);
          INSERT INTO meta(key,value) VALUES ('wait_source:owned','first');",
         )
         .unwrap();
@@ -3957,13 +4080,13 @@ fn an_interrupted_steer_cannot_lift_a_new_hold_or_a_replacement_wait() {
 }
 
 #[test]
-fn a_persons_message_releases_only_the_stopped_assignments_usable_reminders() {
+fn a_persons_message_releases_only_the_stopped_assignments_usable_waits() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     store.conn.execute_batch(
-        "WITH reasons(held) AS (VALUES (NULL),('moved'),('too-often'),('stop'),('passed'),('goal-note'),('assignment-changed'))
+        "WITH reasons(held) AS (VALUES (NULL),('moved'),('too-often'),('stop'),('passed'),('goal-note'))
          INSERT INTO waits (id,thread_id,kind,spec,what,held,created_at)
-         SELECT id||coalesce(held,'later'), child_thread, 'time','{}','Read again',held,11
+         SELECT id||coalesce(held,'later'), child_thread, 'notification_arrived','{}','Read again',held,11
          FROM tasks CROSS JOIN reasons;
          INSERT INTO meta(key,value) SELECT 'wait_source:'||w.id,t.id FROM waits w JOIN tasks t ON t.child_thread=w.thread_id;",
     ).unwrap();
@@ -4032,7 +4155,7 @@ fn group_pause_stop_survives_a_restart_before_the_child_is_notified() {
         .conn
         .execute_batch(
             "INSERT INTO waits (id,thread_id,kind,spec,what,pending,created_at)
-           VALUES ('later','two','time','{}','Check again','{}',11),
+           VALUES ('later','two','notification_arrived','{}','Check again','{}',11),
                   ('personal','two','time','{}','Read the chapter','{}',11);
          INSERT INTO meta(key,value) SELECT 'wait_source:later',task FROM open_assignment_turns
            WHERE thread_id='two' AND turn_number=1;

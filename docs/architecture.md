@@ -3682,7 +3682,7 @@ Apply these rules at each step of a
   to a desktop request or a wait, check the original recipient, claim
   and access at delivery. Record the task that asked the question in
   `queued_assignment:` when its reply is queued. Record the task that set
-  a reminder in `wait_source:` when the wait is created. A pause controls
+  an event wait in `wait_source:` when the wait is created. A pause controls
   delivery and never establishes ownership. The store resolves both links
   through `assignment_messages` and `assignment_waits` for Pause, Stop,
   startup and delivery. When the person stops a group, save each
@@ -3693,7 +3693,7 @@ Apply these rules at each step of a
   same task in `task_input_turns` in one transaction.
   Follow `task_groups.within_task` up to the first independent thread.
   Delivering an inner report ends that report’s wait. It leaves the
-  chain of permissions in place. Before sending a reply, reminder or
+  chain of permissions in place. Before sending a reply, event or
   report bound to an assignment, check each attached parent under
   the access it was given. Wait for any parent session still opening.
   Check the folders together, then read the chain again. Promotion
@@ -4293,123 +4293,38 @@ from what [Lever supports today](../lever/README.md#delegate).
   resume it. Retry only a known safe operation with bounded backoff.
   Record the attempt and let Stop cancel it. Distinguish a lost process
   from work still running or waiting on a decision.
-- **A reminder follows the task that set it.** For an ordinary one-time
-  reminder on a local assignment, [one decision](../lever/src/service/reminder.rs)
-  takes the state, an event and verified facts. The service runs the effect
-  and brings its result back as an event. Save the wait with its task ID
-  and the assignment link in one transaction. Acknowledge the wait only
-  if both inserts succeed. If its link is missing or names another task
-  at admission, hold the wait, even after a restart or a failed hold write.
-  When a personal message releases an eligible wait from a finished,
-  stopped assignment, clear the task ID and the link in one transaction.
-  An assignment refusal stays held.
-
-  Check the destination before claiming the due wait. In one transaction,
-  consume that occurrence, start its turn and bind the turn to the original
-  task and child. A failed claim leaves the wait pending. Admission and
-  the claim read the same `reminder_admissions` view. A wait that already
-  needs a fresh session or a move to another harness at admission uses
-  the existing handoff path. Missing or mismatched assignment evidence
-  cannot release the wait to that path. Verify a refusal is saved before
-  taking the wait off the pending list. Before claiming a handoff for an
-  independent teammate, check the folder identity saved on the promotion,
-  even outside a project. Carry the task, assigned turn and folder identity
-  through the handoff. Check them against the promotion and a fresh folder
-  result before committing the move and sending. Record the call only
-  after the adapter returns.
-  For a completed move, the promotion identifies the task and child.
-  The thread and its live session identify the current harness.
-
-  If scheduled jobs retire the session after the claim, keep the same
-  unsent turn. Save the harness instance on the claim, mark the handoff
-  and clear the old session in one transaction. Verify all three writes.
-  Rebuild the thread history for the new session, including when Lever
-  restarts again before sending. A failed history read leaves the claim
-  available for retry, including while the person chooses access. The
-  intent write requires that same instance and the matching handoff.
-  Never resume the session with scheduled jobs.
-
-  Check pending Stops against the owners of the wait even
-  after the teammate finishes. A group Stop must be able to hold the same
-  occurrence. Include the group's pause revision in the admission check
-  so a reply from before Pause cannot claim or hold the wait after Resume.
-
-  Check the live session, the child's folder and the attached chain of
-  delegated access before sending. Each folder check has its own number.
-  A reply for another check, turn or harness slot gives no authority. If
-  the parent advances on the same assignment, check again as needed.
-  A pause or the harness starting its own turn invalidates a pending
-  check. Recheck on resume. A due retry wakes the service as soon as
-  the check can run. A pending Stop blocks the work it covers.
-  A replacement, a retry on the attached chain or withdrawn access ends
-  the attempt. If the person makes the recipient independent, discard
-  the old check at either stage. Keep the pending wait or the claimed
-  turn only for a saved promotion matching the original child, task and
-  assigned turn. The new claim keeps that identity without attaching
-  the child to its former parent. Check the child's own access and the
-  folder recorded by the promotion, including after restart.
-  Require the saved session to agree with the live one. If a session
-  read fails, recheck the same unsent turn when the store is available.
-  The service verifies the session's access and Model, any
-  inherited notes and the availability of private inputs. It supplies
-  these facts to the decision and preserves the reason for a refusal.
-
-  Only a successful [conditional write](../lever/src/store/waits/reminders.rs)
-  of intent lets the service call the harness. Make that write after the
-  final guards, immediately before the call. If the write skips a still
-  eligible turn, repeat the checks before trying again. Only a saved
-  intent lets Lever mark the turn's event baseline, update context usage
-  and begin tracking the prompt.
-  On return, save the prompted receipt separately. If that write fails,
-  the journal retries only the receipt. At startup, recheck a working
-  claim with no intent or Stop. Before reading thread details or history,
-  keep the thread, turn and any waiting access request of each such claim
-  in the turn tracker. Stop and Stop All cover these turns during a read
-  retry. Only the matching Stop or successful restoration takes the claim
-  off that list. If the ending cannot be saved, verify the Stop marker
-  before acknowledging Stop. The journal retries failed writes.
-
-  Keep a waiting access choice with its saved request. Confirm the chosen
-  mode on the thread before recording the answer. The same Stop decision
-  covers the reminder while it waits behind a harness turn. A pending
-  Stop makes the choice unavailable in the running service. Only save
-  the withdrawal after the turn ends or its Stop marker commits. If
-  neither write succeeds, report a storage error. A crash before retry
-  leaves the question waiting on restart. Losing a Stop must never let
-  a reminder start with automatic access.
-
-  If Lever restarts after an answer but before the harness confirms
-  access, ask the harness for the chosen mode again. Require the latest
-  access answer on this unsent turn to match the mode on both the turn
-  and the thread. A saved choice cannot confirm access. Check the current
-  session and folder before dispatch. A late report cannot widen the
-  chosen access. When Codex withdraws access, mark the reminder with
-  the number of the running turn, which may be a scheduled turn ahead
-  of it. Clear the confirmation and set `choose-access` on the thread,
-  the reminder and the running turn. Verify those writes before clearing
-  the marker. If saving the marker fails, try the mode writes together.
-  The journal keeps a failed withdrawal visible, blocks new messages
-  and retries it. Finish saving any withdrawal on that thread before
-  accepting an access choice or saving the old mode for a harness
-  switch. If saving still fails, report the storage error and leave
-  any waiting question open. Switching back cannot restore a withdrawn
-  choice. At startup, finish any marked withdrawal and honor a
-  withdrawal on a working reminder even if the thread still has its old
-  mode. A new message needs a fresh choice. If neither the marker nor the
-  mode writes reach storage, a crash loses the withdrawal.
-  Explain a delay if the harness is unavailable.
-  Intent without a receipt puts a note about uncertain delivery in the
-  thread. Keep the turn's ending separate. At startup, recover turn
-  endings, uncertainty notes and request withdrawals in one transaction.
-  Verify that only unsent reminders can still be working, that each
-  unconfirmed attempt has its note and that only held access choices
-  can still be waiting on reminder turns. An incomplete recovery rolls
-  back and fails to open the store. The next start retries it.
-  Neither an uncertain attempt nor a recorded dispatch sends again on
-  restart. A receipt establishes a call to the adapter. Only the harness
-  can say what happened beyond it.
-  [Replay the cases](../lever/src/service/reminder/README.md) with a
-  scripted harness.
+- **An assignment cannot set a timer.** A delegate can wait for
+  a process to finish or a file to change, even repeatedly. It cannot
+  schedule its own next turn. Check the turn making the call, including
+  a helper’s original turn, even when another turn is working in the
+  same thread. A person can ask for a reminder between reports or after
+  making the child independent. Keep a retry the person scheduled with
+  their message.
+  [Check the turn](../lever/src/store/waits.rs) before asking for
+  approval and again in the transaction that saves the wait. Include
+  the original assignment, turns that continue it and turns bound to
+  its inputs. A person’s queued message and its reports can still set
+  reminders when Pause and Stop tie the message to interrupted work.
+  A verified report keeps the personal turn that started it, including
+  a wait or the result of work the person gave out, even if the assignment
+  has resumed. A callback can follow the last prompt for Stop without
+  establishing who requested a wait. Without a verified source,
+  keep its event wait with the child’s sole assignment, even after it
+  ends. Refuse the wait if several assignments could own it.
+  Save the turn that owns the wait in `waits.wait_origin`. Carry it
+  into the turn the event starts, even if another assignment has begun.
+  After cancellation, a personal message can release a pending event
+  or desktop answer. Releasing it ends the link used for Stop. It
+  cannot give the assignment permission to set a timer.
+  Match each Claude Code `set_wait` request to the observed tool use ID
+  and arguments before choosing the caller’s turn.
+  [Claude Code](../lever/src/claude/events.rs) can also schedule work in
+  its own session. A job that the harness identifies as scheduled can
+  renew itself even between assignment reports. When the start or end
+  of a report arrives with a scheduling request, record the change of
+  turn before checking the request. Check before marking the session
+  for a new job and again before letting the tool run. Keep cancellation
+  available.
 - **Start again only what never left Lever.** An adapter or Lever marks a
   failure that [can pass by itself](../lever/README.md#starting-an-assignment-again)
   with a typed reason. Text from a harness never decides it, and an unmarked
@@ -4526,17 +4441,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   Check the asking task even when a pause on a later assignment holds
   the answer.
   A person's group Stop withdraws the question and drops its queued answer.
-  Use the assignment that owns each question, reply and reminder so a Stop
+  Use the assignment that owns each question, reply and event wait so a Stop
   on a reused child leaves the other groups' inputs alone. An Agent's
   cancellation withdraws that assignment's questions and keeps queued
-  answers and future reminders. Hold a reminder already due when its
+  answers and event waits. Hold a matched event when its
   assignment or group is cancelled. Suppressing a report leaves the
   group's remaining inputs open to Stop, including those of attached
   groups. Use the same attached groups and inputs for Stop and for
   `group_work_pending` on each task in the drawer. Only a person can
-  stop the pending release of a held reminder. Refresh all members
-  when the last attached turn or reminder ends or becomes independent.
-  Keep replies and reminders with a cancelled assignment until
+  stop the pending release of a held wait. Refresh all members
+  when the last attached turn or wait ends or becomes independent.
+  Keep replies and event waits with a cancelled assignment until
   it ends and the person has a message that survives Stop. Whichever
   happens last saves the release in the same transaction. Look back
   to the turn the assignment began on, even when a later report
@@ -4547,27 +4462,27 @@ from what [Lever supports today](../lever/README.md#delegate).
   Record the holds and scheduled retry in effect when the harness
   accepts that message. Use the turn ID and the wait’s sequence number
   in `deferred_wait:`. A later Stop by the person supersedes the message
-  for the turns it covers. A new hold on a reminder supersedes the
-  earlier release for that reminder alone.
+  for the turns it covers. A new hold on a wait supersedes the
+  earlier release for that wait alone.
   The saved ending determines whether the message counts. If it does,
   keep the marker until the store ends the scheduled retry and releases
   the eligible holds. Retry a failed release on the journal’s timer.
   If a Stop for the owning group or parent turn is waiting to be
   saved, settle it before recording an ending that would release a
-  queued reply or reminder. Keep held reminders with their owners
+  queued reply or wait. Keep held event waits with their owners
   until the hold lifts. Apply the same Stop check before lifting it,
   even after the task ends.
   Record which assignment requested private input when the request opens.
   Keep pending delivery in the scope of Stop and recheck the assignment
   even after its turn ends. A person's own turn between
-  reports keeps its questions and reminders separate from the assignment.
-  Hold the task's reminders even if they fall due after it finishes.
-  Check the task that set the reminder, even if a later assignment on
+  reports keeps its questions and schedules separate from the assignment.
+  Hold the task's event waits even if they match after it finishes.
+  Check the task that set the wait, even if a later assignment on
   the same child was interrupted while paused.
   Keep the link to the task when a held input becomes a turn. Another
   Pause or Stop still reaches it before the prompt goes out. After dispatch,
   report the running turn and keep its unanswered requests with the group
-  even after that turn ends. Reminders set in that turn belong to the
+  even after that turn ends. Event waits set in that turn belong to the
   same task. Follow a harness report back to the turn it names, even
   when a nested result has moved the assignment to another turn. Check
   saved and pending Stops up to the last attached parent. When a Stop
@@ -5097,8 +5012,9 @@ record.
   `SCHEMA_VERSION` when the format or meaning of a saved value changes while
   the tables don't, as with the JSON in a column or an encoded folder identity.
   Otherwise an old value reaches a reader that doesn't know it. The cost: the
-  person's threads and projects are not in the new one, though the old file and
-  every work folder stay. A session its harness still lists can come back as a
+  person starts without the saved threads, projects, schedules, access
+  decisions or session links. The old file and every work folder stay.
+  A session its harness still lists can come back as a
   new thread, without its project or the access it had. What it buys: the schema
   is one statement of what is there, and no reader has to know an earlier one.
   An index that only makes reads faster goes in `LOOKUPS` beside the schema.

@@ -57,6 +57,445 @@ fn waits(person: &mut UnixStream, thread: &str) -> Vec<Value> {
         .clone()
 }
 
+fn delegate_refusals(dir: &Path) -> Vec<Value> {
+    live_log_entries(&dir.join("log"))
+        .into_iter()
+        .filter(|entry| entry["event"] == "refusal")
+        .map(|entry| {
+            assert_eq!(
+                entry["reason"],
+                "Delegates cannot schedule future turns. They can wait for events."
+            );
+            entry["id"].clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_delegate_cannot_schedule_native_jobs_but_the_person_can_on_the_same_thread() {
+    let dir = TempDir::new();
+    let mut personal_wakeup = wakeup(later());
+    personal_wakeup["id"] = json!("personal-wakeup");
+    let mut project = cron("bbaaccdd", later());
+    project["input"]["durable"] = json!(true);
+    let mut personal_project = project.clone();
+    personal_project["id"] = json!("personal-project");
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[cron("aabbccdd",later()),wakeup(later()),project,{"step":"text","text":"Reviewed."}]},
+        {"contains":"Plan my review","steps":[cron("11223344",later()),personal_wakeup,personal_project]}
+    ]});
+    let (mut lever, mut peer, parent) = parent_with_script(&dir.0, script.clone());
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_marker BEFORE INSERT ON ignored_sessions
+         WHEN NEW.reason = 'scheduled' BEGIN SELECT RAISE(ABORT,'unexpected schedule'); END;",
+    )
+    .unwrap();
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended["task"]["state"], "done", "{ended}");
+    turn_events(&mut peer, &parent, 2);
+    assert_eq!(
+        delegate_refusals(&dir.0),
+        [json!("create-aabbccdd"), json!("wake"), json!("create-bbaaccdd")]
+    );
+    assert!(waits(&mut peer, child).is_empty());
+    db.execute_batch("DROP TRIGGER refuse_marker").unwrap();
+    drop(db);
+    let session = common::harness_session(&lever, child).unwrap();
+    for _ in 0..2 {
+        lever.kill_and_wait();
+        (lever, peer) = configured_parent(&dir.0, script.clone());
+        assert!(waits(&mut peer, child).is_empty());
+        assert_eq!(common::harness_session(&lever, child).as_ref(), Some(&session));
+        assert_eq!(resume(&mut peer, child)["turns"].as_array().unwrap().len(), 1);
+    }
+    ask(&mut peer, &dir.0.join("work"), Some(child), "Plan my review");
+    assert_eq!(waits(&mut peer, child)[0]["jobs"].as_array().unwrap().len(), 2);
+    assert!(
+        live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|entry| entry["event"] == "refusal"
+                && entry["id"] == "personal-project"
+                && entry["reason"].as_str().unwrap().contains("Use set_wait"))
+    );
+}
+
+#[test]
+fn a_background_report_schedules_jobs_only_for_the_person() {
+    let dir = TempDir::new();
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[
+            {"step":"background","task_id":"read","tool_use_id":"read-now","after_ms":0,
+             "steps":[cron("abcdef12",later()),wakeup(later()),{"step":"text","text":"Reviewed."}]},
+            {"step":"text","text":"Reading."}
+        ]}
+    ]});
+    let (_lever, mut peer, parent) = parent_with_script(&dir.0, script);
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended["task"]["state"], "done", "{ended}");
+    turn_events(&mut peer, &parent, 2);
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][1]["state"], "done", "{record}");
+    assert!(waits(&mut peer, child).is_empty());
+    assert_eq!(delegate_refusals(&dir.0), [json!("create-abcdef12"), json!("wake")]);
+    let personal = ask(&mut peer, &dir.0.join("work"), None, "Review fixture");
+    assert_eq!(turn_events(&mut peer, &personal, 2).last().unwrap()["event"], "done");
+    let jobs = waits(&mut peer, &personal);
+    assert_eq!(jobs[0]["jobs"].as_array().unwrap().len(), 2, "{jobs:?}");
+}
+
+fn timer(id: &str) -> Value {
+    json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"set_wait",
+        "arguments":{"on":"time","every_minutes":30,"note":id}})
+}
+
+fn callback_calls(dir: &Path) -> Value {
+    live_log_entries(&dir.join("log"))
+        .into_iter()
+        .filter(|entry| matches!(entry["event"].as_str(), Some("mcp" | "refusal")))
+        .map(|entry| json!([entry["id"], entry["ok"]]))
+        .collect()
+}
+
+fn file_wait_source(lever: &RunningLever, pending: &[Value]) -> Option<String> {
+    let event = pending.iter().find(|wait| wait["on"] == "file_changed").unwrap();
+    rusqlite::Connection::open(lever.database())
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT value FROM meta WHERE key='wait_source:'||?1)",
+            [event["wait"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_running_turn_can_still_set_waits_after_an_instance_edit() {
+    let dir = TempDir::new();
+    let finish = dir.0.join("finish");
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Plan","steps":[
+            timer("before"),{"step":"command","id":"review","movable":false,"until":finish},
+            timer("after"),{"step":"call_mcp","id":"event","server":"crowbar","tool":"set_wait",
+                "arguments":{"on":"notification_arrived","app":"editor","note":"Read the draft."}},
+            {"step":"text","text":"Ready."}
+        ]}
+    ]});
+    let (_lever, mut peer) = configured_parent(&dir.0, script);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":dir.0,"instance":"claude-code","mode":"full-access","text":"Plan"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    common::wait_until("the first reminder", || {
+        callback_calls(&dir.0) == json!([["before", true]])
+    });
+    let mut instance = call(&mut peer, json!({"op":"instances"}))["instances"][0].clone();
+    instance["env"]["DEMO_CHANGE"] = json!("1");
+    let saved = call(&mut peer, json!({"op":"update-instance","instance":instance}));
+    assert_eq!(saved["reply"], "instance", "{saved}");
+    std::fs::write(finish, []).unwrap();
+    let events = turn_events(&mut peer, thread, sent["turn"].as_u64().unwrap());
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(
+        callback_calls(&dir.0),
+        json!([["before", true], ["after", true], ["event", true]])
+    );
+    assert_eq!(waits(&mut peer, thread).len(), 3);
+}
+
+fn queue_behind_callback(
+    dir: &Path,
+    callback: Value,
+    personal: Value,
+    ask_first: bool,
+) -> (RunningLever, UnixStream, String, u64) {
+    let gate = dir.join("begin");
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[
+            {"step":"background","task_id":"watch","after_ms":0,"before_init":gate,"steps":callback},
+            {"step":"text","text":"Watching."}
+        ]},
+        {"contains":"Separate question","steps":personal}
+    ]});
+    let (lever, mut peer, parent) = parent_with_script(dir, script);
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended["task"]["state"], "done", "{ended}");
+    let logged = |name: &str| {
+        live_log_entries(&dir.join("log"))
+            .iter()
+            .any(|entry| entry["event"] == name)
+    };
+    common::wait_until("the callback to reach its gate", || logged("report_submitted"));
+    if ask_first {
+        let changed = call(&mut peer, json!({"op":"set-mode","thread":child,"mode":"ask-first"}));
+        assert_eq!(changed["reply"], "mode-set", "{changed}");
+    }
+    let (_, sent) = send_to(&mut peer, Some(child), None, "Separate question", &dir.join("work"));
+    common::wait_until("the personal prompt to queue behind the callback", || {
+        logged("steer_queued")
+    });
+    std::fs::write(&gate, []).unwrap();
+    (lever, peer, child.to_owned(), sent)
+}
+
+#[test]
+fn ask_first_only_shows_the_queued_personal_prompts_own_wait() {
+    let dir = TempDir::new();
+    let requested = |id| {
+        let mut step = timer(id);
+        step["ask"] = json!(true);
+        json!([step, {"step":"text","text":"Ready."}])
+    };
+    let (_lever, mut peer, child, sent) =
+        queue_behind_callback(&dir.0, requested("callback"), requested("personal"), true);
+    let request = read_until(&mut peer, |v| {
+        v["thread"] == child
+            && (v["event"] == "request" && v["state"] == "waiting"
+                || matches!(v["event"].as_str(), Some("failed" | "done" | "stopped")))
+    });
+    assert_eq!(request["turn"], sent, "{request}");
+    assert_eq!(request["title"], "crowbar_set_wait", "{request}");
+    let args: Value = serde_json::from_str(request["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(args["note"], "personal", "{args}");
+    write_frame(
+        &mut peer,
+        &json!({"op":"answer","thread":child,"request":request["request"],"answer":"once"}),
+    )
+    .unwrap();
+    assert_eq!(turn_events(&mut peer, &child, sent).last().unwrap()["event"], "done");
+    assert_eq!(callback_calls(&dir.0), json!([["callback", false], ["personal", true]]));
+    let saved = waits(&mut peer, &child);
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0]["note"], "personal");
+}
+
+#[test]
+fn a_callback_cannot_borrow_a_waiting_personal_prompts_turn_to_schedule_work() {
+    let dir = TempDir::new();
+    let callback = json!([cron("abcdef12",later()),timer("callback"),
+        {"step":"call_mcp","id":"event","server":"crowbar","tool":"set_wait",
+            "arguments":{"on":"notification_arrived","app":"editor","note":"Read the draft."}},
+        {"step":"text","text":"Reviewed."}]);
+    let personal = json!([cron("aabbccdd",later()),timer("personal"),{"step":"text","text":"Ready."}]);
+    let (_lever, mut peer, child, sent) = queue_behind_callback(&dir.0, callback, personal, false);
+    assert_eq!(turn_events(&mut peer, &child, sent).last().unwrap()["event"], "done");
+    let saved = waits(&mut peer, &child);
+    assert_eq!(
+        callback_calls(&dir.0),
+        json!([
+            ["create-abcdef12", null],
+            ["callback", false],
+            ["event", false],
+            ["personal", true]
+        ]),
+        "{saved:?}"
+    );
+    assert_eq!(saved.len(), 2, "{saved:?}");
+    assert!(saved.iter().any(|w| w["note"] == "personal"));
+    assert!(
+        saved
+            .iter()
+            .any(|w| w["jobs"].as_array().is_some_and(|jobs| jobs.len() == 1))
+    );
+}
+
+#[test]
+fn a_delayed_assignment_callback_keeps_its_task_after_a_personal_turn() {
+    let dir = TempDir::new();
+    let gate = dir.0.join("begin");
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[
+            {"step":"background","task_id":"watch","after_ms":0,"until":gate,
+             "steps":[cron("abcdef12",later()),timer("callback"),
+                {"step":"call_mcp","id":"event","server":"crowbar","tool":"set_wait",
+                    "arguments":{"on":"file_changed","path":"draft","note":"Review the correction."}},
+                {"step":"text","text":"Reviewed."}]},
+            {"step":"text","text":"Watching."}
+        ]},
+        {"contains":"Separate question","steps":[{"step":"text","text":"Ready."}]},
+        {"contains":"Review the correction.","steps":[timer("from-event"),{"step":"text","text":"Checked."}]}
+    ]});
+    let (mut lever, mut peer, parent) = parent_with_script(&dir.0, script.clone());
+    let work = dir.0.join("work");
+    let draft = work.join("draft");
+    std::fs::write(&draft, "First").unwrap();
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended["task"]["state"], "done", "{ended}");
+    let (_, sent) = send_to(&mut peer, Some(child), None, "Separate question", &work);
+    assert_eq!(sent, 2);
+    assert_eq!(turn_events(&mut peer, child, sent).last().unwrap()["event"], "done");
+    assert!(waits(&mut peer, child).is_empty());
+    std::fs::write(&gate, []).unwrap();
+    assert_eq!(turn_events(&mut peer, child, 3).last().unwrap()["event"], "done");
+    let pending = waits(&mut peer, child);
+    let source = file_wait_source(&lever, &pending);
+    std::fs::write(&draft, "Revised").unwrap();
+    common::wait_until("the file change to start a turn and finish", || {
+        resume(&mut peer, child)["turns"][3]["state"] == "done"
+    });
+    let saved = waits(&mut peer, child);
+    lever.kill_and_wait();
+    let (_again, mut watcher) = configured_parent(&dir.0, script);
+    let restored = waits(&mut watcher, child);
+    assert_eq!(
+        callback_calls(&dir.0),
+        json!([
+            ["create-abcdef12", null],
+            ["callback", false],
+            ["event", true],
+            ["from-event", false]
+        ]),
+        "source={source:?} saved={saved:?} restored={restored:?}"
+    );
+    assert_eq!(source.as_deref(), receipt["tasks"][0]["task"].as_str());
+    assert!(saved.is_empty() && restored.is_empty(), "{saved:?} {restored:?}");
+}
+
+#[test]
+fn a_delegates_report_helper_cannot_schedule_during_a_personal_turn() {
+    timers_from_an_earlier_helper(false, false);
+}
+
+#[test]
+fn a_personal_helper_can_schedule_during_a_delegates_report() {
+    timers_from_an_earlier_helper(true, false);
+}
+
+#[test]
+fn a_delegates_helper_keeps_the_assignment_when_its_event_starts_a_turn() {
+    timers_from_an_earlier_helper(false, true);
+}
+
+#[test]
+fn a_personal_helpers_event_can_start_a_turn_that_schedules_a_reminder() {
+    timers_from_an_earlier_helper(true, true);
+}
+
+fn timers_from_an_earlier_helper(personal_helper: bool, after_event: bool) {
+    let dir = TempDir::new();
+    let ready = dir.0.join("report");
+    let launch = json!([
+        {"step":"background","task_id":"read","agent":true,"tool_use_id":"read-now",
+            "after_ms":0,"until":dir.0.join("finish"),"steps":[]},
+        {"step":"text","text":"Checking."}
+    ]);
+    let request = if after_event {
+        json!({"step":"call_mcp","id":"change","server":"crowbar","tool":"set_wait",
+            "arguments":{"on":"file_changed","path":"draft","note":"Read the revision."}})
+    } else {
+        timer("helper")
+    };
+    let schedule = json!([
+        {"step":"from_background","task_id":"read","steps":[request]},
+        timer("main"), {"step":"text","text":"Ready."}
+    ]);
+    let (personal, report, report_turn) = if personal_helper {
+        (launch, schedule, 4)
+    } else {
+        (schedule, launch, 3)
+    };
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[
+            {"step":"background","task_id":"first","tool_use_id":"start","after_ms":0,"steps":[
+                {"step":"background","task_id":"check","tool_use_id":"check-now","after_ms":0,
+                    "until":ready,"steps":report},
+                {"step":"text","text":"Checking another chapter."}
+            ]},
+            {"step":"text","text":"Reading."}
+        ]},
+        {"contains":"Separate question","steps":personal},
+        {"contains":"Read the revision.","steps":[timer("helper"),{"step":"text","text":"Read."}]}
+    ]});
+    let (mut lever, mut peer, parent) = parent_with_script(&dir.0, script.clone());
+    let draft = dir.0.join("work").join("draft");
+    if after_event {
+        std::fs::write(&draft, "First").unwrap();
+    }
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let mut person = handshake(&lever.person);
+    let mut wait_for_report = |turn: usize| {
+        common::wait_until("the assignment report to finish", || {
+            resume(&mut person, child)["turns"][turn - 1]["state"] == "done"
+        });
+    };
+    wait_for_report(2);
+    for turn in [3, 4] {
+        if turn == report_turn {
+            std::fs::write(&ready, []).unwrap();
+            wait_for_report(turn);
+        } else {
+            let (_, sent) = send_to(&mut peer, Some(child), None, "Separate question", &dir.0.join("work"));
+            assert_eq!(sent, turn as u64);
+            assert_eq!(turn_events(&mut peer, child, sent).last().unwrap()["event"], "done");
+        }
+    }
+    let record = resume(&mut person, child);
+    let helper = &record["turns"][2]["subagents"][0];
+    assert_eq!(helper["state"], "working", "{record}");
+    assert_eq!(helper["acts"][0]["title"], "crowbar_set_wait", "{record}");
+    let assigned: bool = rusqlite::Connection::open(lever.database())
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_input_turns d JOIN turns t ON t.id=d.turn
+             WHERE t.thread_id=?1 AND t.turn_number=?2)",
+            rusqlite::params![child, report_turn as i64],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(assigned, "{record}");
+    if after_event {
+        let pending = waits(&mut person, child);
+        let source = file_wait_source(&lever, &pending);
+        std::fs::write(dir.0.join("finish"), []).unwrap();
+        std::fs::write(&draft, "Revised").unwrap();
+        common::wait_until("the file change to start a turn and finish", || {
+            resume(&mut person, child)["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|turn| {
+                    turn["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("Read the revision."))
+                        && turn["state"] == "done"
+                })
+        });
+        let expected = (!personal_helper).then(|| receipt["tasks"][0]["task"].as_str().unwrap());
+        assert_eq!(source.as_deref(), expected);
+    }
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|entry| entry["event"] == "mcp")
+        .map(|entry| json!([entry["id"], entry["ok"]]))
+        .collect();
+    let before = waits(&mut person, child);
+    lever.kill_and_wait();
+    let (_again, mut watcher) = configured_parent(&dir.0, script);
+    assert_eq!(waits(&mut watcher, child), before);
+    assert_eq!(before.len(), 1, "{before:?} {helper}");
+    assert_eq!(before[0]["note"], if personal_helper { "helper" } else { "main" });
+    let expected = if after_event {
+        json!([
+            ["change", true],
+            ["main", !personal_helper],
+            ["helper", personal_helper]
+        ])
+    } else {
+        json!([["helper", personal_helper], ["main", !personal_helper]])
+    };
+    assert_eq!(json!(calls), expected);
+}
+
 #[test]
 fn switching_instances_cannot_discard_a_pending_job_even_when_the_account_is_shared() {
     let dir = TempDir::new();

@@ -420,6 +420,10 @@ impl ParentCalls {
         self.origins.own_turn = Some(turn);
     }
 
+    pub(in crate::claude) fn own_turn(&self) -> Option<u64> {
+        self.origins.own_turn
+    }
+
     pub(in crate::claude) fn interrupt(&mut self) {
         self.origins.retiring = self.origins.current.or(self.origins.retiring);
         for launch in self.origins.launches.values_mut() {
@@ -428,6 +432,7 @@ impl ParentCalls {
                 .get_or_insert(self.origins.own_turn.map_or(launch.origin, Origin::Turn));
         }
         self.end();
+        self.request_calls.clear();
     }
 
     pub(in crate::claude) fn task_started(&mut self, value: &Value) -> Option<u64> {
@@ -529,6 +534,5 @@ impl ParentCalls {
             self.reports = None;
         }
         self.end_prompt();
-        self.request_calls.clear();
     }
 }

@@ -100,7 +100,6 @@ pub(in crate::store) fn assignment_continuations() -> String {
                      AND NOT requires_caller) AS saved_message,
             EXISTS (SELECT 1 FROM waits WHERE thread_id=t.child_thread AND pending IS NOT NULL AND held IS NULL) AS due,
             EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND asking)
-              OR EXISTS (SELECT 1 FROM unsent_reminders WHERE task=t.id)
               OR EXISTS (SELECT 1 FROM held_access WHERE thread_id=t.child_thread AND turn_number>=t.child_turn
                          AND NOT coalesce(binding->>'$.had_share',0)) AS saved_step,
             EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND running)
@@ -823,10 +822,11 @@ impl Store {
     fn report_assignment(&self, group: &str) -> Result<Option<u64>, String> {
         self.conn
             .prepare_cached(
-                "SELECT t.child_turn FROM task_groups g JOIN assignment_inputs i
-                   ON i.task=g.within_task AND i.thread_id=g.parent_thread AND i.turn_number=g.parent_turn
-                 JOIN tasks t ON t.id=i.task JOIN task_groups owner ON owner.id=t.group_id
-                 WHERE g.id=?1 AND t.ended_at IS NOT NULL AND NOT owner.stopped",
+                "SELECT t.child_turn FROM task_groups g
+                 JOIN tasks t ON t.id=g.within_task AND t.child_thread=g.parent_thread
+                 JOIN task_groups owner ON owner.id=t.group_id
+                 WHERE g.id=?1 AND t.ended_at IS NOT NULL AND NOT owner.stopped
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=g.parent_thread)",
             )
             .and_then(|mut query| {
                 query
