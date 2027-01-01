@@ -297,10 +297,6 @@ pub(crate) fn names_read_caller(tool: &str, arguments: &Value) -> bool {
         || tool == TOOL_READ_THREAD && arguments.get("thread_id").is_some()
 }
 
-pub(crate) fn is_time_wait(tool: &str, arguments: &Value) -> bool {
-    tool == TOOL_SET_WAIT && arguments["on"] == "time"
-}
-
 pub(crate) fn is_main_tool(tool: &str) -> bool {
     MAIN_TOOLS.contains(&tool)
 }
@@ -2059,8 +2055,10 @@ fn serve_input(
                 let meta_session = if is_main_tool(tool_name)
                     || named_read && extra_meta_session_key.is_some()
                     || named(CALL_META_KEY)
-                        && (matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
-                            || is_time_wait(tool_name, &arguments))
+                        && matches!(
+                            tool_name,
+                            TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE | TOOL_SET_WAIT
+                        )
                     || matches!(tool_name, TOOL_MAKE_PROJECT | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
                         && named(CONVERSATION_META_KEY)
                 {
@@ -2523,7 +2521,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_use_id_identifies_main_only_calls_private_requests_and_timers() {
+    fn a_tool_use_id_identifies_main_only_calls_private_requests_and_waits() {
         let (_, key) = call_meta_key("vendor/toolUseId");
         let input = [
             ("delegate", json!({"vendor/toolUseId":"one"})),
@@ -2539,8 +2537,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(tool, meta)| {
-            let arguments = if tool == TOOL_SET_WAIT { json!({"on":"time"}) } else { json!({}) };
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":arguments,"_meta":meta}}).to_string() + "\n"
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"_meta":meta}}).to_string() + "\n"
         })
         .collect::<String>();
         let mut seen = Vec::new();

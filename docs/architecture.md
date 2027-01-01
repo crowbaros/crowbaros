@@ -4304,8 +4304,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   wait and again in the transaction that saves it. Include the original
   assignment, turns that continue it and turns bound to its inputs.
   A verified report keeps the personal turn that started it even if the
-  assignment has resumed. For a Claude Code timer, match the tool use
-  ID and arguments to the observed call before choosing the caller’s turn.
+  assignment has resumed. Match each Claude Code `set_wait` request
+  to the observed tool use ID and arguments before choosing the caller’s
+  turn. An event that wakes a delegate still belongs to its assignment.
   [Claude Code](../lever/src/claude/events.rs) can also schedule work in
   its own session. A job that the harness identifies as scheduled can
   renew itself even between assignment reports. When the start or end

@@ -955,7 +955,7 @@ impl Harness for ClaudeHarness {
             return None;
         }
         let owner = self.caller.request_session(evidence?, tool, arguments)?;
-        (self.main_session_works() || crate::mcp::is_time_wait(tool, arguments) && self.is_subagent_session(owner))
+        (self.main_session_works() || tool == crate::mcp::TOOL_SET_WAIT && self.is_subagent_session(owner))
             .then_some(owner)
     }
 

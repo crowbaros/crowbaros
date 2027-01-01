@@ -150,15 +150,25 @@ fn a_background_report_schedules_jobs_only_for_the_person() {
 
 #[test]
 fn a_delegates_report_helper_cannot_schedule_during_a_personal_turn() {
-    timers_from_an_earlier_helper(false);
+    timers_from_an_earlier_helper(false, false);
 }
 
 #[test]
 fn a_personal_helper_can_schedule_during_a_delegates_report() {
-    timers_from_an_earlier_helper(true);
+    timers_from_an_earlier_helper(true, false);
 }
 
-fn timers_from_an_earlier_helper(personal_helper: bool) {
+#[test]
+fn a_delegates_helper_keeps_the_assignment_when_its_event_starts_a_turn() {
+    timers_from_an_earlier_helper(false, true);
+}
+
+#[test]
+fn a_personal_helpers_event_can_start_a_turn_that_schedules_a_reminder() {
+    timers_from_an_earlier_helper(true, true);
+}
+
+fn timers_from_an_earlier_helper(personal_helper: bool, after_event: bool) {
     let dir = TempDir::new();
     let ready = dir.0.join("report");
     let timer = |id: &str| {
@@ -170,8 +180,14 @@ fn timers_from_an_earlier_helper(personal_helper: bool) {
             "after_ms":0,"until":dir.0.join("finish"),"steps":[]},
         {"step":"text","text":"Checking."}
     ]);
+    let request = if after_event {
+        json!({"step":"call_mcp","id":"change","server":"crowbar","tool":"set_wait",
+            "arguments":{"on":"file_changed","path":"draft","note":"Read the revision."}})
+    } else {
+        timer("helper")
+    };
     let schedule = json!([
-        {"step":"from_background","task_id":"read","steps":[timer("helper")]},
+        {"step":"from_background","task_id":"read","steps":[request]},
         timer("main"), {"step":"text","text":"Ready."}
     ]);
     let (personal, report, report_turn) = if personal_helper {
@@ -188,9 +204,14 @@ fn timers_from_an_earlier_helper(personal_helper: bool) {
             ]},
             {"step":"text","text":"Reading."}
         ]},
-        {"contains":"Separate question","steps":personal}
+        {"contains":"Separate question","steps":personal},
+        {"contains":"Read the revision.","steps":[timer("helper"),{"step":"text","text":"Read."}]}
     ]});
     let (mut lever, mut peer, parent) = parent_with_script(&dir.0, script.clone());
+    let draft = dir.0.join("work").join("draft");
+    if after_event {
+        std::fs::write(&draft, "First").unwrap();
+    }
     let receipt = give_with_access(&mut peer, &parent, "work", "parent");
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let mut person = handshake(&lever.person);
@@ -224,6 +245,34 @@ fn timers_from_an_earlier_helper(personal_helper: bool) {
         )
         .unwrap();
     assert!(assigned, "{record}");
+    if after_event {
+        let pending = waits(&mut person, child);
+        let event = pending.iter().find(|wait| wait["on"] == "file_changed").unwrap();
+        let source: Option<String> = rusqlite::Connection::open(lever.database())
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT value FROM meta WHERE key='wait_source:'||?1)",
+                [event["wait"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        std::fs::write(dir.0.join("finish"), []).unwrap();
+        std::fs::write(&draft, "Revised").unwrap();
+        common::wait_until("the file change to start a turn and finish", || {
+            resume(&mut person, child)["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|turn| {
+                    turn["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("Read the revision."))
+                        && turn["state"] == "done"
+                })
+        });
+        let expected = (!personal_helper).then(|| receipt["tasks"][0]["task"].as_str().unwrap());
+        assert_eq!(source.as_deref(), expected);
+    }
     let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
         .into_iter()
         .filter(|entry| entry["event"] == "mcp")
@@ -235,10 +284,16 @@ fn timers_from_an_earlier_helper(personal_helper: bool) {
     assert_eq!(waits(&mut watcher, child), before);
     assert_eq!(before.len(), 1, "{before:?} {helper}");
     assert_eq!(before[0]["note"], if personal_helper { "helper" } else { "main" });
-    assert_eq!(
-        json!(calls),
+    let expected = if after_event {
+        json!([
+            ["change", true],
+            ["main", !personal_helper],
+            ["helper", personal_helper]
+        ])
+    } else {
         json!([["helper", personal_helper], ["main", !personal_helper]])
-    );
+    };
+    assert_eq!(json!(calls), expected);
 }
 
 #[test]

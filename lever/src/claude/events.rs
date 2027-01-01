@@ -1592,8 +1592,7 @@ impl ClaudeHarness {
                         && let Some(tool) = crowbar_mcp_tool_name(name)
                         && match tool {
                             crate::mcp::TOOL_SET_WAIT => {
-                                input["on"] == "time"
-                                    && (child_task.is_some() || self.main_session_works())
+                                (child_task.is_some() || self.main_session_works())
                                     && caller::main_only(&value["message"])
                                     && caller::main_only(block)
                             }
