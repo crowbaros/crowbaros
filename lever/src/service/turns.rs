@@ -13,6 +13,7 @@ mod system_copy;
 use super::compaction::{COMPACT, Candidate};
 use super::journal::HelperStop;
 use super::notices::{Notices, PendingNotice};
+use super::reminder::{Check, Effect, Event, Facts, Reminder, State};
 use super::secrets::{CallReply, OutputRedactor, Secrets};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
@@ -172,6 +173,8 @@ pub(super) struct RecoveryBinding {
 }
 
 pub(super) struct WorkingTurn {
+    pub(super) reminder: Option<Box<Reminder>>,
+    pub(super) reminder_retry: Option<Instant>,
     pub(super) system_copy: Option<Box<system_copy::CopySession>>,
     pub(super) recovery: Option<Box<RecoveryBinding>>,
     pub(super) wait_spec: Option<String>,
@@ -264,7 +267,7 @@ impl WorkingTurn {
     }
 
     fn needs_folder_check(&self) -> bool {
-        self.task_context.is_some() || self.launch.is_some() || self.needs_return_folder()
+        self.reminder.is_some() || self.task_context.is_some() || self.launch.is_some() || self.needs_return_folder()
     }
 
     pub(super) fn is_follow_up(&self) -> bool {
@@ -291,7 +294,15 @@ impl WorkingTurn {
                 }
                 return;
             }
-            TurnDispatch::CheckingFolder => self.dispatch = TurnDispatch::ReadyForFolderCheck,
+            TurnDispatch::CheckingFolder => {
+                if let Some(reminder) = self.reminder.as_mut()
+                    && let State::Checking(check) = reminder.state
+                    && reminder.advance(Event::Checked(check), Facts::Paused) != Effect::Defer(Facts::Paused)
+                {
+                    return;
+                }
+                self.dispatch = TurnDispatch::ReadyForFolderCheck;
+            }
             _ => {}
         }
         if let Some(session) = self.system_copy.as_mut() {
@@ -305,6 +316,9 @@ impl WorkingTurn {
     fn release_follow_up(&mut self) -> Option<u64> {
         if let TurnDispatch::HarnessStarted { waiting, .. } = &mut self.dispatch {
             return waiting.as_mut()?.release_follow_up();
+        }
+        if self.reminder.is_some() {
+            return None;
         }
         let checking = matches!(self.dispatch, TurnDispatch::CheckingFolder);
         match &mut self.task_context {
@@ -352,6 +366,8 @@ impl WorkingTurn {
             has_quotes: false,
             recovery: None,
             wait_spec: None,
+            reminder: None,
+            reminder_retry: None,
             private_input: None,
             private_outcomes: None,
             delivery: None,
@@ -597,8 +613,52 @@ enum StopUntil {
     NextTurn,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct WaitCheck {
+    pub(super) id: String,
+    pub(super) owner: crate::store::AssignedTurn,
+    pub(super) pending: Option<String>,
+    pub(super) due: Option<i64>,
+    pub(super) revision: u64,
+}
+
+impl TurnTracker {
+    pub(super) fn next_reminder_check(&mut self, run: Option<(u64, u64)>) -> Check {
+        self.next_reminder_check += 1;
+        Check {
+            generation: self.next_reminder_check,
+            run,
+        }
+    }
+
+    pub(super) fn take_admission(&mut self, thread: &str, wait: &WaitCheck) -> State {
+        self.reminder_admissions
+            .remove(thread)
+            .filter(|(saved, _)| saved == wait)
+            .map_or(State::Pending, |(_, state)| state)
+    }
+
+    pub(super) fn keep_admission(&mut self, thread: &str, wait: WaitCheck, state: State) {
+        self.reminder_admissions.insert(thread.to_owned(), (wait, state));
+    }
+
+    pub(super) fn forget_admission(&mut self, thread: &str, check: Check) {
+        if self
+            .reminder_admissions
+            .get(thread)
+            .is_some_and(|(_, state)| *state == State::Checking(check))
+        {
+            self.reminder_admissions.remove(thread);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TurnTracker {
+    next_reminder_check: u64,
+    reminder_admissions: HashMap<String, (WaitCheck, State)>,
+    #[cfg(any(test, feature = "test-support"))]
+    interrupt_reminder: bool,
     secrets: Secrets,
     queued_deliveries: HashMap<String, Box<ThreadDelivery>>,
     retired_allowances: Vec<crate::wayland::AllowanceCheck>,
@@ -3280,14 +3340,19 @@ impl Service {
         {
             ended = self.finish_waiting_prompt(thread_id, waiting.turn, crate::harness::TurnOutcome::Stopped, log);
         }
-        let Some(active) = self
-            .turns
-            .working_turn_mut(thread_id)
-            .filter(|active| requested_turn.is_none_or(|turn| active.turn == turn))
-        else {
+        let Some(active) = self.turns.working_turn_mut(thread_id) else {
             return ended;
         };
-
+        let target = requested_turn.unwrap_or(active.turn);
+        if let Some(reminder) = active.reminder.as_mut()
+            && !matches!(reminder.state, State::Ended | State::Attempted(_))
+        {
+            if reminder.advance(Event::Stop(target), Facts::Stopped) != Effect::Stop {
+                return ended;
+            }
+        } else if target != active.turn {
+            return ended;
+        }
         let stop_uncommitted_move = active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
         match &active.dispatch {
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {
@@ -4052,6 +4117,15 @@ impl Service {
         self.turns
             .working_turns()
             .filter_map(|(thread, active)| match active.dispatch {
+                TurnDispatch::ReadyForFolderCheck if active.reminder.is_some() => {
+                    let wait = self.own_turn_wait(thread)?;
+                    let retry = active
+                        .reminder_retry
+                        .and_then(|due| due.checked_duration_since(Instant::now()));
+                    retry
+                        .map(|due| wait.max(due))
+                        .or_else(|| (!wait.is_zero()).then_some(wait))
+                }
                 TurnDispatch::WaitingForReport if self.recorded().assignment_paused(thread) == Ok(false) => {
                     self.own_turn_wait(thread)
                 }
@@ -4116,6 +4190,83 @@ impl Service {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn expire_reminder_retry_for_test(&mut self, child: &str) {
+        assert!(
+            self.turns
+                .working_turn_mut(child)
+                .and_then(|active| active.reminder_retry.take())
+                .is_some()
+        );
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn interrupt_reminder_after_intent_for_test(&mut self) {
+        self.turns.interrupt_reminder = true;
+    }
+
+    pub(super) fn reminder_event(&mut self, thread: &str, turn: u64, event: Event, facts: Facts) -> Effect {
+        self.turns
+            .working_turn_mut(thread)
+            .filter(|active| active.turn == turn)
+            .and_then(|active| active.reminder.as_mut())
+            .map_or(Effect::Ignore, |reminder| reminder.advance(event, facts))
+    }
+
+    pub(super) fn reminder_blocked(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        effect: Effect,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        match effect {
+            Effect::Refuse(reason) => self.fail_turn(thread, turn, reason.message(), log),
+            Effect::Stop => self.stop_turn_work(thread, Some(turn), false, false, log),
+            Effect::Defer(reason) => {
+                if let Some(active) = self.turns.working_turn_mut(thread) {
+                    active.dispatch = TurnDispatch::ReadyForFolderCheck;
+                    if matches!(reason, Facts::Storage | Facts::Stopping) {
+                        active.reminder_retry = Some(Instant::now() + super::journal::UNSAVED_RETRY);
+                    }
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn begin_reminder_dispatch(&mut self, thread: &str, turn: u64, session: &str, log: &mut Log) -> Effect {
+        let Some(State::Preparing(check)) = self
+            .turns
+            .working_turn(thread)
+            .and_then(|active| active.reminder.as_ref())
+            .map(|reminder| reminder.state)
+        else {
+            return Effect::Ignore;
+        };
+        let facts = if self.activity_generation(thread).map(|slot| (turn, slot)) != check.run
+            || self.thread_harness(thread).and_then(|h| h.session_for_thread(thread)) != Some(session)
+        {
+            Facts::Missing
+        } else {
+            Facts::Current
+        };
+        let effect = self.reminder_event(thread, turn, Event::Prepared(check), facts);
+        if effect != Effect::SaveIntent {
+            return effect;
+        }
+        let saved = match self.record().begin_reminder_dispatch(thread, turn) {
+            Ok(true) => Facts::Current,
+            Ok(false) => Facts::Withdrawn,
+            Err(error) => {
+                store_failed(log, &error);
+                Facts::Storage
+            }
+        };
+        self.reminder_event(thread, turn, Event::Intent(check), saved)
+    }
+
     pub(super) fn send_ready_prompt(
         &mut self,
         thread_id: &str,
@@ -4123,32 +4274,39 @@ impl Service {
         tasks: Option<String>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        if self.starting_own_turn(thread_id) || self.recorded().assignment_paused(thread_id) != Ok(false) {
-            if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                active.dispatch = TurnDispatch::WaitingForReport;
+        let Some(active) = self.turns.working_turn(thread_id) else {
+            return Vec::new();
+        };
+        let turn = active.turn;
+        let reminder = active.reminder.is_some();
+        let scoped = if reminder {
+            false
+        } else {
+            if self.starting_own_turn(thread_id) || self.recorded().assignment_paused(thread_id) != Ok(false) {
+                if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.dispatch = TurnDispatch::WaitingForReport;
+                }
+                return Vec::new();
             }
-            return Vec::new();
-        }
-        let Some(turn) = self.turns.working_turn_number(thread_id) else {
-            return Vec::new();
-        };
-        let scoped = match self.recorded().goal_turn(thread_id, turn) {
-            Ok(crate::store::GoalTurn::Open) => true,
-            Ok(crate::store::GoalTurn::Unscoped) => false,
-            _ => return self.stop_turn_work(thread_id, Some(turn), false, false, log),
-        };
-        if !matches!(self.recorded().unchecked_assignment(thread_id, turn), Ok(false)) {
-            return self.fail_turn(thread_id, turn, task_failure::UNCHECKED, log);
-        }
-        if let Some(active) = self.turns.working_turn_mut(thread_id)
-            && active.delivery.is_some()
-        {
-            active.dispatch = TurnDispatch::WaitingForAuthorization {
-                session: session_id,
-                tasks,
+            let scoped = match self.recorded().goal_turn(thread_id, turn) {
+                Ok(crate::store::GoalTurn::Open) => true,
+                Ok(crate::store::GoalTurn::Unscoped) => false,
+                _ => return self.stop_turn_work(thread_id, Some(turn), false, false, log),
             };
-            return Vec::new();
-        }
+            if !matches!(self.recorded().unchecked_assignment(thread_id, turn), Ok(false)) {
+                return self.fail_turn(thread_id, turn, task_failure::UNCHECKED, log);
+            }
+            if let Some(active) = self.turns.working_turn_mut(thread_id)
+                && active.delivery.is_some()
+            {
+                active.dispatch = TurnDispatch::WaitingForAuthorization {
+                    session: session_id,
+                    tasks,
+                };
+                return Vec::new();
+            }
+            scoped
+        };
         let (
             turn,
             message,
@@ -4376,6 +4534,16 @@ impl Service {
             suggestion.start(&session_id, turn, &message, from_person);
         }
         let background = self.background_request(thread_id);
+        if reminder {
+            let effect = self.begin_reminder_dispatch(thread_id, turn, &session_id, log);
+            if effect != Effect::Send {
+                return self.reminder_blocked(thread_id, turn, effect, log);
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            if std::mem::take(&mut self.turns.interrupt_reminder) {
+                return Vec::new();
+            }
+        }
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.send_prompt(
                 thread_id,

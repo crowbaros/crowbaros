@@ -1861,6 +1861,14 @@ impl<'a> Recorded<'a> {
         self.store.request_paused(thread, turn)
     }
 
+    pub(super) fn reminder_assignment(&self, wait: &WaitRecord) -> Result<Option<AssignedTurn>, String> {
+        self.store.reminder_assignment(wait)
+    }
+
+    pub(super) fn unsent_reminders(&self) -> Result<Vec<crate::store::UnsentReminder>, String> {
+        self.store.unsent_reminders()
+    }
+
     pub(super) fn wait_paused(&self, id: &str) -> Result<bool, String> {
         self.store.wait_paused(id)
     }
@@ -3726,7 +3734,33 @@ impl<'a> Recorder<'a> {
         self.store.deliver_goal_handoff(thread, turn)
     }
 
+    pub(super) fn begin_reminder_dispatch(&mut self, thread: &str, turn: u64) -> Result<bool, String> {
+        let Some(reminder) = self
+            .turns
+            .working_prompt(thread, turn)
+            .and_then(|active| active.reminder.as_ref())
+        else {
+            return Ok(false);
+        };
+        self.store
+            .begin_reminder_dispatch(thread, turn, &reminder.owner, &reminder.wait)
+    }
+
     pub(super) fn prompt_sent(&mut self, thread: &str, turn: u64, log: &mut Log) {
+        use super::reminder::{Effect, Event, Facts, State};
+        if let Some(mut reminder) = self
+            .turns
+            .working_prompt_mut(thread, turn)
+            .and_then(|active| active.reminder.take())
+        {
+            if let State::Attempted(check) = reminder.state
+                && reminder.advance(Event::Called(check), Facts::Current) == Effect::SaveReceipt
+                && let Err(error) = self.journal.save_reminder_receipt(self.store, *reminder)
+            {
+                store_failed(log, &error);
+            }
+            return;
+        }
         if let Err(err) = self.store.prompt_sent(thread, turn) {
             store_failed(log, &err);
         }
@@ -4096,10 +4130,22 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn wait_turn_begun(&mut self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
+    pub(super) fn wait_turn_begun(
+        &mut self,
+        wait: &WaitRecord,
+        message: &str,
+        now: i64,
+        reminder: Option<&super::reminder::Reminder>,
+        folder: Option<crate::project::FolderFingerprint>,
+    ) -> Result<u64, String> {
         self.turns
             .remember_parent(&wait.thread_id, self.store.task_for_child(&wait.thread_id)?.as_ref());
-        self.store.begin_wait_turn(wait, message, now)
+        match reminder {
+            Some(reminder) => self
+                .store
+                .begin_reminder_turn(wait, message, now, &reminder.owner, folder),
+            None => self.store.begin_wait_turn(wait, message, now),
+        }
     }
 
     pub(super) fn private_input_turn_begun(

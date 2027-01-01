@@ -118,11 +118,18 @@ impl Service {
         Ok(self.instances_broadcast())
     }
 
-    pub(in crate::service) fn restore_access_choices(&mut self) {
+    pub(in crate::service) fn restore_unsent_turns(&mut self) {
+        let reminders = self.recorded().unsent_reminders();
         for (thread, turn, binding) in self.recorded().held_access().unwrap_or_default() {
+            if self.turns.has_working_turn(&thread) {
+                continue;
+            }
             let Ok(held) = serde_json::from_str::<HeldAccess>(&binding) else {
                 continue;
             };
+            if !held.from_person && reminders.is_err() {
+                continue;
+            }
             let Ok(Some(meta)) = self.recorded().meta(&thread) else {
                 continue;
             };
@@ -219,6 +226,7 @@ impl Service {
                 },
             );
         }
+        self.restore_reminders(reminders);
     }
 
     pub(in crate::service) fn answer_access(

@@ -524,6 +524,10 @@ impl Service {
     /// came. Gives what to tell who watches, and the waits whose turns are
     /// to start, in the order they are tried.
     pub(super) fn look_at_later_waits(&mut self, log: &mut Log) -> (Vec<Broadcast>, Vec<String>) {
+        self.look_at_later_waits_at(unix_now(), log)
+    }
+
+    pub(super) fn look_at_later_waits_at(&mut self, now: i64, log: &mut Log) -> (Vec<Broadcast>, Vec<String>) {
         self.load_later_waits(log);
         if self.later.live.is_empty() {
             self.sync_machine_sources();
@@ -531,7 +535,6 @@ impl Service {
         }
         self.watch_later_windows();
         let mut broadcasts = self.watch_later_machine(log);
-        let now = unix_now();
         broadcasts.extend(self.refresh_wait_clock(now, log));
         let ids: Vec<String> = self.later.live.keys().cloned().collect();
         for id in ids {
@@ -757,7 +760,7 @@ impl Service {
                 .is_ok()
     }
 
-    fn retry_wait_after_error(&mut self, id: &str, err: &str, log: &mut Log) {
+    pub(super) fn retry_wait_after_error(&mut self, id: &str, err: &str, log: &mut Log) {
         store_failed(log, err);
         self.delay_wait_start(id);
     }

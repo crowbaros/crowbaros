@@ -1,7 +1,11 @@
 use super::*;
 
+const NOTE: &str = "Check the chapter.";
+const UNCERTAIN: &str = "Lever couldn’t confirm whether this reminder was sent. It won’t be sent again automatically.";
+
 fn crash(mut plan: Plan) -> Plan {
-    let pair = &mut plan.working.pair;
+    let mut pair = plan.working.pair;
+    drop(pair.service);
     let store = Store::open(std::path::Path::new(pair.db.path().unwrap()), unix_now()).unwrap();
     pair.harness = FakeHarnessHandle::new(full_capabilities());
     pair.service = serve_fleet(
@@ -12,37 +16,450 @@ fn crash(mut plan: Plan) -> Plan {
         &pair._dir.0,
         &mut pair.log,
     );
+    plan.working.pair = pair;
     plan
+}
+
+fn recipients(plan: &Plan) -> Vec<(String, u64)> {
+    plan.working
+        .pair
+        .harness
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::SendPrompt {
+                thread_id, turn, text, ..
+            } if text.contains(NOTE) => Some((thread_id, turn)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Delivery {
+    Unsent,
+    Uncertain,
+    Recorded,
+}
+use Delivery::{Recorded, Uncertain, Unsent};
+
+fn evidence(plan: &Plan, child: &str, delivery: Delivery) {
+    let pair = &plan.working.pair;
+    assert_eq!(pair.count("waits"), 0);
+    assert_eq!(pair.count("turns WHERE origin='wait'"), 1);
+    let saved = pair
+        .db
+        .query_row(
+            "SELECT a.attempted,t.prompted FROM turns t JOIN reminder_attempts a ON a.turn=t.id
+             JOIN task_input_turns i ON i.turn=t.id AND i.task=a.task
+             WHERE t.thread_id=?1 AND t.turn_number=2 AND a.assigned=1 AND t.origin='wait'
+               AND t.message LIKE '%' || a.wait_id || '%'",
+            [child],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(saved, (delivery != Unsent, delivery == Recorded));
+}
+
+fn survives(mut plan: Plan, child: &str, state: &str, delivery: Delivery) {
+    for _ in 0..2 {
+        plan = crash(plan);
+        plan.wake();
+        assert!(recipients(&plan).is_empty());
+        evidence(&plan, child, delivery);
+        assert_eq!(plan.working.turn_state(child, 2), state);
+        let history = by_person(&mut plan.working.pair, &json!({"op":"resume","thread":child}));
+        let turn = &history["turns"][1];
+        assert_eq!(turn["state"], state, "{history}");
+        assert_eq!(
+            turn["notes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|note| note["text"] == UNCERTAIN)
+                .count(),
+            usize::from(delivery == Uncertain)
+        );
+    }
+}
+
+fn sent(plan: &mut Plan, child: &str) {
+    assert!(plan.working.prompt_in(child, 2).unwrap().contains(NOTE));
+    assert_eq!(recipients(plan), [(child.to_owned(), 2)]);
+    evidence(plan, child, Recorded);
+}
+
+fn drive(plan: &mut Plan, what: &str, mut done: impl FnMut(&mut Plan) -> bool) {
+    let deadline = Instant::now() + LIMIT;
+    while !done(plan) {
+        assert!(Instant::now() < deadline, "{what}: {}", plan.states());
+        plan.wake();
+        std::thread::yield_now();
+    }
+}
+
+fn hold(plan: &mut Plan, child: &str) -> impl FnMut(&mut Plan) + use<> {
+    let mut response = None;
+    drive(plan, "the reminder reaches the prompt folder check", |plan| {
+        response = plan.working.pair.service.hold_reminder_check_for_test(child);
+        response.is_some()
+    });
+    let mut response = response.unwrap();
+    move |plan| {
+        let pair = &mut plan.working.pair;
+        response(&mut pair.service, &mut pair.log);
+    }
+}
+
+fn due(plan: &mut Plan, child: &str) {
+    set_reminder(plan, child);
+    plan.working.finishes(child, 1);
+    let pair = &mut plan.working.pair;
+    let at: i64 = pair
+        .db
+        .query_row("SELECT next_at FROM waits WHERE thread_id=?1", [child], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    pair.service.check_wait_clock_for_test(at - 1, &mut pair.log);
+    assert_eq!(pair.count("waits WHERE pending IS NOT NULL"), 0);
+    pair.service.check_wait_clock_for_test(at, &mut pair.log);
+    assert_eq!(pair.count("waits WHERE pending IS NOT NULL"), 1);
+}
+
+fn checking() -> (Plan, String, impl FnMut(&mut Plan)) {
+    let (mut plan, _, child) = nested_group();
+    due(&mut plan, &child);
+    let check = hold(&mut plan, &child);
+    (plan, child, check)
+}
+
+#[test]
+fn advancing_the_parent_rechecks_the_same_assignment_and_sends_once() {
+    for personal in [false, true] {
+        let (mut plan, middle, child) = nested_group();
+        due(&mut plan, &child);
+        let mut first = hold(&mut plan, &child);
+        plan.working.finishes(&middle, 1);
+        assert!(plan.working.prompt_in(&middle, 2).unwrap().contains("Answer 1"));
+        assert_eq!(plan.row(0)["child"]["turn"], 2);
+        if personal {
+            plan.working.finishes(&middle, 2);
+            plan.working.follows_up(&middle, 3);
+        }
+        first(&mut plan);
+        let mut next = hold(&mut plan, &child);
+        first(&mut plan);
+        assert!(recipients(&plan).is_empty());
+        evidence(&plan, &child, Unsent);
+        next(&mut plan);
+        next(&mut plan);
+        sent(&mut plan, &child);
+        survives(plan, &child, "interrupted", Recorded);
+    }
+}
+
+#[test]
+fn a_check_from_before_pause_cannot_release_a_new_check_on_the_same_turn() {
+    let (mut plan, child, mut old) = checking();
+    change(&mut plan, "pause-group");
+    old(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    change(&mut plan, "resume-group");
+    let mut new = hold(&mut plan, &child);
+    old(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    new(&mut plan);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn a_replacement_or_revocation_refuses_the_original_turn() {
+    for change in ["revoke", "revoke-at-restart", "rebind", "replace"] {
+        let mut plan = Plan::new(FULL, "group", &[assign("opencode")]);
+        let middle = plan.child(0).unwrap();
+        plan.working.opens(&middle, 1, MODEL);
+        let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
+        due(&mut plan, &child);
+        let mut finish = hold(&mut plan, &child);
+        let original = plan.working.task_id(&child);
+        let replacement = match change {
+            "rebind" => {
+                let pair = &plan.working.pair;
+                assert_eq!(
+                    pair.db
+                        .execute(
+                            "UPDATE tasks SET child_thread=?1 WHERE id=?2",
+                            [&pair.target, &original]
+                        )
+                        .unwrap(),
+                    1
+                );
+                None
+            }
+            "replace" => {
+                let (other, _) = plan.working.child_of(&middle, "replacement", &assign("fake"));
+                assert_eq!(
+                    plan.working
+                        .pair
+                        .db
+                        .execute("UPDATE tasks SET replaced_turn=1 WHERE id=?1", [&original])
+                        .unwrap(),
+                    1
+                );
+                Some(plan.working.task_id(&other))
+            }
+            _ => {
+                if change == "revoke-at-restart" {
+                    plan = crash(plan);
+                }
+                revoke_middle(&mut plan);
+                None
+            }
+        };
+        if change == "revoke-at-restart" {
+            open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        } else {
+            finish(&mut plan);
+            finish(&mut plan);
+        }
+        assert!(plan.working.prompt_in(&child, 2).is_none(), "{change}");
+        assert!(recipients(&plan).is_empty());
+        let reason = plan
+            .working
+            .text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &child);
+        assert_eq!(
+            reason, "The assignment or its access changed. Nothing was sent.",
+            "{change}"
+        );
+        if let Some(replacement) = replacement {
+            assert_eq!(
+                plan.working.text(
+                    "SELECT state FROM tasks WHERE id=?1 AND starts=1 AND replaced_turn IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||?1)",
+                    &replacement
+                ),
+                "working"
+            );
+        }
+        survives(plan, &child, "failed", Unsent);
+    }
+}
+
+#[test]
+fn only_stop_for_the_current_run_blocks_the_reminder() {
+    for turn in [1, 2] {
+        let (mut plan, child, mut finish) = checking();
+        let reply = by_person(&mut plan.working.pair, &json!({"op":"stop","thread":child,"turn":turn}));
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        finish(&mut plan);
+        finish(&mut plan);
+        if turn == 1 {
+            sent(&mut plan, &child);
+        } else {
+            assert!(recipients(&plan).is_empty());
+            assert_eq!(plan.working.turn_state(&child, 2), "stopped");
+            survives(plan, &child, "stopped", Unsent);
+        }
+    }
 }
 
 #[test]
 fn restart_during_the_folder_check_rechecks_the_same_turn() {
+    for graceful in [false, true] {
+        let (mut plan, child, _held) = checking();
+        assert!(recipients(&plan).is_empty());
+        for _ in 0..2 {
+            plan = if graceful { waiting::again(plan) } else { crash(plan) };
+            assert_eq!(plan.working.turn_state(&child, 2), "working");
+            evidence(&plan, &child, Unsent);
+        }
+        open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        sent(&mut plan, &child);
+    }
+}
+
+#[test]
+fn restart_after_intent_before_the_call_is_uncertain() {
+    let (mut plan, child, mut check) = checking();
+    plan.working.pair.service.interrupt_reminder_after_intent_for_test();
+    check(&mut plan);
+    evidence(&plan, &child, Uncertain);
+    assert!(recipients(&plan).is_empty());
+    survives(plan, &child, "interrupted", Uncertain);
+}
+
+fn fail_write(plan: &Plan, operation: &str) {
+    plan.working
+        .pair
+        .db
+        .execute_batch(&format!(
+            "CREATE TRIGGER fail_reminder BEFORE {operation}
+             BEGIN SELECT RAISE(ABORT,'reminder write fault'); END;"
+        ))
+        .unwrap();
+}
+
+fn restore_writes(plan: &Plan) {
+    plan.working
+        .pair
+        .db
+        .execute_batch("DROP TRIGGER fail_reminder")
+        .unwrap();
+}
+
+#[test]
+fn a_failed_claim_leaves_the_same_occurrence_pending() {
     let (mut plan, _, child) = nested_group();
-    let _held = hold_nested_reminder(&mut plan, &child);
-    assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
-    let mut plan = crash(plan);
-    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    due(&mut plan, &child);
+    let mut admission = None;
+    drive(&mut plan, "the pending wait reaches its admission check", |p| {
+        admission = p.working.pair.service.hold_reminder_admission_for_test(&child);
+        admission.is_some()
+    });
+    let pending = "SELECT id FROM waits WHERE thread_id=?1 AND pending IS NOT NULL";
+    let wait = plan.working.text(pending, &child);
+    assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+    fail_write(&plan, "INSERT ON reminder_attempts");
+    admission.unwrap()(&mut plan.working.pair.service);
+    let log = plan.working.pair._dir.0.join("lever.log");
+    drive(&mut plan, "the claim write fails", |_| {
+        std::fs::read_to_string(&log).unwrap().contains("reminder write fault")
+    });
+    assert_eq!(plan.working.text(pending, &child), wait);
+    assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+    assert!(recipients(&plan).is_empty());
+    restore_writes(&plan);
+    plan = crash(plan);
+    drive(&mut plan, "the pending wait starts a turn", |p| {
+        p.working.pair.count("turns WHERE origin='wait'") == 1
+    });
     open_on(&mut plan.working, &child, &child, FULL, MODEL);
-    assert!(plan.working.prompt_in(&child, 2).unwrap().contains("Check the chapter."));
-    assert_eq!(continuations::follow_up_prompts(&plan, &child), 1);
+    sent(&mut plan, &child);
+}
+
+#[test]
+fn a_failed_intent_defers_the_call_until_a_fresh_check() {
+    let (mut plan, child, mut check) = checking();
+    fail_write(&plan, "UPDATE OF attempted ON reminder_attempts WHEN NEW.attempted");
+    check(&mut plan);
+    assert!(
+        std::fs::read_to_string(plan.working.pair._dir.0.join("lever.log"))
+            .unwrap()
+            .contains("reminder write fault")
+    );
+    evidence(&plan, &child, Unsent);
+    assert!(recipients(&plan).is_empty());
+    restore_writes(&plan);
+    plan.working.pair.service.expire_reminder_retry_for_test(&child);
+    let mut retry = hold(&mut plan, &child);
+    check(&mut plan);
+    assert!(recipients(&plan).is_empty());
+    retry(&mut plan);
+    sent(&mut plan, &child);
 }
 
 #[test]
 fn restart_after_a_failed_receipt_shows_uncertainty_without_replaying() {
-    let (mut plan, _, child) = nested_group();
-    let release = hold_nested_reminder(&mut plan, &child);
-    let pair = &mut plan.working.pair;
-    pair.db.execute_batch(
-        "CREATE TRIGGER fail_receipt BEFORE UPDATE OF prompted ON turns
-         WHEN NEW.origin='wait' AND NEW.prompted BEGIN SELECT RAISE(ABORT,'receipt'); END;",
-    ).unwrap();
-    release(&mut pair.service);
-    assert!(plan.working.prompt_in(&child, 2).is_some());
-    assert_eq!(continuations::follow_up_prompts(&plan, &child), 1);
-    assert_eq!(plan.working.pair.count("turns WHERE origin='wait' AND prompted"), 0);
-    let mut plan = crash(plan);
-    plan.rest();
-    assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
-    let reason = plan.working.text("SELECT coalesce(error,'') FROM turns WHERE thread_id=?1 AND turn_number=2", &child);
-    assert!(reason.contains("couldn’t confirm"), "{reason}");
+    for recover in ["restart", "stop", "retry"] {
+        let (mut plan, child, mut check) = checking();
+        fail_write(
+            &plan,
+            "UPDATE OF prompted ON turns WHEN NEW.origin='wait' AND NEW.prompted",
+        );
+        check(&mut plan);
+        check(&mut plan);
+        assert_eq!(recipients(&plan), [(child.clone(), 2)]);
+        evidence(&plan, &child, Uncertain);
+        if recover == "stop" {
+            let stop = json!({"op":"stop","thread":child,"turn":2});
+            assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+            plan.working.stops(&child, 2);
+        }
+        restore_writes(&plan);
+        if recover == "retry" {
+            drive(&mut plan, "the receipt alone is saved", |p| {
+                p.working.pair.count("turns WHERE origin='wait' AND prompted") == 1
+            });
+            sent(&mut plan, &child);
+        }
+        let state = if recover == "stop" { "stopped" } else { "interrupted" };
+        survives(
+            plan,
+            &child,
+            state,
+            if recover == "retry" { Recorded } else { Uncertain },
+        );
+    }
+}
+
+#[test]
+fn a_failed_terminal_write_requires_a_durable_stop_before_acknowledgement() {
+    for saved in [false, true] {
+        let (mut plan, child, mut finish) = checking();
+        fail_write(
+            &plan,
+            "UPDATE OF state ON turns WHEN NEW.origin='wait' AND NEW.state='stopped'",
+        );
+        if !saved {
+            plan.working
+                .pair
+                .db
+                .execute_batch(
+                    "CREATE TRIGGER block_stop BEFORE INSERT ON meta WHEN NEW.key GLOB 'stopping_turn:*'
+                     BEGIN SELECT RAISE(ABORT,'stop write fault'); END;",
+                )
+                .unwrap();
+        }
+        let reply = by_person(&mut plan.working.pair, &json!({"op":"stop","thread":child,"turn":2}));
+        if saved {
+            assert_eq!(reply["reply"], "ok", "{reply}");
+        } else {
+            assert_eq!(reply["code"], "storage-error", "{reply}");
+        }
+        assert_eq!(
+            plan.working.pair.count("meta WHERE key GLOB 'stopping_turn:*'"),
+            i64::from(saved)
+        );
+        finish(&mut plan);
+        assert!(recipients(&plan).is_empty());
+        restore_writes(&plan);
+        if !saved {
+            plan.working.pair.db.execute_batch("DROP TRIGGER block_stop").unwrap();
+            drive(&mut plan, "the pending Stop commits", |p| {
+                p.working.turn_state(&child, 2) == "stopped"
+            });
+            assert!(recipients(&plan).is_empty());
+        }
+        survives(plan, &child, "stopped", Unsent);
+    }
+}
+
+#[test]
+fn missing_evidence_and_timeout_leave_distinct_reasons() {
+    for timeout in [false, true] {
+        let (mut plan, child, mut finish) = checking();
+        let pair = &mut plan.working.pair;
+        let reason = if timeout {
+            pair.service.expire_project_checks_for_test();
+            "in time"
+        } else {
+            let folder = pair._dir.0.join("other");
+            std::fs::create_dir(&folder).unwrap();
+            let rules = json!({"op":"set-project-delegation","expected":[],
+                "projects":[{"folder":folder,"allowed":["fake"]}]});
+            assert_eq!(by_person(pair, &rules)["reply"], "ok");
+            std::fs::rename(&folder, pair._dir.0.join("away")).unwrap();
+            finish(&mut plan);
+            "couldn’t verify"
+        };
+        assert!(plan.working.prompt_in(&child, 2).is_none());
+        finish(&mut plan);
+        let error = plan
+            .working
+            .text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", &child);
+        assert!(error.contains(reason), "{error}");
+        assert!(recipients(&plan).is_empty());
+        survives(plan, &child, "failed", Unsent);
+    }
 }

@@ -331,6 +331,33 @@ impl Service {
         self.check_prompt_folders(log).into_iter().map(Into::into).collect()
     }
 
+    pub fn check_wait_clock_for_test(&mut self, now: i64, log: &mut Log) {
+        let (events, _) = self.look_at_later_waits_at(now, log);
+        self.defer_broadcasts(events);
+    }
+
+    pub fn hold_reminder_check_for_test(&mut self, thread: &str) -> Option<impl FnMut(&mut Self, &mut Log) + use<>> {
+        let (
+            instances::ProjectCheck::Prompt {
+                child,
+                turn,
+                folders,
+                reminder: Some(check),
+                ..
+            },
+            result,
+            mut retire,
+        ) = self.hold_reminder_result_for_test(thread)?
+        else {
+            return None;
+        };
+        Some(move |service: &mut Self, log: &mut Log| {
+            retire(service);
+            let events = service.checked_reminder(&child, turn, check, &folders, &result, log);
+            service.defer_broadcasts(events);
+        })
+    }
+
     pub fn expire_project_checks_for_test(&mut self) {
         self.expire_pending_project_checks_for_test();
     }

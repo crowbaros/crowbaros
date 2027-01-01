@@ -3,6 +3,7 @@
 //! overlaid onto `list`/`resume` reads so peers never observe stale `working`
 //! or `waiting` state.
 
+use super::reminder::{Effect, Event, Facts, Reminder, State};
 use super::wire::unix_now;
 use crate::store::{
     GroupStop, InputOwner, Store, SubagentRecord, TaskReturn, TaskStop, ThreadRecord, ThreadSummary, answer_questions,
@@ -145,6 +146,7 @@ impl PendingStop {
 
 #[derive(Default)]
 pub(super) struct WriteBehindJournal {
+    receipts: Vec<Reminder>,
     /// Ends the database did not take, tried again on each wake.
     unsaved_endings: Vec<Ending>,
     incomplete_turns: BTreeSet<(String, u64)>,
@@ -179,7 +181,8 @@ impl WriteBehindJournal {
     }
 
     pub(super) fn retry_wait(&self) -> Option<Duration> {
-        (!self.unsaved_endings.is_empty()
+        (!self.receipts.is_empty()
+            || !self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
             || !self.unsaved_request_ends.is_empty()
             || !self.unsaved_ask_ends.is_empty()
@@ -565,7 +568,22 @@ impl WriteBehindJournal {
         result
     }
 
+    pub(super) fn save_reminder_receipt(&mut self, store: &Store, mut reminder: Reminder) -> Result<(), String> {
+        let State::Recording(check) = reminder.state else {
+            return Ok(());
+        };
+        let Some((turn, _)) = check.run else { return Ok(()) };
+        let saved = store.reminder_receipt(&reminder.owner.child.thread, turn, &reminder.owner, &reminder.wait);
+        if reminder.advance(Event::Receipt(check, saved.is_ok()), Facts::Current) == Effect::RetryReceipt {
+            self.receipts.push(reminder);
+        }
+        saved
+    }
+
     pub(super) fn flush(&mut self, store: &Store) {
+        for reminder in std::mem::take(&mut self.receipts) {
+            let _ = self.save_reminder_receipt(store, reminder);
+        }
         let now = unix_now();
         self.unsaved_ask_ends.retain(|id| store.forget_root_ask(id).is_err());
         self.unsaved_request_ends.retain(|end| {

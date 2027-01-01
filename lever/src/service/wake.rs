@@ -196,6 +196,12 @@ impl Service {
     /// did not, stops harnesses whose environment changed once idle, and stops
     /// any harness that has been idle for its timeout.
     pub(super) fn wake(&mut self, log: &mut Log) -> wire::Effects {
+        if self
+            .reminder_restore_due()
+            .is_some_and(|due| due <= std::time::Instant::now())
+        {
+            self.restore_unsent_turns();
+        }
         self.record().save_due_text(log);
         let mut effects = wire::Effects {
             broadcasts: self.peers.take_broadcasts(),
@@ -528,11 +534,16 @@ impl Service {
                     self.checked_group_resume(peer, *resume, folders, result)
                 }
                 ProjectCheck::Prompt {
-                    child, turn, folders, ..
+                    child,
+                    turn,
+                    folders,
+                    reminder,
+                    ..
                 } => {
-                    effects
-                        .broadcasts
-                        .extend(self.checked_task_prompt(&child, turn, &folders, &result, log));
+                    effects.broadcasts.extend(match reminder {
+                        Some(check) => self.checked_reminder(&child, turn, check, &folders, &result, log),
+                        None => self.checked_task_prompt(&child, turn, &folders, &result, log),
+                    });
                     continue;
                 }
                 ProjectCheck::Targets {
