@@ -85,7 +85,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 unicase = "2.10"
 url = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-zbus = { version = "5.19.2", default-features = false, features = ["blocking-api"] }
+zbus = { version = "5.19.3", default-features = false, features = ["blocking-api"] }
 zvariant = "5.15.2"
 
 [patch.crates-io]
