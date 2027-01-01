@@ -204,7 +204,19 @@ impl Service {
             active.user_images = message.images;
             active.user_documents = message.documents;
             active.delegate = message.delegate;
-            if !active.harness_command
+            let retired = reminders.as_ref().is_ok_and(|claims| {
+                claims
+                    .iter()
+                    .any(|claim| claim.retired && claim.turn == turn && claim.owner.child.thread == thread)
+            });
+            if retired {
+                if self
+                    .restore_reminder_history(&thread, &mut active, &meta.harness_name)
+                    .is_err()
+                {
+                    continue;
+                }
+            } else if !active.harness_command
                 && let Some((kind, from)) = history_source(
                     meta.effective_handoff_kind(),
                     meta.handoff_from_harness.as_deref(),

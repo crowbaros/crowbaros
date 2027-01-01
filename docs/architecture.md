@@ -4216,8 +4216,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   unsent turn. Save the harness instance on the claim, mark the handoff
   and clear the old session in one transaction. Verify all three writes.
   Rebuild the thread history for the new session, including when Lever
-  restarts again before sending. A failed read can retry. The intent
-  write requires that same instance and the matching history handoff.
+  restarts again before sending. A failed history read leaves the claim
+  available for retry, including while the person chooses access. The
+  intent write requires that same instance and the matching handoff.
   Never resume the session with scheduled jobs.
 
   Check pending Stops against the owners of the wait even

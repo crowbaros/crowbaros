@@ -200,12 +200,7 @@ impl Service {
     /// did not, stops harnesses whose environment changed once idle, and stops
     /// any harness that has been idle for its timeout.
     pub(super) fn wake(&mut self, log: &mut Log) -> wire::Effects {
-        if self
-            .reminder_restore_due()
-            .is_some_and(|due| due <= std::time::Instant::now())
-        {
-            self.restore_unsent_turns();
-        }
+        self.restore_due_reminders(std::time::Instant::now());
         self.record().save_due_text(log);
         let mut effects = wire::Effects {
             broadcasts: self.peers.take_broadcasts(),

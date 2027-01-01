@@ -27,7 +27,7 @@ reopening the same database. A call says nothing about what a provider did.
 | Stop covers this run | Block delivery even while saving Stop. Acknowledge only a saved Stop. Retain the stopped reason. Stop for an earlier run leaves this one alone. |
 | A final guard defers or refuses, or saving intent fails | No prompt, no receipt and no new event baseline for the turn. Context usage stays fresh. If SQLite skips the write on an eligible turn, check again before sending. |
 | Restart before intent | Recheck the same unsent turn. With successful checks and writes it reaches the original teammate once. |
-| A scheduled job retires the session after claim | Keep the original turn for the attached or independent teammate. Require fresh checks and history on the same harness, even after another restart. Roll back an incomplete retirement. Retry a failed history read. A changed or cleared handoff cannot release the prompt. |
+| A scheduled job retires the session after claim | Keep the original turn for the attached or independent teammate. Require fresh checks and history on the same harness, even after another restart. Roll back an incomplete retirement. Retry a failed history read even while the person chooses access. A changed or cleared handoff cannot release the prompt. |
 | Restart after intent, before or after the call, without a receipt | Show that delivery is uncertain, even if the turn was stopped. Never send it again automatically. |
 | The call returns but saving the receipt fails | While running, retry the receipt alone. A recorded send stays recorded. |
 

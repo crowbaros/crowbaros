@@ -538,7 +538,9 @@ impl Service {
     }
 
     pub fn start_again_after(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {
-        broadcasts(self.start_again(std::time::Instant::now() + elapsed, log))
+        let now = std::time::Instant::now() + elapsed;
+        self.restore_due_reminders(now);
+        broadcasts(self.start_again(now, log))
     }
 
     pub fn advance_waiting_tasks_after(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {

@@ -299,8 +299,25 @@ impl Service {
         }
     }
 
-    pub(in crate::service) fn reminder_restore_due(&self) -> Option<Instant> {
-        self.turns.task_starts.restore_reminders
+    pub(in crate::service) fn restore_due_reminders(&mut self, now: Instant) {
+        if self.turns.task_starts.restore_reminders.is_some_and(|due| due <= now) {
+            self.restore_unsent_turns();
+        }
+    }
+
+    pub(in crate::service) fn restore_reminder_history(
+        &self,
+        thread: &str,
+        active: &mut WorkingTurn,
+        harness: &str,
+    ) -> Result<(), String> {
+        let reason = crate::handoff::HandoffReason::Harness {
+            from_harness: harness,
+            to_harness: harness,
+        };
+        active.handoff_prompt = self.handoff_history(thread, active.turn, reason)?;
+        active.handoff_pending = active.handoff_prompt.is_some();
+        Ok(())
     }
 
     pub(in crate::service) fn restore_reminders(&mut self, saved: Result<Vec<crate::store::UnsentReminder>, String>) {
@@ -324,17 +341,13 @@ impl Service {
                     continue;
                 }
                 let mut active = WorkingTurn::harness(turn, meta.clone(), TurnDispatch::WaitingToStartAgain { due });
-                if saved.retired {
-                    let reason = crate::handoff::HandoffReason::Harness {
-                        from_harness: &meta.harness_name,
-                        to_harness: &meta.harness_name,
-                    };
-                    let Ok(history) = self.handoff_history(&thread, turn, reason) else {
-                        self.turns.task_starts.restore_reminders = retry;
-                        continue;
-                    };
-                    active.handoff_pending = history.is_some();
-                    active.handoff_prompt = history;
+                if saved.retired
+                    && self
+                        .restore_reminder_history(&thread, &mut active, &meta.harness_name)
+                        .is_err()
+                {
+                    self.turns.task_starts.restore_reminders = retry;
+                    continue;
                 }
                 active.message = saved.message;
                 active.desired_model = meta.model;
