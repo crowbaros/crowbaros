@@ -1884,14 +1884,15 @@ impl Store {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| "could not encode message sender")?;
-        let input: Option<i64> = self
+        let (input, return_from): (Option<i64>, Option<i64>) = self
             .conn
             .query_row(
                 "UPDATE turns SET sent_by=coalesce(?1,(SELECT sent_by FROM queued WHERE id=?2)),
                 sent_input=coalesce(?7,(SELECT sent_input FROM queued WHERE id=?2)),
                 sender=coalesce(?3,(SELECT sender FROM queued WHERE id=?2),
                     (SELECT sender FROM turns WHERE thread_id=?4 AND turn_number=?6))
-             WHERE thread_id=?4 AND turn_number=?5 RETURNING sent_input",
+             WHERE thread_id=?4 AND turn_number=?5 RETURNING sent_input,
+                (SELECT return_from FROM queued WHERE id=?2 AND thread_id=?4)",
                 params![
                     sent_by.map(|source| source.turn_id),
                     queued,
@@ -1901,9 +1902,13 @@ impl Store {
                     retry.map(|n| n as i64),
                     sent_by.and_then(|source| source.input).map(|input| input.0)
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(|e| format!("could not save who sent the message: {e}"))?;
+        if let Some(source) = return_from {
+            let assigned = self.input_assignment(thread, turn)?.is_some();
+            self.inherit_wait_origin(thread, turn, source as u64, assigned)?;
+        }
         if let Some(input) = input {
             self.check_message_notes(thread, NoteInput(input))?;
             self.inherit_goal_notes(input, thread, turn)?;
@@ -2609,20 +2614,24 @@ impl Store {
             source,
             TurnContextSource::Report(_) | TurnContextSource::PrivateInput(_)
         ) {
-            self.conn
-                .query_row(
-                    "UPDATE turns SET wait_origin=(
-                         SELECT CASE WHEN origin IN ('harness','private-input') THEN wait_origin
-                                     WHEN ?4 OR (sent_by IS NULL AND continues IS NULL AND
-                                          (origin IN ('wait','task-result') OR (origin IS NULL AND from_person)))
-                                     THEN turn_number END
-                         FROM turns WHERE thread_id=?1 AND turn_number=?3)
-                     WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
-                    params![thread, turn as i64, original as i64, assigned.is_some()],
-                    |_| Ok(()),
-                )
-                .map_err(|e| format!("could not save the turn’s origin: {e}"))?;
+            self.inherit_wait_origin(thread, turn, original, assigned.is_some())?;
         }
         self.inherit_goal(thread, turn, original)
+    }
+
+    fn inherit_wait_origin(&self, thread: &str, turn: u64, source: u64, assigned: bool) -> Result<(), String> {
+        self.conn
+            .query_row(
+                "UPDATE turns SET wait_origin=(
+                     SELECT CASE WHEN inherits_origin THEN wait_origin
+                                 WHEN ?4 OR (sent_by IS NULL AND continues IS NULL AND
+                                      (origin IN ('wait','task-result') OR (origin IS NULL AND from_person)))
+                                 THEN turn_number END
+                     FROM wait_callers WHERE thread_id=?1 AND turn_number=?3)
+                 WHERE thread_id=?1 AND turn_number=?2 RETURNING id",
+                params![thread, turn as i64, source as i64, assigned],
+                |_| Ok(()),
+            )
+            .map_err(|e| format!("could not save the turn’s origin: {e}"))
     }
 }

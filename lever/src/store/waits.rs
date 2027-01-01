@@ -138,10 +138,10 @@ impl Store {
         let assigned = self.input_assignment(thread, turn)?.map(|turn| turn as i64);
         self.conn
             .prepare_cached(
-                "SELECT min(t.id) FROM turns c
+                "SELECT min(t.id) FROM wait_callers c
                  LEFT JOIN promotions p ON p.child_thread=c.thread_id
                  LEFT JOIN tasks t ON t.child_thread=c.thread_id AND p.child_thread IS NULL
-                   AND (t.child_turn=?3 OR (c.wait_origin IS NULL AND c.origin IN ('harness','private-input')))
+                   AND (t.child_turn=?3 OR (c.inherits_origin AND c.wait_origin IS NULL))
                  WHERE c.thread_id=?1 AND c.turn_number=?2
                    AND (t.id IS NOT NULL OR p.child_thread IS NOT NULL
                         OR (?3 IS NULL AND c.origin IS NOT 'assignment' AND c.continues IS NULL))

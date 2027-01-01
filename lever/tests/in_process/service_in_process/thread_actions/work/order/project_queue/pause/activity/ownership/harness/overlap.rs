@@ -136,15 +136,8 @@ fn an_event_wait_after_two_assignments_needs_a_verified_source() {
 }
 
 fn wait_owner(plan: &Plan) -> Option<String> {
-    plan.working
-        .pair
-        .db
-        .query_row(
-            "SELECT (SELECT value FROM meta WHERE key GLOB 'wait_source:*')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
+    let sql = "SELECT (SELECT value FROM meta WHERE key GLOB 'wait_source:*')";
+    plan.working.pair.db.query_row(sql, [], |row| row.get(0)).unwrap()
 }
 
 #[test]
@@ -197,6 +190,40 @@ fn a_personal_report_can_schedule_before_or_during_an_assignment_continuation() 
 }
 
 #[test]
+fn a_report_after_a_personal_desktop_answer_keeps_its_timer_and_event() {
+    for resumed in [false, true] {
+        let (mut plan, middle, child) = direct_turn_between_reports();
+        decline_desktop_ask(&mut plan, &middle, 2);
+        plan.working.finishes(&middle, 2);
+        assert!(plan.working.prompt_in(&middle, 3).is_some());
+        check_personal_report(plan, &middle, &child, 3, resumed);
+    }
+}
+
+fn decline_desktop_ask(plan: &mut Plan, thread: &str, turn: u64) {
+    park_desktop_ask(plan, thread).send(Answer::No).unwrap();
+    let queued = format!("queued WHERE state='queued' AND return_from={turn}");
+    plan.until("the desktop answer is queued", |p| p.working.pair.count(&queued) == 1);
+}
+
+#[test]
+fn a_desktop_answer_cannot_give_a_callback_permission_to_schedule() {
+    let (mut plan, child) = unpaused_command();
+    plan.working.follows_up(&child, 2);
+    plan.working.finishes(&child, 2);
+    plan.working.pair.harness.push_event(HarnessEvent::OwnTurnBegan {
+        thread_id: child.clone(),
+        message: String::new(),
+        source: crowbar_lever::harness::OwnTurnSource::Callback,
+    });
+    plan.rest();
+    decline_desktop_ask(&mut plan, &child, 3);
+    finish_report(&mut plan, &child, 3, "done");
+    assert!(plan.working.prompt_in(&child, 4).is_some());
+    check_assignment_report(plan, &child, 4);
+}
+
+#[test]
 fn returning_held_results_keeps_the_interrupted_assignment_for_waits() {
     let (mut plan, middle, child) = nested_group();
     plan.working.breaks_off(&middle, 1);
@@ -208,16 +235,19 @@ fn returning_held_results_keeps_the_interrupted_assignment_for_waits() {
         "revision":row["recovery"]["revision"],"action":{"kind":"return-results"}});
     let reply = by_person(&mut plan.working.pair, &recover);
     assert_eq!(reply["reply"], "ok", "{reply}");
-    plan.until("the held result starts a turn", |p| {
-        p.working.pair.count("turns WHERE origin='task-result' AND state='working'") == 1
-    });
+    let result = "turns WHERE origin='task-result' AND state='working'";
+    plan.until("the held result starts a turn", |p| p.working.pair.count(result) == 1);
     plan.working.opens(&middle, 2, MODEL);
-    let session = plan.working.turn_to(&middle);
+    check_assignment_report(plan, &middle, 2);
+}
+
+fn check_assignment_report(mut plan: Plan, child: &str, turn: u64) {
+    let session = plan.working.turn_to(child);
     cannot_schedule(&mut plan.working, &session);
-    finish_unpaused_command(&mut plan, &middle, 2);
-    start_report(&mut plan, &middle, 2);
+    finish_unpaused_command(&mut plan, child, turn);
+    start_report(&mut plan, child, turn);
     cannot_schedule(&mut plan.working, &session);
-    plan.working.wait_for_notification(&middle, "Check the chapter.", true);
+    plan.working.wait_for_notification(child, "Check the chapter.", true);
     let plan = waiting::again(plan);
     assert_eq!(wait_owner(&plan).as_ref(), Some(&plan.ids[0]));
     assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 0);

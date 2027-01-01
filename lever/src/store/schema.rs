@@ -238,6 +238,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP VIEW suppressed_groups_to_refresh AS
          SELECT id FROM task_groups WHERE report_only_stop
              OR within_task IS NOT NULL AND delivery='suppressed' AND NOT stopped;
+         CREATE TEMP VIEW wait_callers AS
+         SELECT id,thread_id,turn_number,origin,continues,sent_by,from_person,wait_origin,
+             origin IN ('harness','private-input') OR
+             (origin IS NULL AND NOT from_person AND sent_by IS NULL AND continues IS NULL) AS inherits_origin
+         FROM turns;
          CREATE TEMP VIEW assignment_waits AS
          SELECT w.id,w.thread_id,t.id AS task,t.group_id,t.child_turn,w.held,w.pending IS NOT NULL AS due
          FROM waits w JOIN meta m ON m.key='wait_source:'||w.id
