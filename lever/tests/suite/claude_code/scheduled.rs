@@ -153,6 +153,26 @@ fn timer(id: &str) -> Value {
         "arguments":{"on":"time","every_minutes":30,"note":id}})
 }
 
+fn callback_calls(dir: &Path) -> Value {
+    live_log_entries(&dir.join("log"))
+        .into_iter()
+        .filter(|entry| matches!(entry["event"].as_str(), Some("mcp" | "refusal")))
+        .map(|entry| json!([entry["id"], entry["ok"]]))
+        .collect()
+}
+
+fn file_wait_source(lever: &RunningLever, pending: &[Value]) -> Option<String> {
+    let event = pending.iter().find(|wait| wait["on"] == "file_changed").unwrap();
+    rusqlite::Connection::open(lever.database())
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT value FROM meta WHERE key='wait_source:'||?1)",
+            [event["wait"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 #[test]
 fn a_callback_cannot_borrow_a_waiting_personal_prompts_turn_to_schedule_work() {
     let dir = TempDir::new();
@@ -185,14 +205,9 @@ fn a_callback_cannot_borrow_a_waiting_personal_prompts_turn_to_schedule_work() {
     });
     std::fs::write(&gate, []).unwrap();
     assert_eq!(turn_events(&mut peer, child, sent).last().unwrap()["event"], "done");
-    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
-        .into_iter()
-        .filter(|entry| matches!(entry["event"].as_str(), Some("mcp" | "refusal")))
-        .map(|entry| json!([entry["id"], entry["ok"]]))
-        .collect();
     let saved = waits(&mut peer, child);
     assert_eq!(
-        json!(calls),
+        callback_calls(&dir.0),
         json!([
             ["create-abcdef12", null],
             ["callback", false],
@@ -208,6 +223,60 @@ fn a_callback_cannot_borrow_a_waiting_personal_prompts_turn_to_schedule_work() {
             .iter()
             .any(|w| w["jobs"].as_array().is_some_and(|jobs| jobs.len() == 1))
     );
+}
+
+#[test]
+fn a_delayed_assignment_callback_keeps_its_task_after_a_personal_turn() {
+    let dir = TempDir::new();
+    let gate = dir.0.join("begin");
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[
+            {"step":"background","task_id":"watch","after_ms":0,"until":gate,
+             "steps":[cron("abcdef12",later()),timer("callback"),
+                {"step":"call_mcp","id":"event","server":"crowbar","tool":"set_wait",
+                    "arguments":{"on":"file_changed","path":"draft","note":"Review the correction."}},
+                {"step":"text","text":"Reviewed."}]},
+            {"step":"text","text":"Watching."}
+        ]},
+        {"contains":"Separate question","steps":[{"step":"text","text":"Ready."}]},
+        {"contains":"Review the correction.","steps":[timer("from-event"),{"step":"text","text":"Checked."}]}
+    ]});
+    let (mut lever, mut peer, parent) = parent_with_script(&dir.0, script.clone());
+    let work = dir.0.join("work");
+    let draft = work.join("draft");
+    std::fs::write(&draft, "First").unwrap();
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended["task"]["state"], "done", "{ended}");
+    let (_, sent) = send_to(&mut peer, Some(child), None, "Separate question", &work);
+    assert_eq!(sent, 2);
+    assert_eq!(turn_events(&mut peer, child, sent).last().unwrap()["event"], "done");
+    assert!(waits(&mut peer, child).is_empty());
+    std::fs::write(&gate, []).unwrap();
+    assert_eq!(turn_events(&mut peer, child, 3).last().unwrap()["event"], "done");
+    let pending = waits(&mut peer, child);
+    let source = file_wait_source(&lever, &pending);
+    std::fs::write(&draft, "Revised").unwrap();
+    common::wait_until("the file change to start a turn and finish", || {
+        resume(&mut peer, child)["turns"][3]["state"] == "done"
+    });
+    let saved = waits(&mut peer, child);
+    lever.kill_and_wait();
+    let (_again, mut watcher) = configured_parent(&dir.0, script);
+    let restored = waits(&mut watcher, child);
+    assert_eq!(
+        callback_calls(&dir.0),
+        json!([
+            ["create-abcdef12", null],
+            ["callback", false],
+            ["event", true],
+            ["from-event", false]
+        ]),
+        "source={source:?} saved={saved:?} restored={restored:?}"
+    );
+    assert_eq!(source.as_deref(), receipt["tasks"][0]["task"].as_str());
+    assert!(saved.is_empty() && restored.is_empty(), "{saved:?} {restored:?}");
 }
 
 #[test]
@@ -305,15 +374,7 @@ fn timers_from_an_earlier_helper(personal_helper: bool, after_event: bool) {
     assert!(assigned, "{record}");
     if after_event {
         let pending = waits(&mut person, child);
-        let event = pending.iter().find(|wait| wait["on"] == "file_changed").unwrap();
-        let source: Option<String> = rusqlite::Connection::open(lever.database())
-            .unwrap()
-            .query_row(
-                "SELECT (SELECT value FROM meta WHERE key='wait_source:'||?1)",
-                [event["wait"].as_str().unwrap()],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let source = file_wait_source(&lever, &pending);
         std::fs::write(dir.0.join("finish"), []).unwrap();
         std::fs::write(&draft, "Revised").unwrap();
         common::wait_until("the file change to start a turn and finish", || {

@@ -4304,7 +4304,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   wait and again in the transaction that saves it. Include the original
   assignment, turns that continue it and turns bound to its inputs.
   A verified report keeps the personal turn that started it even if the
-  assignment has resumed. Match each Claude Code `set_wait` request
+  assignment has resumed. The last prompt alone cannot establish that
+  a callback in an attached child is personal. Without a verified source,
+  keep its event wait with the child’s sole assignment, even after it
+  ends. Refuse the wait if several assignments could own it.
+  Match each Claude Code `set_wait` request
   to the observed tool use ID and arguments before choosing the caller’s
   turn. An event that wakes a delegate still belongs to its assignment.
   [Claude Code](../lever/src/claude/events.rs) can also schedule work in

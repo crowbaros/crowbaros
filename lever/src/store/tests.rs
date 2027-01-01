@@ -3660,6 +3660,26 @@ fn the_calling_turn_controls_whether_a_wait_can_use_the_clock() {
     store.insert_wait_on(&clock, Some(personal), &[]).unwrap();
     store.set_wait_pending(&clock.id, Some("{}")).unwrap();
     assert_eq!(store.parked_assignment("one", None, Some(&clock.id)).unwrap(), None);
+    store.finish_turn("one", personal, &TurnState::Done, None, 16).unwrap();
+    let next = store
+        .create_turn("one", "Check", Some(TurnOrigin::Assignment), 17)
+        .unwrap();
+    store
+        .conn
+        .execute_batch(&format!(
+            "UPDATE tasks SET state='done',ended_at=16 WHERE id='first';
+             UPDATE tasks SET child_thread='one',child_turn={next} WHERE id='second';"
+        ))
+        .unwrap();
+    store.finish_turn("one", next, &TurnState::Done, None, 18).unwrap();
+    let unknown = store
+        .begin_harness_turn_from("one", "Check", Default::default(), 19)
+        .unwrap();
+    assert!(store.check_time_wait("one", unknown).is_err());
+    assert!(store.delete_wait(&event.id).unwrap());
+    assert!(store.insert_wait_on(&event, Some(unknown), &[]).is_err());
+    store.insert_wait_on(&event, Some(report), &[]).unwrap();
+    assert_eq!(store.parked_assignment("one", None, Some(&event.id)).unwrap(), Some(1));
     discard(store);
 }
 
@@ -3681,8 +3701,14 @@ fn a_session_callback_cannot_claim_the_origin_of_a_verified_personal_report() {
         store.finish_turn("one", turn, &TurnState::Done, None, 17).unwrap();
         turn
     };
-    let personal_input = private_input(personal);
     let assigned_input = private_input(reply);
+    let personal_input = private_input(personal);
+    let callback = store.begin_harness_turn("one", "", 17).unwrap();
+    store.finish_turn("one", callback, &TurnState::Done, None, 17).unwrap();
+    let answer = private_input(callback);
+    for turn in [callback, answer] {
+        assert!(store.check_time_wait("one", turn).is_err());
+    }
     let resumed = store.begin_turn("one", None, "Continue", None, 17).unwrap();
     store
         .conn
@@ -3705,6 +3731,8 @@ fn a_session_callback_cannot_claim_the_origin_of_a_verified_personal_report() {
     };
     let report = check(Report(personal), true);
     check(Report(report), true);
+    check(Report(callback), false);
+    check(Report(answer), false);
     check(Session(personal), false);
     check(Session(report), false);
     check(Report(personal_input), true);

@@ -134,18 +134,26 @@ impl Store {
         self.insert_planned_wait(wait, turn, unavailable, false)
     }
 
-    pub(crate) fn check_time_wait(&self, thread: &str, turn: u64) -> Result<(), String> {
-        let assigned: bool = self
-            .conn
+    fn wait_assignment(&self, thread: &str, turn: u64) -> Result<Option<String>, String> {
+        let assigned = self.input_assignment(thread, turn)?.map(|turn| turn as i64);
+        self.conn
             .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM open_assignment_turns WHERE thread_id=?1 AND turn_number=?2)
-                     OR (origin IS 'assignment' OR continues IS NOT NULL)
-                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)
-                 FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                "SELECT min(t.id) FROM turns c
+                 LEFT JOIN promotions p ON p.child_thread=c.thread_id
+                 LEFT JOIN tasks t ON t.child_thread=c.thread_id AND p.child_thread IS NULL
+                   AND (t.child_turn=?3 OR (?3 IS NULL AND c.personal_origin IS NULL
+                                           AND c.origin IN ('harness','private-input')))
+                 WHERE c.thread_id=?1 AND c.turn_number=?2
+                   AND (t.id IS NOT NULL OR p.child_thread IS NOT NULL
+                        OR (?3 IS NULL AND c.origin IS NOT 'assignment' AND c.continues IS NULL))
+                 GROUP BY c.id HAVING count(t.id)<=1",
             )
-            .and_then(|mut query| query.query_row(params![thread, turn as i64], |row| row.get(0)))
-            .map_err(|_| "Lever couldn’t check who requested the schedule.".to_owned())?;
-        if assigned || self.input_assignment(thread, turn)?.is_some() {
+            .and_then(|mut query| query.query_row(params![thread, turn as i64, assigned], |row| row.get(0)))
+            .map_err(|_| "Lever couldn’t check who requested the wait.".to_owned())
+    }
+
+    pub(crate) fn check_time_wait(&self, thread: &str, turn: u64) -> Result<(), String> {
+        if self.wait_assignment(thread, turn)?.is_some() {
             return Err("Delegates cannot schedule future turns. They can wait for events.".into());
         }
         Ok(())
@@ -159,10 +167,15 @@ impl Store {
         retry: bool,
     ) -> Result<(), String> {
         self.all_or_none("save the wait and its origin", || {
-            if let Some(turn) = turn {
-                if !retry && wait.kind == "time" {
+            let assignment = match turn {
+                Some(turn) if !retry && wait.kind == "time" => {
                     self.check_time_wait(&wait.thread_id, turn)?;
+                    None
                 }
+                Some(turn) if !retry => self.wait_assignment(&wait.thread_id, turn)?,
+                _ => None,
+            };
+            if let Some(turn) = turn {
                 self.check_goal_turn(&wait.thread_id, turn)?;
             }
             let turn = turn.map(|turn| turn as i64);
@@ -189,16 +202,14 @@ impl Store {
                         .into(),
                 );
             }
-            let (goal, assignment): (Option<i64>, Option<String>) = self
+            let goal: Option<i64> = self
                 .conn
                 .query_row(
-                    "SELECT (SELECT id FROM goal_turns WHERE thread=?1 AND turn=?2),
-                            (SELECT task FROM assignment_inputs WHERE thread_id=?1 AND turn_number=?2
-                             UNION ALL SELECT task FROM open_assignment_turns WHERE thread_id=?1 AND turn_number=?2
-                             LIMIT 1)",
+                    "SELECT id FROM goal_turns WHERE thread=?1 AND turn=?2",
                     params![wait.thread_id, turn],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| row.get(0),
                 )
+                .optional()
                 .map_err(|e| format!("could not read the wait’s origin: {e}"))?;
             let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
             self.conn
