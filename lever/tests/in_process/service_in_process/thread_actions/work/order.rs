@@ -310,3 +310,38 @@ fn refresh(pair: &mut Pair, instance: &str) {
     let asked = pair.service.handle_request(3, true, false, &read, &mut pair.log);
     assert!(asked.reply.is_none(), "{:?}", asked.reply);
 }
+
+impl Working {
+    fn wait_for_notification(&mut self, thread: &str, note: &str, repeat: bool) {
+        let reply = self.calls_tool(
+            thread,
+            "set_wait",
+            json!({"on":"notification_arrived","app":thread,"note":note,"repeat":repeat}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+
+    fn notify_wait(&mut self, thread: &str) {
+        let listed = person(&mut self.pair, &json!({"op":"waits","thread":thread}));
+        assert_eq!(listed["waits"][0]["on"], "notification_arrived", "{listed}");
+        notify(&mut self.pair.service, &mut self.pair.log, thread);
+    }
+}
+
+fn time_waits() -> [Value; 4] {
+    [
+        json!({"on":"time","in_minutes":60,"note":"Check the chapter."}),
+        json!({"on":"time","at":unix_now()+7200,"note":"Check the chapter."}),
+        json!({"on":"time","every_minutes":30,"note":"Check the chapter."}),
+        json!({"on":"time","at":"09:00","weekdays":["monday"],"note":"Check the chapter."}),
+    ]
+}
+
+fn cannot_schedule(work: &mut Working, session: &str) {
+    for time in time_waits() {
+        let reply = work.asks(session, "set_wait", time).unwrap_err();
+        refused(&reply, "Delegates cannot schedule");
+    }
+    assert_eq!(work.pair.count("requests WHERE state='waiting'"), 0);
+    assert_eq!(work.pair.count("waits WHERE kind='time'"), 0);
+}

@@ -274,13 +274,21 @@ impl Schedule {
         self.calls.iter().any(|(known, call)| {
             known == id
                 && match (input["tool_name"].as_str(), call) {
-                    (Some("CronCreate"), Call::Create(prompt)) | (Some("ScheduleWakeup"), Call::Wakeup(prompt)) => {
+                    (Some("CronCreate"), Call::Create(prompt)) | (Some("ScheduleWakeup"), Call::Wakeup(prompt))
+                        if arguments["stop"] != true =>
+                    {
                         arguments["prompt"].as_str().is_some_and(|text| prompt.matches(text))
                     }
                     (Some("ScheduleWakeup"), Call::StopWakeup) => arguments["stop"] == true,
                     _ => false,
                 }
         })
+    }
+
+    pub(super) fn refuse(&mut self, request: &Value) {
+        if self.pending(request) {
+            self.calls.retain(|(id, _)| request["tool_use_id"] != *id);
+        }
     }
 
     fn forget_older_wakeups(&mut self, before: usize) {

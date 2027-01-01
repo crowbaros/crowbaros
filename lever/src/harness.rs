@@ -1261,6 +1261,10 @@ pub trait Harness {
     fn on_writable(&mut self) -> bool;
     /// Reads available protocol traffic and translates it into [`HarnessEvent`]s.
     fn on_readable(&mut self) -> Vec<HarnessEvent>;
+    /// Checks the turn requesting a native schedule before the harness can accept it.
+    fn read_with_schedule_check(&mut self, _check: &dyn Fn(u64) -> Result<(), String>) -> Vec<HarnessEvent> {
+        self.on_readable()
+    }
     /// Non-empty when Lever itself is ending this harness due to a protocol fault.
     fn fault(&self) -> Option<&str>;
     /// What the harness process wrote outside its protocol, when it wrote

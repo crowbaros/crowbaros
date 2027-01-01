@@ -1172,24 +1172,11 @@ logs the stop and exits with status `0`.
 On shutdown, or when opening the database after a crash, Lever marks a turn
 with a saved [Stop](#stop) `stopped`. A turn waiting for an access choice
 keeps waiting unless it was stopped or needs the person to attach a Share
-again. In the latter case it fails. Lever also keeps a working turn for
-a one-time reminder on an ordinary local assignment if it can confirm
-that the reminder has not been sent. It checks the assignment, access
-and folders again before sending on that same turn. If you made the
-teammate independent, Lever checks the saved promotion and the
-teammate’s own access.
-
-Other unfinished turns become `interrupted`. If Lever recorded its intent
-to send the reminder but could not confirm the call to the harness, a note
-in the thread explains the uncertainty. The note is separate from how the
-turn ended. Lever never automatically repeats either an uncertain call
-or a recorded one. A recorded call says only that Lever passed the prompt
-to the harness.
-
-Lever withdraws waiting requests for turns that ended. Reading those
-threads starts no harness and repeats no work. The next message starts
-the harness on demand and loads the thread's saved session. The socket
-tests kill both Lever and its harness while
+again. In the latter case it fails. Other unfinished turns become
+`interrupted`. Lever withdraws waiting requests for turns that ended.
+Reading those threads starts no harness and repeats no work. The next
+message starts the harness on demand and loads the thread's saved
+session. The socket tests kill both Lever and its harness while
 text is being recorded, reopen all threads, and verify the next messages load
 the original sessions. The desktop check exercises the pinned OpenCode build,
 including earlier act output reaching the Model after each restart.
@@ -2591,7 +2578,14 @@ ACP today:
   connection release it. None of these stops the other thread. The
   machine event tools `wait` and `set_wait` keep their own event types.
 - **A wait that outlasts its turn, and a schedule.**
-  Use `set_wait` for reminders and anything that must outlast a restart.
+  Use `set_wait` for reminders and events that must outlast a restart.
+  A delegate can wait for an event, such as a process finishing, but
+  cannot schedule itself to work at a later time, once or repeatedly.
+  This applies to the assignment and its follow-ups, including work
+  toward a goal. In a turn you start by messaging the child directly,
+  you can still ask for a reminder. The same rules for
+  [retries you schedule](#sending-a-message-again) apply.
+
   The `set_wait` tool takes a `note` saying what to do when the wait comes.
   Every `time` wait needs one. For an event it is optional. The note
   can hold up to 1,024 UTF-8 bytes of visible text. It should make sense
@@ -2609,12 +2603,8 @@ ACP today:
   the turn with its origin and ends the wait or sets it to wait again.
   If the write fails, the event stays pending through a restart. After
   the write, a restart cannot create a second turn for that occurrence.
-  A one-time reminder bound to a local assignment can resume on the same
-  turn if Lever knows it was never sent. If the assignment is gone when
-  the wait comes, Lever holds the reminder and explains why. See
-  [startup and recovery](#startup-and-recovery) for uncertain delivery
-  and turns waiting for an access choice.
-  The turn starts the thread's harness
+  The turn follows the [usual recovery rules](#startup-and-recovery),
+  including when it waits for an access choice. It starts the thread's harness
   when none runs, shows in the mark and uses the thread's mode, Model and
   effort.
   Before sleeping, Lever checks for
@@ -4837,10 +4827,6 @@ both](#access-of-a-delegate). In that case it asks first, and a Codex child
 only reads, until the person picks another mode.
 A waiting message that named more than the child keeps goes in the access the
 child keeps.
-A one-time reminder stays with the same teammate. If the reminder has
-already started a turn, it keeps that turn. At either folder check Lever
-discards the old reply and checks the teammate’s own access and folder
-again, even after a restart.
 A read-only child keeps its [read-only session](#read-only-sessions). Text
 follow-ups to a read-only child still require the person and the same session
 and project checks. They stay in the independent thread.
@@ -11462,38 +11448,40 @@ and the other children keep working. The result stays in the record.
 The child can still ask for permission on your message or
 a later assignment. Messages queued behind yours keep their places.
 
-Queued messages, reminders and reports from nested groups go through the
-usual project, folder, access, harness and Model checks as they come due.
+Queued messages, event waits and reports from nested groups go through
+the usual project, folder, access, harness and Model checks as they come due.
 This includes read-only delegates and work in a project copy. If a child
 passes work on while handling a desktop reply, its delegates and their
 report stay with the assignment even after the reply ends. If a turn
 is interrupted while paused, it stays **Interrupted**. Pending messages,
-reminders and answers from the desktop still wait for Resume. Stop drops
-the queued messages, holds the reminders and withdraws open questions.
-A reminder the child set during the assignment waits for Resume even
-if the task finished or the reminder came due before you paused the group.
-This includes reminders the child set while following up on an answer.
-Lever checks the project of the task that set the reminder, even if a
-later task on the same child was interrupted. The pause leaves later
-work you give the child alone. You can answer requests and provide
-private input in your next turn even while a command from the finished
-assignment keeps running.
-Your questions and reminders also stay separate while the child waits
-for a report from its delegates.
+events and answers from the desktop still wait for Resume. Stop drops
+the queued messages, holds the waits and withdraws open questions.
+
+An event wait stays with the assignment that set it, even when the
+child set it while following up on an answer. An event still pending
+when you pause the group waits for Resume, even if the task finished.
+Lever checks the project of the task that set the wait, even if a later
+task on the same child was interrupted.
+
+The pause leaves later work you give the child alone. You can answer
+requests and provide private input in your next turn even while a command
+from the finished assignment keeps running. Your questions and reminders
+also stay separate while the child waits for a report from its delegates.
+
 After a restart, Lever picks up your reply to the assignment’s desktop
 question when the harness is ready, even if you never paused the group.
 Messages ahead of the reply keep their place. Lever also picks up
 messages you queued while the group was paused. It checks the original
-assignment before sending a reply or starting a reminder. A message
+assignment before sending a reply or starting a turn for an event. A message
 the harness might have taken stays uncertain.
 
 If the harness or Model is unavailable after Resume, the child keeps the
-message or reminder and releases the finished task’s project place. Lever
+message or pending event and releases the finished task’s project place. Lever
 checks the original assignment when the work can start, even if the child
 has since taken another task or you chose access after a restart.
 A message that needs your attention stays queued in the child. If the
-folder changed, check it before sending another message or restarting a
-reminder.
+folder changed, check it before sending another message or setting a
+new wait.
 
 Private input submitted before Pause and still waiting for delivery
 gets the same checks in a new turn after Resume. If the original turn is
@@ -11548,10 +11536,10 @@ after either Stop keep their place through a restart. A direct [Stop](#stop)
 on a child still clears its queue.
 
 When a child works for another group, stopping that group leaves the
-first assignment’s desktop questions, queued replies and reminders with
+first assignment’s desktop questions, queued replies and event waits with
 the first assignment. Cancelling an assignment withdraws its open
-desktop questions and holds reminders already due. Your next message
-to the child lets it handle the remaining replies and reminders without
+desktop questions and holds waits with pending events. Your next
+message to the child lets it handle the remaining replies and waits without
 restarting the stopped assignment. If a reply has ended with a command
 still running or a permission unanswered, stopping the group or the
 parent turn reaches that work and leaves your later turn and its
@@ -11938,8 +11926,7 @@ Each saved wait has Lever's `wait` ID, its `thread`, what it waits `on`
 waits on in words, its full `note` if it has one, whether it waits again after
 its turn (`repeat`), when it was `set` and how many `turns` it has started.
 When present, `held` says why it is held (`stop`, `moved`, `too-often`,
-`passed` or `assignment-changed`). The last means the original assignment
-is gone or changed. Lever won’t send the reminder, even after a new message.
+`passed` or a [goal hold](#project-goals-and-change-goal)).
 `next` says when a schedule comes and `came` means its event came
 and its turn has yet to start. The thread may be busy or a repeating wait
 may be inside the minute between turns. `set` and `next` are in seconds since
@@ -11987,8 +11974,10 @@ for deletion with the thread. Resuming it outside Lever can restore jobs.
 
 Lever declines `CronCreate` with `durable: true` because project jobs can run
 in other threads. Existing project jobs stay outside the group. Only the
-thread's main Claude Code session can schedule a job. Let the jobs end
-or stop them before changing harnesses or making the thread a project.
+thread's main Claude Code session can schedule a job. A delegate cannot
+create a job or set a wakeup, even in that session. It can still cancel
+a job or stop a wakeup. Let the jobs end or stop them before changing
+harnesses or making the thread a project.
 If the Agent makes a project, the turn can finish in the old session.
 Use `set_wait` for work that should continue after that turn.
 
@@ -12609,6 +12598,12 @@ schema's text, as in `lever-v1-0a1b2c3d.sqlite`. Lever opens the one with its
 own version and fingerprint. It makes that one when it is missing or empty. If
 SQLite cannot read it, Lever does not start and leaves the file's contents as
 they are.
+
+The schema without delegate schedules has a new fingerprint at version
+80. The first start opens an empty database. Earlier threads, projects,
+schedules, access choices and links to harness sessions stay in the
+previous file. Lever leaves it untouched and runs none of its schedules.
+Project folders and the harnesses' own session files stay on disk.
 
 Version 80 records which assignment a teammate replaced and which
 reader's access limit still applies after a refusal. Version 79 lacks

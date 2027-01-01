@@ -100,7 +100,6 @@ pub(in crate::store) fn assignment_continuations() -> String {
                      AND NOT requires_caller) AS saved_message,
             EXISTS (SELECT 1 FROM waits WHERE thread_id=t.child_thread AND pending IS NOT NULL AND held IS NULL) AS due,
             EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND asking)
-              OR EXISTS (SELECT 1 FROM unsent_reminders WHERE task=t.id)
               OR EXISTS (SELECT 1 FROM held_access WHERE thread_id=t.child_thread AND turn_number>=t.child_turn
                          AND NOT coalesce(binding->>'$.had_share',0)) AS saved_step,
             EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND running)

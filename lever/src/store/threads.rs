@@ -929,7 +929,7 @@ impl Store {
                         [&task],
                     )
                 })
-                .map_err(|e| format!("could not stop the assignment’s questions and reminders: {e}"))?;
+                .map_err(|e| format!("could not stop the assignment’s questions and waits: {e}"))?;
             self.stopped_by_parent(&group)?;
             self.stop_work_below(&[task], false)
         })
@@ -1544,7 +1544,6 @@ impl Store {
                 return Err("The scheduled session no longer matches its saved owner.".into());
             }
             for id in threads {
-                self.retire_reminder_session(&id)?;
                 self.mark_handoff_in_transaction(&id, HandoffKind::Harness, None)?;
                 let saved = self
                     .conn
@@ -3306,7 +3305,7 @@ impl Store {
         self.save_access(child, &SavedAccess::begun(baseline.as_deref()))
     }
 
-    pub(in crate::store) fn save_effective_mode(
+    fn save_effective_mode(
         &self,
         thread_id: &str,
         mode: &str,

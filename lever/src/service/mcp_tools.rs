@@ -946,6 +946,12 @@ impl Service {
                         Ok(caller) => caller,
                         Err(msg) => return mcp_error(&msg),
                     };
+                if tool == mcp::TOOL_SET_WAIT
+                    && arguments["on"] == "time"
+                    && let Err(message) = self.recorded().check_time_wait(&thread_id, turn)
+                {
+                    return mcp_error(&message);
+                }
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
@@ -1342,6 +1348,9 @@ impl Service {
                     caller_session,
                     "The person stopped this thread. No wait is set until their next message.",
                 ) {
+                    Ok((turn, _)) if confirmed.is_some_and(|expected| expected != turn) => {
+                        return mcp_error("This permission belonged to an earlier turn.");
+                    }
                     Ok(caller) => caller,
                     Err(msg) => return mcp_error(&msg),
                 };

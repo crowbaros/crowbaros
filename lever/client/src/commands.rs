@@ -592,7 +592,6 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
                 how.push(crowbar_protocol::lever::WaitWire::STOPPED_RETRY.to_string());
             }
             Some("too-often") => how.push("held: it came too often".to_string()),
-            Some("assignment-changed") => how.push("assignment changed, reminder will not be sent".to_string()),
             Some("passed") => how.push("passed while it was held: it will not come".to_string()),
             Some(held) => how.push(
                 crowbar_protocol::lever::goal_hold_reason(held)

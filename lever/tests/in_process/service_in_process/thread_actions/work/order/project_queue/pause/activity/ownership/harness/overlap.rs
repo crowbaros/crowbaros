@@ -500,6 +500,19 @@ fn personal_turn_beside_report_helper() -> (Plan, String) {
 }
 
 #[test]
+fn a_delegates_helper_cannot_schedule_during_the_persons_next_turn() {
+    let (mut plan, child) = personal_turn_beside_report_helper();
+    let work = &mut plan.working;
+    work.turn_to(&child);
+    work.pair.harness.register_subagent("report-helper", Some(&child));
+    cannot_schedule(work, "report-helper");
+    let time = json!({"on":"time","every_minutes":30,"note":"Check the chapter."});
+    let reply = work.asks(&child, "set_wait", time).unwrap_err();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(work.pair.count("waits WHERE kind='time'"), 1);
+}
+
+#[test]
 fn group_pause_stopping_a_previous_report_keeps_its_helpers_late_reply_stopped() {
     let (mut plan, child) = personal_turn_beside_report_helper();
     let stop = json!({"op":"stop","thread":child,"turn":2});

@@ -1,4 +1,3 @@
-use super::RecoveringReminder;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::BTreeSet;
 use std::ops::Deref;
@@ -16,7 +15,6 @@ pub(super) struct StoreConnection {
     deferred_requests: PendingIds,
     desktop_ends: PendingIds,
     desktop_running: PendingIds,
-    recovering_reminders: Vec<RecoveringReminder>,
 }
 
 impl StoreConnection {
@@ -39,34 +37,7 @@ impl StoreConnection {
             deferred_requests,
             desktop_ends,
             desktop_running,
-            recovering_reminders: Vec::new(),
         })
-    }
-
-    pub(super) fn collect_recovering_reminders(&mut self) -> Result<(), String> {
-        self.recovering_reminders = self
-            .db
-            .prepare(
-                "SELECT r.thread_id,r.turn_number,h.request_id FROM unsent_reminders r
-                 LEFT JOIN held_access h ON h.turn_id=r.turn ORDER BY r.turn",
-            )
-            .and_then(|mut query| {
-                query
-                    .query_map([], |row| {
-                        Ok(RecoveringReminder {
-                            thread: row.get(0)?,
-                            turn: row.get::<_, i64>(1)? as u64,
-                            request: row.get(2)?,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .map_err(|e| format!("Could not identify the reminders to recover. {e}"))?;
-        Ok(())
-    }
-
-    pub(super) fn take_recovering_reminders(&mut self) -> Vec<RecoveringReminder> {
-        std::mem::take(&mut self.recovering_reminders)
     }
 
     pub(super) fn request_end_pending(&self, id: &str, pending: bool) {

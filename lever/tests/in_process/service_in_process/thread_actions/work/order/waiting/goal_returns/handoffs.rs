@@ -9,13 +9,9 @@ fn reminder_handoff(goal: bool, file: bool) -> (Working, String, String) {
         (work, parent)
     };
     let (middle, _) = work.child_of(&parent, "middle", &assign("fake"));
-    let wait = |work: &mut Working, note: &str| {
-        let reply = work.calls_tool(&middle, "set_wait", json!({"on":"time","in_minutes":60,"note":note}));
-        assert_eq!(reply["ok"], true, "{reply}");
-    };
-    wait(&mut work, "Check the first chapter.");
+    work.wait_for_notification(&middle, "Check the first chapter.", false);
     work.finishes(&middle, 1);
-    wake_nested_reminder(&work, &middle);
+    work.notify_wait(&middle);
     assert!(work.prompt_in(&middle, 2).is_some());
     work.child_of(&middle, "check", &assign("fake"));
     if file {
@@ -26,7 +22,7 @@ fn reminder_handoff(goal: bool, file: bool) -> (Working, String, String) {
         );
         assert_eq!(reply["ok"], true, "{reply}");
     } else {
-        wait(&mut work, "Check the second chapter.");
+        work.wait_for_notification(&middle, "Check the second chapter.", false);
     }
     retire_for_handoff(&mut work, &middle);
     (work, parent, middle)
@@ -73,7 +69,7 @@ fn a_promoted_goal_reminder_rechecks_the_folder_and_file_before_sending_its_hand
         if file {
             std::fs::write(work.pair.project.join("proof.txt"), "Ready.").unwrap();
         } else {
-            wake_nested_reminder(&work, &middle);
+            work.notify_wait(&middle);
         }
         work.rows_until(|w| w.pair.count("turns WHERE turn_number=3") == 1);
         assert_eq!(
@@ -142,7 +138,7 @@ fn a_promoted_reminder_reports_a_failed_read_of_its_parent() {
 
 fn failed_handoff(change: impl FnOnce(&Working, &str)) -> String {
     let (mut work, _, middle) = reminder_handoff(true, false);
-    wake_nested_reminder(&work, &middle);
+    work.notify_wait(&middle);
     work.rows_until(|w| w.pair.count("turns WHERE turn_number=3") == 1);
     open_on(&mut work, &middle, "fresh", FULL, MODEL);
     wait_for_reminder_check(&mut work, &middle);
@@ -200,7 +196,7 @@ fn check_access_choice(goal: bool) {
                 1
             );
         }
-        wake_nested_reminder(&work, &middle);
+        work.notify_wait(&middle);
         work.rows_until(|w| w.pair.count("turns WHERE turn_number=3") == 1);
         open_on(&mut work, &middle, "fresh", "auto", MODEL);
         work.pair.selected(HarnessEvent::ModeSetFailed {

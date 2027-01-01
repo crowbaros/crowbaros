@@ -5,7 +5,6 @@ mod access_choice;
 mod conversation;
 mod launch;
 mod private_input;
-mod reminders;
 
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, PERSON_SWITCHES, StartRequest, turned_off};
@@ -19,13 +18,10 @@ use super::instances::{
     ProjectResult, RecoveryCheck, StartCheck, StartCopy,
 };
 use super::journal::UNSAVED_RETRY;
-use super::later::LaterTurn;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
-use super::reminder::{Check, Effect, Event, Facts, Reminder, ReminderHandoff, State, decide};
 use super::secrets::PrivateMessage;
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
-use super::turns::WaitCheck;
 use super::turns::{
     LaunchStart, PendingMoveCommit, RecoveryBinding, TaskContext, ThreadDelivery, TurnDispatch, Wanted, WorkingTurn,
 };
@@ -43,7 +39,6 @@ use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError, StartFolders};
-use crate::store::ReminderTarget;
 use crate::store::{
     Admission, CheckedFolder, DelegatePlan, GoalTurn, HandoffKind, NewThread, NoteInput, QueuedFolder, QueuedRecord,
     SavedAccess, TaskEvidence, TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
@@ -71,7 +66,6 @@ pub(super) enum AutomaticWork<'a> {
     Queued(&'a str),
     Results(Option<&'a str>),
     Wait(Option<FolderFingerprint>),
-    Reminder(Check, Option<&'a str>),
     Delivery { steering: bool },
 }
 
@@ -376,8 +370,6 @@ struct PreparedTurn<'a> {
     launch: Option<Box<LaunchStart>>,
     origin: SendOrigin<'a>,
     parked_assignment: Option<u64>,
-    reminder: Option<Box<Reminder>>,
-    reminder_handoff: Option<Box<ReminderHandoff>>,
     request: &'a SendRequest,
     target: SendTarget,
     attached: AttachedSharePayload,
@@ -417,8 +409,6 @@ impl<'a> RecordedTurn<'a> {
                 launch: None,
                 origin,
                 parked_assignment: None,
-                reminder: None,
-                reminder_handoff: None,
                 request,
                 access: Some(target.mode.clone()),
                 begun: None,
@@ -602,29 +592,18 @@ impl Service {
                 to_harness,
             },
         };
-        self.handoff_history(thread_id, turn, reason).ok().flatten()
-    }
-
-    pub(super) fn handoff_history(
-        &self,
-        thread_id: &str,
-        turn: u64,
-        reason: handoff::HandoffReason<'_>,
-    ) -> Result<Option<String>, String> {
-        if self.recorded().has_open_goals(thread_id)? {
-            return Ok(None);
+        if self.recorded().has_open_goals(thread_id).unwrap_or(true) {
+            return None;
         }
-        let Some(rec) = self.recorded().history_for_handoff(thread_id)? else {
-            return Ok(None);
-        };
         let att_dir = self.recorded().attachments_dir(thread_id);
-        Ok(handoff::render_thread_handoff_for_reason(
+        let rec = self.recorded().history_for_handoff(thread_id).ok().flatten()?;
+        handoff::render_thread_handoff_for_reason(
             &rec,
             reason,
             Some(turn),
             handoff::MAX_HANDOFF_BYTES,
             att_dir.as_deref(),
-        ))
+        )
     }
 
     pub(super) fn queue_drain_next_timeout(&self) -> Option<std::time::Duration> {
@@ -825,23 +804,15 @@ impl Service {
                 (Some(id), None, folder)
             }
             AutomaticWork::Results(group) => (None, group, None),
-            AutomaticWork::Delivery { .. } | AutomaticWork::Reminder(..) => (None, None, None),
+            AutomaticWork::Delivery { .. } => (None, None, None),
             AutomaticWork::Wait(folder) => (None, None, folder.map(QueuedFolder::Checked)),
         };
-        let (reminder, handoff_folder) = match work {
-            AutomaticWork::Reminder(check, folder) => (Some(check), folder),
-            _ => (None, None),
-        };
-        let home = copy.is_none()
-            && expected.is_none()
-            && handoff_folder.is_none()
-            && meta.cwd == default_cwd()
-            && !self.has_project_capabilities();
+        let home =
+            copy.is_none() && expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
         if home && recovery_group.is_none() {
             return StartFolder::Ready(None);
         }
         let start = AutomaticStart {
-            reminder,
             thread: thread.to_owned(),
             instance: meta.harness_instance.clone(),
             cwd: meta.cwd.clone(),
@@ -859,15 +830,6 @@ impl Service {
                 return StartFolder::Retry;
             }
             if copy.is_some() && (result.checked_copy.is_none() || result.matches().is_none()) {
-                return StartFolder::Changed;
-            }
-            if let Some(identity) = handoff_folder
-                && let Some(Ok(checked)) = &result.destination
-                && !checked
-                    .session
-                    .first()
-                    .is_some_and(|folder| folder.is(&start.cwd, identity))
-            {
                 return StartFolder::Changed;
             }
             let folder = (recovery_group.is_none() || result.destination.is_some())
@@ -893,7 +855,6 @@ impl Service {
                 return StartFolder::Retry;
             };
             (copy.is_some()
-                || handoff_folder.is_some()
                 || !roots.is_empty()
                 || self.has_project_capabilities()
                 || matches!(expected, Some(QueuedFolder::Checked(_))))
@@ -1459,188 +1420,6 @@ impl Service {
         waits
     }
 
-    fn admit_reminder(
-        &mut self,
-        start: LaterTurn,
-        target: ReminderTarget,
-        checked: &CheckedStarts,
-        broadcasts: &mut Vec<Broadcast>,
-        log: &mut Log,
-    ) -> Option<String> {
-        let wait = &start.record;
-        let child = &wait.thread_id;
-        if self.checking_automatic_start(child) {
-            return None;
-        }
-        let completed = checked
-            .iter()
-            .find(|item| item.start.thread == *child && item.start.reminder.is_some());
-        let key = WaitCheck {
-            id: wait.id.clone(),
-            target,
-            pending: wait.pending.clone(),
-            due: wait.next_at,
-            revision: self.project_revision(),
-        };
-        let mut state = self.turns.take_admission(child, &key);
-        if state == State::Pending {
-            let check = self.turns.next_reminder_check(None);
-            let (next, effect) = decide(state, Event::Start(check), Facts::Current);
-            if effect != Effect::CheckFolder {
-                return None;
-            }
-            state = next;
-        }
-        let State::Checking(check) = state else {
-            return None;
-        };
-        let handoff_folder = match &key.target {
-            ReminderTarget::Handoff { folder_id, .. } => Some(folder_id.as_str()),
-            _ => None,
-        };
-        let start_folder = self
-            .recorded()
-            .reminder_admission(&key.target)
-            .map(|()| self.automatic_folder(child, AutomaticWork::Reminder(check, handoff_folder), checked));
-        let (folder, facts) = match start_folder {
-            Err(facts) => (None, facts),
-            Ok(StartFolder::Checking) => {
-                self.turns.keep_admission(child, key, state);
-                return None;
-            }
-            Ok(StartFolder::Retry)
-                if completed.is_some_and(|item| item.start.reminder == Some(check) && item.result.unanswered) =>
-            {
-                (None, Facts::TimedOut)
-            }
-            Ok(StartFolder::Retry) => (None, Facts::Storage),
-            Ok(StartFolder::Denied) => (None, Facts::Withdrawn),
-            Ok(StartFolder::Ready(folder)) if self.matches_wait_target(child, &wait.spec, folder) => {
-                (folder, Facts::Current)
-            }
-            Ok(StartFolder::Ready(_) | StartFolder::Changed) => (None, Facts::Moved),
-        };
-        let (state, effect) = decide(state, Event::Checked(check), facts);
-        let outcome = match effect {
-            Effect::Claim => self.claim_reminder(&start, folder, key.target, state, check, log),
-            Effect::Defer(Facts::TimedOut) => {
-                let _ = log.write(
-                    crate::log::Event::Harness,
-                    "The reminder’s folder check timed out. Lever will check again.",
-                );
-                RequestOutcome::default()
-            }
-            Effect::Defer(Facts::Storage) => {
-                store_failed(log, Facts::Storage.message());
-                RequestOutcome::default()
-            }
-            Effect::Stop | Effect::Refuse(_) => {
-                let held = match effect {
-                    Effect::Stop => "stop",
-                    Effect::Refuse(Facts::Withdrawn) => "assignment-changed",
-                    _ => "moved",
-                };
-                match self.record().wait_held(&wait.id, held, unix_now()) {
-                    Ok(Some(held)) => broadcasts.extend(self.moved_waits(&[held])),
-                    Ok(None) => {}
-                    Err(error) => self.retry_wait_after_error(&wait.id, &error, log),
-                }
-                return None;
-            }
-            _ => RequestOutcome::default(),
-        };
-        self.later_turn_sent(start.record, outcome, broadcasts)
-    }
-
-    fn claim_reminder(
-        &mut self,
-        start: &LaterTurn,
-        folder: Option<FolderFingerprint>,
-        target: ReminderTarget,
-        state: State,
-        check: Check,
-        log: &mut Log,
-    ) -> RequestOutcome {
-        let wait = &start.record;
-        let mut request = match self.wait_request(wait, &start.text, folder) {
-            Ok(request) => request,
-            Err(outcome) => return outcome,
-        };
-        request.catalog_folder = folder;
-        let prepared = match self.prepare_turn(SendOrigin::Wait(wait), &request, None, None, log) {
-            Ok(prepared) => prepared,
-            Err(outcome) => return outcome,
-        };
-        let recorded = self.record_turn(prepared, Some(&target), log);
-        let turn = recorded.as_ref().ok().map(|written| written.turn);
-        let (state, effect) = decide(state, Event::Claimed(check, turn), Facts::Current);
-        match (effect, recorded, target) {
-            (Effect::StartSession, Ok(mut recorded), ReminderTarget::Assigned { owner, .. }) => {
-                recorded.prepared.reminder = Some(Box::new(Reminder {
-                    wait: wait.id.clone(),
-                    owner,
-                    state,
-                }));
-                self.launch_recorded_turn(recorded, log)
-            }
-            (Effect::StartSession, Ok(mut recorded), ReminderTarget::Handoff { owner, folder_id }) => {
-                recorded.prepared.reminder_handoff = Some(Box::new(ReminderHandoff {
-                    task: owner.task,
-                    assigned: owner.child.turn,
-                    folder_id,
-                }));
-                self.launch_recorded_turn(recorded, log)
-            }
-            (_, Err(outcome), _) => outcome,
-            _ => RequestOutcome::default(),
-        }
-    }
-
-    fn start_reminder_check(&mut self, child: &str, turn: u64, cwd: String, log: &mut Log) -> Vec<Broadcast> {
-        let slot = self
-            .recorded()
-            .reminder_authority(child, turn)
-            .and_then(|_| self.activity_generation(child).ok_or(Facts::Missing));
-        let slot = match slot {
-            Ok(slot) => slot,
-            Err(facts) => {
-                let effect = self.reminder_event(child, turn, Event::CheckBlocked(turn), facts);
-                return self.reminder_blocked(child, turn, effect, log);
-            }
-        };
-        let check = self.turns.next_reminder_check(Some((turn, slot)));
-        let Some(active) = self.turns.working_turn_mut(child) else {
-            return Vec::new();
-        };
-        let Some(reminder) = active.reminder.as_mut() else {
-            return Vec::new();
-        };
-        if reminder.advance(Event::Start(check), Facts::Current) != Effect::CheckFolder {
-            return Vec::new();
-        }
-        active.reminder_retry = None;
-        active.dispatch = TurnDispatch::CheckingFolder;
-        let project = ProjectCheck::Prompt {
-            child: child.to_owned(),
-            turn,
-            reminder: Some(check),
-            folders: self.folder_rules(cwd),
-            needs_checked_folder: false,
-        };
-        let outcome = self.start_project_check(None, project);
-        let Some(reply) = outcome.reply.as_ref() else {
-            return Vec::new();
-        };
-        let facts = match reply.refusal_code() {
-            Some(ErrorCode::Working) => Facts::Busy,
-            Some(ErrorCode::StorageError) => Facts::Storage,
-            Some(ErrorCode::Refused) => Facts::Withdrawn,
-            _ => Facts::Missing,
-        };
-        let effect = self.reminder_event(child, turn, Event::Checked(check), facts);
-        self.reminder_blocked(child, turn, effect, log)
-    }
-
     pub(super) fn run_machine_turns(
         &mut self,
         checked: &CheckedStarts,
@@ -1661,19 +1440,6 @@ impl Service {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
             };
-            match self.recorded().reminder_assignment(&start.record) {
-                Ok(Some(owner)) => {
-                    if let Some(thread) = self.admit_reminder(start, owner, checked, &mut broadcasts, log) {
-                        started_threads.insert(thread);
-                    }
-                    continue;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    self.retry_wait_after_error(&id, &error, log);
-                    continue;
-                }
-            }
             let mut hold = None;
             let folder = match self.automatic_folder(
                 &start.record.thread_id,
@@ -1751,11 +1517,6 @@ impl Service {
             }
             if let Some(thread_id) = self.later_turn_sent(start.record, outcome, &mut broadcasts) {
                 started_threads.insert(thread_id);
-            }
-        }
-        for item in checked {
-            if let Some(check) = item.start.reminder {
-                self.turns.forget_admission(&item.start.thread, check);
             }
         }
         waits.extend(self.return_results(after, checked, &mut started_threads, &mut broadcasts, log));
@@ -4314,7 +4075,7 @@ impl Service {
             Ok(prepared) => prepared,
             Err(outcome) => return outcome,
         };
-        match self.record_turn(prepared, None, log) {
+        match self.record_turn(prepared, log) {
             Ok(recorded) => self.launch_recorded_turn(recorded, log),
             Err(outcome) => outcome,
         }
@@ -4524,8 +4285,6 @@ impl Service {
             launch,
             origin,
             parked_assignment,
-            reminder: None,
-            reminder_handoff: None,
             request,
             target,
             attached,
@@ -4589,7 +4348,6 @@ impl Service {
     fn record_turn<'a>(
         &mut self,
         mut prepared: PreparedTurn<'a>,
-        reminder: Option<&ReminderTarget>,
         log: &mut Log,
     ) -> Result<RecordedTurn<'a>, RequestOutcome> {
         let target = &prepared.target;
@@ -4632,13 +4390,7 @@ impl Service {
         let written = match prepared.origin {
             SendOrigin::Wait(wait) if request.retry.is_none() => self
                 .record()
-                .wait_turn_begun(
-                    wait,
-                    &request.text,
-                    prepared.started_at,
-                    reminder,
-                    request.catalog_folder,
-                )
+                .wait_turn_begun(wait, &request.text, prepared.started_at)
                 .map_err(crate::store::BeginTurnError::Storage),
             SendOrigin::PrivateInput { source, .. } => self
                 .record()
@@ -4788,48 +4540,13 @@ impl Service {
         events
     }
 
-    pub(super) fn next_authorized_prompt(&self) -> Option<std::time::Duration> {
-        self.turns
-            .working_turns()
-            .filter_map(|(thread, active)| match active.dispatch {
-                TurnDispatch::ReadyForFolderCheck => self.folder_check_wait(thread, active),
-                TurnDispatch::WaitingForReport if self.recorded().assignment_paused(thread) == Ok(false) => {
-                    self.own_turn_wait(thread)
-                }
-                TurnDispatch::WaitingForAuthorization { .. }
-                    if self.recorded().assignment_paused(thread) == Ok(false) =>
-                {
-                    let wait = self.own_turn_wait(thread)?;
-                    if wait.is_zero() {
-                        active.delivery.as_ref()?.check.wait(self)
-                    } else {
-                        Some(wait)
-                    }
-                }
-                _ => None,
-            })
-            .min()
-    }
-
-    fn folder_check_wait(&self, thread: &str, active: &WorkingTurn) -> Option<std::time::Duration> {
-        use std::time::{Duration, Instant};
-        if active.system_copy.is_some() && self.has_pending_act(thread, active.turn)
-            || self.parent_starting(thread, active)
-            || self
-                .recorded()
-                .assignment_paused(thread)
-                .unwrap_or(active.reminder.is_none())
-        {
-            return None;
-        }
-        if active.reminder.is_none() {
-            return Some(Duration::ZERO);
-        }
-        let wait = self.own_turn_wait(thread)?;
-        let retry = active
-            .reminder_retry
-            .map_or(Duration::ZERO, |due| due.saturating_duration_since(Instant::now()));
-        Some(wait.max(retry))
+    pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
+        self.turns.working_turns().filter(|(thread, active)| {
+            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck)
+                && (active.system_copy.is_none() || !self.has_pending_act(thread, active.turn))
+                && !self.parent_starting(thread, active)
+                && self.recorded().assignment_paused(thread) == Ok(false)
+        })
     }
 
     fn returning_to_goal(&self, thread: &str, active: &WorkingTurn) -> bool {
@@ -4848,12 +4565,7 @@ impl Service {
     pub(super) fn check_prompt_folders(&mut self, log: &mut Log) -> Vec<Broadcast> {
         self.invalidate_held_isolation_checks();
         let ready: Vec<_> = self
-            .turns
-            .working_turns()
-            .filter(|(thread, active)| {
-                matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck)
-                    && self.folder_check_wait(thread, active) == Some(std::time::Duration::ZERO)
-            })
+            .ready_for_folder_check()
             .map(|(thread, active)| {
                 (
                     thread.clone(),
@@ -4861,7 +4573,6 @@ impl Service {
                     active.cwd.clone(),
                     active.task_context,
                     active.launch.is_some(),
-                    active.reminder.is_some(),
                     self.returning_to_goal(thread, active)
                         || active.task_context == Some(TaskContext::Handoff(None))
                             && self.recorded().has_open_goals(thread).unwrap_or(true),
@@ -4869,11 +4580,7 @@ impl Service {
             })
             .collect();
         let mut events = Vec::new();
-        for (child, turn, cwd, context, launch, reminder, continuation) in ready {
-            if reminder {
-                events.extend(self.start_reminder_check(&child, turn, cwd, log));
-                continue;
-            }
+        for (child, turn, cwd, context, launch, continuation) in ready {
             let project = if launch && context != Some(TaskContext::Delegate) {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(
@@ -4911,7 +4618,6 @@ impl Service {
                     continue;
                 }
                 ProjectCheck::Prompt {
-                    reminder: None,
                     child: child.clone(),
                     turn,
                     folders: self.folder_rules(cwd),
@@ -4958,7 +4664,6 @@ impl Service {
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(thread).filter(|active| {
             active.turn == turn
-                && active.reminder.is_none()
                 && matches!(active.dispatch, TurnDispatch::CheckingFolder)
                 && active.stop_asked.is_none()
         }) else {
@@ -5073,7 +4778,6 @@ impl Service {
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(thread).filter(|active| {
             active.turn == turn
-                && active.reminder.is_none()
                 && matches!(active.dispatch, TurnDispatch::CheckingFolder)
                 && active.stop_asked.is_none()
         }) else {
@@ -5087,12 +4791,12 @@ impl Service {
             Some(TaskContext::Handoff(_)) => TaskEvidence::Handoff(turn),
             Some(TaskContext::Delegate | TaskContext::FollowUp(_)) | None => return Vec::new(),
         };
-        if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
+        if let Err(error) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
             if self.returning_to_goal(thread, active) {
                 let reason = self.record().hold_goal_dispatch(thread, turn, "goal-access");
                 return self.fail_turn(thread, turn, reason, log);
             }
-            return self.fail_turn(thread, turn, &message, log);
+            return self.fail_turn(thread, turn, error.message().to_owned(), log);
         }
         let tasks = if active.is_handoff() && !active.harness_command {
             match self.task_handoff(thread, turn, &folder.cwd) {
@@ -5205,21 +4909,14 @@ impl Service {
         child: &str,
         turn: u64,
         result: &ProjectResult,
-    ) -> Result<AssignmentAccess, (Facts, crate::harness::Failure)> {
+    ) -> Result<AssignmentAccess, crate::harness::Failure> {
         if result.unanswered {
-            return Err((Facts::TimedOut, folder_unchecked()));
+            return Err(folder_unchecked());
         }
         let current = match self.recorded().assignment_parents(child, turn) {
             Ok(current) => current,
             Err(ProjectError::Refused(_)) => return Ok(AssignmentAccess::Withdrawn),
-            Err(error) => {
-                let facts = if matches!(error, ProjectError::Storage(_)) {
-                    Facts::Storage
-                } else {
-                    Facts::Missing
-                };
-                return Err((facts, error.message().to_owned().into()));
-            }
+            Err(error) => return Err(error.message().to_owned().into()),
         };
         if !current.iter().eq(result.parents.iter().map(|item| &item.0)) {
             let retained = current.iter().all(|owner| {
@@ -5240,15 +4937,9 @@ impl Service {
                 return Ok(AssignmentAccess::Retry);
             }
             if checked.assignment_folder_unavailable() {
-                return Err((
-                    Facts::Missing,
-                    "Lever couldn’t check the task folder. Check that it’s available, then try again.".into(),
-                ));
+                return Err("Lever couldn’t check the task folder. Check that it’s available, then try again.".into());
             }
-            match self
-                .verify_assignment_parent(&owner.child, rules, checked)
-                .map_err(|reason| (Facts::Storage, reason.into()))?
-            {
+            match self.verify_assignment_parent(&owner.child, rules, checked)? {
                 AssignmentAccess::Current => {}
                 access => return Ok(access),
             }
@@ -5266,7 +4957,6 @@ impl Service {
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(child).filter(|active| {
             active.turn == turn
-                && active.reminder.is_none()
                 && matches!(active.dispatch, TurnDispatch::CheckingFolder)
                 && active.stop_asked.is_none()
         }) else {
@@ -5298,7 +4988,7 @@ impl Service {
                     Ok(None) => self.fail_turn(child, turn, "The assignment changed. Give the work again.", log),
                 };
             }
-            Err((_, reason)) => return self.fail_turn(child, turn, reason, log),
+            Err(reason) => return self.fail_turn(child, turn, reason, log),
         }
         if matches!(
             active.task_context,
@@ -5890,8 +5580,6 @@ impl Service {
             launch,
             origin,
             parked_assignment,
-            reminder,
-            reminder_handoff,
             request,
             mut target,
             attached,
@@ -6036,9 +5724,8 @@ impl Service {
             request.recheck.is_some() && matches!(self.recorded().read_only_thread(&target.thread_id), Ok(None));
         let task_context = if ordinary || rechecks {
             Some(TaskContext::Delegate)
-        } else if reminder_handoff.is_some()
-            || (target.move_commit.is_some() || target.needs_handoff && !defer_goals)
-                && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
+        } else if (target.move_commit.is_some() || target.needs_handoff && !defer_goals)
+            && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff(parked_assignment))
         } else if matches!(origin, SendOrigin::TaskResult(..))
@@ -6097,9 +5784,6 @@ impl Service {
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
-                reminder,
-                reminder_handoff,
-                reminder_retry: None,
                 launch,
                 system_copy: None,
                 turn,

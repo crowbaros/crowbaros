@@ -23,7 +23,7 @@ impl Working {
         assert_eq!(kept["reply"], "note-kept", "{kept}");
     }
 
-    fn asks(&mut self, session: &str, name: &str, arguments: Value) -> Result<Value, Value> {
+    pub(super) fn asks(&mut self, session: &str, name: &str, arguments: Value) -> Result<Value, Value> {
         let call = tool(&self.pair, session, name, arguments);
         let pair = &mut self.pair;
         let outcome = pair

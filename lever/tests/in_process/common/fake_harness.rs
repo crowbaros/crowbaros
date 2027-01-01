@@ -120,7 +120,6 @@ struct Inner {
     cancelled_prompts: Vec<(String, Option<u64>)>,
     confirm_bridge: bool,
     hold_prompt_check: bool,
-    requested_access: Option<String>,
     planning: HashMap<String, bool>,
     covered_mode: Option<String>,
     initialized: bool,
@@ -312,10 +311,6 @@ impl FakeHarnessHandle {
 
     pub(crate) fn hold_next_prompt_check(&self) {
         self.inner.lock().unwrap().hold_prompt_check = true;
-    }
-
-    pub(crate) fn requested_access(&self) -> Option<String> {
-        self.inner.lock().unwrap().requested_access.clone()
     }
 
     pub(crate) fn require_bridge_confirmation(&self) {
@@ -675,10 +670,6 @@ impl FakeHarness {
 }
 
 impl Harness for FakeHarness {
-    fn prepare_access(&mut self, mode: &str, _: Option<crowbar_lever::harness::LaunchSession>) {
-        self.handle.inner.lock().unwrap().requested_access = Some(mode.to_owned());
-    }
-
     fn planning(&self) -> Option<bool> {
         let owner = self.owner.as_deref()?;
         self.handle.inner.lock().unwrap().planning.get(owner).copied()

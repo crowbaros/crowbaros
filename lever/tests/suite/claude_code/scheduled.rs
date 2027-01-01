@@ -58,6 +58,68 @@ fn waits(person: &mut UnixStream, thread: &str) -> Vec<Value> {
 }
 
 #[test]
+fn a_delegate_cannot_schedule_native_jobs_but_the_person_can_on_the_same_thread() {
+    let dir = TempDir::new();
+    let mut personal_wakeup = wakeup(later());
+    personal_wakeup["id"] = json!("personal-wakeup");
+    let mut project = cron("bbaaccdd", later());
+    project["input"]["durable"] = json!(true);
+    let mut personal_project = project.clone();
+    personal_project["id"] = json!("personal-project");
+    let script = json!({"version":"2.1.354","rules":[
+        {"contains":"Review fixture","steps":[cron("aabbccdd",later()),wakeup(later()),project,{"step":"text","text":"Reviewed."}]},
+        {"contains":"Plan my review","steps":[cron("11223344",later()),personal_wakeup,personal_project]}
+    ]});
+    let (mut lever, mut peer, parent) = parent_with_script(&dir.0, script.clone());
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_marker BEFORE INSERT ON ignored_sessions
+         WHEN NEW.reason = 'scheduled' BEGIN SELECT RAISE(ABORT,'unexpected schedule'); END;",
+    )
+    .unwrap();
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended["task"]["state"], "done", "{ended}");
+    turn_events(&mut peer, &parent, 2);
+    let denials = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|entry| entry["event"] == "refusal")
+        .map(|entry| {
+            assert_eq!(
+                entry["reason"],
+                "Delegates cannot schedule future turns. They can wait for events."
+            );
+            entry["id"].clone()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        denials,
+        [json!("create-aabbccdd"), json!("wake"), json!("create-bbaaccdd")]
+    );
+    assert!(waits(&mut peer, child).is_empty());
+    db.execute_batch("DROP TRIGGER refuse_marker").unwrap();
+    drop(db);
+    let session = common::harness_session(&lever, child).unwrap();
+    for _ in 0..2 {
+        lever.kill_and_wait();
+        (lever, peer) = configured_parent(&dir.0, script.clone());
+        assert!(waits(&mut peer, child).is_empty());
+        assert_eq!(common::harness_session(&lever, child).as_ref(), Some(&session));
+        assert_eq!(resume(&mut peer, child)["turns"].as_array().unwrap().len(), 1);
+    }
+    ask(&mut peer, &dir.0.join("work"), Some(child), "Plan my review");
+    assert_eq!(waits(&mut peer, child)[0]["jobs"].as_array().unwrap().len(), 2);
+    assert!(
+        live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|entry| entry["event"] == "refusal"
+                && entry["id"] == "personal-project"
+                && entry["reason"].as_str().unwrap().contains("Use set_wait"))
+    );
+}
+
+#[test]
 fn switching_instances_cannot_discard_a_pending_job_even_when_the_account_is_shared() {
     let dir = TempDir::new();
     let cfg = dir.0.join("account");

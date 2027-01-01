@@ -1004,7 +1004,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT thread_id, turn_number FROM turns WHERE state = 'working'
-                      AND id NOT IN (SELECT turn_id FROM resumable_turns) ORDER BY id ASC",
+                      AND id NOT IN (SELECT turn_id FROM held_access) ORDER BY id ASC",
             )
             .map_err(|e| format!("could not prepare working turns query: {e}"))?;
         let rows = stmt
@@ -2140,14 +2140,10 @@ impl Store {
 
     /// Whether a thread already has a note with this text.
     pub fn has_note(&self, thread_id: &str, plain_text: &str) -> Result<bool, String> {
-        self.has_note_on_turn(thread_id, None, plain_text)
-    }
-
-    pub(crate) fn has_note_on_turn(&self, thread: &str, turn: Option<u64>, text: &str) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM notes WHERE thread_id=?1 AND plain_text=?2 AND (?3 IS NULL OR turn_number=?3))",
-                params![thread, text, turn.map(|number| number as i64)],
+                "SELECT EXISTS(SELECT 1 FROM notes WHERE thread_id = ?1 AND plain_text = ?2)",
+                params![thread_id, plain_text],
                 |r| r.get(0),
             )
             .map_err(|e| format!("could not look for a note: {e}"))
@@ -2336,10 +2332,7 @@ impl Store {
             .conn
             .execute(
                 "UPDATE requests SET state = ?1, answer = ?2, questions = COALESCE(?4, questions) \
-                 WHERE id = ?3 AND state = 'waiting'
-                   AND (?1<>'withdrawn' OR kind<>'choose-access' OR NOT EXISTS (
-                     SELECT 1 FROM unsent_reminders u
-                     WHERE u.thread_id=requests.thread_id AND u.turn_number=requests.turn_number))",
+                 WHERE id = ?3 AND state = 'waiting'",
                 params![state.as_str(), answer, request_id, questions],
             )
             .map_err(|e| format!("could not end request: {e}"))?;

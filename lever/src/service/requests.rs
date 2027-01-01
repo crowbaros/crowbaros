@@ -45,16 +45,6 @@ pub(super) fn public_fields(value: &Value, allowed: &impl Fn(&str) -> bool) -> b
 }
 
 impl Service {
-    fn can_show_wait_request(&mut self, thread: &str, detail: Option<&str>) -> bool {
-        let Some(detail) = detail.filter(|text| text.len() <= crate::mcp::MAX_WAIT_DETAIL_BYTES) else {
-            return false;
-        };
-        let Ok(arguments) = serde_json::from_str::<Value>(detail) else {
-            return false;
-        };
-        self.check_wait_request(thread, &arguments).is_ok()
-    }
-
     pub(super) fn handle_answer(
         &mut self,
         thread_id: &str,
@@ -307,11 +297,17 @@ impl Service {
         } else {
             answers
         };
-        let wait =
-            matches!(kind, None | Some("" | "other" | crate::mcp::TOOL_SET_WAIT)) && crate::mcp::wait_tool_title(title);
+        let wait = kind == Some(crate::mcp::TOOL_SET_WAIT)
+            || matches!(kind, None | Some("" | "other")) && crate::mcp::wait_tool_title(title);
+        let wait_args = detail
+            .filter(|text| wait && text.len() <= crate::mcp::MAX_WAIT_DETAIL_BYTES)
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
         if !allowed
             && ((image && answers.is_empty())
-                || (wait && !self.can_show_wait_request(thread_id, detail))
+                || (wait
+                    && wait_args
+                        .as_ref()
+                        .is_none_or(|args| self.check_wait_request(thread_id, args).is_err()))
                 || (action
                     && (harness_subagent_id.is_some()
                         || answers.is_empty()
@@ -409,6 +405,17 @@ impl Service {
             };
             (turn, None, act)
         };
+        if wait_args.is_some_and(|args| args["on"] == "time")
+            && let Err(reason) = self.recorded().check_time_wait(thread_id, recorded_turn)
+        {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.decline_tool_permission(handle, &reason);
+            }
+            effects
+                .broadcasts
+                .extend(self.record().note(thread_id, recorded_turn, "{}", &reason, false, log));
+            return effects;
+        }
         if allowed {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.answer_permission(handle, Some("once"));

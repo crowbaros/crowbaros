@@ -331,47 +331,12 @@ impl Service {
         self.check_prompt_folders(log).into_iter().map(Into::into).collect()
     }
 
-    pub fn retry_wait_for_test(&mut self, thread: &str) {
-        self.rearm_later_waits_for_thread(thread);
-    }
-
-    pub fn check_wait_clock_for_test(&mut self, now: i64, log: &mut Log) {
-        let (events, _) = self.look_at_later_waits_at(now, log);
-        self.defer_broadcasts(events);
-    }
-
-    pub fn hold_reminder_check_for_test(&mut self, thread: &str) -> Option<impl FnMut(&mut Self, &mut Log) + use<>> {
-        let (
-            instances::ProjectCheck::Prompt {
-                child,
-                turn,
-                folders,
-                reminder: Some(check),
-                ..
-            },
-            result,
-            mut retire,
-        ) = self.hold_reminder_result_for_test(thread)?
-        else {
-            return None;
-        };
-        Some(move |service: &mut Self, log: &mut Log| {
-            retire(service);
-            let events = service.checked_reminder(&child, turn, check, &folders, &result, log);
-            service.defer_broadcasts(events);
-        })
-    }
-
     pub fn expire_project_checks_for_test(&mut self) {
         self.expire_pending_project_checks_for_test();
     }
 
     pub fn next_project_check_for_test(&self) -> Option<Duration> {
         self.next_project_check()
-    }
-
-    pub fn next_authorized_prompt_for_test(&self) -> Option<Duration> {
-        self.next_authorized_prompt()
     }
 
     pub fn expire_copies_for_test(&mut self) {
@@ -538,9 +503,7 @@ impl Service {
     }
 
     pub fn start_again_after(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {
-        let now = std::time::Instant::now() + elapsed;
-        self.restore_due_reminders(now);
-        broadcasts(self.start_again(now, log))
+        broadcasts(self.start_again(std::time::Instant::now() + elapsed, log))
     }
 
     pub fn advance_waiting_tasks_after(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {

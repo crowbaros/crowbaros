@@ -606,7 +606,10 @@ A child can give part of its work to other threads, within the limits the
 person sets in Lever Settings: how many levels deep and how many at once.
 The result goes back to the thread that gave the work. A child with
 Full access from an Auto parent can't pass that extra access on.
-A child can't start an independent thread.
+A child can't start an independent thread. It can wait for an event,
+such as a build finishing, but it can't schedule itself to run later,
+once or repeatedly. The person can still ask for a reminder directly
+in that thread.
 
 When a brief says to leave the project alone, that is an instruction. Lever
 tells the person and the parent which files changed and which child changed

@@ -15,7 +15,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import time
 
 import suite_times
 
@@ -126,29 +125,9 @@ def run(commands, codes):
         codes.append(cargo.returncode)
 
 
-def reminders():
-    started = time.monotonic()
-    command = ['--lib', '--test', 'in_process', '--no-fail-fast', '--',
-               'service::reminder::tests::', 'recovery::reminder::']
-    codes = []
-    rows = list(suite_times.suites(run([command], codes)))
-    suite_times.write(rows, 'Queued reminders')
-    print(f'Queued reminders took {time.monotonic() - started:.2f}s including compilation.')
-    if codes[0]:
-        return codes[0]
-    if len(rows) != 2 or any(int(passed) == 0 for _, _, passed, _, _ in rows):
-        print('Expected both transition and service tests for queued reminders.')
-        return 1
-    return 0
-
-
 def main():
-    if sys.argv[1:] == ['--reminders']:
-        return reminders()
     suite = os.environ['SUITE']
     share, shares = map(int, SHARE.fullmatch(suite).groups())
-    if share == 1 and reminders():
-        return 1
     listing = subprocess.run([*CARGO, '--', '--list'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     output = listing.stdout.decode(errors='replace')
     if listing.returncode:

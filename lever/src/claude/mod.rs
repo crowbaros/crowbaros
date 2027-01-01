@@ -685,6 +685,10 @@ impl Harness for ClaudeHarness {
     }
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
+        self.read_with_schedule_check(&|_| Err(caller::DENIED.into()))
+    }
+
+    fn read_with_schedule_check(&mut self, check: &dyn Fn(u64) -> Result<(), String>) -> Vec<HarnessEvent> {
         let mut events: Vec<HarnessEvent> = self.pending_events.drain(..).collect();
         if let Some(event) = self.history.as_ref().and_then(history::Load::poll) {
             self.history = None;
@@ -708,7 +712,7 @@ impl Harness for ClaudeHarness {
         };
         let retried_before = self.retried_fresh;
         for msg in raw_messages {
-            self.handle_message(msg, &mut events);
+            self.handle_checked_message(msg, &mut events, check);
         }
         let eof = eof
             || !self.workflows.is_empty() && self.transport.as_mut().is_some_and(|t| t.process.exited_after_output());

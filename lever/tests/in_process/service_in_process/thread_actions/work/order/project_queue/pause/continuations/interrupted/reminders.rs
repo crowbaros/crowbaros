@@ -12,11 +12,7 @@ fn group_pause_stops_a_reminder_set_during_a_resumed_desktop_reply_across_restar
         plan.working.pair.count("waits WHERE held='stop' AND pending IS NULL"),
         1
     );
-    plan.working
-        .pair
-        .db
-        .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
-        .unwrap();
+    plan.working.notify_wait(&child);
     plan.rest();
     assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
 }
@@ -28,11 +24,7 @@ fn group_pause_holds_a_reminder_set_during_a_resumed_desktop_reply() {
         set_reminder(&mut plan, &child);
         plan.working.finishes(&child, 2);
         change(&mut plan, "pause-group");
-        plan.working
-            .pair
-            .db
-            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
-            .unwrap();
+        plan.working.notify_wait(&child);
         still_waiting(&mut plan);
         if revoke {
             clear_project(&plan);
@@ -193,7 +185,7 @@ fn group_pause_announces_a_stopped_reminder_only_after_the_stop_is_saved() {
 fn group_pause_stops_only_the_completed_assignments_own_reminder() {
     let (mut plan, child) = finished_with_reminder();
     plan.working.follows_up(&child, 2);
-    set_reminder(&mut plan, &child);
+    set_personal_reminder(&mut plan, &child);
     assert_eq!(plan.working.pair.count("waits"), 2);
     stop_and_check_reminder(&mut plan, &child);
     plan.rest();
@@ -329,7 +321,7 @@ fn reminder_across_assignments(before: bool, original: OriginalGroup) {
 #[test]
 fn group_pause_leaves_the_persons_reminder_between_reports_alone() {
     let (mut plan, middle, child) = direct_turn_between_reports();
-    set_reminder(&mut plan, &middle);
+    set_personal_reminder(&mut plan, &middle);
     carry_report(&mut plan, &middle, &child);
     plan.working.finishes(&middle, 3);
     plan.rest();
@@ -350,12 +342,12 @@ fn group_pause_leaves_the_persons_reminder_between_reports_alone() {
 fn group_pause_stop_keeps_a_persons_due_reminder_between_reports() {
     for paused in [false, true] {
         let (mut plan, middle, child) = direct_turn_between_reports();
-        set_reminder(&mut plan, &middle);
+        set_personal_reminder(&mut plan, &middle);
         carry_report(&mut plan, &middle, &child);
         if paused {
             change(&mut plan, "pause-group");
         }
-        reminder_due(&mut plan, &middle);
+        personal_reminder_due(&mut plan, &middle);
         change(&mut plan, "stop-group");
         let plan = waiting::again(plan);
         assert_eq!(
@@ -371,15 +363,15 @@ fn group_pause_stop_keeps_a_persons_due_reminder_between_reports() {
 fn group_pause_leaves_the_persons_due_reminder_between_reports_alone() {
     for before in [true, false] {
         let (mut plan, middle, child) = direct_turn_between_reports();
-        set_reminder(&mut plan, &middle);
+        set_personal_reminder(&mut plan, &middle);
         carry_report(&mut plan, &middle, &child);
         change(&mut plan, "pause-group");
         if before {
-            reminder_due(&mut plan, &middle);
+            personal_reminder_due(&mut plan, &middle);
         }
         interrupt_report(&mut plan, &middle);
         if !before {
-            reminder_due(&mut plan, &middle);
+            personal_reminder_due(&mut plan, &middle);
         }
         resume_personal_turn(&mut plan, &middle, false);
     }
@@ -409,11 +401,7 @@ fn group_pause_rechecks_the_original_assignment_when_a_reminder_falls_due_after_
         if revoke {
             clear_project(&plan);
         }
-        plan.working
-            .pair
-            .db
-            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
-            .unwrap();
+        plan.working.notify_wait(&child);
         assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
         assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
     }
@@ -509,11 +497,7 @@ fn ownership_a_person_releasing_a_reminder_does_not_restart_the_stopped_assignme
             if changed {
                 clear_project(&plan);
             }
-            plan.working
-                .pair
-                .db
-                .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&child])
-                .unwrap();
+            plan.working.notify_wait(&child);
             assert!(plan.working.prompt_in(&child, 3).is_some());
             assert_eq!(
                 plan.working
@@ -557,11 +541,7 @@ fn ownership_a_personal_turn_surviving_cancellation_releases_the_assignments_rem
         plan.working.stops(&child, 1);
         plan.working.finishes(&middle, 2);
         plan.rest();
-        plan.working
-            .pair
-            .db
-            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
-            .unwrap();
+        plan.working.notify_wait(&middle);
         assert!(plan.working.prompt_in(&middle, 3).is_some());
         assert_eq!(
             plan.working
@@ -639,7 +619,7 @@ fn check_original_reminder(plan: &Plan, child: &str) {
     assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
     assert_eq!(
         plan.working.text(
-            "SELECT m.value FROM waits w JOIN meta m ON m.key='wait_source:'||w.id WHERE w.thread_id=?1 AND w.reminder_task=m.value",
+            "SELECT m.value FROM waits w JOIN meta m ON m.key='wait_source:'||w.id WHERE w.thread_id=?1",
             child
         ),
         plan.ids[0]
@@ -743,21 +723,12 @@ fn acknowledge_steer(plan: &mut Plan, steer: u64) {
 
 fn check_released_reminder(mut plan: Plan, thread: &str, turn: u64) -> Plan {
     plan.rest();
-    assert_eq!(
-        plan.working
-            .pair
-            .count("waits WHERE held IS NULL AND reminder_task IS NULL"),
-        1
-    );
+    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
     let mut plan = waiting::again(waiting::again(plan));
     plan.rest();
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
-    plan.working
-        .pair
-        .db
-        .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [thread])
-        .unwrap();
+    plan.working.notify_wait(thread);
     let pair = &mut plan.working.pair;
     drive_harness_start(&mut pair.service, &mut pair.log, thread);
     open_on(&mut plan.working, thread, thread, FULL, MODEL);
@@ -793,11 +764,7 @@ fn ownership_a_personal_turn_before_a_nested_report_releases_the_cancelled_remin
     plan.rest();
     assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
-    plan.working
-        .pair
-        .db
-        .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [&middle])
-        .unwrap();
+    plan.working.notify_wait(&middle);
     assert!(plan.working.prompt_in(&middle, 4).is_some());
     assert_eq!(
         plan.working
@@ -863,17 +830,6 @@ fn ownership_a_personal_turn_still_stopping_at_restart_cannot_release_the_remind
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 1);
 }
 
-fn wake_after_report(plan: &Plan, thread: &str) {
-    assert_eq!(
-        plan.working
-            .pair
-            .db
-            .execute("UPDATE waits SET next_at=1 WHERE thread_id=?1", [thread])
-            .unwrap(),
-        1
-    );
-}
-
 fn delegate_after_report() -> (Plan, String, String) {
     let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
     let parent = plan.working.parent.clone();
@@ -885,7 +841,7 @@ fn delegate_after_report() -> (Plan, String, String) {
     assert!(plan.working.prompt_in(&parent, 2).is_some());
     plan.working.finishes(&parent, 2);
     assert_eq!(plan.working.pair.count("task_groups WHERE delivery='delivered'"), 1);
-    wake_after_report(&plan, &middle);
+    plan.working.notify_wait(&middle);
     assert!(plan.working.prompt_in(&middle, 2).is_some());
     assert_eq!(plan.working.pair.count("task_input_turns"), 1);
     let (child, _) = plan.working.child_of(&middle, "index", &assign("opencode"));
@@ -915,7 +871,7 @@ fn ownership_a_reminder_that_delegates_after_its_report_passes_on_its_assignment
         if revoke {
             refuse_middle(&mut plan);
         }
-        wake_after_report(&plan, &child);
+        plan.working.notify_wait(&child);
         assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke || promote);
         assert_eq!(follow_up_prompts(&plan, &child), usize::from(!revoke || promote));
         assert_eq!(

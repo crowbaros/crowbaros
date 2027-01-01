@@ -145,6 +145,13 @@ fn reminder_during_turn() -> (Plan, String) {
 }
 
 fn reminder_due(plan: &mut Plan, child: &str) {
+    plan.working.notify_wait(child);
+    plan.until("the notification arrives", |p| {
+        p.working.pair.count("waits WHERE pending IS NOT NULL") == 1
+    });
+}
+
+fn personal_reminder_due(plan: &mut Plan, child: &str) {
     assert_eq!(
         plan.working
             .pair

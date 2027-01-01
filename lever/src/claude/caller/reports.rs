@@ -420,6 +420,10 @@ impl ParentCalls {
         self.origins.own_turn = Some(turn);
     }
 
+    pub(in crate::claude) fn own_turn(&self) -> Option<u64> {
+        self.origins.own_turn
+    }
+
     pub(in crate::claude) fn interrupt(&mut self) {
         self.origins.retiring = self.origins.current.or(self.origins.retiring);
         for launch in self.origins.launches.values_mut() {

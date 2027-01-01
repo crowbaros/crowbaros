@@ -136,12 +136,23 @@ impl Service {
             .harness(key)
             .and_then(|h| h.scheduled_session())
             .map(str::to_owned);
+        let (harnesses, recorded) = self.harnesses_beside_record();
+        let check_schedule = |turn| {
+            let Some(thread) = key.thread_id() else {
+                return Err("Could not identify the thread requesting this schedule.".into());
+            };
+            let (current, _) = recorded.tool_caller(thread, false, None, "This turn was stopped.")?;
+            if current != turn {
+                return Err("The turn requesting this schedule has ended.".into());
+            }
+            recorded.check_time_wait(thread, turn)
+        };
         let Some(HarnessBatch {
             events,
             probes,
             generation: batch_gen,
             instance_id,
-        }) = self.harnesses.read(key)
+        }) = harnesses.read(key, &check_schedule)
         else {
             return wire::Effects::default();
         };
