@@ -1172,11 +1172,22 @@ logs the stop and exits with status `0`.
 On shutdown, or when opening the database after a crash, Lever marks a turn
 with a saved [Stop](#stop) `stopped`. A turn waiting for an access choice
 keeps waiting unless it was stopped or needs the person to attach a Share
-again. In the latter case it fails. Other unfinished turns become
-`interrupted`. Lever withdraws waiting requests for turns that ended.
-Reading those threads starts no harness and repeats no work. The next
-message starts the harness on demand and loads the
-thread's saved session. The socket tests kill both Lever and its harness while
+again. In the latter case it fails. Lever also keeps a working turn for
+a one-time reminder on an ordinary local assignment if it can confirm
+that the reminder has not been sent. It checks the assignment, access
+and folders again before sending on that same turn.
+
+Other unfinished turns become `interrupted`. If Lever recorded its intent
+to send the reminder but could not confirm the call to the harness, a note
+in the thread explains the uncertainty. The note is separate from how the
+turn ended. Lever never automatically repeats either an uncertain call
+or a recorded one. A recorded call says only that Lever passed the prompt
+to the harness.
+
+Lever withdraws waiting requests for turns that ended. Reading those
+threads starts no harness and repeats no work. The next message starts
+the harness on demand and loads the thread's saved session. The socket
+tests kill both Lever and its harness while
 text is being recorded, reopen all threads, and verify the next messages load
 the original sessions. The desktop check exercises the pinned OpenCode build,
 including earlier act output reaching the Model after each restart.
@@ -2595,9 +2606,13 @@ ACP today:
   `"origin":"wait"` and the wait's ID (`"wait"`). One transaction saves
   the turn with its origin and ends the wait or sets it to wait again.
   If the write fails, the event stays pending through a restart. After
-  the write, a restart never sends the event again. The turn follows
-  the [usual recovery rules](#startup-and-recovery), including when a
-  reminder is waiting for an access choice. It starts the thread's harness
+  the write, a restart cannot create a second turn for that occurrence.
+  A one-time reminder bound to a local assignment can resume on the same
+  turn if Lever knows it was never sent. If the assignment is gone when
+  the wait comes, Lever holds the reminder and explains why. See
+  [startup and recovery](#startup-and-recovery) for uncertain delivery
+  and turns waiting for an access choice.
+  The turn starts the thread's harness
   when none runs, shows in the mark and uses the thread's mode, Model and
   effort.
   Before sleeping, Lever checks for

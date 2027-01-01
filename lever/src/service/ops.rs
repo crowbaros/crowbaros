@@ -1468,31 +1468,35 @@ impl Service {
         let State::Checking(check) = state else {
             return None;
         };
-        let start_folder = match key.owner {
-            ReminderTarget::Assigned(_) => self.automatic_folder(child, AutomaticWork::Reminder(check), checked),
-            ReminderTarget::Withdrawn => StartFolder::Denied,
+        let start_folder = match &key.owner {
+            ReminderTarget::Assigned { owner, .. } => self
+                .recorded()
+                .reminder_authority(child, owner.child.turn)
+                .map(|()| self.automatic_folder(child, AutomaticWork::Reminder(check), checked)),
+            ReminderTarget::Withdrawn => Err(Facts::Withdrawn),
         };
         let (folder, facts) = match start_folder {
-            StartFolder::Checking => {
+            Err(facts) => (None, facts),
+            Ok(StartFolder::Checking) => {
                 self.turns.keep_admission(child, key, state);
                 return None;
             }
-            StartFolder::Retry
+            Ok(StartFolder::Retry)
                 if completed.is_some_and(|item| item.start.reminder == Some(check) && item.result.unanswered) =>
             {
                 (None, Facts::TimedOut)
             }
-            StartFolder::Retry => (None, Facts::Storage),
-            StartFolder::Denied => (None, Facts::Withdrawn),
-            StartFolder::Ready(folder) if self.matches_wait_target(child, &wait.spec, folder) => {
+            Ok(StartFolder::Retry) => (None, Facts::Storage),
+            Ok(StartFolder::Denied) => (None, Facts::Withdrawn),
+            Ok(StartFolder::Ready(folder)) if self.matches_wait_target(child, &wait.spec, folder) => {
                 (folder, Facts::Current)
             }
-            StartFolder::Ready(_) | StartFolder::Changed => (None, Facts::Moved),
+            Ok(StartFolder::Ready(_) | StartFolder::Changed) => (None, Facts::Moved),
         };
         let (state, effect) = decide(state, Event::Checked(check), facts);
         let outcome = match effect {
             Effect::Claim => {
-                let ReminderTarget::Assigned(owner) = key.owner else {
+                let ReminderTarget::Assigned { owner, .. } = key.owner else {
                     return None;
                 };
                 let reminder = Box::new(Reminder {
@@ -1513,11 +1517,11 @@ impl Service {
                 store_failed(log, Facts::Storage.message());
                 RequestOutcome::default()
             }
-            Effect::Refuse(reason) => {
-                let held = if reason == Facts::Withdrawn {
-                    "assignment-changed"
-                } else {
-                    "moved"
+            Effect::Stop | Effect::Refuse(_) => {
+                let held = match effect {
+                    Effect::Stop => "stop",
+                    Effect::Refuse(Facts::Withdrawn) => "assignment-changed",
+                    _ => "moved",
                 };
                 match self.record().wait_held(&wait.id, held, unix_now()) {
                     Ok(Some(held)) => broadcasts.extend(self.moved_waits(&[held])),

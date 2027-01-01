@@ -8,7 +8,9 @@ reopening the same database. A call says nothing about what a provider did.
 | What happens | What to observe |
 | --- | --- |
 | The reminder comes due | A pending wait survives a slow or timed-out admission check and a failed claim. Only that occurrence can start a turn. |
-| The assignment disappears or changes during admission | Hold the occurrence with the reason `assignment-changed`. After two restarts there is still no turn or prompt. |
+| The assignment disappears or changes during admission | Hold the occurrence with the reason `assignment-changed`. The drawer and terminal explain why the reminder will not be sent. After two restarts there is still no turn or prompt. |
+| The group pauses and resumes during admission | A reply from before Pause can neither claim the wait nor hold it for a folder change. Require a fresh check even if the same folder is back. |
+| Group Stop cannot save the hold for a finished member | The wait stays pending and no turn starts. Once the write succeeds the same wait stays held through two restarts. |
 | The claim commits | The wait is gone. One working turn keeps the original task, input and message. It is still safe to check again. |
 | The parent starts another turn, including a personal message | With the same assignment and current access, finish checking the current folders and send once to the original child. |
 | The assignment changes, an attached ancestor is retried or replaced, or access is withdrawn | Refuse the original attempt with a reason. No child receives it. The replacement keeps its own retry. |

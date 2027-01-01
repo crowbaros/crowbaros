@@ -445,7 +445,7 @@ impl Store {
             self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             let assignment = self.parked_assignment(&wait.thread_id, None, Some(&wait.id))?;
             if let Some((owner, _)) = reminder
-                && (!matches!(self.reminder_assignment(wait)?, Some(ReminderTarget::Assigned(current)) if current == *owner)
+                && (!matches!(self.reminder_assignment(wait)?, Some(ReminderTarget::Assigned { owner: current, .. }) if current == *owner)
                     || self.wait_paused(&wait.id)?
                     || self.assignment_paused(&wait.thread_id)?)
             {

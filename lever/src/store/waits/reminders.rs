@@ -5,7 +5,10 @@ use rusqlite::{OptionalExtension, params};
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum ReminderTarget {
-    Assigned(AssignedTurn),
+    Assigned {
+        owner: AssignedTurn,
+        pause_revision: Option<i64>,
+    },
     Withdrawn,
 }
 
@@ -26,7 +29,8 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT m.value,CASE WHEN t.replaced_turn IS NULL AND NOT EXISTS (
-                     SELECT 1 FROM meta WHERE key='task_retry:'||t.id) THEN t.child_turn END
+                     SELECT 1 FROM meta WHERE key='task_retry:'||t.id) THEN t.child_turn END,
+                        (SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_revision:'||t.group_id)
                  FROM waits w JOIN threads h ON h.id=w.thread_id
                  JOIN meta m ON m.key='wait_source:'||w.id
                  LEFT JOIN tasks t ON t.id=m.value AND t.child_thread=w.thread_id
@@ -43,13 +47,16 @@ impl Store {
                     let Some(turn) = row.get::<_, Option<i64>>(1)? else {
                         return Ok(ReminderTarget::Withdrawn);
                     };
-                    Ok(ReminderTarget::Assigned(AssignedTurn {
-                        task: row.get(0)?,
-                        child: TaskChild {
-                            thread: wait.thread_id.clone(),
-                            turn: turn as u64,
+                    Ok(ReminderTarget::Assigned {
+                        owner: AssignedTurn {
+                            task: row.get(0)?,
+                            child: TaskChild {
+                                thread: wait.thread_id.clone(),
+                                turn: turn as u64,
+                            },
                         },
-                    }))
+                        pause_revision: row.get(2)?,
+                    })
                 },
             )
             .optional()
