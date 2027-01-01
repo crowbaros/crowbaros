@@ -1,4 +1,4 @@
-use super::{AssignmentChoices, Proposed, ReviewedChoices, in_system_copy, take_retry};
+use super::{AssignmentChoices, Proposed, in_system_copy, take_retry};
 use crate::service::proposed::Place;
 use crate::store::{DelegateGroup, DelegatePlan, RefusedLimit, Replacement, StandingChoice};
 use crowbar_protocol::lever::Assignment;
@@ -228,7 +228,7 @@ impl AssignmentChoices {
         &self,
         request: &mut DelegateGroup,
         plans: &[DelegatePlan],
-        reviewed: Option<&ReviewedChoices>,
+        reviewed: Option<&AssignmentChoices>,
     ) -> bool {
         request.replaces.retain(|task| {
             let Some(&Replacement { index, in_place }) = request.replacements.get(task) else {
@@ -240,8 +240,14 @@ impl AssignmentChoices {
             let held = request.unapproved.entry(index).or_default();
             if in_place
                 && let Some(source) = self.saved.iter().find(|choice| &choice.task == task)
-                && source.replaced
                 && source.target.access.limited()
+                && !request.evidence.as_ref().is_some_and(|confirmed| {
+                    confirmed
+                        .limits
+                        .ordinary
+                        .iter()
+                        .any(|(_, limit)| limit.kept.as_ref() == Some(task))
+                })
             {
                 *held = Some(RefusedLimit {
                     target: source.target.clone(),
@@ -277,7 +283,11 @@ impl AssignmentChoices {
         })
     }
 
-    pub(super) fn check_refused_limits(&self, request: &mut DelegateGroup, reviewed: Option<&ReviewedChoices>) -> bool {
+    pub(super) fn check_refused_limits(
+        &self,
+        request: &mut DelegateGroup,
+        reviewed: Option<&AssignmentChoices>,
+    ) -> bool {
         for held in request.unapproved.values_mut() {
             let Some(task) = held.as_mut().and_then(|limit| limit.kept.as_mut()) else {
                 continue;

@@ -12,8 +12,9 @@ pub(super) enum ReadScope {
 }
 
 use super::HarnessKey;
-use super::journal::{HelperStop, PendingChoices, PendingStop, WriteBehindJournal};
+use super::journal::{HelperStop, PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
+use super::proposed::AssignmentChoices;
 use super::turns::{HarnessStart, PendingHelper, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
@@ -28,7 +29,6 @@ use crate::project::copies::removal::{Approved, Inspection, Outcome, Plan, Recov
 use crate::project::copies::version::StartingPaths;
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
-use crate::store::AssignmentEvidence;
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignedTurn, AssignmentAnswer, AssignmentProgress,
     CheckedFolder, CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread,
@@ -36,9 +36,9 @@ use crate::store::{
     IncomingAssignment, IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
     NewThreadMove, NewVideo, NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult,
     PriorMessage, ProjectStop, QueuedRecord, ReminderTarget, RequestRecord, ResultRead, RunningTasks, Said,
-    SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, StoppedGroupInputs, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
-    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    SameSessionTarget, SavedAccess, SideLink, Speaker, StoppedGroupInputs, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
     ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
@@ -59,14 +59,6 @@ use crowbar_protocol::lever::{
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
-
-#[derive(Clone)]
-pub(super) struct AssignmentChoices {
-    pub(super) evidence: Box<AssignmentEvidence>,
-    pub(super) saved: Vec<StandingChoice>,
-    pub(super) in_use: BTreeSet<String>,
-    pub(super) pending: PendingChoices,
-}
 
 pub(super) struct ProjectCatalog {
     pub(super) projects: Vec<ProjectSummary>,

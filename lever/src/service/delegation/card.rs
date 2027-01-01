@@ -1,5 +1,4 @@
-use super::super::proposed::{Given, OfferedPlacement, Place, Proposed, ReviewedChoices};
-use super::super::record::AssignmentChoices;
+use super::super::proposed::{AssignmentChoices, Given, OfferedPlacement, Place, Proposed};
 use super::super::thread_access::{acts_freely, has_auto};
 use super::choice::Elsewhere;
 use super::selection::matches_choice;
@@ -15,21 +14,21 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) members: Vec<Proposed>,
     pub(in crate::service) work: String,
     pub(in crate::service) parent: ThreadMeta,
-    pub(in crate::service) reviewed: Option<Box<ReviewedChoices>>,
+    pub(in crate::service) reviewed: Option<Box<AssignmentChoices>>,
     pub(in crate::service) unreviewed: bool,
     freely: bool,
     selection: AssignmentChoices,
 }
 
 impl Proposal {
-    pub(in crate::service) fn review(&self) -> Box<ReviewedChoices> {
+    pub(in crate::service) fn review(&self) -> Box<AssignmentChoices> {
         self.selection.review()
     }
 
     pub(in crate::service) fn bind_choices(
         &mut self,
         service: &Service,
-        approved: Option<(OfferedPlacement, Box<ReviewedChoices>)>,
+        approved: Option<(OfferedPlacement, Box<AssignmentChoices>)>,
     ) -> bool {
         let retries = if let Some((placement, review)) = approved {
             if !self.selection.matches_review(&review, &placement.replaces)

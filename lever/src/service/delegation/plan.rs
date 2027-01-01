@@ -1,7 +1,6 @@
 use super::super::delegate_access::{FORBIDS_CHILD, MUST_ASK, continued, continued_mode, give, opened, same_harness};
 use super::super::instances::{AssignmentCheck, CopyOrders, ProjectResult};
-use super::super::proposed::{Given, Place, Proposed};
-use super::super::record::AssignmentChoices;
+use super::super::proposed::{AssignmentChoices, Given, Place, Proposed};
 use super::super::wire::RequestOutcome;
 use super::copies::{Taken, not_made};
 use super::ordinary::{CHANGED, Giving};

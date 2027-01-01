@@ -11,7 +11,7 @@ pub(super) use copies::{PendingCopy, UnusedCopies};
 pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
-use super::super::proposed::{Proposed, ReviewedChoices};
+use super::super::proposed::{AssignmentChoices, Proposed};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, mcp_result};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
@@ -270,7 +270,7 @@ pub(in super::super) struct AssignmentCheck {
     pub(in super::super) caller: Option<Box<MainCaller>>,
     pub(in super::super) request: Box<DelegateGroup>,
     pub(in super::super) proposed: Vec<Proposed>,
-    pub(in super::super) reviewed: Option<Box<ReviewedChoices>>,
+    pub(in super::super) reviewed: Option<Box<AssignmentChoices>>,
     pub(in super::super) allowed: bool,
     pub(in super::super) folders: FolderRules,
     pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
@@ -1810,10 +1810,11 @@ impl Service {
         let result = std::mem::replace(&mut job.result, receiver);
         Some(move |service: &mut Self| {
             let projects = &mut service.instances.projects;
-            let index = projects.iter().position(matches).unwrap();
-            let mut job = projects.remove(index);
-            job.result = result;
-            projects.push(job);
+            if let Some(index) = projects.iter().position(matches) {
+                let mut job = projects.remove(index);
+                job.result = result;
+                projects.push(job);
+            }
             drop(send);
         })
     }

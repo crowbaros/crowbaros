@@ -1,7 +1,6 @@
 mod replacements;
 
-use super::super::proposed::{Given, Place, Proposed, ReviewedChoices};
-use super::super::record::AssignmentChoices;
+use super::super::proposed::{AssignmentChoices, Given, Place, Proposed};
 use super::super::wire::RequestOutcome;
 use super::{Service, storage};
 use crate::store::{DelegateGroup, RefusedLimit, StandingChoice};
@@ -21,7 +20,7 @@ pub(super) struct ChosenTargets<'a> {
 }
 
 impl AssignmentChoices {
-    pub(in crate::service) fn review(&self) -> Box<ReviewedChoices> {
+    pub(in crate::service) fn review(&self) -> Box<AssignmentChoices> {
         Box::new(self.clone())
     }
 
@@ -29,13 +28,13 @@ impl AssignmentChoices {
         self.saved.iter().any(|item| item.task == id && item.replaced)
     }
 
-    pub(super) fn same_grant(&self, review: &ReviewedChoices, id: &str) -> bool {
+    pub(super) fn same_grant(&self, review: &AssignmentChoices, id: &str) -> bool {
         let current = self.evidence.saved.iter().find(|item| item.task == id);
         let earlier = review.evidence.saved.iter().find(|item| item.task == id);
         current.zip(earlier).is_some_and(|(a, b)| a.same_grant(b))
     }
 
-    pub(in crate::service) fn matches_review(&self, review: &ReviewedChoices, replaces: &[String]) -> bool {
+    pub(in crate::service) fn matches_review(&self, review: &AssignmentChoices, replaces: &[String]) -> bool {
         self.evidence.source == review.evidence.source
             && self.evidence.current == review.evidence.current
             && review.pending.covers(&self.pending)
@@ -119,7 +118,7 @@ impl ChosenTargets<'_> {
                 self.standing
                     .iter()
                     .find(|item| limit.kept.as_ref() == Some(&item.task))
-                    .is_none_or(|item| applies(item))
+                    .is_none_or(&applies)
             })
             .map(|(_, limit)| &limit.target);
         let targets = self.limits.iter().chain(ordinary).chain(
@@ -162,7 +161,7 @@ impl AssignmentChoices {
         &self,
         request: &mut DelegateGroup,
         proposed: &[Proposed],
-        reviewed: Option<&ReviewedChoices>,
+        reviewed: Option<&AssignmentChoices>,
     ) -> bool {
         if request.message_choice != self.evidence.current {
             return false;
@@ -339,7 +338,12 @@ impl AssignmentChoices {
         retries
     }
 
-    pub(super) fn apply(&self, request: &mut DelegateGroup, members: &[Proposed], reviewed: Option<&ReviewedChoices>) {
+    pub(super) fn apply(
+        &self,
+        request: &mut DelegateGroup,
+        members: &[Proposed],
+        reviewed: Option<&AssignmentChoices>,
+    ) {
         let (starts, refused) = starts_and_refusals(members);
         request.unapproved = refused.iter().map(|&index| (index, None)).collect();
         if self.evidence.current.is_some() {

@@ -1,7 +1,13 @@
 use crate::project::copies::launch_start;
 use crowbar_protocol::lever::{CopyStart, DelegateAccess, LaunchCopy, ProjectCopy, mode_can_write};
 
-pub(super) type ReviewedChoices = super::record::AssignmentChoices;
+#[derive(Clone)]
+pub(super) struct AssignmentChoices {
+    pub(super) evidence: Box<crate::store::AssignmentEvidence>,
+    pub(super) saved: Vec<crate::store::StandingChoice>,
+    pub(super) in_use: std::collections::BTreeSet<String>,
+    pub(super) pending: super::journal::PendingChoices,
+}
 
 pub(super) struct OfferedPlacement {
     pub(super) members: Vec<Proposed>,
@@ -10,7 +16,7 @@ pub(super) struct OfferedPlacement {
 }
 
 pub(super) struct AllowedWork {
-    pub(super) choices: Box<ReviewedChoices>,
+    pub(super) choices: Box<AssignmentChoices>,
     pub(super) inherited_goal: bool,
     pub(super) goal: Option<crowbar_protocol::lever::GoalWork>,
     pub(super) text: String,
