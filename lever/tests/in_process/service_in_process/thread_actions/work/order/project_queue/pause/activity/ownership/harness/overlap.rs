@@ -267,6 +267,59 @@ fn a_nested_result_and_its_event_keep_the_origin_of_the_desktop_question() {
 }
 
 #[test]
+fn retry_keeps_the_owner_of_a_desktop_answer() {
+    check_retried_input(true, true);
+    check_retried_input(false, true);
+}
+
+#[test]
+fn retry_keeps_the_owner_of_an_event() {
+    check_retried_input(true, false);
+    check_retried_input(false, false);
+}
+
+fn check_retried_input(personal: bool, desktop: bool) {
+    let (mut plan, child) = unpaused_command();
+    if personal {
+        plan.working.follows_up(&child, 2);
+    } else {
+        start_report(&mut plan, &child, 1);
+    }
+    if desktop {
+        decline_desktop_ask(&mut plan, &child, 2);
+    } else {
+        set_reminder(&mut plan, &child);
+    }
+    if personal {
+        plan.working.finishes(&child, 2);
+    } else {
+        finish_report(&mut plan, &child, 2, "done");
+    }
+    if !desktop {
+        plan.working.notify_wait(&child);
+    }
+    assert!(plan.working.prompt_in(&child, 3).is_some());
+    plan.working.pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: child.clone(),
+        turn: 3,
+        outcome: TurnOutcome::Failed("Offline".into()),
+    });
+    plan.until("the answer or event fails", |p| {
+        p.working.turn_state(&child, 3) == "failed"
+    });
+    let retry = json!({"op":"send","thread":child,"text":"","retry":{"turn":3,"repeat":true}});
+    let sent = person(&mut plan.working.pair, &retry);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert!(plan.working.prompt_in(&child, 4).is_some());
+    let timer = plan.working.calls_tool(&child, "set_wait", time_waits()[2].clone());
+    assert_eq!(timer["ok"], personal, "{timer}");
+    plan.working.wait_for_notification(&child, "Check the chapter.", true);
+    let plan = waiting::again(plan);
+    assert_eq!(wait_owner(&plan).as_ref(), (!personal).then_some(&plan.ids[0]));
+    assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), i64::from(personal));
+}
+
+#[test]
 fn a_continuing_assignments_desktop_answer_stays_with_its_task() {
     let (mut plan, middle, child) = direct_turn_between_reports();
     carry_report(&mut plan, &middle, &child);

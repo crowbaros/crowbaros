@@ -313,7 +313,7 @@ impl Store {
         if let Some(wait) = attachments.retry_wait {
             self.take_retry_wait(thread_id, wait, attachments.retried_turn, now)?;
         }
-        let queued_assignment = if let Some(id) = attachments.queued_id {
+        let input_assignment = if let Some(id) = attachments.queued_id {
             let assignment = self.parked_assignment(thread_id, Some(id), None)?;
             if !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Going)? {
                 return Err(BeginTurnError::Storage(
@@ -321,6 +321,8 @@ impl Store {
                 ));
             }
             assignment
+        } else if let Some(source) = attachments.retried_turn {
+            self.input_assignment(thread_id, source)?
         } else {
             None
         };
@@ -344,7 +346,7 @@ impl Store {
             self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, attachments.origin.cloned(), now)?;
-        if let Some(assignment) = queued_assignment {
+        if let Some(assignment) = input_assignment {
             self.bind_input_turn(thread_id, turn, assignment)?;
         }
         if attachments.private_activity {
@@ -1884,7 +1886,7 @@ impl Store {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| "could not encode message sender")?;
-        let (input, return_from): (Option<i64>, Option<i64>) = self
+        let (input, source): (Option<i64>, Option<i64>) = self
             .conn
             .query_row(
                 "UPDATE turns SET sent_by=coalesce(?1,(SELECT sent_by FROM queued WHERE id=?2)),
@@ -1892,7 +1894,7 @@ impl Store {
                 sender=coalesce(?3,(SELECT sender FROM queued WHERE id=?2),
                     (SELECT sender FROM turns WHERE thread_id=?4 AND turn_number=?6))
              WHERE thread_id=?4 AND turn_number=?5 RETURNING sent_input,
-                (SELECT return_from FROM queued WHERE id=?2 AND thread_id=?4)",
+                coalesce((SELECT return_from FROM queued WHERE id=?2 AND thread_id=?4),?6)",
                 params![
                     sent_by.map(|source| source.turn_id),
                     queued,
@@ -1905,7 +1907,7 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(|e| format!("could not save who sent the message: {e}"))?;
-        if let Some(source) = return_from {
+        if let Some(source) = source {
             let assigned = self.input_assignment(thread, turn)?.is_some();
             self.inherit_wait_origin(thread, turn, source as u64, assigned)?;
         }
