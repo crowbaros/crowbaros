@@ -351,9 +351,22 @@ impl State {
     /// Hidden-workspace windows are never driven by a physical output's draws;
     /// active ones progress through [`State::run_due_offscreen_draws`].
     fn send_frames(&mut self, number: u64) -> Vec<SurfaceId> {
-        let time = self.start_time.elapsed().as_millis() as u32;
         let every = self.shown_surfaces(number);
-        for &surface in &every {
+        self.answer_frames(&every);
+        every
+    }
+
+    /// Answers every frame callback that a surface which was just unmapped
+    /// still waits for, with those of its subsurfaces and popups. No draw
+    /// will, and a client whose driver waits for one before its next frame
+    /// would hang when it maps the surface again.
+    pub(crate) fn answer_unmapped_frames(&mut self, surface: SurfaceId) {
+        self.answer_frames(&self.surfaces_of_window(surface));
+    }
+
+    fn answer_frames(&mut self, surfaces: &[SurfaceId]) {
+        let time = self.start_time.elapsed().as_millis() as u32;
+        for &surface in surfaces {
             let Some(state) = self.find_surface_mut(surface) else {
                 continue;
             };
@@ -366,7 +379,6 @@ impl State {
                 }
             }
         }
-        every
     }
 
     /// Runs every off-screen workspace frame pass queued in this turn.
@@ -401,25 +413,12 @@ impl State {
             self.clear_offscreen_workspace(workspace);
             return;
         }
-        let time = self.start_time.elapsed().as_millis() as u32;
         let agent_icons = self.agent_drag_icons_on_workspace(workspace);
         let mut every = Vec::new();
         for root in driven.into_iter().chain(agent_icons) {
-            for surface in self.surfaces_of_window(root) {
-                every.push(surface);
-                let Some(state) = self.find_surface_mut(surface) else {
-                    continue;
-                };
-                let callbacks = std::mem::take(&mut state.current.frames);
-                let client = state.client;
-                if let Some(client) = self.client_mut(client) {
-                    for callback in callbacks {
-                        client.send(callback, wl_callback::Event::Done { callback_data: time });
-                        client.destroy(callback);
-                    }
-                }
-            }
+            every.extend(self.surfaces_of_window(root));
         }
+        self.answer_frames(&every);
         self.present_offscreen(&every, crate::presentation::Shown::now(), OFFSCREEN_REFRESH_MHZ);
         let draw_seq = self.redraws.offscreen_pass_ran();
         let frame = Duration::from_secs_f64(1_000.0 / f64::from(OFFSCREEN_REFRESH_MHZ));

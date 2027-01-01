@@ -329,6 +329,13 @@ impl State {
         let root = self.root_of(id);
         self.xdg_committed(root)?;
         self.layer_committed(id, detached)?;
+        if detached
+            && self
+                .surface(id)
+                .is_some_and(|surface| surface.current.content.is_none())
+        {
+            self.answer_unmapped_frames(id);
+        }
         self.publish_frame(id, applied);
         // Count the commit after role hooks so the commit that maps a window counts.
         self.count_commit(id);

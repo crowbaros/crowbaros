@@ -673,6 +673,60 @@ fn kept_layer_logs_shown_again_on_remap_and_clears_buffer_on_unmap() {
 }
 
 #[test]
+fn a_surface_hidden_before_its_frame_was_drawn_is_still_told_to_draw_the_next() {
+    use fulcrum_wire::protocol::wayland::{wl_callback, wl_surface};
+
+    let backend = FlipBackend::default();
+    let installed = backend.clone();
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
+        state.set_backend(installed);
+    });
+    compositor.with(|_| {});
+    assert_eq!(backend.flip_all(&compositor), 1);
+
+    let mut shell = compositor.shell();
+    let layer = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-agent",
+                layer: 2,
+                anchor: TOP | LEFT | RIGHT,
+                size: (0, 200),
+                exclusive_zone: 0,
+                keyboard: 0,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    let mut app = compositor.app();
+    let window = app.open_toplevel("Hides", "test.hides", (50, 50), 0xff10_2030).unwrap();
+    let parent = app.open_toplevel("Holds", "test.holds", (50, 50), 0xff10_2030).unwrap();
+    let child = app.create_surface().unwrap();
+    app.subsurface(child, parent.surface).unwrap();
+    assert!(backend.has_pending(&compositor));
+
+    let hide = |client: &mut crowbar_probe::Client, shown, root| {
+        let buffer = client.shm_buffer((50, 50), 0xff20_3040).unwrap();
+        let callback = client.new_id(wl_callback::NAME);
+        client.request(shown, wl_surface::Request::Frame { callback }).unwrap();
+        client.show(shown, Some(&buffer)).unwrap();
+        client.request(root, wl_surface::Request::Commit).unwrap();
+        client.roundtrip().unwrap();
+        assert!(!client.callback_done(callback.0), "{shown} was not drawn yet");
+        client.show(root, None).unwrap();
+        client.roundtrip().unwrap();
+        assert!(
+            client.callback_done(callback.0),
+            "{shown} waits for a frame that never comes"
+        );
+    };
+    hide(&mut shell, layer.surface, layer.surface);
+    hide(&mut app, window.surface, window.surface);
+    hide(&mut app, child, parent.surface);
+}
+
+#[test]
 fn unmapping_a_layer_before_its_flip_drops_its_pending_first_draw() {
     use fulcrum_wire::protocol::{wayland::wl_surface, wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1};
 
