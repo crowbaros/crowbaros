@@ -551,7 +551,7 @@ pub struct Store {
     path: PathBuf,
     state_identity: DirectoryIdentity,
     conn: connection::StoreConnection,
-    pub(crate) recovering_reminders: Vec<RecoveringReminder>,
+    recovering_reminders: Vec<RecoveringReminder>,
 }
 
 impl Store {
@@ -651,6 +651,10 @@ impl Store {
         };
         store.retire_scheduled_sessions(None)?;
         Ok(store)
+    }
+
+    pub(crate) fn take_recovering_reminders(&mut self) -> Vec<RecoveringReminder> {
+        std::mem::take(&mut self.recovering_reminders)
     }
 
     pub(crate) fn start_checkpoints(&mut self) -> Result<(), String> {

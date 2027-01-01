@@ -632,6 +632,13 @@ pub(super) struct WaitCheck {
 }
 
 impl TurnTracker {
+    pub(super) fn recovering(recovering_reminders: Vec<crate::store::RecoveringReminder>) -> Self {
+        Self {
+            recovering_reminders,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn next_reminder_check(&mut self, run: Option<(u64, u64)>) -> Check {
         self.next_reminder_check += 1;
         Check {
@@ -732,7 +739,7 @@ pub(super) struct TurnTracker {
     /// Lever's own wait.
     start_again_after: Option<Duration>,
     task_starts: retries::TaskStarts,
-    pub(super) recovering_reminders: Vec<crate::store::RecoveringReminder>,
+    recovering_reminders: Vec<crate::store::RecoveringReminder>,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
     harness_children: HashMap<String, HashMap<String, Vec<SubagentRun>>>,
