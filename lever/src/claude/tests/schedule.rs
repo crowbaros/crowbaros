@@ -229,20 +229,38 @@ fn a_helper_call_has_its_own_session_after_the_main_turn_ends() {
             "task_type":"local_agent","is_backgrounded":true}),
     );
     let args = json!({"on":"time","at":"07:00","note":"Check the draft."});
-    let mut call = tool("timer", "mcp__crowbar__set_wait", args.clone());
-    call["parent_tool_use_id"] = json!("launch");
-    heard(&mut h, call);
-    let owner = |h: &ClaudeHarness| {
-        h.request_call_session("t", Some("timer"), "set_wait", &args)
+    let helper = |id: &str| {
+        let mut call = tool(id, "mcp__crowbar__set_wait", args.clone());
+        call["parent_tool_use_id"] = json!("launch");
+        call
+    };
+    let owner = |h: &ClaudeHarness, id: &str| {
+        h.request_call_session("t", Some(id), "set_wait", &args)
             .map(str::to_owned)
     };
-    assert_eq!(owner(&h).as_deref(), Some("helper"));
+    heard(&mut h, init());
+    heard(&mut h, tool("main", "mcp__crowbar__set_wait", args.clone()));
+    heard(&mut h, helper("pending"));
+    assert_eq!(owner(&h, "main").as_deref(), Some("s"));
+    assert_eq!(owner(&h, "pending").as_deref(), Some("helper"));
+    heard(&mut h, super::reported("success"));
+    assert_eq!(owner(&h, "pending").as_deref(), Some("helper"));
+    heard(&mut h, helper("later"));
+    assert_eq!(owner(&h, "later").as_deref(), Some("helper"));
+    send(&mut h, 2);
+    assert_eq!(owner(&h, "main"), None);
+    assert_eq!(owner(&h, "pending").as_deref(), Some("helper"));
+    let mut done = result("pending", Value::Null);
+    done["parent_tool_use_id"] = json!("launch");
+    heard(&mut h, done);
+    assert_eq!(owner(&h, "pending"), None);
+    assert_eq!(owner(&h, "later").as_deref(), Some("helper"));
     heard(
         &mut h,
         json!({"type":"system","subtype":"task_notification","task_id":"helper","tool_use_id":"launch",
             "status":"completed"}),
     );
-    assert_eq!(owner(&h), None);
+    assert_eq!(owner(&h, "later"), None);
 }
 
 #[test]
