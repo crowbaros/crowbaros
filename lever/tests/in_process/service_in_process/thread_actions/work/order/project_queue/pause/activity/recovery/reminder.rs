@@ -851,17 +851,31 @@ fn moved_without_original_folder(replace: bool) {
     assert_eq!(plan.working.pair.count("waits WHERE held='moved'"), 1);
 }
 
-#[test]
-fn a_pending_harness_move_rechecks_the_folder_after_a_delayed_admission() {
+fn changed_during_admission(replace: bool) {
     let (plan, child) = pending_harness_move();
     make_due(&plan, &child);
     let mut plan = crash(plan);
     let release = hold_admission(&mut plan, &child);
-    replace_promotion_folder(&plan);
+    if replace {
+        replace_promotion_folder(&plan);
+    }
     release(&mut plan.working.pair.service);
     drive(&mut plan, "the pending move claims its turn", |p| {
         p.working.pair.count("turns WHERE origin='wait'") == 1
     });
+    if !replace {
+        assert_eq!(
+            plan.working
+                .pair
+                .db
+                .execute(
+                    "UPDATE promotions SET task_id='another' WHERE child_thread=?1",
+                    [&child]
+                )
+                .unwrap(),
+            1
+        );
+    }
     open_on(&mut plan.working, &child, "moved", FULL, MOVED_MODEL);
     assert!(plan.working.prompt_in(&child, 2).is_none());
     assert!(recipients(&plan).is_empty());
@@ -873,6 +887,16 @@ fn a_pending_harness_move_rechecks_the_folder_after_a_delayed_admission() {
         assert_eq!(plan.working.turn_state(&child, 2), "failed");
         assert_eq!(plan.working.pair.count("turns WHERE origin='wait' AND prompted"), 0);
     }
+}
+
+#[test]
+fn a_pending_harness_move_rechecks_the_folder_after_a_delayed_admission() {
+    changed_during_admission(true);
+}
+
+#[test]
+fn a_pending_harness_move_keeps_the_original_task_until_dispatch() {
+    changed_during_admission(false);
 }
 
 #[test]
