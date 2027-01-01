@@ -4189,11 +4189,18 @@ from what [Lever supports today](../lever/README.md#delegate).
 - **A reminder follows the task that set it.** For an ordinary one-time
   reminder on a local assignment, [one decision](../lever/src/service/reminder.rs)
   takes the state, an event and verified facts. The service runs the effect
-  and brings its result back as an event. Check the destination before
-  claiming the due wait. In one transaction, consume that occurrence, start
-  its turn and bind the turn to the original task and child. A failed claim
-  leaves the wait pending. If the original assignment is gone at admission,
-  hold the wait. Check pending Stops against the owners of the wait even
+  and brings its result back as an event. Save the task ID on the wait
+  when it is set. If its assignment link is missing or names another task
+  at admission, hold the wait, even after a restart or a failed hold write.
+  When a personal message releases an eligible wait from a finished,
+  stopped assignment, clear the task ID and the link in one transaction.
+  An assignment refusal stays held.
+
+  Check the destination before claiming the due wait. In one transaction,
+  consume that occurrence, start its turn and bind the turn to the original
+  task and child. A failed claim leaves the wait pending. An ordinary wait
+  claim cannot take a reminder that still names a task.
+  Check pending Stops against the owners of the wait even
   after the teammate finishes. A group Stop must be able to hold the same
   occurrence. Include the group's pause revision in the admission check
   so a reply from before Pause cannot claim or hold the wait after Resume.

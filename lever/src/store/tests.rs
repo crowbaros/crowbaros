@@ -3579,15 +3579,19 @@ fn a_reminder_accepts_only_its_own_claim_dispatch_and_receipt() {
         .execute_batch(
             "DELETE FROM queued WHERE thread_id='one';
              UPDATE tasks SET limited_to='parent' WHERE id='first';
-             INSERT INTO waits(id,thread_id,kind,spec,what,created_at,pending)
-             VALUES ('later','one','time','{}','Read again',11,'{}');
+             INSERT INTO waits(id,thread_id,kind,spec,what,created_at,pending,reminder_task)
+             VALUES ('later','one','time','{}','Read again',11,'{}','first');
              INSERT INTO meta(key,value) VALUES ('wait_source:later','first');",
         )
         .unwrap();
     store.finish_turn("one", 1, &TurnState::Done, None, 12).unwrap();
     let wait = store.wait("later").unwrap().unwrap();
     let target = store.reminder_assignment(&wait).unwrap().unwrap();
-    let owner = target.owner().unwrap().clone();
+    assert!(store.begin_wait_turn(&wait, "Read again", 13).is_err());
+    let super::ReminderTarget::Assigned { owner, .. } = &target else {
+        panic!("The original assignment must be current");
+    };
+    let owner = owner.clone();
     let mut other = owner.clone();
     other.task = "second".into();
     let changed = super::ReminderTarget::Assigned {

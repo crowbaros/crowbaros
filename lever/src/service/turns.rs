@@ -638,15 +638,6 @@ impl TurnTracker {
         }
     }
 
-    pub(super) fn admission_owner(&self, wait: &crate::store::WaitRecord) -> Option<&crate::store::AssignedTurn> {
-        let (saved, _) = self.reminder_admissions.get(&wait.thread_id)?;
-        if saved.id == wait.id && saved.pending == wait.pending && saved.due == wait.next_at {
-            saved.target.owner()
-        } else {
-            None
-        }
-    }
-
     pub(super) fn take_admission(&mut self, thread: &str, wait: &WaitCheck) -> State {
         self.reminder_admissions
             .remove(thread)

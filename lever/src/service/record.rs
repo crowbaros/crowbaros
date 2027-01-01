@@ -1866,13 +1866,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn reminder_assignment(&self, wait: &WaitRecord) -> Result<Option<ReminderTarget>, String> {
-        let current = self.store.reminder_assignment(wait)?;
-        if let Some(original) = self.turns.admission_owner(wait)
-            && current.as_ref().and_then(ReminderTarget::owner) != Some(original)
-        {
-            return Ok(Some(ReminderTarget::Withdrawn));
-        }
-        Ok(current)
+        self.store.reminder_assignment(wait)
     }
 
     pub(super) fn reminder_admission(&self, target: &ReminderTarget) -> Result<(), super::reminder::Facts> {

@@ -639,7 +639,7 @@ fn check_original_reminder(plan: &Plan, child: &str) {
     assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
     assert_eq!(
         plan.working.text(
-            "SELECT m.value FROM waits w JOIN meta m ON m.key='wait_source:'||w.id WHERE w.thread_id=?1",
+            "SELECT m.value FROM waits w JOIN meta m ON m.key='wait_source:'||w.id WHERE w.thread_id=?1 AND w.reminder_task=m.value",
             child
         ),
         plan.ids[0]
@@ -743,7 +743,12 @@ fn acknowledge_steer(plan: &mut Plan, steer: u64) {
 
 fn check_released_reminder(mut plan: Plan, thread: &str, turn: u64) -> Plan {
     plan.rest();
-    assert_eq!(plan.working.pair.count("waits WHERE held IS NULL"), 1);
+    assert_eq!(
+        plan.working
+            .pair
+            .count("waits WHERE held IS NULL AND reminder_task IS NULL"),
+        1
+    );
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
     let mut plan = waiting::again(waiting::again(plan));
     plan.rest();

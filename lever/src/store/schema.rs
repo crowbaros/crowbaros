@@ -292,16 +292,18 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              JOIN tasks t ON t.id=m.value AND t.child_thread=q.thread_id
          WHERE q.state='queued' AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=q.thread_id);
          CREATE TEMP VIEW releasable_inputs AS
-         SELECT i.thread_id,i.group_id,i.task,i.key FROM (
-             SELECT thread_id,group_id,task,'wait_source:'||id AS key FROM assignment_waits WHERE held IS NULL
+         SELECT i.thread_id,i.group_id,i.task,i.key,i.wait_id FROM (
+             SELECT thread_id,group_id,task,'wait_source:'||id AS key,id AS wait_id FROM assignment_waits WHERE held IS NULL
              UNION ALL
-             SELECT thread_id,group_id,task,'queued_assignment:'||id FROM assignment_messages q
+             SELECT thread_id,group_id,task,'queued_assignment:'||id,NULL FROM assignment_messages q
              WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='stopping_queued:'||q.id)
          ) i JOIN stopped_assignments s ON s.id=i.task WHERE s.ended_at IS NOT NULL;
          CREATE TEMP TRIGGER release_input INSTEAD OF DELETE ON releasable_inputs BEGIN
+             UPDATE waits SET reminder_task=NULL WHERE id=OLD.wait_id AND reminder_task=OLD.task;
              DELETE FROM meta WHERE key=OLD.key;
              SELECT RAISE(ABORT,'Could not release the assignment input') WHERE EXISTS (
-                 SELECT 1 FROM meta WHERE key=OLD.key);
+                 SELECT 1 FROM meta WHERE key=OLD.key
+                 UNION ALL SELECT 1 FROM waits WHERE id=OLD.wait_id AND reminder_task=OLD.task);
          END;
          CREATE TEMP VIEW deferred_steers AS
          SELECT m.key,t.id,t.thread_id,t.turn_number,t.state FROM meta m CROSS JOIN turns t ON t.id=m.value
@@ -425,8 +427,14 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHERE r.kind='choose-access' AND r.state='waiting' AND t.state='working' AND NOT t.prompted
            AND NOT EXISTS (SELECT 1 FROM reminder_attempts WHERE turn=t.id AND attempted)
            AND NOT EXISTS (SELECT 1 FROM stopping_turns WHERE id=t.id);
+         CREATE TEMP VIEW local_reminder_tasks AS
+         SELECT t.id,t.child_thread,t.child_turn,t.group_id,t.replaced_turn,h.archived FROM tasks t
+         JOIN threads h ON h.id=t.child_thread
+         WHERE t.limited_to='parent' AND NOT h.needs_handoff
+           AND NOT EXISTS (SELECT 1 FROM fleet_inbox WHERE task=t.id)
+           AND NOT EXISTS (SELECT 1 FROM fleet_outbox WHERE task=t.id);
          CREATE TEMP VIEW reminder_promotions AS
-         SELECT p.child_thread,p.task_id,p.child_turn,p.limited_to,p.fleet,
+         SELECT p.child_thread,p.task_id,p.child_turn,
                 p.limited_to='parent' AND p.fleet IS NULL AND p.instance=h.harness_instance AND p.cwd=h.cwd
                     AND NOT h.archived AND NOT h.needs_handoff AS current
          FROM promotions p JOIN threads h ON h.id=p.child_thread;
@@ -1483,6 +1491,7 @@ CREATE TABLE waits (
     created_at INTEGER NOT NULL,
     goal_source INTEGER REFERENCES goal_turns(id) ON DELETE SET NULL,
     note_input INTEGER REFERENCES goal_note_inputs(id) ON DELETE CASCADE,
+    reminder_task TEXT,
     retry_after_stop INTEGER CHECK(retry_after_stop IS NULL OR (kind='time' AND repeat=0 AND retry_after_stop IN (0,1)))
 );
 CREATE UNIQUE INDEX wait_retry ON waits(thread_id) WHERE retry_after_stop IS NOT NULL;

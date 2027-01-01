@@ -57,22 +57,28 @@ fn ownership_a_late_steer_cannot_release_the_reminder_when_a_pending_stop_is_rec
 
 #[test]
 fn ownership_a_late_steer_releases_inputs_only_when_the_turn_ending_is_saved() {
-    for accepted_first in [true, false] {
+    for (accepted_first, blocked) in [
+        (
+            true,
+            "BEFORE DELETE ON meta WHEN OLD.key GLOB 'wait_source:*' BEGIN SELECT RAISE(ABORT,'full'); END;",
+        ),
+        (
+            true,
+            "BEFORE UPDATE OF reminder_task ON waits WHEN NEW.reminder_task IS NULL BEGIN SELECT RAISE(IGNORE); END;",
+        ),
+        (
+            false,
+            "BEFORE UPDATE OF state ON turns WHEN NEW.turn_number=2 AND NEW.state='done' BEGIN SELECT RAISE(ABORT,'full'); END;",
+        ),
+    ] {
         let (mut plan, child, steer) = cancelled_during_steer();
         if accepted_first {
             acknowledge_steer(&mut plan, steer);
         }
-        let blocked = if accepted_first {
-            "BEFORE DELETE ON meta WHEN OLD.key GLOB 'wait_source:*'"
-        } else {
-            "BEFORE UPDATE OF state ON turns WHEN NEW.turn_number=2 AND NEW.state='done'"
-        };
         plan.working
             .pair
             .db
-            .execute_batch(&format!(
-                "CREATE TRIGGER hold_write {blocked} BEGIN SELECT RAISE(ABORT,'full'); END;"
-            ))
+            .execute_batch(&format!("CREATE TRIGGER hold_write {blocked}"))
             .unwrap();
         plan.working.pair.harness.push_event(HarnessEvent::PromptFinished {
             thread_id: child.clone(),

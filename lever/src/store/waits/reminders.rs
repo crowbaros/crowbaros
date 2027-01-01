@@ -13,15 +13,6 @@ pub(crate) enum ReminderTarget {
     Withdrawn,
 }
 
-impl ReminderTarget {
-    pub(crate) fn owner(&self) -> Option<&AssignedTurn> {
-        match self {
-            Self::Assigned { owner, .. } => Some(owner),
-            Self::Withdrawn => None,
-        }
-    }
-}
-
 pub(crate) struct UnsentReminder {
     pub(crate) owner: AssignedTurn,
     pub(crate) independent: bool,
@@ -39,24 +30,20 @@ impl Store {
         }
         self.conn
             .query_row(
-                "SELECT m.value,
-                        CASE WHEN p.child_thread IS NOT NULL THEN
-                            CASE WHEN p.current AND p.task_id=m.value THEN p.child_turn END
+                "SELECT w.reminder_task,
+                        CASE WHEN m.value IS NOT w.reminder_task THEN NULL
+                        WHEN p.child_thread IS NOT NULL THEN
+                            CASE WHEN p.current AND p.task_id=w.reminder_task THEN p.child_turn END
                         WHEN t.replaced_turn IS NULL AND NOT EXISTS (
                             SELECT 1 FROM meta WHERE key='task_retry:'||t.id) THEN t.child_turn END,
                         p.child_thread IS NOT NULL,
                         (SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_revision:'||t.group_id)
-                 FROM waits w JOIN threads h ON h.id=w.thread_id
-                 JOIN meta m ON m.key='wait_source:'||w.id
+                 FROM waits w LEFT JOIN meta m ON m.key='wait_source:'||w.id
                  LEFT JOIN reminder_promotions p ON p.child_thread=w.thread_id
-                 LEFT JOIN tasks t ON t.id=m.value AND t.child_thread=w.thread_id AND p.child_thread IS NULL
-                 WHERE w.id=?1 AND w.thread_id=?2 AND w.kind='time' AND NOT w.repeat
+                 LEFT JOIN local_reminder_tasks t ON t.id=w.reminder_task AND t.child_thread=w.thread_id AND p.child_thread IS NULL
+                 WHERE w.id=?1 AND w.thread_id=?2 AND w.reminder_task IS NOT NULL
                    AND w.pending IS NOT NULL AND w.held IS NULL
-                   AND w.created_at=?3 AND w.next_at IS ?4 AND w.spec=?5
-                   AND w.goal_source IS NULL AND w.retry_after_stop IS NULL AND NOT h.needs_handoff
-                   AND coalesce(p.limited_to,t.limited_to,'parent')='parent' AND p.fleet IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM fleet_inbox WHERE task=m.value)
-                   AND NOT EXISTS (SELECT 1 FROM fleet_outbox WHERE task=m.value)",
+                   AND w.created_at=?3 AND w.next_at IS ?4 AND w.spec=?5",
                 params![wait.id, wait.thread_id, wait.created_at, wait.next_at, wait.spec],
                 |row| {
                     let Some(turn) = row.get::<_, Option<i64>>(1)? else {
@@ -140,10 +127,9 @@ impl Store {
                      SELECT r.turn FROM unsent_reminders r
                      WHERE r.thread_id=?1 AND r.turn_number=?2
                        AND (r.independent OR (?6 AND EXISTS (
-                         SELECT 1 FROM task_input_turns i JOIN tasks t ON t.id=i.task
-                         JOIN threads h ON h.id=t.child_thread
+                         SELECT 1 FROM task_input_turns i JOIN local_reminder_tasks t ON t.id=i.task
                          WHERE i.turn=r.turn AND i.task=?3 AND t.child_thread=?1 AND t.child_turn=?4
-                           AND t.limited_to='parent' AND NOT h.archived)))
+                           AND NOT t.archived)))
                        AND NOT EXISTS (SELECT 1 FROM paused_assignments WHERE child_thread=?1))",
                 params![
                     thread,
