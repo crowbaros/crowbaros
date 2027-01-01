@@ -159,8 +159,7 @@ fn advancing_the_parent_rechecks_the_same_assignment_and_sends_once() {
     }
 }
 
-#[test]
-fn an_unreadable_folder_reservation_defers_the_same_reminder_for_a_fresh_check() {
+fn deferred_reminder(check: impl FnOnce(&mut Pair)) {
     let (mut plan, middle, child) = nested_group();
     due(&mut plan, &child);
     let mut first = hold(&mut plan, &child);
@@ -170,14 +169,7 @@ fn an_unreadable_folder_reservation_defers_the_same_reminder_for_a_fresh_check()
     evidence(&plan, &child, Unsent);
     assert_eq!(plan.working.turn_state(&child, 2), "working");
 
-    let pair = &mut plan.working.pair;
-    pair.db
-        .execute_batch("ALTER TABLE launch_requests RENAME COLUMN preparing_copy TO unavailable")
-        .unwrap();
-    pair.service.start_prompt_checks_for_test(&mut pair.log);
-    pair.db
-        .execute_batch("ALTER TABLE launch_requests RENAME COLUMN unavailable TO preparing_copy")
-        .unwrap();
+    check(&mut plan.working.pair);
     assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
     assert!(recipients(&plan).is_empty());
     evidence(&plan, &child, Unsent);
@@ -196,6 +188,34 @@ fn an_unreadable_folder_reservation_defers_the_same_reminder_for_a_fresh_check()
     retry(&mut plan);
     retry(&mut plan);
     sent(&mut plan, &child);
+}
+
+#[test]
+fn an_unreadable_folder_reservation_defers_the_same_reminder_for_a_fresh_check() {
+    deferred_reminder(|pair| {
+        pair.db
+            .execute_batch("ALTER TABLE launch_requests RENAME COLUMN preparing_copy TO unavailable")
+            .unwrap();
+        pair.service.start_prompt_checks_for_test(&mut pair.log);
+        pair.db
+            .execute_batch("ALTER TABLE launch_requests RENAME COLUMN unavailable TO preparing_copy")
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_claimed_reminder_waits_for_a_free_folder_worker_and_sends_once() {
+    deferred_reminder(|pair| {
+        let set = json!({"op":"set-project-delegation","expected":[],
+            "projects":[{"folder":pair.project,"allowed":[]}]});
+        for peer in 10..18 {
+            let check = pair.service.handle_request(peer, true, false, &set, &mut pair.log);
+            assert!(check.reply.is_none(), "{:?}", check.reply);
+            pair.service.on_peer_gone(peer);
+        }
+        pair.service.start_prompt_checks_for_test(&mut pair.log);
+        pair.service.expire_project_checks_for_test();
+    });
 }
 
 #[test]
