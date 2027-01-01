@@ -1150,7 +1150,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     .iter()
                     .find(|work| work.agent && work.task_id == *task_id)
                     .and_then(|work| work.tool_use_id.clone())
-                    .expect("running background agent");
+                    .unwrap();
                 execute_steps(ctx, steps, Some(&call), Some(task_id));
             }
             Step::Subagent {
