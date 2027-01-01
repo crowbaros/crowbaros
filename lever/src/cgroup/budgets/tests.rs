@@ -2933,6 +2933,7 @@ fn machine_activity_only_a_foreign_unverified_group_blocks_a_moved_command() {
         let member = sys::LiveProcess::read(pid).unwrap().member();
         if conflict {
             worker.kill().unwrap();
+            until(|| sys::parent_group_session(child).is_some_and(|(parent, _, _)| parent == std::process::id()));
             let exit = groups.owner_at_exit(pid, Some(member), None, &[]);
             assert!(exit.is_none());
             assert!(groups.unresolved_commands("review"));
