@@ -7,6 +7,7 @@ reopening the same database. A call says nothing about what a provider did.
 
 | What happens | What to observe |
 | --- | --- |
+| Setting the wait skips either the wait or its assignment link | Return an error. Save neither record. No turn or prompt appears after restart. |
 | The reminder comes due | A pending wait survives a slow or timed-out admission check and a failed claim. Only that occurrence can start a turn. |
 | The assignment disappears or changes during admission | Hold the occurrence with the reason `assignment-changed`. The drawer and terminal explain why the reminder will not be sent. A later message cannot lift that hold. A skipped hold write leaves the wait pending for retry. Even if Lever restarts before the reply or fails to save the hold, two restarts leave no reminder turn or prompt. |
 | A personal message releases a usable wait from a finished, stopped assignment | Clear the task ID and assignment link together. If the write fails, retain both until it succeeds. The released wait can start an ordinary turn after restart. |
@@ -26,6 +27,7 @@ reopening the same database. A call says nothing about what a provider did.
 | The assignment pauses | Wait for resume and fresh checks. A retry already due wakes the service on resume. Missing evidence, a timeout and a failed write each have their own reason. None permits a send. |
 | Stop covers this run | Block delivery even while saving Stop. Acknowledge only a saved Stop. While a history or thread read is pending on restart, Stop and Stop All can still end the saved turn and withdraw its access choice. A failed or skipped write cannot release the prompt on retry. Retain the stopped reason. Stop for an earlier run leaves this one alone. |
 | A reminder needs an access choice | If the request or its binding cannot be saved, fail the turn. A skipped mode change keeps the original question open. The person can answer again after restart. |
+| Restart after the person chooses access | Before confirmation, ask the harness for that turn’s exact choice again. Reject a missing or superseded answer, a stale session or a wider mode. On either side of confirmation, send once after fresh checks for an attached or independent teammate. |
 | Stop and its fallback marker both fail while access is undecided | Return a storage error and block the prompt. Retry the withdrawal only once Stop is saved. A crash before that retry leaves the original choice waiting. Verify Stop and Stop All with and without a pending history read. |
 | A final guard defers or refuses, or saving intent fails | No prompt, no receipt and no new event baseline for the turn. Context usage stays fresh. If SQLite skips the write on an eligible turn, check again before sending. |
 | Restart before intent | Recheck the same unsent turn. With successful checks and writes it reaches the original teammate once. |

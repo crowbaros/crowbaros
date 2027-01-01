@@ -1532,22 +1532,26 @@ fn a_persons_message_cannot_reactivate_a_refused_reminder() {
     }
 }
 
+fn hold_prompt_access(plan: &mut Plan, child: &str) {
+    plan.working.pair.harness.hold_next_prompt_check();
+    due(plan, child);
+    drive(plan, "the harness checks prompt access", |p| {
+        p.working
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::PromptCheck { turn: 2 }))
+    });
+}
+
 #[test]
 fn an_independent_reminder_needs_confirmation_of_its_narrower_access() {
     for confirmed in [true, false] {
         let mut plan = Plan::new(FULL, "group", &[assign("codex")]);
         let child = plan.child(0).unwrap();
         plan.working.opens(&child, 1, "gpt");
-        plan.working.pair.harness.hold_next_prompt_check();
-        due(&mut plan, &child);
-        drive(&mut plan, "the harness checks prompt access", |p| {
-            p.working
-                .pair
-                .harness
-                .calls()
-                .iter()
-                .any(|call| matches!(call, RecordedCall::PromptCheck { turn: 2 }))
-        });
+        hold_prompt_access(&mut plan, &child);
         let mode = "SELECT mode FROM threads WHERE id=?1";
         let before = plan.working.text(mode, &child);
         plan.working.pair.harness.set_planning(&plan.working.parent, true);
@@ -2194,4 +2198,180 @@ fn a_skipped_access_change_keeps_the_original_choice_for_restart() {
     assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
     open_on(&mut plan.working, &child, "fresh", "ask-first", MODEL);
     sent(&mut plan, &child);
+}
+
+#[test]
+fn a_skipped_wait_or_assignment_link_cannot_acknowledge_a_reminder() {
+    for operation in [
+        "INSERT ON waits WHEN NEW.reminder_task IS NOT NULL",
+        "INSERT ON meta WHEN NEW.key GLOB 'wait_source:*'",
+    ] {
+        let (mut plan, _, child) = nested_group();
+        skip_write(&plan, operation);
+        let reply = plan
+            .working
+            .calls_tool(&child, "set_wait", json!({"on":"time","in_minutes":60,"note":NOTE}));
+        assert_eq!(reply["ok"], false, "{operation}: {reply}");
+        restore_writes(&plan);
+        plan.working.finishes(&child, 1);
+        for _ in 0..2 {
+            plan = crash(plan);
+            let pair = &mut plan.working.pair;
+            pair.service.check_wait_clock_for_test(unix_now() + 3700, &mut pair.log);
+            plan.wake();
+            assert_eq!(plan.working.pair.count("waits"), 0);
+            assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 0);
+            assert_eq!(plan.working.pair.count("turns WHERE origin='wait'"), 0);
+            assert!(recipients(&plan).is_empty());
+        }
+    }
+}
+
+fn answered_reminder(independent: bool, choice: &str) -> (Plan, String) {
+    let mut working = parent_on(HarnessKind::ClaudeCode, "auto");
+    let giver = working.parent.clone();
+    let given = working.give_auto(&giver, "chosen", &[assign("codex")]);
+    let task = &given["tasks"][0];
+    let child = task["child"].as_str().unwrap().to_owned();
+    let mut plan = Plan {
+        working,
+        ids: vec![task["task"].as_str().unwrap().to_owned()],
+        shown: vec![],
+        notes: vec![],
+        told: vec![],
+        heard: None,
+    };
+    assert!(plan.working.prompt_in(&child, 1).is_some());
+    hold_prompt_access(&mut plan, &child);
+    let mut catalog = one_model_catalog("gpt");
+    catalog.modes = vec!["read-only".into()];
+    plan.working.pair.selected(HarnessEvent::AutoUnavailableBeforePrompt {
+        thread_id: child.clone(),
+        turn: 2,
+        catalog,
+    });
+    let request = plan.working.text(
+        "SELECT id FROM requests WHERE thread_id=?1 AND kind='choose-access' AND state='waiting'",
+        &child,
+    );
+    if independent {
+        promote_reminder(&mut plan, &child);
+    }
+    let mut plan = reopen(plan, HarnessKind::ClaudeCode, |_| {});
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":choice});
+    let reply = person(&mut plan.working.pair, &answer);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    evidence(&plan, &child, Unsent);
+    assert_eq!(
+        plan.working
+            .text("SELECT answer FROM requests WHERE id=?1 AND state='answered'", &request),
+        choice
+    );
+    (plan, child)
+}
+
+fn confirm_read_only(plan: &mut Plan, child: &str) {
+    open_on(&mut plan.working, child, child, "read-only", "gpt");
+    plan.working.pair.selected(HarnessEvent::AccessChanged {
+        source: None,
+        thread_id: child.into(),
+        session_id: Some(child.into()),
+        mode: "read-only".into(),
+        configured: "read-only".into(),
+    });
+    assert_eq!(
+        plan.working
+            .text("SELECT access_config FROM threads WHERE id=?1", child),
+        "read-only"
+    );
+}
+
+#[test]
+fn an_answered_reminder_rechecks_access_on_both_sides_of_confirmation() {
+    for independent in [false, true] {
+        for confirmed in [false, true] {
+            let choice = if independent { "remember-read-only" } else { "read-only" };
+            let (mut plan, child) = answered_reminder(independent, choice);
+            if confirmed {
+                plan.working.pair.harness.hold_next_prompt_check();
+                confirm_read_only(&mut plan, &child);
+            }
+            for _ in 0..2 {
+                plan = reopen(plan, HarnessKind::ClaudeCode, |_| {});
+                plan.wake();
+                assert_eq!(plan.working.turn_state(&child, 2), "working");
+                evidence(&plan, &child, Unsent);
+                assert!(recipients(&plan).is_empty());
+            }
+            confirm_read_only(&mut plan, &child);
+            if !confirmed {
+                assert_eq!(
+                    plan.working.pair.harness.requested_access().as_deref(),
+                    Some("choose:read-only")
+                );
+            }
+            sent(&mut plan, &child);
+        }
+    }
+}
+
+#[test]
+fn a_named_mode_alone_cannot_resume_an_unconfirmed_reminder() {
+    for change in [
+        "DELETE FROM requests WHERE kind='choose-access'",
+        "UPDATE requests SET answer='unrestricted' WHERE kind='choose-access'",
+        "UPDATE requests SET turn_number=1 WHERE kind='choose-access'",
+        "INSERT INTO requests(id,thread_id,turn_number,kind,title,answers,state,seq)
+         SELECT 'newer',thread_id,turn_number,kind,title,answers,'withdrawn',seq+1
+         FROM requests WHERE kind='choose-access'",
+        "UPDATE turns SET mode='unrestricted' WHERE origin='wait'",
+        "UPDATE threads SET access_config='read-only',access_session_id='old' WHERE mode_named AND mode='read-only'",
+    ] {
+        let (plan, child) = answered_reminder(false, "read-only");
+        let mut plan = reopen(plan, HarnessKind::ClaudeCode, |db| {
+            assert_eq!(db.execute(change, []).unwrap(), 1, "{change}");
+        });
+        plan.wake();
+        assert!(plan.working.pair.harness.calls().is_empty(), "{change}");
+        assert_eq!(plan.working.turn_state(&child, 2), "failed", "{change}");
+        evidence(&plan, &child, Unsent);
+    }
+}
+
+#[test]
+fn a_late_confirmation_cannot_override_the_reminders_access_choice() {
+    for (reported, stale) in [("workspace-write+automatic", false), ("read-only", true)] {
+        let (mut plan, child) = answered_reminder(false, "read-only");
+        plan.working.pair.harness.hold_next_prompt_check();
+        open_on(&mut plan.working, &child, &child, "read-only", "gpt");
+        let pair = &mut plan.working.pair;
+        let session = if stale { "old" } else { &child };
+        pair.harness.set_session_mode(&child, reported);
+        pair.harness.buffer_events(
+            &child,
+            [
+                HarnessEvent::AccessChanged {
+                    source: None,
+                    thread_id: child.clone(),
+                    session_id: Some(session.to_owned()),
+                    mode: reported.into(),
+                    configured: reported.into(),
+                },
+                HarnessEvent::PromptAccessReady {
+                    thread_id: child.clone(),
+                    session_id: child.clone(),
+                    turn: 2,
+                },
+            ],
+        );
+        pair.service.on_harness_readable(&mut pair.log);
+        assert_eq!(
+            plan.working.text("SELECT mode FROM threads WHERE id=?1", &child),
+            "read-only"
+        );
+        let mut check = hold(&mut plan, &child);
+        check(&mut plan);
+        assert!(recipients(&plan).is_empty(), "{reported}");
+        survives(plan, &child, "failed", Unsent);
+    }
 }
