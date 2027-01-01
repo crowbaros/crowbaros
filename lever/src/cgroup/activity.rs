@@ -147,7 +147,9 @@ impl Inspection {
         }
         for (owner, project) in self.groups.fallback_projects() {
             if listed.contains(owner) {
-                projects.entry(project.to_string()).or_insert_with(|| report(project.as_ref()));
+                projects
+                    .entry(project.to_string())
+                    .or_insert_with(|| report(project.as_ref()));
             }
         }
         let owners = ProcessOwners::default();

@@ -3208,7 +3208,10 @@ fn surviving_generation(mode: &str) {
                 service.cgroups.retire("thread", Some(leader));
             }
         }
-        assert_eq!(service.retirement("thread").confirmed().map(|(_, count)| count), Some(Some(count)));
+        assert_eq!(
+            service.retirement("thread").confirmed().map(|(_, count)| count),
+            Some(Some(count))
+        );
         if live_harness {
             retire(service, log, harness);
         }

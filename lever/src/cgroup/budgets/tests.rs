@@ -2905,7 +2905,7 @@ fn machine_activity_only_a_foreign_unverified_group_blocks_a_moved_command() {
         let group = (leader.id(), sys::start_time(leader.id()).unwrap());
         let pgid = i32::try_from(group.0).unwrap();
         let mut worker = Command::new("sh")
-            .args(["-c", "read line; sh -c 'echo $$; exec cat'; :"])
+            .args(["-c", "read line; setsid sh -c 'echo $$; exec cat'; :"])
             .process_group(pgid)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2931,6 +2931,18 @@ fn machine_activity_only_a_foreign_unverified_group_blocks_a_moved_command() {
         let visible = inspect_workers(&groups, "trip");
         let belongs = groups.pid_belongs_to_thread("review", pid, None, &[]);
         let member = sys::LiveProcess::read(pid).unwrap().member();
+        if conflict {
+            worker.kill().unwrap();
+            let exit = groups.owner_at_exit(pid, Some(member), None, &[]);
+            assert!(exit.is_none());
+            assert!(groups.unresolved_commands("review"));
+            assert!(worker.wait().unwrap().signal().is_some());
+            let _ = sys::PidFd::open(child).unwrap().terminate(true);
+            let _ = sys::PidFd::open(peer.id()).unwrap().terminate(true);
+            reap_workers(&[child], &[peer.id()]);
+            let _ = peer.wait();
+            continue;
+        }
         let exit = groups.owner_at_exit(pid, Some(member), None, &[]);
         let pending = {
             let _pass = sys::cleanup_pass();
