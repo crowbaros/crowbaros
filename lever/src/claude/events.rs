@@ -142,7 +142,10 @@ impl ClaudeHarness {
     }
 
     pub(super) fn main_has_wait_owner(&self) -> bool {
-        self.runs_own_turn() || self.own_turn == OwnTurn::None && self.active_turn.is_some()
+        matches!(
+            (&self.active_turn, self.own_turn),
+            (Some(_), OwnTurn::None) | (None, OwnTurn::Working)
+        )
     }
 
     pub(super) fn check_schedule(
