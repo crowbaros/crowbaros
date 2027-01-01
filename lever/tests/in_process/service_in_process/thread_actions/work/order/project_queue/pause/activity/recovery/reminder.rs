@@ -310,6 +310,40 @@ fn an_independent_reminder_survives_a_pending_harness_move() {
 }
 
 #[test]
+fn a_teammate_can_read_its_task_result_after_the_reminder_handoff() {
+    let (mut plan, middle, child) = nested_group();
+    set_reminder(&mut plan, &middle);
+    plan.working.finishes(&child, 1);
+    let (original, _) = plan.working.reads(&middle, &child);
+    assert_eq!(original["state"], "done");
+    plan.working.finishes(&middle, 1);
+    promote_reminder(&mut plan, &middle);
+    select_harness(&mut plan, &middle, "opencode", MOVED_MODEL);
+    make_due(&plan, &middle);
+    let mut plan = crash(plan);
+    drive(&mut plan, "the reminder starts the handoff", |p| {
+        p.working.pair.count("turns WHERE origin='wait'") == 1
+    });
+    open_on(&mut plan.working, &middle, "moved", FULL, MOVED_MODEL);
+    assert!(plan.working.prompt_in(&middle, 2).unwrap().contains(NOTE));
+    assert_eq!(recipients(&plan), [(middle.clone(), 2)]);
+    let task = plan.working.task_id(&child);
+    plan.working.turn_to(&middle);
+    let pair = &mut plan.working.pair;
+    let call = tool(pair, "moved", "task_result", json!({"task":task}));
+    let pending = "SELECT needs_handoff FROM threads WHERE id=?1";
+    assert!(pair.db.query_row(pending, [&middle], |r| r.get::<_, bool>(0)).unwrap());
+    let before = result(&pair.response(&call));
+    assert_eq!(before["state"], "done");
+    pair.selected(HarnessEvent::TextChunk {
+        thread_id: middle.clone(),
+        text: "Checking.".into(),
+    });
+    assert!(!pair.db.query_row(pending, [&middle], |r| r.get::<_, bool>(0)).unwrap());
+    assert_eq!(result(&pair.response(&call)), before);
+}
+
+#[test]
 fn an_independent_reminder_survives_a_completed_harness_move() {
     switched_reminder(true);
 }
