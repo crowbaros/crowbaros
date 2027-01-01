@@ -1107,20 +1107,23 @@ impl CgroupManager {
                 if matches!((scope, earlier), (Members::Earlier, false) | (Members::Current, true)) {
                     continue;
                 }
-                match self.group_current((pgid, started)) {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(_) => {
-                        unresolved = true;
-                        continue;
+                let live = sys::live_of_harness(pgid, started, keep_harnesses);
+                if live.is_empty() {
+                    match self.group_current((pgid, started)) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(_) => {
+                            unresolved = true;
+                            continue;
+                        }
                     }
                 }
-                for pid in sys::live_of_harness(pgid, started, keep_harnesses) {
+                for pid in live {
                     let Ok(owner) = self.pid_cgroup_owner(pid) else {
                         sys::note_unreadable_process(pid);
                         continue;
                     };
-                    if owner.map_or_else(|| self.fallback_member(pid, (pgid, started)), |id| id == thread_id) {
+                    if owner.is_none_or(|id| id == thread_id) {
                         member(pid, pgid, started);
                         pids.push(pid);
                     }

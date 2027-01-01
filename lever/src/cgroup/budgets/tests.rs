@@ -2890,6 +2890,61 @@ sys.stdin.read()
 }
 
 #[test]
+fn machine_activity_keeps_adopted_session_children_after_the_harness_exits() {
+    use std::io::{BufRead, BufReader};
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let program = r#"import os, sys
+middle = os.fork()
+if middle == 0:
+    leader = os.fork()
+    if leader == 0:
+        os.setsid()
+        child = os.fork()
+        if child == 0:
+            os.execvp("sleep", ["sleep", "30"])
+        print(os.getpid(), child, flush=True)
+        os.execvp("sleep", ["sleep", "30"])
+    os._exit(0)
+os.waitpid(middle, 0)
+sys.stdin.read()
+"#;
+    let mut harness = sys::spawn_harness("python3", &["-I".into(), "-c".into(), program.into()], &[], &[]).unwrap();
+    let line = BufReader::new(harness.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    let pids: Vec<u32> = line.split(' ').map(|p| p.parse().unwrap()).collect();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while sys::parent_group_session(pids[0]).unwrap().0 != std::process::id() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(sys::parent_group_session(pids[0]).unwrap().0, std::process::id());
+    let mut groups = CgroupManager::disabled();
+    groups.prepare_work("current", Some("trip"), None).unwrap();
+    let started = sys::start_time(harness.id()).unwrap();
+    groups.record_fallback_process("current", harness.id(), started);
+    drop(harness.stdin.take());
+    assert!(harness.wait().unwrap().success());
+    let live = sys::live_of_harness(harness.id(), started, &[]);
+    let listed = groups.thread_child_pids("current", None, &[]);
+    let seen: Vec<_> = pids.iter().map(|p| listed.contains(p)).collect();
+    assert_eq!(
+        seen,
+        [true, true],
+        "live={live:?} pg={:?} ps={:?}",
+        sys::parent_group_session(pids[0]),
+        sys::parent_group_session(pids[1])
+    );
+    for &pid in &pids {
+        let _ = sys::PidFd::open(pid).unwrap().terminate(true);
+    }
+    reap_workers(&pids, &[]);
+}
+
+#[test]
 fn machine_activity_only_a_foreign_unverified_group_blocks_a_moved_command() {
     use crate::cgroup::tests::{finish_pending, group_child};
     use std::io::{BufRead, BufReader};
