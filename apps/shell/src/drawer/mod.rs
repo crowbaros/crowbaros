@@ -253,6 +253,7 @@ pub(crate) struct ControlFrame {
     behind_file_picker: bool,
     after_draw: Option<AfterDraw>,
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
+    behind: Option<usize>,
     transient_controls: Vec<FocusHandle>,
     preview_tiles: Vec<(u64, Bounds<Pixels>)>,
     decision_choices: Vec<usize>,
@@ -302,6 +303,21 @@ pub(crate) fn tracked(frame: &Rc<RefCell<ControlFrame>>, id: String, in_thread: 
     .size_full()
 }
 
+/// Goes first in a backdrop that takes every press on the drawer. Counts the
+/// controls drawn so far as behind it.
+pub(crate) fn takes_presses(frame: &Rc<RefCell<ControlFrame>>) -> impl IntoElement {
+    let frame = frame.clone();
+    canvas(
+        move |_, _, _| {
+            let mut frame = frame.borrow_mut();
+            frame.behind = Some(frame.controls.len());
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_0()
+}
+
 pub(super) fn track_shimmer(frame: &Rc<RefCell<ControlFrame>>, area: ShimmerArea) -> impl IntoElement {
     let frame = frame.clone();
     canvas(
@@ -318,28 +334,10 @@ pub(super) fn track_shimmer(frame: &Rc<RefCell<ControlFrame>>, area: ShimmerArea
 /// those of the thread scrolled out of view.
 pub(crate) fn controls_on_display(frame: &ControlFrame, left: f32) -> Vec<agent::ControlBounds> {
     let round = |v: f32| (v * 10.).round() / 10.;
-    let inside = |b: &Bounds<Pixels>, area: &Bounds<Pixels>| {
-        let (top, bottom): (f32, f32) = (b.top().into(), b.bottom().into());
-        let (area_top, area_bottom): (f32, f32) = (area.top().into(), area.bottom().into());
-        top >= area_top - 0.5 && bottom <= area_bottom + 0.5
-    };
     frame
         .controls
         .iter()
-        .filter(|(_, b, in_thread)| {
-            let area = frame
-                .parent_area
-                .as_ref()
-                .filter(|area| b.left() < area.right())
-                .or_else(|| {
-                    frame
-                        .subagent_area
-                        .as_ref()
-                        .filter(|area| b.left() >= area.left() && b.right() <= area.right() + px(1.))
-                })
-                .or(frame.thread_area.as_ref());
-            !in_thread || area.is_some_and(|area| inside(b, area))
-        })
+        .filter(|control| on_display(frame, control))
         .map(|(id, b, _)| {
             let (x, y, w, h): (f32, f32, f32, f32) = (
                 b.origin.x.into(),
@@ -356,6 +354,33 @@ pub(crate) fn controls_on_display(frame: &ControlFrame, left: f32) -> Vec<agent:
             }
         })
         .collect()
+}
+
+/// How many of the controls on the display, from the first, are behind a
+/// backdrop that takes every press. None while there is none.
+pub(crate) fn controls_behind(frame: &ControlFrame) -> Option<usize> {
+    let drawn = frame.controls.iter().take(frame.behind?);
+    Some(drawn.filter(|control| on_display(frame, control)).count())
+}
+
+fn on_display(frame: &ControlFrame, (_, b, in_thread): &(String, Bounds<Pixels>, bool)) -> bool {
+    let inside = |b: &Bounds<Pixels>, area: &Bounds<Pixels>| {
+        let (top, bottom): (f32, f32) = (b.top().into(), b.bottom().into());
+        let (area_top, area_bottom): (f32, f32) = (area.top().into(), area.bottom().into());
+        top >= area_top - 0.5 && bottom <= area_bottom + 0.5
+    };
+    let area = frame
+        .parent_area
+        .as_ref()
+        .filter(|area| b.left() < area.right())
+        .or_else(|| {
+            frame
+                .subagent_area
+                .as_ref()
+                .filter(|area| b.left() >= area.left() && b.right() <= area.right() + px(1.))
+        })
+        .or(frame.thread_area.as_ref());
+    !in_thread || area.is_some_and(|area| inside(b, area))
 }
 
 /// Whether the mark shows YOLO mode's state with its one-click off: only
@@ -390,6 +415,7 @@ pub(crate) fn sync_agent_view(model: &Entity<Model>, cx: &App) {
         }
         if !view.drawer_up {
             view.controls.clear();
+            view.behind = None;
             view.drawer_output = None;
             view.popped_out = false;
             view.list = None;

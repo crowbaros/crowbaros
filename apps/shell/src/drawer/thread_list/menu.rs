@@ -800,6 +800,7 @@ impl AgentSurface {
                         MouseButton::Right,
                         cx.listener(|this, _, w, cx| this.dismiss_row_menu(w, cx)),
                     )
+                    .child(takes_presses(&self.frame))
                     .child(panel)
                     .children(copy_panel),
             )

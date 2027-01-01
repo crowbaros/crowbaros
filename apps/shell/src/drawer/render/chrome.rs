@@ -1671,6 +1671,7 @@ impl AgentSurface {
                             }
                         }),
                     )
+                    .child(self.takes_presses())
                     .child(
                         gpui::anchored()
                             .anchor(gpui::Anchor::TopRight)

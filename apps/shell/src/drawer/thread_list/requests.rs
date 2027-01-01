@@ -1196,6 +1196,7 @@ impl AgentSurface {
                             this.dismiss_requests(w, cx);
                         }),
                     )
+                    .child(takes_presses(&self.frame))
                     .child(panel),
             )
             .with_priority(3),

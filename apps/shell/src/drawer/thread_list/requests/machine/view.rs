@@ -358,6 +358,7 @@ impl AgentSurface {
                             this.close_machine(w, cx);
                         }),
                     )
+                    .child(takes_presses(&self.frame))
                     .child(panel),
             )
             .with_priority(3),

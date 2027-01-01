@@ -30,6 +30,10 @@ pub(crate) struct AgentViewSnapshot {
     pub(crate) draft: String,
     /// The drawer's controls in view as it last drew.
     pub(crate) controls: Vec<ControlBounds>,
+    /// How many of `controls`, from the first, are behind an open menu or
+    /// panel that takes every press on the drawer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) behind: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) projects: Vec<crowbar_protocol::lever::ProjectSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -8,9 +8,10 @@ pub(super) use gpui::{prelude::*, *};
 
 pub(super) use super::{
     AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, ShimmerArea, bar_mark_asset, code, columns,
-    controls_on_display, project_sources, rows, should_answer_with_alt_digit, should_take_composer_enter,
+    controls_behind, controls_on_display, project_sources, rows, should_answer_with_alt_digit,
+    should_take_composer_enter,
     style::{self, Layout},
-    thread_list, track_shimmer, tracked,
+    takes_presses, thread_list, track_shimmer, tracked,
 };
 pub(super) use crate::{
     agent::{
@@ -486,6 +487,7 @@ impl Render for AgentSurface {
             self.frame.borrow_mut().behind_file_picker = true;
             if let Ok(mut view) = model.agent_view.lock() {
                 view.controls.clear();
+                view.behind = None;
                 view.list = None;
             }
         }
@@ -2232,7 +2234,7 @@ impl Render for AgentSurface {
         } else if showing_project_form {
             root.child(self.project_popup(&controller, viewport_width, p, &surface_focus, window, cx))
                 .children(self.thread_menu_layer(&controller, p, window, cx))
-                .children(self.goal_menu(window, cx))
+                .children(self.text_menu(self.goal_menu(window, cx)).into_iter().flatten())
         } else {
             root.when_some(columns.threads, |root, list| {
                 root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))
@@ -2308,13 +2310,17 @@ impl Render for AgentSurface {
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .children(self.request_layer(&controller, p, window, cx))
             .when(composing, |root| {
-                root.children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))
+                let menu = crate::composer::Composer::context_menu_overlay(&self.input, window, cx);
+                root.children(self.text_menu(menu).into_iter().flatten())
             })
             .when(
                 quote_writing_takes_keys(self.has_quote_popover(), self.has_lightbox()),
-                |root| root.children(self.quote_card().context_menu(window, cx)),
+                |root| {
+                    let menu = self.quote_card().context_menu(window, cx);
+                    root.children(self.text_menu(menu).into_iter().flatten())
+                },
             )
-            .children(self.rename_overlay(window, cx))
+            .children(self.text_menu(self.rename_overlay(window, cx)).into_iter().flatten())
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })
@@ -2482,9 +2488,13 @@ impl Render for AgentSurface {
                     frame
                 },
                 move |_, frame, _, _| {
-                    let controls = controls_on_display(&frame.borrow(), left);
+                    let (controls, behind) = {
+                        let frame = frame.borrow();
+                        (controls_on_display(&frame, left), controls_behind(&frame))
+                    };
                     if let Ok(mut view) = agent_view.lock() {
                         view.controls = controls;
+                        view.behind = behind;
                         view.drawer_output = output;
                         view.popped_out = popped;
                         view.list = list;

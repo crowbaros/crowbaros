@@ -107,13 +107,21 @@ lab/void/live_session.py reload
 lab/void/live_session.py down
 ```
 
-`look` prints the thread, its last turn, anything the turn says beside its
-answer, and the ID of every control, then captures the drawer, or the whole
-display when the drawer is closed or is a window beside others. Open the
-picture: the text says what the shell holds, and only the picture shows how it
-looks. `press` takes one of those IDs. Items of an open menu have none, so use
-`click` with a point from `shot`, or the keyboard. `reload` builds, restarts
-what changed and shows the same thread again. `--help` lists every step.
+`look` says what is in front and captures it. For the drawer it prints the
+thread, its last turn, anything the turn says beside its answer, and the ID of
+every control. For an app it prints each control's role, name, value and state.
+Open the picture: the text says what the program holds, and only the picture
+shows how it looks. When the drawer is closed, or is a window beside others, it
+is of the whole display. `press` takes an ID of the drawer's or a name of the
+app's, as in `press "Add harness"`. Where several share a name, the plain one is
+an open question's button, or else the first that takes a press, and
+`press "Remove#2"` is the next. A press that would miss is refused with the
+reason: past the edge of the display, level with the bar or the dock, or under
+something else. That goes for the whole drawer while a menu is open that takes
+every press: close it with `key escape`. A control scrolled out of its window is not listed: `scroll`,
+then `look`. An open menu or picker in the drawer lists its items too, as in
+`press picker-mode:plan`. `reload` builds, restarts what changed and shows the
+same thread again. `--help` lists every step.
 
 | To try | Steps |
 | --- | --- |
@@ -124,7 +132,9 @@ what changed and shows the same thread again. `--help` lists every step.
 | The drawer as a window and back | `do 'press pop-out' look 'press dock' look` |
 | Light, and larger text | `do 'theme nullkeel-light' look 'text-size 20' look` |
 | A wider drawer, on the usual display | `do new 'drag 854 400 500 400' look` |
-| Lever Settings | `do 'press threads' 'press list-settings' 'wait window com.crowbaros.LeverSettings' 'shot settings'` |
+| Lever Settings | `do 'key super+l' 'press list-settings' 'wait control "Add harness"' look 'press Models' look` |
+| Further down a page of it | `do 'scroll 640 500 5' look` |
+| A field in it | `do 'press "Display name"' 'key ctrl+a' 'type "Mine"' 'press Save' 'wait gone "Unsaved fields"'` |
 
 `send` types a message, presses Enter and says whether it started a turn,
 joined one or waits behind one. `wait idle` then waits for the last turn to end
@@ -1840,7 +1850,7 @@ tell us whether a live Model would notice or correct the defect.
 | Path | Contents |
 | --- | --- |
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
-| `live_session.py` | Runs and drives a [live session](#drive-a-live-session), with `live_input.py` for its keyboard and pointer, `live_picture.py` to read captured frames, `live_accounts.py` for sign-in, `live_compare.py` for pairs of pictures, `live_clock.c` for the time of day, `live_launcher.c` to start the launcher, `live_script.json` for the scripted harness and `live_drawer.txt` and `live_settings.txt` as steps to play |
+| `live_session.py` | Runs and drives a [live session](#drive-a-live-session), with `live_input.py` for its keyboard and pointer, `live_tree.py` for the controls of apps, `live_wire.py` for the Wayland messages both need, `live_picture.py` to read captured frames, `live_accounts.py` for sign-in, `live_compare.py` for pairs of pictures, `live_clock.c` for the time of day, `live_launcher.c` to start the launcher, `live_script.json` for the scripted harness and `live_drawer.txt` and `live_settings.txt` as steps to play |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |

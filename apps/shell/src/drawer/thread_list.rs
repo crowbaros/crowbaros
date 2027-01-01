@@ -16,7 +16,7 @@ use super::{
     focus::activate_button,
     links::Link,
     rows::{self, Dimmed, HarnessMark, MenuEntry, MenuItem, Stand, ThreadRow},
-    style, tracked,
+    style, takes_presses, tracked,
     waits::{note_label, wait_title},
 };
 use crate::{

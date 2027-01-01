@@ -1,4 +1,5 @@
 import contextlib
+from dataclasses import replace
 import io
 import json
 import os
@@ -24,12 +25,13 @@ import live_compare
 import live_input
 import live_picture
 import live_session
+import live_tree
 
 SECRET = 'a-secret-key'
 
 
 def drawer(turns=(), controls=(), **state):
-    return dict(drawer_up=True, draft='', controls=[dict(id=name, x=900, y=10, w=20, h=20) for name in controls],
+    return dict(drawer_up=True, draft='', controls=[dict(id=name, x=900, y=10 + 30 * at, w=20, h=20) for at, name in enumerate(controls)],
                 state=dict(connected=True, mark='idle', turns=list(turns), **state))
 
 
@@ -753,6 +755,8 @@ class Driving(unittest.TestCase):
         session.input.chord.side_effect = chord
         session.view = lambda: waiting.pop(0) if len(waiting) > 1 else waiting[0]
         session.windows = lambda: ('', [])
+        session.apps = Mock(**{'open_windows.return_value': []})
+        session.input.size, session.input.used, session.unread, session.pressed = (1280, 800), 0, '', (None, 0)
         session.focus_drawer = Mock()
         session.times_shown = lambda: 0
         return session
@@ -794,6 +798,7 @@ class Driving(unittest.TestCase):
         session = self.session(drawer(controls=['dock']) | dict(popped_out=True))
         session.input.size = 1280, 800
         session.windows = lambda: ('foot', ['foot', live_session.AGENT_WINDOW])
+        session.in_front = lambda: []
         with self.assertRaisesRegex(LookupError, 'beside foot'):
             session.do_press('dock')
         session.input.click.assert_not_called()
@@ -837,7 +842,7 @@ class Driving(unittest.TestCase):
             return drawer() | dict(controls=[dict(id='send', x=x, y=10, w=20, h=20)])
 
         session = self.session(drawer(), at(500), at(400), at(300), at(300))
-        session.do_press('send')
+        self.assertEqual(session.do_press('send'), [])
         session.input.click.assert_called_once_with(310, 20)
 
     def test_waiting_for_idle_says_how_the_turn_ended(self):
@@ -939,6 +944,203 @@ class Driving(unittest.TestCase):
         session.do_wait('window', 'viewer')
         self.assertEqual(seen, [['foot', 'viewer']])
 
+    def app(self, *names, **states):
+        """A session with an app in front that has these controls, 100 px apart, in a frame at 50, 30."""
+        def control(at, name, role='button'):
+            return live_tree.Control(at + 2, 1, at, role, name, '', frozenset(states.get(name, ())), True, 0, at * 100, 40, 20)
+
+        session = self.session(drawer(controls=['threads', 'close']))
+        session.windows = lambda: ('org.example.App', ['org.example.App'])
+        controls = [live_tree.Control(1, 0, 0, 'window', 'Example', '', frozenset(), False, 0, 0, 400, 300),
+                    *(control(at, name) for at, name in enumerate(names))]
+        session.in_front = lambda: controls if session.windows()[0] else []
+        session.apps.open_windows.return_value = [('org.example.App', 'Example', controls)]
+        session.input.size = 1280, 800
+        session.frame = lambda: live_tree.Place(50, 30, 402, 332, top=20, bottom=760)
+        return session
+
+    def test_a_control_is_the_apps_in_front_by_name_or_else_the_drawers(self):
+        session = self.app('Open', 'close')
+        for name, place in (('Open', (71, 71)), ('close', (71, 171)), ('threads', (910, 20))):
+            with self.subTest(name):
+                self.assertEqual(session.find(name), place)
+        self.assertEqual(session.controls(), ['Open', 'close', 'threads', 'close'])
+        session.windows = lambda: ('', ['org.example.App'])
+        self.assertEqual(session.find('close'), (910, 50))
+        with patch.object(live_session, 'APPEAR_LIMIT', 0.1), self.assertRaisesRegex(LookupError, "In view: 'threads' 'close'"):
+            session.find('Open')
+
+    def test_a_press_that_would_land_on_something_else_is_refused(self):
+        session = self.app('Open', 'Save', Save=['disabled'])
+        self.assertEqual(session.do_press('Save'), ["'Save' is disabled"])
+        for size, words in (((1280, 150), 'past the edge'), ((60, 800), 'past the edge')):
+            session.input.click.reset_mock()
+            session.input.size = size
+            with self.subTest(size=size), self.assertRaisesRegex(LookupError, words):
+                session.do_press('Save')
+            session.input.click.assert_not_called()
+        session.input.size = 1280, 800
+        for rows in (dict(top=20, bottom=171), dict(top=172, bottom=760)):
+            place = live_tree.Place(50, 30, 402, 332, **rows)
+            with self.subTest(rows), patch.object(session, 'frame', return_value=place), \
+                    self.assertRaisesRegex(LookupError, 'the bar or the dock'):
+                session.do_press('Save')
+        with patch.object(live_tree, 'over', return_value='Last picked'), self.assertRaisesRegex(LookupError, 'Last picked'):
+            session.do_press('Save')
+        with patch.object(session, 'drawer', return_value=(60, 0, 400, 800)), self.assertRaisesRegex(LookupError, 'under the drawer'):
+            session.do_press('Save')
+        session.input.click.assert_not_called()
+
+    def test_a_press_waits_for_what_the_last_one_opened(self):
+        for name in ('Open', 'move-thread'):
+            session = self.app('Open')
+            shown = [dict(id='move-thread', x=900, y=60, w=100, h=20)]
+            session.view = lambda shown=shown: drawer() | dict(controls=list(shown))
+            opened = session.in_front(), replace(session.in_front()[1], number=9, role='menu_item', name='Copy')
+            opens = [None] * 6 + [lambda: (opened[0].append(opened[1]),
+                                           shown.append(dict(id='thread-menu:copy', x=880, y=50, w=300, h=40)))]
+            session.input.used, listed = time.monotonic(), session.controls
+
+            def controls():
+                if opens and (happens := opens.pop(0)):
+                    happens()
+                return listed()
+
+            session.controls = controls
+            with self.subTest(name), self.assertRaisesRegex(LookupError, f"'{name}' is under '(Copy|thread-menu:copy)'"):
+                session.do_press(name)
+            session.input.click.assert_not_called()
+
+    def test_only_what_the_drawer_draws_later_over_a_control_covers_it(self):
+        def at(name, x, y, w, h):
+            return dict(id=name, x=x, y=y, w=w, h=h)
+
+        shown = [at('open-search', 10, 10, 20, 20), at('filter', 0, 0, 300, 40), at('burst:1', 0, 100, 300, 30),
+                 at('share-once', 10, 200, 20, 20), at('share-target:window', 0, 190, 300, 50),
+                 at('thread-menu:copy', 100, 90, 100, 40), at('thread-menu:edit', 100, 130, 100, 40)]
+        expected = {name['id']: None for name in shown} | {'burst:1': 'thread-menu:copy'}
+        self.assertEqual({control['id']: live_session.covering(dict(controls=shown), control) for control in shown}, expected)
+        row = dict(controls=[shown[0], at('thread:1', 0, 0, 300, 40)])
+        self.assertIsNone(live_session.covering(row, shown[0]))
+
+    def test_an_open_menu_takes_every_press_on_the_drawer(self):
+        for menu, cover in ((['thread-menu:copy', 'thread-menu:edit'], 'thread-menu:copy'), ([], 'an open panel')):
+            view = drawer(controls=['send', 'pop-out', *menu]) | dict(behind=2)
+            session = self.session(view)
+            for name in ('send', 'pop-out'):
+                with self.subTest(name), self.assertRaisesRegex(LookupError, f"'{name}' is under '{cover}'"):
+                    session.do_press(name)
+            session.input.click.assert_not_called()
+            for name in menu:
+                session.do_press(name)
+            del view['behind']
+            session.do_press('send')
+
+    def test_a_second_press_on_one_place_is_no_double_click(self):
+        session, clicks = self.session(drawer(controls=['send', 'mode'])), []
+        session.input.click.side_effect = lambda *_: clicks.append(time.monotonic())
+        for name in ('send', 'send', 'mode'):
+            session.do_press(name)
+        self.assertGreaterEqual(clicks[1] - clicks[0], live_session.DOUBLE_CLICK)
+        self.assertLess(clicks[2] - clicks[1], live_session.DOUBLE_CLICK)
+
+    def test_windows_that_cannot_be_told_apart_leave_the_drawer_and_the_whole_display(self):
+        session = self.session(drawer(controls=['threads', 'close']))
+        session.windows, session.trusted = lambda: ('org.example.App', ['org.example.App']), Path('trusted')
+        session.apps.controls.side_effect = LookupError("2 windows called 'One'")
+        session.settled, session.take, session.listed = Mock(), Mock(return_value='shot.png'), None
+        with patch.object(live_tree, 'focused_window', return_value=(live_tree.Place(0, 0, 9, 9, 'One'), (9, 9))), \
+                patch.object(live_session, 'APPEAR_LIMIT', 0.1):
+            self.assertEqual(session.find('threads'), (910, 20))
+            self.assertTrue(session.reached('control', 'close'))
+            self.assertEqual(session.do_look()[-2:], ["The picture is the whole display: 2 windows called 'One'", 'shot.png'])
+            session.take.assert_called_once_with(None)
+            with self.assertRaisesRegex(LookupError, "No control 'Save'.*2 windows called 'One'"):
+                session.find('Save')
+
+    def test_an_apps_own_close_is_not_the_drawers(self):
+        session = self.app('close', 'dock')
+        session.drawn_since = Mock()
+        for name in ('close', 'dock'):
+            self.assertEqual(session.do_press(name), [])
+        session.drawn_since.assert_not_called()
+
+    def test_the_strip_that_resizes_the_drawer_is_the_drawers(self):
+        session = self.app('Open')
+        view = drawer() | dict(controls=[dict(id='resize', x=72, y=0, w=8, h=800)])
+        session.view = lambda: view
+        self.assertEqual(session.drawer_edge(view), 71)
+        with self.assertRaisesRegex(LookupError, 'under the drawer'):
+            session.do_press('Open')
+
+    def test_a_heading_takes_no_press(self):
+        session = self.app('Open')
+        session.in_front()[1:] = [replace(session.in_front()[1], role='heading', clicks=False)]
+        with self.assertRaisesRegex(LookupError, "'Open' is a heading, which takes no press"):
+            session.do_press('Open')
+        session.input.click.assert_not_called()
+        session.do_hover('Open')
+        session.input.move.assert_called_once()
+
+    def test_a_window_is_placed_by_the_room_the_shell_keeps_once_fulcrum_agrees(self):
+        session = self.session(drawer())
+        session.trusted, place = Path('trusted'), live_tree.Place(148, -4, 984, 726, 'Mine')
+        session.apps.room.side_effect = [(36, 48, 0, 0), (24, 48, 10, 0)]
+        with patch.object(live_tree, 'focused_window', return_value=(place, (1270, 728))) as asked:
+            self.assertEqual(session.frame(), live_tree.Place(158, 20, 984, 726, 'Mine', top=24, bottom=752))
+            self.assertEqual(asked.call_count, 2)
+            session.apps.room.side_effect, session.apps.room.return_value = None, (24, 48, 10, 0)
+            asked.return_value = live_tree.Place(-10, -24, 1280, 800, fullscreen=True), (1270, 728)
+            self.assertEqual(session.frame(), live_tree.Place(0, 0, 1280, 800, top=0, bottom=800, fullscreen=True))
+            session.apps.room.return_value = 0, 0, 0, 0
+            with patch.object(live_session, 'APPEAR_LIMIT', 0.1), self.assertRaisesRegex(LookupError, 'not what Fulcrum leaves out'):
+                session.frame()
+
+    def test_a_control_that_a_press_would_miss_is_marked(self):
+        session = self.app('Open', 'Save')
+        session.listed, place = None, live_tree.Place(50, 30, 402, 332, top=20, bottom=160)
+        self.assertEqual(session.shown(place)[1:], ["button 'Open'", "button 'Save', level with the bar or the dock"])
+        with patch.object(session, 'drawer_edge', return_value=60):
+            self.assertEqual(session.shown(session.frame())[1:], ["button 'Open', under the drawer", "button 'Save', under the drawer"])
+        with patch.object(live_tree, 'over', side_effect=[None, 'Copy']):
+            self.assertEqual(session.shown(session.frame())[1:], ["button 'Open'", "button 'Save', under 'Copy'"])
+        with patch.object(session, 'windows', return_value=('', [])), \
+                patch.object(live_session, 'covering', side_effect=[None, 'thread-menu:copy']):
+            self.assertIn('controls: threads\nunder thread-menu:copy: close', session.shown())
+        session.listed, session.input.size = None, (1280, 150)
+        self.assertEqual(session.shown(session.frame())[1:], ["button 'Open'", "button 'Save', past the edge of the display"])
+
+    def test_what_an_app_behind_another_still_shows_is_not_gone(self):
+        session = self.app('Unsaved fields')
+        session.windows = lambda: ('', ['org.example.App'])
+        self.assertFalse(session.reached('gone', 'Unsaved fields'))
+        self.assertFalse(session.reached('control', 'Unsaved fields'))
+        session.apps.open_windows.return_value = []
+        self.assertTrue(session.reached('gone', 'Unsaved fields'))
+
+    def test_wait_knows_controls_wherever_they_are(self):
+        session = self.app('Open')
+        for what, name, expected in (('control', 'Open', True), ('control', 'threads', True), ('control', 'Save', False),
+                                     ('gone', 'Save', True), ('gone', 'Open', False), ('gone', 'threads', False)):
+            with self.subTest(what=what, name=name):
+                self.assertIs(session.reached(what, name), expected)
+
+    def test_what_is_shown_is_the_app_in_front_and_controls_are_not_repeated(self):
+        session = self.app('Open', 'Save')
+        session.listed = None
+        self.assertEqual(session.shown(), ['Example is in front, a window', "button 'Open'", "button 'Save'"])
+        self.assertEqual(session.shown(), ['Example is in front, a window', 'controls as before'])
+        session.windows = lambda: ('', [])
+        self.assertIn('controls: threads close', session.shown())
+        self.assertIn('controls: as before', session.shown())
+
+    def test_a_window_past_the_edge_is_cut_where_the_display_ends(self):
+        session = self.session(drawer())
+        session.input.size = 900, 700
+        for place, expected in (((100, 50, 300, 200), (100, 50, 300, 200)), ((-20, -6, 300, 200), (0, 0, 280, 194)),
+                                ((800, 600, 300, 200), (800, 600, 100, 100))):
+            self.assertEqual(session.clipped(live_tree.Place(*place)), expected)
+
     def test_a_window_too_small_for_the_controls_is_not_the_drawers(self):
         session = self.session(drawer())
         session.grab = lambda *_: b''
@@ -999,8 +1201,6 @@ class Drawer(unittest.TestCase):
                 (drawer(), ['idle'], False), (working, ['idle'], False), (done, ['idle'], True),
                 (drawer([turn()], sending=True), ['idle'], False),
                 (working, ['text', 'answer'], False), (done, ['text', 'answer'], True), (done, ['text', 'Before'], False),
-                (working, ['control', 'stop'], True), (done, ['control', 'stop'], False),
-                (working, ['gone', 'stop'], False), (done, ['gone', 'stop'], True),
                 (done, ['request'], False), (asking, ['request'], True), (answered, ['request'], False),
                 (done, ['state', 'drawer_up', 'true'], True), (done, ['state', 'mark', 'idle'], True),
                 (done, ['state', 'mark', 'working'], False)):
