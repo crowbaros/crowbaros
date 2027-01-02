@@ -296,7 +296,12 @@ impl AssignmentEvidence {
         })
     }
 
-    pub(crate) fn release_reader(&self, limit: &mut RefusedLimit, source: &StandingChoice, latest: Option<&str>) {
+    pub(crate) fn transfer_reader_limit(
+        &self,
+        limit: &mut RefusedLimit,
+        source: &StandingChoice,
+        latest: Option<&str>,
+    ) {
         limit.released.insert(source.task.clone(), ReaderRelease::Transferred);
         let Some(tip) = latest
             .and_then(|task| self.limit_source(task))
@@ -306,15 +311,9 @@ impl AssignmentEvidence {
         };
         if tip.target.access == source.target.access {
             limit.released.insert(tip.task.clone(), ReaderRelease::Transferred);
-        } else if source.target.access.exceeds(tip.target.access)
-            && limit.requested.as_ref() != Some(&source.task)
-            && limit
-                .prior
-                .as_deref()
-                .and_then(|id| self.limit_source(id))
-                .is_none_or(|prior| prior.target.access.exceeds(tip.target.access))
-        {
-            limit.prior = Some(tip.task.clone());
+        } else if source.target.access.exceeds(tip.target.access) {
+            limit.kept = Some(tip.task.clone());
+            limit.target.clone_from(&tip.target);
         }
     }
 

@@ -3792,9 +3792,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   a refusal transfers its limit to the identical reader that stays.
   A separate move leaves the two limits independent. Retrying with the
   same access, even as one member of a team, does not restore it.
-  A retry whose access narrowed after the refusal keeps that grant
-  when it moves. Send again can reopen that retry without breaking
-  its link to the earlier task.
+  When a retry moves with less access than the original reader,
+  keep the limit on that retry at once. Another reader with the
+  original grant cannot take its place. Send again can reopen that
+  retry without breaking its link to the earlier task.
   Record the first such successor in
   `task_replaced_by:`. Its group’s admission order (`task_groups.seq`)
   determines which grants can be retried without the old limit. The

@@ -107,8 +107,11 @@ impl AssignmentChoices {
                     && item.target == limit.target
                     && let Some(Replacement { index, in_place: false }) = request.replacements.get(&item.task)
                 {
-                    self.evidence
-                        .release_reader(limit, item, request.assignments[*index].replaces_task.as_deref());
+                    self.evidence.transfer_reader_limit(
+                        limit,
+                        item,
+                        request.assignments[*index].replaces_task.as_deref(),
+                    );
                 }
             }
         }
@@ -122,13 +125,19 @@ impl AssignmentChoices {
             } else if let Some(source) = self.kept_choice(limit, &request.replaces)
                 && !source.replaced
                 && let Some(Replacement { index, in_place: false }) = request.replacements.get(&source.task)
-                && let Some(reader) = self.remaining_reader(source, &request.replaces)
             {
                 let mut moved = limit.clone();
-                moved.kept = Some(reader.task.clone());
-                self.evidence
-                    .release_reader(&mut moved, source, request.assignments[*index].replaces_task.as_deref());
-                request.reassigned_limits.push((task.clone(), moved));
+                if let Some(reader) = self.remaining_reader(source, &request.replaces) {
+                    moved.kept = Some(reader.task.clone());
+                }
+                self.evidence.transfer_reader_limit(
+                    &mut moved,
+                    source,
+                    request.assignments[*index].replaces_task.as_deref(),
+                );
+                if moved.kept != limit.kept {
+                    request.reassigned_limits.push((task.clone(), moved));
+                }
             }
         }
         request
