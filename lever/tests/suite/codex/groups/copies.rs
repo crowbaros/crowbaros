@@ -429,16 +429,16 @@ mod rounds;
 mod teammates;
 
 #[test]
-fn retention_keeps_the_uncommitted_version_a_delegate_started_from_after_the_result_is_committed() {
-    use crate::projects::copies::retention::{choose, expire, integrate, wait_removed};
+fn removal_review_finds_the_uncommitted_version_a_delegate_started_from_after_the_result_is_committed() {
+    use crate::projects::copies::{removal, storage::integrate};
 
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
-    let (lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
+    let (_lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
     let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
     let draft = "my uncommitted draft";
-    let mut copies = ["text", "remove"].map(|file| {
+    let [(file, child), (staged, control)] = ["text", "remove"].map(|file| {
         fs::write(book.join(file), draft).unwrap();
         let task = assignment(
             "fixture",
@@ -452,29 +452,15 @@ fn retention_keeps_the_uncommitted_version_a_delegate_started_from_after_the_res
         git(&book, &["restore", "--", file]);
         (file, receipt["tasks"][0]["copy"].clone())
     });
-    copies.sort_by_key(|(_, child)| child["copy_id"].as_str().unwrap().to_owned());
-    let [(file, child), (staged, control)] = copies;
     let path = Path::new(child["copy_path"].as_str().unwrap());
     let id = &child["copy_id"];
     fs::write(book.join(file), draft).unwrap();
-    let point = integrate(&mut peer, &project, id, file);
-    expire(&lever, &point);
+    integrate(&mut peer, &project, id, file);
     git(&book, &["commit", "-am", "Keep the delegated result"]);
     fs::write(book.join(staged), draft).unwrap();
     git(&book, &["add", staged]);
-    let point = integrate(&mut peer, &project, &control["copy_id"], staged);
-    expire(&lever, &point);
-    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
-    let linked = db
-        .prepare("SELECT copy FROM copy_applications ORDER BY copy")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    assert_eq!(json!(linked), json!([id, control["copy_id"]]));
-    choose(&mut peer, "forever", "one-day");
-    wait_removed(&lever, &control["copy_id"]);
+    integrate(&mut peer, &project, &control["copy_id"], staged);
+    removal::remove_clean(&mut peer, &project, &control["copy_id"]);
     let review = call(
         &mut peer,
         json!({"op":"review-copies","type":"project","project":project}),
@@ -492,14 +478,15 @@ fn retention_keeps_the_uncommitted_version_a_delegate_started_from_after_the_res
 }
 
 #[test]
-fn copy_retention_counts_and_reclaims_personal_and_delegated_work_but_deletion_alone_releases_nothing() {
+fn personal_and_delegated_copies_survive_archival_deletion_and_restart_until_confirmed() {
     for repository in [false, true] {
-        check_copy_retention(repository);
+        check_copy_storage(repository);
     }
 }
 
-fn check_copy_retention(repository: bool) {
-    use crate::projects::copies::retention::{allocated, choose, expire, integrate, storage, wait_removed};
+fn check_copy_storage(repository: bool) {
+    use crate::projects::copies::removal;
+    use crate::projects::copies::storage::{allocated, integrate, storage};
 
     let dir = TempDir::new();
     let book = dir.0.join("Book");
@@ -548,8 +535,10 @@ fn check_copy_retention(repository: bool) {
         assert_eq!(changed(child_path), ["A result"]);
     }
     fs::write(own_path.join("personal"), "own").unwrap();
-    let own_point = integrate(&mut peer, &project, &own["copy_id"], "personal");
-    let child_point = integrate(&mut peer, &project, &task["copy"]["copy_id"], "result");
+    integrate(&mut peer, &project, &own["copy_id"], "personal");
+    integrate(&mut peer, &project, &task["copy"]["copy_id"], "result");
+    let archived = call(&mut peer, json!({"op":"archive","thread":own["thread_id"]}));
+    assert_eq!(archived["reply"], "archived", "{archived}");
     let review = call(
         &mut peer,
         json!({"op":"review-copies","type":"project","project":project}),
@@ -561,31 +550,19 @@ fn check_copy_retention(repository: bool) {
         .find(|row| row["copy"]["id"] == task["copy"]["copy_id"])
         .unwrap();
     assert_eq!(integrated["work"], "clean", "{integrated}");
-    choose(&mut peer, "forever", "seven-days");
     let total = storage(&mut peer);
     let copies = lever.state.join("copies");
     assert_eq!(total["copies"], 3, "{total}");
     assert_eq!(total["bytes"], allocated(&copies));
-    lever.kill_and_wait();
-    let restart = || {
-        RunningLever::start_raw(
-            &dir.0,
-            my_uid(),
-            my_uid(),
-            &["--settings".into(), dir.0.join("settings.json").display().to_string()],
-            &[],
-        )
-    };
-    let mut lever = restart();
-    let mut peer = handshake(&lever.person);
+    let (lever, mut peer) = super::recovery::restart(&dir.0, &mut lever);
     assert_eq!(storage(&mut peer), total);
-    lever.kill_and_wait();
-    expire(&lever, &own_point);
-    expire(&lever, &child_point);
-    let lever = restart();
-    let mut peer = handshake(&lever.person);
-    wait_removed(&lever, &own["copy_id"]);
-    wait_removed(&lever, &task["copy"]["copy_id"]);
+    assert_eq!(fs::read(own_path.join("personal")).unwrap(), b"own");
+    assert_eq!(fs::read(child_path.join("result")).unwrap(), b"delegated");
+    let mut drawer = handshake(&lever.surface);
+    removal::remove_clean(&mut drawer, &project, &own["copy_id"]);
+    assert_eq!(storage(&mut peer)["copies"], 2);
+    assert!(child_path.is_dir());
+    removal::remove_clean(&mut peer, &project, &task["copy"]["copy_id"]);
     let page = call(&mut peer, json!({"op":"project-copies","project":project}));
     assert_eq!(page["copies"].as_array().unwrap().len(), 1);
     assert_eq!(page["copies"][0]["copy"]["id"], abandoned["copy_id"]);
@@ -606,7 +583,6 @@ fn check_copy_retention(repository: bool) {
         "delegated"
     );
     let remaining = storage(&mut peer);
-    assert_eq!(remaining["retention"], "seven-days");
     assert_eq!(remaining["bytes"], allocated(&lever.state.join("copies")));
     assert_eq!(remaining["copies"], 1);
 }

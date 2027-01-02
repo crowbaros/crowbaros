@@ -1,31 +1,32 @@
 use super::*;
-use crate::projects::copies::retention::{choose, expire, integrate, wait_removed};
+use crate::projects::copies::{removal, storage::integrate};
 
 #[test]
-fn retention_keeps_the_teammate_chosen_in_a_queued_message_until_delivery() {
+fn manual_removal_waits_for_the_teammate_chosen_in_a_queued_message_until_delivery() {
     return_to_teammate(true);
 }
 
 #[test]
-fn retention_keeps_the_teammate_chosen_for_a_working_turn_until_assignment() {
+fn manual_removal_waits_for_the_teammate_chosen_for_a_working_turn_until_assignment() {
     return_to_teammate(false);
 }
 
 #[test]
-fn retention_keeps_a_returning_teammates_copy_while_the_person_decides() {
+fn manual_removal_waits_for_a_returning_teammates_copy_while_the_person_decides() {
     decide_on_return(true);
 }
 
 #[test]
-fn declining_a_return_releases_the_teammates_copy_for_retention() {
+fn declining_a_return_releases_the_teammates_copy_for_manual_removal() {
     decide_on_return(false);
 }
 
 fn decide_on_return(allow: bool) {
     let dir = TempDir::new();
-    let (lever, mut peer, parent, [selected, other]) = integrated_teammates(&dir.0);
+    let (lever, mut peer, parent, project, [selected, other]) = integrated_teammates(&dir.0);
     let mut person = handshake(&lever.person);
     let member = teammate(&mut peer, &parent, &selected);
+    let review = removal::review(&mut person, &project, &selected["copy"]["copy_id"]);
     let settings = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
     assert_eq!(call(&mut person, settings)["reply"], "ok");
     let ask = json!({"instance":"fixture","model":"fixture","effort":"high","continue_child":selected["child"],
@@ -41,8 +42,8 @@ fn decide_on_return(allow: bool) {
         card.to_string().contains(&format!("Continues in its own copy {path}")),
         "{card}"
     );
-    choose(&mut person, "forever", "seven-days");
-    wait_removed(&lever, &other["copy"]["copy_id"]);
+    check_in_use(&mut person, &project, &selected, &review);
+    removal::remove_clean(&mut person, &project, &other["copy"]["copy_id"]);
     assert!(Path::new(path).exists(), "the copy shown for approval was removed");
     let answer = if allow { "once" } else { "no" };
     let decision = json!({"op":"answer","thread":parent,"request":card["request"],"answer":answer});
@@ -56,19 +57,29 @@ fn decide_on_return(allow: bool) {
         report(&mut peer, &parent, turn);
     } else {
         assert!(reply["error"].is_string(), "{reply}");
-        choose(&mut person, "seven-days", "one-day");
-        wait_removed(&lever, &copy["copy_id"]);
+        removal::remove_clean(&mut person, &project, &copy["copy_id"]);
     }
 }
 
-fn integrated_teammates(dir: &Path) -> (RunningLever, UnixStream, String, [Value; 2]) {
+fn check_in_use(peer: &mut UnixStream, project: &Value, task: &Value, review: &Value) {
+    assert_eq!(review["copies"][0]["work"], "clean", "{review}");
+    let confirm = removal::confirm(peer, review);
+    assert_eq!(confirm["code"], "refused", "{confirm}");
+    let fresh = call(
+        peer,
+        json!({"op":"review-copies","type":"copy","project":project,"id":task["copy"]["copy_id"]}),
+    );
+    assert_eq!(fresh["code"], "refused", "{fresh}");
+}
+
+fn integrated_teammates(dir: &Path) -> (RunningLever, UnixStream, String, Value, [Value; 2]) {
     let book = dir.join("Book");
     fs::create_dir(&book).unwrap();
     fs::create_dir_all(dir.join("lever-home")).unwrap();
     fs::write(book.join("text"), "start").unwrap();
     let (lever, mut peer, parent) = at_work(dir, Vec::new(), &book);
     let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
-    let mut tasks = ["implementer", "tester"].map(|role| {
+    let tasks = ["implementer", "tester"].map(|role| {
         let mut work = assignment("fixture", "fixture", "Check the book", &json!({"type":"copy"}));
         work["role"] = json!(role);
         let turn = send_calls(dir, &mut peer, &parent, json!([in_copies(role, &[work])]));
@@ -78,13 +89,11 @@ fn integrated_teammates(dir: &Path) -> (RunningLever, UnixStream, String, [Value
         report(&mut peer, &parent, turn);
         let path = Path::new(task["copy"]["copy_path"].as_str().unwrap());
         fs::write(path.join(role), "applied").unwrap();
-        let point = integrate(&mut peer, &project, &task["copy"]["copy_id"], role);
-        expire(&lever, &point);
+        integrate(&mut peer, &project, &task["copy"]["copy_id"], role);
         task.clone()
     });
-    tasks.sort_by_key(|task| task["copy"]["copy_id"].as_str().unwrap().to_owned());
     call(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
-    (lever, peer, parent, tasks)
+    (lever, peer, parent, project, tasks)
 }
 
 fn teammate(peer: &mut UnixStream, parent: &str, selected: &Value) -> Value {
@@ -100,9 +109,10 @@ fn teammate(peer: &mut UnixStream, parent: &str, selected: &Value) -> Value {
 
 fn return_to_teammate(queued: bool) {
     let dir = TempDir::new();
-    let (lever, mut peer, parent, [selected, other]) = integrated_teammates(&dir.0);
+    let (lever, mut peer, parent, project, [selected, other]) = integrated_teammates(&dir.0);
     let member = teammate(&mut peer, &parent, &selected);
     let mut person = handshake(&lever.person);
+    let review = removal::review(&mut person, &project, &selected["copy"]["copy_id"]);
     let message = if queued {
         let busy = call(
             &mut person,
@@ -121,8 +131,8 @@ fn return_to_teammate(queued: bool) {
                 "mode":member["mode"],"continue_child":member["child"]}]}}}),
     );
     assert_eq!(sent["reply"], if queued { "queued" } else { "sent" }, "{sent}");
-    choose(&mut person, "forever", "seven-days");
-    wait_removed(&lever, &other["copy"]["copy_id"]);
+    check_in_use(&mut person, &project, &selected, &review);
+    removal::remove_clean(&mut person, &project, &other["copy"]["copy_id"]);
     let copy = &selected["copy"];
     assert!(
         Path::new(copy["copy_path"].as_str().unwrap()).exists(),
@@ -137,8 +147,7 @@ fn return_to_teammate(queued: bool) {
                 .iter()
                 .any(|turn| turn["message"] == message && turn["state"] == "done")
         });
-        choose(&mut person, "seven-days", "one-day");
-        wait_removed(&lever, &copy["copy_id"]);
+        removal::remove_clean(&mut person, &project, &copy["copy_id"]);
     } else {
         let reply = call(
             &mut person,
