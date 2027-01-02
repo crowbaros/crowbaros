@@ -233,13 +233,13 @@ fn different_limits(has_role: bool) -> Working {
     work
 }
 
-fn replace_with_writer(work: &mut Working, has_role: bool, position: usize) {
+fn replace_with_writer(work: &mut Working, has_role: bool, group: usize, position: usize) {
     let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
-    let mut choices = vec![replacing(work, 0, position, writer)];
+    let mut choices = vec![replacing(work, group, position, writer)];
     if !has_role {
         choices.push(asking::assign("fake"));
     }
-    let card = group_card(work, "writer", &choices);
+    let card = group_card(work, &format!("writer-{group}-{position}"), &choices);
     approve_writers(work, &card, &choices);
 }
 
@@ -261,7 +261,7 @@ fn a_late_refusal_keeps_the_displaced_readers_narrower_limit() {
         let reader = other["replaces_task"].as_str().unwrap().to_owned();
         let copy = replacing(&work, 0, 1, invalid_copy(has_role));
         let refused = approve_pair(&mut work, "mixed", [other, copy], 1);
-        replace_with_writer(&mut work, has_role, 1);
+        replace_with_writer(&mut work, has_role, 0, 1);
         finish_report(&mut work, 2);
         check_default(&mut work, has_role, "files-only");
         check_reader_limit(&work, &refused, &reader);
@@ -280,7 +280,7 @@ fn a_late_refusal_keeps_a_narrowed_retry_over_its_wider_predecessor() {
         let task = &given["tasks"][0];
         assert_eq!(task["access"], "files-only", "{given}");
         fail(&mut work, task, retry["model"].as_str().unwrap());
-        replace_with_writer(&mut work, has_role, 0);
+        replace_with_writer(&mut work, has_role, 0, 0);
         let copy = replacing(&work, 1, 0, invalid_copy(has_role));
         let refused = approve_pair(&mut work, "mixed", [asking::assign("fake"), copy], 1);
         let other = replacing(&work, 1, 0, named(asking::asks("opencode", "files-only"), "researcher"));
@@ -336,13 +336,13 @@ fn check_sibling_limit(has_role: bool, early: bool, order: RetireAt) {
     work.opens(child, 1, MODEL);
     work.finishes(child, 1);
     if matches!(order, RetireAt::AfterRefusal) {
-        replace_with_writer(&mut work, has_role, 0);
+        replace_with_writer(&mut work, has_role, 0, 0);
     }
     let other = replacing(&work, 0, 1, named(asking::asks("opencode", "files-only"), "researcher"));
     approve_choices(&mut work, "displace", &[other], None);
     finish_report(&mut work, 2);
     if matches!(order, RetireAt::AfterReport) {
-        replace_with_writer(&mut work, has_role, 0);
+        replace_with_writer(&mut work, has_role, 0, 0);
         finish_report(&mut work, 3);
     }
     let default = as_reviewer(asking::assign("opencode"), has_role);

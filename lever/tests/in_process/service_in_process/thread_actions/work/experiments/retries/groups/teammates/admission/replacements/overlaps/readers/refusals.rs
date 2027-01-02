@@ -1,15 +1,10 @@
 use super::*;
 
-fn narrowed_retry(has_role: bool, displace: bool) -> (Working, Value) {
+fn failed_readers(has_role: bool, access: [&str; 3]) -> Working {
     let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, true);
     install_copy_tools(&mut work.pair);
     std::fs::write(work.pair.project.join("text"), "original").unwrap();
     copies::repository(&work.pair.project);
-    let access = if displace {
-        ["commands-with-scratch", "commands", "files-only"]
-    } else {
-        ["files-only", "commands-with-scratch", "files-only"]
-    };
     let choices = access.map(|grant| as_reviewer(asking::asks("opencode", grant), has_role));
     let given = by_person(
         &mut work.pair,
@@ -17,13 +12,23 @@ fn narrowed_retry(has_role: bool, displace: bool) -> (Working, Value) {
     );
     for (index, grant) in access.iter().enumerate() {
         let task = &given["tasks"][index];
-        if *grant == "files-only" {
+        if matches!(*grant, "files-only" | "parent") {
             fail(&mut work, task, choices[index]["model"].as_str().unwrap());
         } else {
             assert!(task["refusal"].is_string(), "{given}");
         }
     }
     finish_report(&mut work, 1);
+    work
+}
+
+fn narrowed_retry(has_role: bool, displace: bool) -> (Working, Value) {
+    let access = if displace {
+        ["commands-with-scratch", "commands", "files-only"]
+    } else {
+        ["files-only", "commands-with-scratch", "files-only"]
+    };
+    let mut work = failed_readers(has_role, access);
     let retry = replacing(&work, 0, 1, as_reviewer(asking::assign("opencode"), has_role));
     let retried = asking::receipt(&asking::reply(
         &mut work.pair,
@@ -32,21 +37,11 @@ fn narrowed_retry(has_role: bool, displace: bool) -> (Working, Value) {
     let tip = &retried["tasks"][0];
     assert_eq!(tip["access"], "files-only", "{retried}");
     fail(&mut work, tip, retry["model"].as_str().unwrap());
-    replace_with_writer(&mut work, has_role, if displace { 2 } else { 0 });
+    replace_with_writer(&mut work, has_role, 0, if displace { 2 } else { 0 });
     let copy = replacing(&work, 1, 0, invalid_copy(has_role));
     let first = approve_pair(&mut work, "first-copy", [asking::assign("fake"), copy.clone()], 1);
     check_reader_limit(&work, &first, tip["task"].as_str().unwrap());
     (work, copy)
-}
-
-fn approve_writer(work: &mut Working, has_role: bool, group: usize, position: usize) {
-    let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
-    let mut choices = vec![replacing(work, group, position, writer)];
-    if !has_role {
-        choices.push(asking::assign("fake"));
-    }
-    let card = group_card(work, "last-writer", &choices);
-    approve_writers(work, &card, &choices);
 }
 
 #[test]
@@ -56,7 +51,7 @@ fn a_second_late_refusal_on_a_narrowed_retry_keeps_the_displaced_limit() {
         let other = replacing(&work, 0, 0, named(asking::asks("opencode", "files-only"), "researcher"));
         let displaced = other["replaces_task"].as_str().unwrap().to_owned();
         let second = approve_pair(&mut work, "second-copy", [other, copy], 1);
-        approve_writer(&mut work, has_role, 1, 0);
+        replace_with_writer(&mut work, has_role, 1, 0);
         finish_report(&mut work, 2);
         let default = as_reviewer(asking::assign("opencode"), has_role);
         let reply = asking::reply(&mut work.pair, asking::request("default", &[default]));
@@ -78,7 +73,7 @@ fn a_second_late_refusal_on_a_narrowed_retry_cannot_revive_a_wider_predecessor()
         let second = approve_pair(&mut work, "second-copy", [asking::assign("fake"), copy], 1);
         let other = replacing(&work, 1, 0, named(asking::asks("opencode", "files-only"), "researcher"));
         approve_choices(&mut work, "displace", &[other], None);
-        approve_writer(&mut work, has_role, 0, 2);
+        replace_with_writer(&mut work, has_role, 0, 2);
         finish_report(&mut work, 2);
         assert_eq!(
             work.text("SELECT CAST(person_chose AS TEXT) FROM tasks WHERE id=?1", &second),
@@ -94,9 +89,7 @@ fn two_approved_writers_can_release_their_own_limits_in_either_order() {
         for strict_first in [true, false] {
             let mut work = different_limits(has_role);
             let teammate = named(asking::assign("fake"), "researcher");
-            let bad = as_reviewer(with("opencode", &json!({"files":["text"]})), has_role);
-            let bad = replacing(&work, 0, 1, bad);
-            let held = approve_pair(&mut work, "missing", [teammate.clone(), bad], 1);
+            let held = refuse_reader(&mut work, has_role, Some(1), false);
             let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
             let [one, two] = [0, 1].map(|position| [replacing(&work, 0, position, writer.clone()), teammate.clone()]);
             let first = group_card(&mut work, "first-writer", &one);
@@ -127,5 +120,102 @@ fn two_approved_writers_can_release_their_own_limits_in_either_order() {
             );
             check_default(&mut work, has_role, "parent");
         }
+    }
+}
+
+fn refuse_reader(work: &mut Working, has_role: bool, position: Option<usize>, late: bool) -> String {
+    let bad = if late {
+        invalid_copy(has_role)
+    } else {
+        as_reviewer(with("opencode", &json!({"files":["text"]})), has_role)
+    };
+    let choice = match position {
+        Some(at) => replacing(work, 0, at, bad),
+        None => bad,
+    };
+    approve_pair(work, "refuse", [named(asking::assign("fake"), "researcher"), choice], 1)
+}
+
+fn check_next_limit(work: &mut Working, has_role: bool, held: &str, expected: &str) {
+    let other = replacing(work, 0, 1, named(asking::asks("opencode", "files-only"), "researcher"));
+    let source = other["replaces_task"].as_str().unwrap().to_owned();
+    approve_choices(work, "displace", &[other], None);
+    finish_report(work, 2);
+    assert_eq!(
+        work.text(
+            "SELECT value->>'$.kept' FROM meta WHERE key='message_member:'||?1",
+            held
+        ),
+        source
+    );
+    assert_eq!(
+        work.text(
+            "SELECT value->>'$.access' FROM meta WHERE key='message_member:'||?1",
+            held
+        ),
+        expected
+    );
+    let default = as_reviewer(asking::assign("opencode"), has_role);
+    let reply = asking::reply(&mut work.pair, asking::request("default", &[default]));
+    if expected == "files-only" {
+        assert_eq!(asking::receipt(&reply)["tasks"][0]["access"], expected);
+    } else {
+        refused(&reply, "cannot run commands");
+    }
+}
+
+#[test]
+fn a_fresh_refusal_keeps_the_next_limit_when_the_strictest_reader_is_replaced() {
+    for has_role in [true, false] {
+        for late in [false, true] {
+            let mut work = different_limits(has_role);
+            let held = refuse_reader(&mut work, has_role, None, late);
+            replace_with_writer(&mut work, has_role, 0, 0);
+            check_next_limit(&mut work, has_role, &held, "commands-with-scratch");
+        }
+    }
+}
+
+#[test]
+fn a_refused_writer_keeps_the_next_limit_when_the_strictest_reader_is_replaced() {
+    for has_role in [true, false] {
+        for late in [false, true] {
+            let mut work = failed_readers(has_role, ["files-only", "commands-with-scratch", "parent"]);
+            let held = refuse_reader(&mut work, has_role, Some(2), late);
+            replace_with_writer(&mut work, has_role, 0, 0);
+            replace_with_writer(&mut work, has_role, 0, 2);
+            check_next_limit(&mut work, has_role, &held, "commands-with-scratch");
+        }
+    }
+}
+
+#[test]
+fn a_saved_refusal_keeps_the_narrowest_surviving_reader() {
+    for has_role in [true, false] {
+        for middle in ["commands", "files-only"] {
+            let mut work = failed_readers(has_role, ["files-only", middle, "commands-with-scratch"]);
+            let held = refuse_reader(&mut work, has_role, Some(2), false);
+            replace_with_writer(&mut work, has_role, 0, 0);
+            replace_with_writer(&mut work, has_role, 0, 2);
+            check_next_limit(&mut work, has_role, &held, middle);
+        }
+    }
+}
+
+#[test]
+fn a_saved_refusal_keeps_the_narrowed_retry_of_its_reader() {
+    for has_role in [true, false] {
+        let mut work = different_limits(has_role);
+        let held = refuse_reader(&mut work, has_role, Some(1), false);
+        let retry = replacing(&work, 0, 1, as_reviewer(asking::assign("opencode"), has_role));
+        let given = asking::receipt(&asking::reply(
+            &mut work.pair,
+            asking::request("retry", std::slice::from_ref(&retry)),
+        ));
+        let task = &given["tasks"][0];
+        assert_eq!(task["access"], "files-only", "{given}");
+        fail(&mut work, task, retry["model"].as_str().unwrap());
+        replace_with_writer(&mut work, has_role, 0, 0);
+        check_reader_limit(&work, &held, task["task"].as_str().unwrap());
     }
 }

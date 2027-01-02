@@ -31,25 +31,33 @@ impl AssignmentChoices {
     fn refused_limit(&self, request: &DelegateGroup, index: usize) -> Option<RefusedLimit> {
         let choice = &request.assignments[index];
         let limits = self.evidence.saved.iter().filter(|item| {
-            !item.system_copy
-                && item.remote.is_none()
-                && !item.replaced_in_place()
-                && item.target.access.limited()
-                && item.same_role(choice)
+            item.same_role(choice)
                 && request
                     .replacements
                     .get(&item.task)
                     .is_none_or(|next| !item.same_role(&request.assignments[next.index]))
         });
-        let access = limits.clone().map(|item| item.target.access).reduce(super::narrower)?;
-        let limit = limits
-            .filter(|item| item.target.access == access)
-            .min_by_key(|item| (item.replaced, Some(&item.task) != choice.replaces_task.as_ref()))?;
-        Some(RefusedLimit {
-            target: limit.target.clone(),
-            kept: Some(limit.task.clone()),
-            requested: choice.replaces_task.clone(),
-        })
+        RefusedLimit::narrowest(limits, choice.replaces_task.as_ref())
+    }
+
+    fn late_limit(&self, request: &DelegateGroup, index: usize, review: &AssignmentChoices) -> Option<RefusedLimit> {
+        let choice = &request.assignments[index];
+        let linked = choice.replaces_task.as_ref().is_some_and(|task| {
+            self.evidence
+                .limits
+                .ordinary
+                .iter()
+                .any(|(_, limit)| limit.kept.as_ref() == Some(task))
+        });
+        if !linked {
+            return review.refused_limit(request, index);
+        }
+        let displaced = self.evidence.saved.iter().filter(|item| {
+            (item.replaced || request.replaces.contains(&item.task))
+                && item.same_role(choice)
+                && request.replacements.get(&item.task).is_none_or(|next| !next.in_place)
+        });
+        RefusedLimit::narrowest(displaced, choice.replaces_task.as_ref())
     }
 
     pub(in crate::service::delegation) fn admit_replacements(
@@ -58,60 +66,24 @@ impl AssignmentChoices {
         plans: &[DelegatePlan],
         reviewed: Option<&AssignmentChoices>,
     ) -> bool {
+        request
+            .replacements
+            .retain(|_, member| !matches!(plans[member.index], DelegatePlan::Refused { .. }));
+        request.replaces.retain(|task| request.replacements.contains_key(task));
         for (index, plan) in plans.iter().enumerate() {
             if matches!(plan, DelegatePlan::Refused { .. }) {
                 if !request.unapproved.contains_key(&index) {
-                    let displaced = reviewed
-                        .and_then(|review| review.refused_limit(request, index))
-                        .filter(|limit| {
-                            self.evidence.saved.iter().any(|item| {
-                                Some(&item.task) == limit.kept.as_ref()
-                                    && (item.replaced || request.replaces.contains(&item.task))
-                            })
-                        });
-                    request.unapproved.insert(index, displaced);
+                    let limit = reviewed.and_then(|review| self.late_limit(request, index, review));
+                    request.unapproved.insert(index, limit);
                 }
                 request.retries.remove(&index);
             }
         }
-        request.replaces.retain(|task| {
-            let Some(&Replacement { index, in_place }) = request.replacements.get(task) else {
-                return true;
-            };
-            let Some(held) = request.unapproved.get_mut(&index) else {
-                return true;
-            };
-            if in_place
-                && request.assignments[index].replaces_task.as_ref() == Some(task)
-                && let Some(source) = self.evidence.saved.iter().find(|choice| &choice.task == task)
-                && source.target.access.limited()
-                && held
-                    .as_ref()
-                    .is_none_or(|limit| limit.target.access.exceeds(source.target.access))
-                && !request.evidence.as_ref().is_some_and(|confirmed| {
-                    confirmed
-                        .limits
-                        .ordinary
-                        .iter()
-                        .any(|(_, limit)| limit.kept.as_ref() == Some(task))
-                })
-            {
-                *held = Some(RefusedLimit {
-                    target: source.target.clone(),
-                    kept: Some(task.clone()),
-                    requested: request.assignments[index].replaces_task.clone(),
-                });
-            }
-            false
-        });
-        request
-            .replacements
-            .retain(|_, member| !request.unapproved.contains_key(&member.index));
         if !self.check_refused_limits(request, reviewed) {
             return false;
         }
         for (task, limit) in &self.evidence.limits.ordinary {
-            if let Some(own) = self.evidence.surviving_limit(limit, |id| {
+            if let Some(remaining) = self.evidence.surviving_limit(limit, |id| {
                 request
                     .replacements
                     .get(id)
@@ -119,7 +91,7 @@ impl AssignmentChoices {
             }) {
                 request.replaces.retain(|id| id != task);
                 request.replacements.remove(task);
-                request.reassigned_limits.push((task.clone(), own));
+                request.reassigned_limits.push((task.clone(), remaining));
             } else if let Some(source) = self.kept_choice(limit, &request.replaces)
                 && !source.replaced
                 && let Some(Replacement { in_place: false, .. }) = request.replacements.get(&source.task)

@@ -219,6 +219,33 @@ pub(crate) struct RefusedLimit {
     pub requested: Option<String>,
 }
 
+impl RefusedLimit {
+    pub(crate) fn narrowest<'a>(
+        choices: impl Iterator<Item = &'a StandingChoice>,
+        requested: Option<&String>,
+    ) -> Option<Self> {
+        let source = choices
+            .filter(|item| {
+                !item.system_copy && item.remote.is_none() && !item.replaced_in_place() && item.target.access.limited()
+            })
+            .reduce(|best, item| {
+                let prefer = |choice: &StandingChoice| (choice.replaced, Some(&choice.task) != requested);
+                if best.target.access.exceeds(item.target.access)
+                    || best.target.access == item.target.access && prefer(item) < prefer(best)
+                {
+                    item
+                } else {
+                    best
+                }
+            })?;
+        Some(Self {
+            target: source.target.clone(),
+            kept: Some(source.task.clone()),
+            requested: requested.cloned(),
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AssignmentEvidence {
     pub source: u64,
@@ -242,24 +269,17 @@ impl AssignmentEvidence {
         in_place: impl Fn(&String) -> bool,
     ) -> Option<RefusedLimit> {
         let kept = self.saved.iter().find(|item| Some(&item.task) == limit.kept.as_ref())?;
-        if !in_place(&kept.task) {
+        if !in_place(&kept.task) || limit.kept == limit.requested {
             return None;
         }
-        let requested = limit.requested.as_ref()?;
-        let source = self.limit_source(requested)?;
-        (!source.system_copy
-            && source.remote.is_none()
-            && !source.replaced_in_place()
-            && !in_place(requested)
-            && source.same_target(kept)
-            && source.role() == kept.role()
-            && source.target.access.limited()
-            && source.target.access.exceeds(limit.target.access))
-        .then(|| RefusedLimit {
-            target: source.target.clone(),
-            kept: Some(requested.clone()),
-            requested: Some(requested.clone()),
-        })
+        let displaced = limit.requested.as_ref().and_then(|id| self.limits.displaced.get(id));
+        let remaining = self.saved.iter().chain(displaced).filter(|item| {
+            !in_place(&item.task)
+                && item.same_target(kept)
+                && item.role() == kept.role()
+                && (!item.replaced || item.retry.is_none() && item.target != kept.target)
+        });
+        RefusedLimit::narrowest(remaining, limit.requested.as_ref())
     }
 
     pub(crate) fn retry_chain(&self, task: &str) -> Vec<&StandingChoice> {
