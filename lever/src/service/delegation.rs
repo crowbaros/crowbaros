@@ -660,37 +660,51 @@ impl Service {
         })
     }
 
-    pub(super) fn check_assignment_text(
-        &mut self,
-        thread: &str,
-        fields: &serde_json::Value,
-    ) -> Result<(), RequestOutcome> {
-        if !super::requests::task_scope(self.secret_files(), thread, fields) {
+    pub(super) fn admit_assignment(
+        &self,
+        request: &DelegateGroup,
+        arguments: &serde_json::Value,
+    ) -> Result<ThreadMeta, RequestOutcome> {
+        let parent = self.admit_group(request, false)?;
+        if !super::requests::task_scope(self.turns.secrets(), &request.thread, arguments) {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
                 "Keep private input and shares out of assignments.",
             ));
         }
-        Ok(())
+        Ok(parent)
     }
 
-    pub(super) fn handle_delegate(&mut self, peer: u64, request: DelegateGroup) -> RequestOutcome {
-        if request.assignments.iter().any(|choice| choice.role.is_some()) {
-            if let Err(outcome) = self.admit_group(&request, false) {
-                return outcome;
+    pub(super) fn handle_delegate(
+        &mut self,
+        peer: u64,
+        request: DelegateGroup,
+        frame: &serde_json::Value,
+    ) -> RequestOutcome {
+        let mut arguments = frame.clone();
+        if let Some(fields) = arguments.as_object_mut() {
+            for name in ["op", "thread", "turn"] {
+                fields.remove(name);
             }
+        }
+        let parent = match self.admit_assignment(&request, &arguments) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
+        };
+        if request.assignments.iter().any(|choice| choice.role.is_some()) {
             return self.read_roles(peer, request, None);
         }
-        self.give_persons_work(peer, request)
+        self.give_persons_work(peer, request, parent)
     }
 
-    pub(super) fn give_persons_work(&mut self, peer: u64, request: DelegateGroup) -> RequestOutcome {
-        let checked = self.admit_group(&request, false).and_then(|parent| {
-            let members = self.propose_for_person(&parent, &request)?;
-            Ok((parent, members))
-        });
-        match checked {
-            Ok((parent, members)) => self.check_assignment(peer, request, members, None, parent.cwd, None),
+    pub(super) fn give_persons_work(
+        &mut self,
+        peer: u64,
+        request: DelegateGroup,
+        parent: ThreadMeta,
+    ) -> RequestOutcome {
+        match self.propose_for_person(&parent, &request) {
+            Ok(members) => self.check_assignment(peer, request, members, None, parent.cwd, None),
             Err(outcome) => outcome,
         }
     }
