@@ -626,8 +626,7 @@ fn a_refused_limit_requires_the_original_grant_of_its_source() {
     }
 }
 
-#[test]
-fn moving_two_retries_keeps_the_narrower_grant_in_either_order() {
+fn moving_retries() -> (AssignmentEvidence, DelegateGroup) {
     let store = store_in_temp("narrow-moves");
     let ids = failed_members(&store);
     let mut evidence = store.assignment_evidence("parent", 1, 1).unwrap();
@@ -648,6 +647,13 @@ fn moving_two_retries_keeps_the_narrower_grant_in_either_order() {
             .insert(source.task.clone(), Replacement { index, in_place: false });
         evidence.saved.push(retry);
     }
+    discard(store);
+    (evidence, request)
+}
+
+#[test]
+fn moving_two_retries_keeps_the_narrower_grant_in_either_order() {
+    let (mut evidence, request) = moving_retries();
     for _ in 0..2 {
         let mut limit = RefusedLimit::narrowest(evidence.saved[..2].iter(), None, |_| (false, false)).unwrap();
         evidence.keep_narrowest_move(&mut limit, &request.replacements, &request.assignments);
@@ -655,5 +661,54 @@ fn moving_two_retries_keeps_the_narrower_grant_in_either_order() {
         assert_eq!(limit.kept.as_deref(), Some("retry-1"));
         evidence.saved.swap(0, 1);
     }
-    discard(store);
+}
+
+#[test]
+fn moving_two_retries_separately_keeps_the_narrower_grant_after_reports_in_either_order() {
+    for order in [[0, 1], [1, 0]] {
+        let (mut evidence, mut request) = moving_retries();
+        let tasks = [0, 1].map(|index| evidence.saved[index].task.clone());
+        let mut limit = RefusedLimit::narrowest(evidence.saved[..2].iter(), None, |_| (false, false)).unwrap();
+        for index in order {
+            let task = &tasks[index];
+            let changes = BTreeMap::from([(task.clone(), request.replacements.remove(task).unwrap())]);
+            evidence.keep_narrowest_move(&mut limit, &changes, &request.assignments);
+            let retry = request.assignments[index].replaces_task.as_ref().unwrap();
+            evidence
+                .saved
+                .retain(|choice| !changes.contains_key(&choice.task) && &choice.task != retry);
+        }
+        assert_eq!(limit.target.access, DelegateAccess::FilesOnly);
+        assert_eq!(limit.kept.as_deref(), Some("retry-1"));
+    }
+}
+
+#[test]
+fn a_standalone_retry_can_narrow_a_team_readers_limit_only_in_the_same_role() {
+    for role in ["reviewer", "researcher"] {
+        let (mut evidence, mut request) = moving_retries();
+        request.replacements.retain(|_, next| next.index == 1);
+        for (index, choice) in evidence.saved.iter_mut().enumerate() {
+            let team = index % 2 == 0;
+            let target = &mut choice.target;
+            target.saved = serde_json::from_value(serde_json::json!({
+                "team": team.then_some("second-look"),
+                "members": [{
+                    "role": if team { "reviewer" } else { role },
+                    "access": target.access,
+                    "target": {"instance": target.instance, "model": target.model, "effort": target.effort}
+                }]
+            }))
+            .unwrap();
+        }
+        let mut limit = RefusedLimit::narrowest(evidence.saved[..1].iter(), None, |_| (false, false)).unwrap();
+        let original = limit.clone();
+        evidence.keep_narrowest_move(&mut limit, &request.replacements, &request.assignments);
+        if role == "reviewer" {
+            assert_eq!(limit.target.access, DelegateAccess::FilesOnly);
+            assert_eq!(limit.kept.as_deref(), Some("retry-1"));
+        } else {
+            assert!(limit == original);
+        }
+    }
 }
