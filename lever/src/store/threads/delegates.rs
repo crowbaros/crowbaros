@@ -815,7 +815,10 @@ impl Store {
                             return Err("The saved limit has no original assignment.".into());
                         };
                         let named = original(id, None)?;
-                        if !named.same_target(&source) || !named.target.access.exceeds(source.target.access) {
+                        if !named.target.access.limited()
+                            || !named.same_target(&source)
+                            || !named.target.access.exceeds(source.target.access)
+                        {
                             return Err("The saved limit does not narrow the original assignment.".into());
                         }
                     }

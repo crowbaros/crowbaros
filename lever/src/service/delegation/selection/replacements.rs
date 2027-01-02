@@ -62,7 +62,7 @@ impl AssignmentChoices {
                 .limits
                 .ordinary
                 .iter()
-                .find(|(_, limit)| limit.kept.as_ref() == Some(task))
+                .find(|(_, limit)| limit.replacement_source() == Some(task))
         });
         let Some((_, linked)) = linked else {
             return review.refused_limit(request, index, self);

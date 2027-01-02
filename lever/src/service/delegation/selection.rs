@@ -155,7 +155,7 @@ impl ChosenTargets<'_> {
             .filter(|(_, limit)| {
                 self.standing
                     .iter()
-                    .find(|item| limit.kept.as_ref() == Some(&item.task))
+                    .find(|item| limit.replacement_source() == Some(&item.task))
                     .is_none_or(|item| {
                         applies(item)
                             && source.is_none_or(|next| {
