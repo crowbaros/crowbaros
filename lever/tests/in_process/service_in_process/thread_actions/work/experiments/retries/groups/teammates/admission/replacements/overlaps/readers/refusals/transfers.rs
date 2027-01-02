@@ -122,6 +122,7 @@ enum OtherReader {
     NamedWriterFirst,
     NamedWriterLast,
     NamedMoved,
+    SameCard { named: bool, stricter: bool },
 }
 
 #[test]
@@ -160,6 +161,15 @@ fn moving_a_named_reader_keeps_its_refusals_narrower_grant() {
     check_narrowed_retry(OtherReader::NamedMoved);
 }
 
+#[test]
+fn moving_a_narrowed_retry_beside_a_writer_keeps_only_the_fresh_refusal() {
+    for named in [true, false] {
+        for stricter in [true, false] {
+            check_narrowed_retry(OtherReader::SameCard { named, stricter });
+        }
+    }
+}
+
 fn writer_choices(has_role: bool, task: Value) -> Vec<Value> {
     let mut writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
     writer["replaces_task"] = task;
@@ -179,11 +189,15 @@ fn moved_retry(has_role: bool, source: usize, other_reader: OtherReader) -> (Wor
     let mut grants = ["commands-with-scratch", "commands-with-scratch", "parent"];
     grants[1 - source] = match other_reader {
         OtherReader::Absent => "parent",
-        OtherReader::StricterReplaced => "commands",
+        OtherReader::StricterReplaced | OtherReader::SameCard { stricter: true, .. } => "commands",
         _ => "commands-with-scratch",
     };
     let mut work = failed_readers(has_role, grants);
-    let original = matches!(other_reader, NamedMoved | NamedWriterFirst | NamedWriterLast).then_some(1 - source);
+    let original = matches!(
+        other_reader,
+        NamedMoved | NamedWriterFirst | NamedWriterLast | OtherReader::SameCard { named: true, .. }
+    )
+    .then_some(1 - source);
     let held = refuse_reader(&mut work, has_role, original, false);
     let [second, third] = [1 - source, 2].map(|at| replacing(&work, 0, at, json!({}))["replaces_task"].clone());
     give_writer(&mut work, has_role, "third", third);
@@ -205,7 +219,11 @@ fn moved_retry(has_role: bool, source: usize, other_reader: OtherReader) -> (Wor
     }
     let mut other = named(asking::assign("fake"), "researcher");
     other["replaces_task"] = tip["task"].clone();
-    approve_choices(&mut work, "move", &[other], None);
+    let mut moves = vec![other];
+    if matches!(other_reader, OtherReader::SameCard { .. }) {
+        moves.push(writer_choices(has_role, second.clone()).remove(0));
+    }
+    approve_choices(&mut work, "move", &moves, None);
     give_writer(&mut work, has_role, "strict-writer", strict["task"].clone());
     (work, second, held, tip["task"].as_str().unwrap().to_owned())
 }
@@ -216,7 +234,7 @@ fn check_narrowed_retry(other_reader: OtherReader) {
     let cases: &[(usize, bool)] = match other_reader {
         OtherReader::Absent => &[(0, true)],
         OtherReader::Standing => &[(0, true), (1, true)],
-        NamedWriterFirst => &[(0, false), (1, false)],
+        NamedWriterFirst | OtherReader::SameCard { .. } => &[(0, false), (1, false)],
         NamedWriterLast | NamedMoved | OtherReader::Moved | OtherReader::Replaced | OtherReader::StricterReplaced => {
             &[(0, false), (0, true), (1, true), (1, false)]
         }
@@ -237,9 +255,12 @@ fn check_narrowed_retry(other_reader: OtherReader) {
                     moved["replaces_task"] = second;
                     approve_choices(&mut work, "move-other", &[moved], None);
                 }
-                OtherReader::Standing | OtherReader::Absent | NamedWriterFirst => {}
+                OtherReader::Standing | OtherReader::Absent | NamedWriterFirst | OtherReader::SameCard { .. } => {}
             }
-            let end = if matches!(other_reader, OtherReader::Standing | OtherReader::Absent) {
+            let end = if matches!(
+                other_reader,
+                OtherReader::Standing | OtherReader::Absent | OtherReader::SameCard { .. }
+            ) {
                 7
             } else {
                 8
@@ -247,7 +268,10 @@ fn check_narrowed_retry(other_reader: OtherReader) {
             for turn in last..=end {
                 finish_report(&mut work, turn);
             }
-            if matches!(other_reader, NamedWriterFirst | NamedWriterLast) {
+            if matches!(
+                other_reader,
+                NamedWriterFirst | NamedWriterLast | OtherReader::SameCard { named: true, .. }
+            ) {
                 check_default(&mut work, has_role, "parent");
                 assert_eq!(
                     work.text(
