@@ -1,10 +1,10 @@
 use super::*;
 
-const PAUSE: Duration = Duration::from_secs(600);
+pub(super) const DELAY: Duration = Duration::from_secs(600);
 
 fn waiting() -> Working {
     let mut pair = parent("full-access");
-    pair.service.set_start_again_after(PAUSE);
+    pair.service.set_start_again_after(DELAY);
     let reply = pair.response(&give(&pair, "one", None));
     let child = accepted(&reply);
     offer_high(&pair, "child");
@@ -65,7 +65,7 @@ fn files_changed_while_work_waits_to_start_again_are_not_counted_as_the_childs()
     let (parent, child) = (working.parent.clone(), working.child.clone());
     let project = working.pair.project.clone();
     std::fs::write(project.join("during-the-wait.md"), "the person's\n").unwrap();
-    working.pair.service.start_again_after(PAUSE * 4, &mut working.pair.log);
+    working.pair.service.start_again_after(DELAY * 4, &mut working.pair.log);
     working.pair.harness.take_calls();
     assert!(working.open(1, "full-access").is_some());
     std::fs::write(project.join("during-the-work.md"), "someone's\n").unwrap();
@@ -85,7 +85,7 @@ fn work_made_independent_while_it_waits_starts_no_harness() {
     let child = working.child.clone();
     assert_eq!(working.promote()["reply"], "ok");
     let spawned = working.pair.harness.spawns();
-    working.pair.service.start_again_after(PAUSE * 4, &mut working.pair.log);
+    working.pair.service.start_again_after(DELAY * 4, &mut working.pair.log);
     working.settle(&child);
     assert_eq!(working.pair.harness.spawns(), spawned);
     assert_eq!(working.task(), "failed");
@@ -108,7 +108,7 @@ fn exhausted_starts(delayed: bool) {
     let mut working = waiting();
     let (parent, child) = (working.parent.clone(), working.child.clone());
     for start in [2, 3] {
-        working.pair.service.start_again_after(PAUSE * 4, &mut working.pair.log);
+        working.pair.service.start_again_after(DELAY * 4, &mut working.pair.log);
         offer_high(&working.pair, "child");
         let pair = &mut working.pair;
         drive_init_and_session(
@@ -167,28 +167,43 @@ fn exhausted_starts(delayed: bool) {
 }
 
 #[test]
-fn a_paused_start_retry_keeps_the_same_assignment_and_attempt() {
+fn a_start_retry_waits_until_due_and_reuses_the_same_assignment() {
     let mut working = waiting();
     let child = working.child.clone();
-    let thread = working.parent.clone();
-    let group = working.text("SELECT group_id FROM tasks WHERE child_thread=?1", &child);
-    let pause = json!({"op":"pause-group","thread":thread,"group":group});
-    let resume = json!({"op":"resume-group","thread":thread,"group":group});
-    assert_eq!(person(&mut working.pair, &pause)["reply"], "ok");
+    let task = working.task_id(&child);
     let spawned = working.pair.harness.spawns();
-    working.pair.service.start_again_after(PAUSE * 4, &mut working.pair.log);
+    working.pair.service.start_again_after(DELAY / 2, &mut working.pair.log);
     assert_eq!(working.pair.harness.spawns(), spawned);
     assert_eq!(
         working.text("SELECT starts||'' FROM tasks WHERE child_thread=?1", &child),
         "1"
     );
-    assert_eq!(person(&mut working.pair, &resume)["reply"], "ok");
-    working.pair.service.start_again_after(PAUSE * 4, &mut working.pair.log);
+    working.pair.service.start_again_after(DELAY * 4, &mut working.pair.log);
     working.pair.harness.take_calls();
     assert!(working.open(1, "full-access").is_some());
+    assert_eq!(working.task_id(&child), task);
     assert_eq!(
         working.text("SELECT starts||'' FROM tasks WHERE child_thread=?1", &child),
         "2"
     );
     assert_eq!(working.pair.count("tasks"), 1);
+}
+
+#[test]
+fn stopping_a_group_while_a_start_waits_prevents_the_retry() {
+    let mut working = waiting();
+    let child = working.child.clone();
+    let group = working.text("SELECT group_id FROM tasks WHERE child_thread=?1", &child);
+    let stop = json!({"op":"stop-group","thread":working.parent,"group":group});
+    let spawned = working.pair.harness.spawns();
+    let reply = person(&mut working.pair, &stop);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    working.pair.service.start_again_after(DELAY * 4, &mut working.pair.log);
+    working.settle(&child);
+    assert_eq!(working.task(), "stopped");
+    assert_eq!(working.pair.harness.spawns(), spawned);
+    assert_eq!(
+        working.text("SELECT starts||'' FROM tasks WHERE child_thread=?1", &child),
+        "1"
+    );
 }

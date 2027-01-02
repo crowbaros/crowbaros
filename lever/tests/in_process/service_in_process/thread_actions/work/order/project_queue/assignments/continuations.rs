@@ -21,41 +21,15 @@ pub(super) fn clear_project(plan: &Plan) -> String {
     project
 }
 
-fn restore_project(plan: &Plan, project: &str) {
-    plan.working
-        .pair
-        .db
-        .execute(
-            "UPDATE threads SET project_id=?2 WHERE id=?1",
-            [&plan.working.parent, project],
-        )
-        .unwrap();
-}
-
-pub(super) fn verify_project(plan: &mut Plan, answer: &Value) {
-    change(plan, "pause-group");
-    assert_eq!(person(&mut plan.working.pair, answer)["code"], "refused");
-    let project = clear_project(plan);
-    let denied = control(plan, "resume-group");
-    assert_eq!(denied["code"], "refused", "{denied}");
-    assert_eq!(person(&mut plan.working.pair, answer)["code"], "refused");
-    assert_eq!(approvals(plan), 0);
-    assert_eq!(plan.row(0)["pause"]["state"], "waiting");
-    restore_project(plan, &project);
-    change(plan, "resume-group");
-    assert_eq!(person(&mut plan.working.pair, answer)["reply"], "ok");
-    assert_eq!(approvals(plan), 1);
-}
-
 #[test]
-fn a_carried_report_checks_the_original_project_on_resume() {
+fn a_carried_report_accepts_one_answer_to_its_request() {
     let (mut plan, middle, child) = nested_group();
     plan.working.finishes(&middle, 1);
     plan.working.finishes(&child, 1);
     plan.working.prompt_in(&middle, 2).unwrap();
     assert_eq!(plan.row(0)["child"]["turn"], 2);
     let answer = ask(&mut plan, 0);
-    verify_project(&mut plan, &answer);
+    approve_once(&mut plan, &answer);
 }
 
 fn recovered_request() -> (Plan, String, Value) {
@@ -72,16 +46,16 @@ fn recovered_request() -> (Plan, String, Value) {
 }
 
 #[test]
-fn a_recovered_assignment_checks_the_original_project_on_resume() {
+fn a_recovered_assignment_accepts_one_answer_to_its_request() {
     let (mut plan, _, answer) = recovered_request();
-    verify_project(&mut plan, &answer);
+    approve_once(&mut plan, &answer);
 }
 
 #[test]
-fn a_recovered_read_only_request_can_be_resumed_after_the_prompt_ends() {
+fn a_recovered_read_only_request_can_be_answered_after_the_prompt_ends() {
     let (mut plan, child, answer) = recovered_request();
     plan.working.finishes(&child, 2);
-    verify_project(&mut plan, &answer);
+    approve_once(&mut plan, &answer);
 }
 
 fn verify_follow_up_request(plan: &mut Plan, middle: &str) {
@@ -94,45 +68,15 @@ fn verify_follow_up_request(plan: &mut Plan, middle: &str) {
     );
     assert!(!request.is_empty());
     let answer = json!({"op":"answer","thread":middle,"request":request,"answer":"once"});
-    verify_project(plan, &answer);
+    approve_once(plan, &answer);
 }
 
 #[test]
-fn a_follow_up_request_cannot_be_released_under_a_different_project() {
+fn a_follow_up_accepts_one_answer_to_its_request() {
     let (mut plan, middle, _) = nested_group();
     plan.working.finishes(&middle, 1);
     plan.working.follows_up(&middle, 2);
     verify_follow_up_request(&mut plan, &middle);
-}
-
-#[test]
-fn group_pause_holds_even_a_permission_covered_by_the_current_mode() {
-    let mut plan = limited(&[assign("fake")]);
-    plan.open(0);
-    let child = plan.child(0).unwrap();
-    let pair = &mut plan.working.pair;
-    pair.harness.cover_requests_in(FULL);
-    pair.harness.push_event(permission(&child, 75));
-    pair.service.on_harness_readable(&mut pair.log);
-    assert_eq!(approvals(&plan), 1);
-    change(&mut plan, "pause-group");
-    let pair = &mut plan.working.pair;
-    pair.harness.push_event(permission(&child, 76));
-    pair.service.on_harness_readable(&mut pair.log);
-    assert_eq!(approvals(&plan), 1);
-    assert_eq!(plan.row(0)["pause"]["state"], "waiting");
-    let request = plan
-        .working
-        .text("SELECT id FROM requests WHERE thread_id=?1 AND state='waiting'", &child);
-    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
-    let project = clear_project(&plan);
-    assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
-    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "refused");
-    restore_project(&plan, &project);
-    change(&mut plan, "resume-group");
-    assert_eq!(approvals(&plan), 1);
-    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
-    assert_eq!(approvals(&plan), 2);
 }
 
 fn open_share(plan: &mut Plan, child: &str) -> Value {
@@ -153,12 +97,12 @@ fn open_share(plan: &mut Plan, child: &str) -> Value {
 }
 
 #[test]
-fn group_pause_keeps_the_later_turns_automatic_permission() {
+fn group_stop_keeps_the_later_turns_automatic_permission() {
     let (mut plan, child) = activity::personal_turn_beside_command();
     plan.working.pair.harness.cover_requests_in(FULL);
     for expected in 1..=2 {
         if expected == 2 {
-            change(&mut plan, "pause-group");
+            stop_group_ok(&mut plan);
         }
         let pair = &mut plan.working.pair;
         pair.harness.push_event(permission(&child, 78 + expected as u64));
@@ -168,133 +112,45 @@ fn group_pause_keeps_the_later_turns_automatic_permission() {
 }
 
 #[test]
-fn group_pause_keeps_the_later_turns_share_answerable() {
+fn group_stop_keeps_the_later_turns_share_answerable() {
     let (mut plan, child) = activity::personal_turn_beside_command();
     let request = open_share(&mut plan, &child);
-    change(&mut plan, "pause-group");
+    stop_group_ok(&mut plan);
     let answer = json!({"op":"answer-share","thread":child,"request":request,"answer":"no"});
     let reply = by_person(&mut plan.working.pair, &answer);
     assert_eq!(reply["reply"], "ok", "{reply}");
 }
 
 #[test]
-fn group_pause_keeps_the_later_turns_private_request_answerable() {
+fn group_stop_keeps_the_later_turns_private_request_answerable() {
     let (mut plan, child) = activity::personal_turn_beside_command();
     let card = private_input::deferred_input(&mut plan, &child);
-    change(&mut plan, "pause-group");
+    stop_group_ok(&mut plan);
     let answer = json!({"op":"answer-secret","thread":child,"request":card["request"],"values":null});
     let reply = by_person(&mut plan.working.pair, &answer);
     assert_eq!(reply["reply"], "ok", "{reply}");
 }
 
 #[test]
-fn group_pause_distinguishes_a_withdrawn_share_from_a_waiting_one() {
+fn a_withdrawn_share_rejects_a_late_answer() {
     let mut plan = limited(&[assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
-    change(&mut plan, "pause-group");
     let request = open_share(&mut plan, &child);
     let answer = json!({"op":"answer-share","thread":child,"request":request,"answer":"no"});
     let pair = &mut plan.working.pair;
-    assert_eq!(by_person(pair, &answer)["code"], "refused");
     pair.service.on_peer_gone(TOOL);
     assert_eq!(by_person(pair, &answer)["code"], "no-request");
-    assert_eq!(plan.row(0)["pause"]["state"], "unsupported");
 }
 
 #[test]
-fn a_share_before_the_next_wake_keeps_a_revoked_group_paused() {
-    let mut plan = limited(&[assign("fake")]);
-    let child = plan.child(0).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    change(&mut plan, "pause-group");
-    let project = clear_project(&plan);
-    open_share(&mut plan, &child);
-    let denied = control(&mut plan, "resume-group");
-    assert_eq!(denied["code"], "refused", "{denied}");
-    restore_project(&plan, &project);
-    change(&mut plan, "resume-group");
-}
-
-#[test]
-fn a_share_while_a_siblings_resume_is_pending_keeps_both_paused() {
-    let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
-    plan.open(0);
-    let child = plan.child(1).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    let answer = ask(&mut plan, 0);
-    change(&mut plan, "pause-group");
-    let frame = json!({"op":"resume-group","thread":plan.working.parent,"group":plan.row(0)["group"]});
-    let pair = &mut plan.working.pair;
-    let pending = pair.service.handle_request(123, true, false, &frame, &mut pair.log);
-    assert!(pending.reply.is_none(), "{:?}", pending.reply);
-    crate::service_in_process::copies::wait_for_copy_step(&pair.service);
-    open_share(&mut plan, &child);
-    let pair = &mut plan.working.pair;
-    let denied = project_reply(&mut pair.service, &mut pair.log, 123);
-    assert_eq!(denied["code"], "refused", "{denied}");
-    assert_eq!(person(pair, &answer)["code"], "refused");
-    change(&mut plan, "resume-group");
-}
-
-#[test]
-fn stopping_a_paused_parent_updates_even_a_finished_nested_row() {
-    use crowbar_protocol::lever::TaskSummary;
-
-    let (mut plan, middle, child) = nested_group();
-    plan.working.done(&child, 1);
-    change(&mut plan, "pause-group");
-    let held = plan.working.row_of(&middle, &child);
-    assert_eq!(held["pause"]["inherited"], true, "{held}");
-    let stop = json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]});
-    let pair = &mut plan.working.pair;
-    let mut events = pair
-        .service
-        .handle_request(PERSON, true, false, &stop, &mut pair.log)
-        .broadcasts;
-    events.extend(pair.service.on_wake(&mut pair.log).broadcasts);
-    assert_eq!(pair.count("meta WHERE key GLOB 'task_pause:*'"), 0);
-    let released = plan.working.row_of(&middle, &child);
-    assert_eq!(
-        released["pause"],
-        json!({"revision":2,"state":"released"}),
-        "{released}"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| e.thread_id == middle && e.message["task"] == released)
-    );
-    let row: TaskSummary = serde_json::from_value(released).unwrap();
-    assert!(row.supersedes(&serde_json::from_value(held).unwrap()));
-}
-
-#[test]
-fn a_result_read_cannot_close_a_paused_group() {
-    let mut plan = limited(&[assign("fake")]);
-    plan.open(0);
-    change(&mut plan, "pause-group");
-    plan.ends(0, "Checked.", TurnOutcome::Done);
-    let task = plan.ids[0].clone();
-    let result = plan.call("task_result", json!({"task":task}));
-    assert_eq!(result["ok"], false, "{result}");
-    assert_eq!(plan.row(0)["pause"]["state"], "paused");
-    change(&mut plan, "resume-group");
-    assert_eq!(plan.call("task_result", json!({"task":task}))["ok"], true);
-}
-
-#[test]
-fn a_result_read_cannot_fail_a_paused_dependent() {
+fn reading_an_interrupted_result_fails_its_dependent() {
     let mut plan = limited(&[step("fake", "Find", &[]), step("fake", "Check", &[1])]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
-    change(&mut plan, "pause-group");
     plan.working.breaks_off(&child, 1);
     let task = plan.ids[0].clone();
-    let result = plan.call("task_result", json!({"task":task}));
-    assert_eq!(plan.row(1)["state"], "starting", "{result}");
-    assert_eq!(result["ok"], false, "{result}");
-    change(&mut plan, "resume-group");
+    assert_eq!(plan.row(1)["state"], "starting");
     assert_eq!(plan.call("task_result", json!({"task":task}))["ok"], true);
     assert_eq!(plan.row(1)["state"], "failed");
 }
@@ -344,30 +200,12 @@ fn follow_up_waiting_for_mode(mode: &str) -> (Plan, String) {
 }
 
 #[test]
-fn a_follow_up_waiting_for_access_cannot_start_while_paused() {
-    let (mut plan, middle) = follow_up_waiting_for_mode("ask-first");
-    change(&mut plan, "pause-group");
-    plan.working.pair.harness.push_event(HarnessEvent::ModeSet {
-        thread_id: middle.clone(),
-        turn: Some(2),
-    });
-    plan.rest();
-    assert_eq!(follow_up_prompts(&plan, &middle), 0);
-    assert_ne!(plan.working.pair.service.poll_timeout_ms(), 0);
-    change(&mut plan, "resume-group");
-    plan.working.prompt_in(&middle, 2).unwrap();
-    assert_eq!(follow_up_prompts(&plan, &middle), 1);
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "unsupported");
-}
-
-#[test]
-fn group_pause_preserves_an_earlier_helpers_request_during_a_more_restricted_follow_up() {
+fn a_helper_keeps_its_request_during_a_more_restricted_follow_up() {
     resume_helper_with_less_access(false);
 }
 
 #[test]
-fn group_pause_preserves_an_earlier_helpers_request_after_a_more_restricted_follow_up() {
+fn a_helper_keeps_its_request_after_a_more_restricted_follow_up() {
     resume_helper_with_less_access(true);
 }
 
@@ -387,14 +225,7 @@ fn resume_helper_with_less_access(ended: bool) {
         plan.working.finishes(&middle, 2);
     }
     let answer = json!({"op":"answer","thread":middle,"request":request,"answer":"once"});
-    change(&mut plan, "pause-group");
-    let project = clear_project(&plan);
-    assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
-    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "refused");
-    restore_project(&plan, &project);
-    change(&mut plan, "resume-group");
-    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
-    assert_eq!(approvals(&plan), 1);
+    approve_once(&mut plan, &answer);
     assert_eq!(
         plan.working.text("SELECT mode FROM threads WHERE id=?1", &middle),
         "ask-first"
@@ -402,25 +233,8 @@ fn resume_helper_with_less_access(ended: bool) {
 }
 
 #[test]
-fn group_pause_releases_a_persons_held_follow_up_on_promotion() {
-    promote_held_follow_up(false);
-}
-
-#[test]
-fn group_pause_releases_an_already_prepared_follow_up_on_promotion() {
-    promote_held_follow_up(true);
-}
-
-fn promote_held_follow_up(ready: bool) {
+fn promotion_keeps_a_follow_up_waiting_for_its_mode() {
     let (mut plan, middle) = follow_up_waiting_for_mode("ask-first");
-    change(&mut plan, "pause-group");
-    if ready {
-        plan.working.pair.harness.push_event(HarnessEvent::ModeSet {
-            thread_id: middle.clone(),
-            turn: Some(2),
-        });
-        plan.rest();
-    }
     assert_eq!(follow_up_prompts(&plan, &middle), 0);
     let promoted = plan.working.promote();
     assert_eq!(promoted["reply"], "ok", "{promoted}");
@@ -454,72 +268,40 @@ fn an_attached_follow_up_cannot_enter_another_threads_sender_authorization_queue
 }
 
 #[test]
-fn group_pause_keeps_a_queued_follow_up_until_the_same_project_can_send_it() {
-    queued_follow_up(false, true);
+fn a_queued_message_is_delivered_once_after_the_assignment_turn_ends() {
+    for nested in [false, true] {
+        let (mut plan, middle) = queued_message(nested);
+        plan.working.finishes(&middle, 1);
+        assert!(plan.working.prompt_in(&middle, 2).is_some());
+        plan.rest();
+        assert_eq!(follow_up_prompts(&plan, &middle), 1);
+        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+    }
 }
 
-#[test]
-fn group_pause_rechecks_a_queued_follow_up_before_sending() {
-    queued_follow_up(true, true);
-}
-
-#[test]
-fn group_pause_does_not_lose_a_queued_message_when_the_assignment_finishes() {
-    queued_follow_up(false, false);
-}
-
-#[test]
-fn group_pause_checks_a_queued_messages_project_even_when_the_assignment_finishes() {
-    queued_follow_up(true, false);
-}
-
-fn paused_queue(nested: bool) -> (Plan, String) {
+fn queued_message(nested: bool) -> (Plan, String) {
     let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
     let middle = plan.child(0).unwrap();
     plan.working.opens(&middle, 1, MODEL);
     if nested {
         plan.working.child_of(&middle, "index", &assign("fake"));
     }
-    plan.working.pair.harness.set_decline_steer(true);
-    let follow_up = json!({"op":"send","thread":middle,"text":"Check the summary."});
-    let queued = person(&mut plan.working.pair, &follow_up);
-    assert_eq!(queued["reply"], "queued", "{queued}");
-    change(&mut plan, "pause-group");
-    plan.working.finishes(&middle, 1);
-    plan.rest();
+    queue(&mut plan, &middle, "Check the summary.");
     assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
     assert_eq!(follow_up_prompts(&plan, &middle), 0);
     (plan, middle)
 }
 
-#[test]
-fn group_pause_keeps_an_unsent_message_attached_across_restart() {
-    let (plan, middle) = paused_queue(false);
-    let mut plan = waiting::again(plan);
-    plan.rest();
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-    assert_eq!(plan.row(0)["state"], "working");
-    change(&mut plan, "resume-group");
-    open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
-    assert!(plan.working.prompt_in(&middle, 2).is_some());
-    assert_eq!(follow_up_prompts(&plan, &middle), 1);
-}
-
-#[test]
-fn group_pause_keeps_a_queued_message_when_the_harness_is_missing_at_restart() {
-    let (plan, middle) = paused_queue(false);
-    let mut offline = without_harness(plan);
-    offline.rest();
-    assert_eq!(offline.row(0)["state"], "working");
-    let mut plan = waiting::again(offline);
-    plan.rest();
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-    change(&mut plan, "resume-group");
-    open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
-    assert!(plan.working.prompt_in(&middle, 2).is_some());
-    assert_eq!(follow_up_prompts(&plan, &middle), 1);
+fn resume_personal_turn(plan: &mut Plan, middle: &str) {
+    clear_project(plan);
+    open_on(&mut plan.working, middle, middle, FULL, MODEL);
+    assert!(plan.working.prompt_in(middle, 4).is_some());
+    assert_eq!(
+        plan.working
+            .pair
+            .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=4"),
+        0
+    );
 }
 
 pub(super) fn without_harness(plan: Plan) -> Plan {
@@ -540,55 +322,19 @@ pub(super) fn without_harness(plan: Plan) -> Plan {
 }
 
 #[test]
-fn group_pause_releases_a_project_place_if_the_harness_is_absent_at_resume() {
-    let (plan, _) = paused_queue(false);
-    let mut plan = without_harness(plan);
+fn a_group_stop_drops_a_queued_message() {
+    let (mut plan, middle) = queued_message(false);
+    stop_group_ok(&mut plan);
     plan.rest();
-    assert_eq!(plan.row(0)["state"], "working");
-    change(&mut plan, "resume-group");
-    plan.rest();
-    assert_eq!(plan.row(0)["state"], "done");
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-}
-
-#[test]
-fn group_pause_leaves_no_queued_message_after_the_person_stops_the_group() {
-    let (mut plan, middle) = paused_queue(false);
-    change(&mut plan, "stop-group");
-    plan.rest();
+    assert!(plan.working.told_to_stop(&middle));
+    plan.working.stops(&middle, 1);
     assert_eq!(plan.row(0)["state"], "stopped");
     assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
     assert_eq!(follow_up_prompts(&plan, &middle), 0);
 }
 
-fn queued_follow_up(revoke: bool, nested: bool) {
-    let (mut plan, middle) = paused_queue(nested);
-    if revoke {
-        clear_project(&plan);
-    }
-    change(&mut plan, "resume-group");
-    assert_eq!(plan.working.prompt_in(&middle, 2).is_some(), !revoke);
-    assert_eq!(follow_up_prompts(&plan, &middle), usize::from(!revoke));
-}
-
 #[test]
-fn a_held_follow_up_checks_the_original_project_again_before_sending() {
-    let (mut plan, middle) = follow_up_waiting_for_mode("ask-first");
-    change(&mut plan, "pause-group");
-    clear_project(&plan);
-    change(&mut plan, "resume-group");
-    plan.working.pair.harness.push_event(HarnessEvent::ModeSet {
-        thread_id: middle.clone(),
-        turn: Some(2),
-    });
-    assert!(plan.working.prompt_in(&middle, 2).is_none());
-    assert_eq!(plan.working.turn_state(&middle, 2), "failed");
-    assert_eq!(follow_up_prompts(&plan, &middle), 0);
-}
-
-#[test]
-fn a_follow_up_that_uses_less_access_can_resume_its_own_request() {
+fn a_follow_up_that_uses_less_access_can_answer_its_own_request() {
     let (mut plan, middle) = follow_up_waiting_for_mode("ask-first");
     plan.working.pair.harness.push_event(HarnessEvent::ModeSet {
         thread_id: middle.clone(),
@@ -604,12 +350,12 @@ fn an_access_choice_on_a_follow_up_can_resume_before_the_mode_is_known() {
 }
 
 #[test]
-fn group_pause_resumes_the_original_access_choice_after_a_harness_report() {
+fn an_access_choice_survives_a_harness_report() {
     resume_access_choice(AccessReport::Ended);
 }
 
 #[test]
-fn group_pause_resumes_a_pending_access_choice_during_a_harness_report() {
+fn a_pending_access_choice_waits_for_a_harness_report_to_end() {
     resume_access_choice(AccessReport::Running);
 }
 
@@ -633,24 +379,27 @@ fn waiting_for_access() -> (Plan, String, Value) {
 }
 
 #[test]
-fn group_pause_checks_the_assignment_after_a_restarted_access_choice() {
+fn a_restarted_access_choice_checks_the_assignment() {
     restored_access_choice(true);
 }
 
 #[test]
-fn group_pause_resumes_a_valid_restored_access_choice_once() {
+fn a_valid_restored_access_choice_starts_once() {
     restored_access_choice(false);
 }
 
 fn restored_access_choice(revoke: bool) {
-    let (mut plan, middle, answer) = waiting_for_access();
-    change(&mut plan, "pause-group");
+    let (plan, middle, answer) = waiting_for_access();
     let mut plan = plan.restart(|store, harness, fulcrum, dir, log| {
         serve_fleet(HarnessKind::ClaudeCode, store, harness, fulcrum, dir, log)
     });
-    assert_eq!(plan.row(0)["pause"]["state"], "waiting");
-    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "refused");
-    change(&mut plan, "resume-group");
+    assert_eq!(
+        plan.working
+            .pair
+            .count("requests WHERE state='waiting' AND kind='choose-access'"),
+        1
+    );
+    assert_eq!(follow_up_prompts(&plan, &middle), 0);
     let chosen = person(&mut plan.working.pair, &answer);
     assert_eq!(chosen["reply"], "ok", "{chosen}");
     if revoke {
@@ -708,12 +457,6 @@ fn resume_access_choice(report: AccessReport) {
         );
         assert_eq!(plan.working.turn_state(&middle, 2), "working");
     }
-    change(&mut plan, "pause-group");
-    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "refused");
-    let project = clear_project(&plan);
-    assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
-    restore_project(&plan, &project);
-    change(&mut plan, "resume-group");
     assert_eq!(follow_up_prompts(&plan, &middle), 0);
     let chosen = person(&mut plan.working.pair, &answer);
     assert_eq!(chosen["reply"], "ok", "{chosen}");

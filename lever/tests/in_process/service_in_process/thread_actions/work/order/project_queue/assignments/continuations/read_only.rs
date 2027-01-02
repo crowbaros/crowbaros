@@ -1,17 +1,17 @@
 use super::*;
 
 #[test]
-fn group_pause_rechecks_a_readers_queued_message_before_sending() {
+fn rechecks_a_readers_reminder_before_sending() {
     reader_input(false, false);
 }
 
 #[test]
-fn group_pause_rechecks_a_readers_queued_message_when_the_harness_returns() {
+fn rechecks_a_readers_reminder_when_the_harness_returns() {
     reader_input(false, true);
 }
 
 #[test]
-fn group_pause_rechecks_a_readers_nested_report_before_sending() {
+fn rechecks_a_readers_nested_report_before_sending() {
     reader_input(true, false);
 }
 
@@ -25,20 +25,17 @@ fn reader_input(report: bool, offline: bool) {
         let below = if report {
             Some(plan.working.child_of(&child, "files", &assign("opencode")).0)
         } else {
-            queue(&mut plan, &child, "Read chapter two.");
+            set_reminder(&mut plan, &child);
+            plan.working.notify_wait(&child);
             None
         };
-        change(&mut plan, "pause-group");
-        plan.working.finishes(&child, 1);
+        finish_before_wake(&mut plan, &child, 1);
         if let Some(below) = below {
-            plan.working.finishes(&below, 1);
+            finish_before_wake(&mut plan, &below, 1);
         }
-        plan.rest();
         assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
         if offline {
             plan = without_harness(plan);
-            plan.rest();
-            change(&mut plan, "resume-group");
             plan.rest();
             assert_eq!(plan.row(0)["state"], "done");
         }
@@ -47,8 +44,6 @@ fn reader_input(report: bool, offline: bool) {
         }
         if offline {
             plan = waiting::again(plan);
-        } else {
-            change(&mut plan, "resume-group");
         }
         plan.until("the reader begins its next turn", |p| {
             p.working.pair.count("turns WHERE turn_number=2") == 1
@@ -69,7 +64,7 @@ fn reader_input(report: bool, offline: bool) {
 }
 
 #[test]
-fn group_pause_rechecks_the_middle_reader_before_delivering_a_queued_message() {
+fn rechecks_the_middle_reader_before_delivering_a_reminder() {
     for revoke in [false, true] {
         let mut plan = Plan::new(FULL, "group", &[asks("codex", "commands")]);
         let middle = plan.child(0).unwrap();
@@ -78,16 +73,14 @@ fn group_pause_rechecks_the_middle_reader_before_delivering_a_queued_message() {
         let (child, _) = plan.working.child_of(&middle, "files", &choice);
         let model = choice["model"].as_str().unwrap();
         let mode = plan.working.text("SELECT mode FROM threads WHERE id=?1", &child);
-        queue(&mut plan, &child, "Read chapter two.");
-        change(&mut plan, "pause-group");
-        plan.working.finishes(&child, 1);
-        plan.working.finishes(&middle, 1);
+        set_reminder(&mut plan, &child);
+        plan.working.notify_wait(&child);
+        finish_before_wake(&mut plan, &middle, 1);
+        finish_before_wake(&mut plan, &child, 1);
         plan = without_harness(plan);
-        change(&mut plan, "resume-group");
-        plan.until("the queued message stays with the finished assignment", |p| {
-            p.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'") == 1
-        });
-        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 1);
+        assert_eq!(plan.working.pair.count("waits WHERE pending IS NOT NULL"), 1);
         assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
         plan = waiting::again(plan);
         if revoke {

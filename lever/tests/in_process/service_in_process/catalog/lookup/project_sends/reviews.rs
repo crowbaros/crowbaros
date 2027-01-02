@@ -528,25 +528,10 @@ fn a_question_on_a_harness_continuation_waits_for_the_person_on_the_original_ass
             .any(|b| b.thread_id == parent && b.message["task"] == *waiting)
     );
     let answer = json!({"op":"answer","thread":child,"request":request.message["request"],"answer":"first"});
-    let control = |op: &str| json!({"op":op,"thread":parent,"group":recover["group"]});
-    assert_eq!(send_reply(&mut svc, &mut log, &control("pause-group"))["reply"], "ok");
-    assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "refused");
-    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
-    let saved: Option<String> = db
-        .query_row(
-            "SELECT session_continuation_key FROM threads WHERE id=?1",
-            [&child],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let bind = "UPDATE threads SET session_continuation_key=?2 WHERE id=?1";
-    db.execute(bind, [&child, "different-account"]).unwrap();
-    let denied = send_reply(&mut svc, &mut log, &control("resume-group"));
-    assert_eq!(denied["code"], "refused", "{denied}");
-    assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "refused");
-    db.execute(bind, rusqlite::params![child, saved]).unwrap();
-    let resumed = send_reply(&mut svc, &mut log, &control("resume-group"));
-    assert_eq!(resumed["reply"], "ok", "{resumed}");
+    let mut wrong_thread = answer.clone();
+    wrong_thread["thread"] = json!(parent);
+    assert_eq!(send_reply(&mut svc, &mut log, &wrong_thread)["code"], "no-request");
+    assert_eq!(send_reply(&mut svc, &mut log, &history)["tasks"][0], *waiting);
     let answered = svc.handle_request(1, false, false, &answer, &mut log);
     assert_eq!(answered.reply.unwrap()["reply"], "ok");
     assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "no-request");
@@ -575,16 +560,16 @@ fn a_question_on_a_harness_continuation_waits_for_the_person_on_the_original_ass
 }
 
 #[test]
-fn group_pause_preserves_a_helpers_request_during_a_later_turn() {
-    pause_with_helper(false);
+fn a_helpers_request_stays_with_its_assignment_during_a_later_turn() {
+    answer_helper(false);
 }
 
 #[test]
-fn group_pause_preserves_a_helpers_request_after_a_later_turn() {
-    pause_with_helper(true);
+fn a_helpers_request_stays_with_its_assignment_after_a_later_turn() {
+    answer_helper(true);
 }
 
-fn pause_with_helper(ended: bool) {
+fn answer_helper(ended: bool) {
     let dir = TempDir::new();
     let book = TempDir::new();
     let (mut svc, handle, mut log, child) = delegate(&dir, &book, &book);
@@ -622,28 +607,11 @@ fn pause_with_helper(ended: bool) {
         "{record}"
     );
     let parent = &record["parent"];
-    let control = |op: &str| json!({"op":op,"thread":parent["thread"],"group":parent["group"]});
-    let paused = send_reply(&mut svc, &mut log, &control("pause-group"));
-    assert_eq!(paused["reply"], "ok", "{paused}");
-    let listing = send_reply(&mut svc, &mut log, &json!({"op":"tasks","thread":parent["thread"]}));
-    let row: crowbar_protocol::lever::TaskSummary = serde_json::from_value(listing["tasks"][0].clone()).unwrap();
-    assert!(row.waiting);
-    assert_eq!(
-        row.pause_status(),
-        Some(if ended {
-            "Paused · Resume the group to answer"
-        } else {
-            "This turn can’t pause · Resume the group to answer"
-        })
-    );
-    assert_eq!(
-        crowbar_protocol::lever::TaskSummary::group_status(&[row]),
-        Some(if ended { "Group paused" } else { "New starts paused" })
-    );
+    let tasks = json!({"op":"tasks","thread":parent["thread"]});
+    let row = &send_reply(&mut svc, &mut log, &tasks)["tasks"][0];
+    assert_eq!(row["child"], json!({"thread":child,"turn":1}), "{row}");
+    assert_eq!(row["waiting"], true, "{row}");
     let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
-    assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "refused");
-    let resumed = send_reply(&mut svc, &mut log, &control("resume-group"));
-    assert_eq!(resumed["reply"], "ok", "{resumed}");
     assert_eq!(send_reply(&mut svc, &mut log, &answer)["reply"], "ok");
     assert_eq!(send_reply(&mut svc, &mut log, &answer)["code"], "no-request");
     assert_eq!(

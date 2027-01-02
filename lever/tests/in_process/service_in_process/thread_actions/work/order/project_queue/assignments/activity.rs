@@ -12,7 +12,7 @@ fn unavailable() -> Answer {
 }
 
 #[test]
-fn group_pause_keeps_a_running_operation_visible_beside_a_waiting_request() {
+fn a_request_still_waits_for_approval_after_an_operation_finishes() {
     let mut plan = limited(&[assign("fake")]);
     plan.open(0);
     let child = plan.child(0).unwrap();
@@ -20,27 +20,19 @@ fn group_pause_keeps_a_running_operation_visible_beside_a_waiting_request() {
     pair.harness.push_event(moved_command(&child, "working"));
     pair.service.on_harness_readable(&mut pair.log);
     let answer = ask(&mut plan, 0);
-    change(&mut plan, "pause-group");
     let active = plan.row(0);
     assert_eq!(active["waiting"], true, "{active}");
-    assert_eq!(active["pause"]["state"], "finishing", "{active}");
-    let row: crowbar_protocol::lever::TaskSummary = serde_json::from_value(active).unwrap();
-    assert_eq!(
-        row.pause_status(),
-        Some("Finishing an operation · Resume the group to answer")
-    );
-    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "refused");
+    assert_eq!(approvals(&plan), 0);
     let pair = &mut plan.working.pair;
     pair.harness.push_event(moved_command(&child, "done"));
     pair.service.on_harness_readable(&mut pair.log);
-    assert_eq!(plan.row(0)["pause"]["state"], "waiting");
-    change(&mut plan, "resume-group");
+    assert_eq!(plan.row(0)["waiting"], true);
     assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
     assert_eq!(approvals(&plan), 1);
 }
 
 #[test]
-fn group_pause_shows_a_command_that_continues_after_the_prompt_ends() {
+fn a_background_command_keeps_the_assignment_open_after_the_prompt_ends() {
     let mut plan = limited(&[assign("fake")]);
     plan.open(0);
     let child = plan.child(0).unwrap();
@@ -49,34 +41,27 @@ fn group_pause_shows_a_command_that_continues_after_the_prompt_ends() {
         .push_events([moved_command(&child, "working"), moved_command(&child, "background")]);
     pair.service.on_harness_readable(&mut pair.log);
     plan.working.finishes(&child, 1);
-    change(&mut plan, "pause-group");
     let row = plan.row(0);
     assert_eq!(row["state"], "working", "{row}");
-    assert_eq!(row["pause"]["state"], "finishing", "{row}");
     let pair = &mut plan.working.pair;
     pair.harness.push_event(moved_command(&child, "done"));
     pair.service.on_harness_readable(&mut pair.log);
     plan.until("the task finishes but its result still waits", |p| {
         p.row(0)["state"] == "done"
     });
-    assert_eq!(plan.row(0)["pause"]["state"], "paused");
 }
 
 #[test]
-fn group_pause_cannot_treat_an_interrupted_operation_as_still_running_after_restart() {
+fn cannot_treat_an_interrupted_operation_as_still_running_after_restart() {
     let mut plan = limited(&[assign("fake")]);
     plan.open(0);
     let child = plan.child(0).unwrap();
     let pair = &mut plan.working.pair;
     pair.harness.push_event(moved_command(&child, "working"));
     pair.service.on_harness_readable(&mut pair.log);
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "finishing");
     let mut plan = waiting::again(plan);
     let row = plan.row(0);
     assert_eq!(row["state"], "interrupted", "{row}");
-    assert_eq!(row["pause"]["state"], "paused", "{row}");
-    change(&mut plan, "resume-group");
     plan.rest();
     assert_eq!(plan.row(0)["state"], "interrupted");
     assert!(
@@ -91,43 +76,12 @@ fn group_pause_cannot_treat_an_interrupted_operation_as_still_running_after_rest
 }
 
 #[test]
-fn group_pause_shows_a_helpers_operation_when_it_starts_and_ends() {
-    let mut plan = limited(&[assign("fake")]);
-    plan.open(0);
-    let child = plan.child(0).unwrap();
-    plan.working.pair.harness.push_event(task_helper(&child, "working"));
-    plan.rest();
-    change(&mut plan, "pause-group");
-    for (state, pause) in [("working", "finishing"), ("done", "unsupported")] {
-        plan.told.clear();
-        plan.working.pair.harness.push_event(HarnessEvent::SubagentAct {
-            thread_id: child.clone(),
-            harness_subagent_id: "helper".into(),
-            subagent_title: None,
-            harness_call_id: "index".into(),
-            kind: Some("read".into()),
-            title: Some("Read the index".into()),
-            state: Some(state.into()),
-            detail: None,
-        });
-        plan.rest();
-        let row = plan.row(0);
-        assert_eq!(row["pause"]["state"], pause, "{row}");
-        assert!(
-            plan.told
-                .iter()
-                .any(|t| t["id"] == row["id"] && t["pause"]["state"] == pause)
-        );
-    }
-}
-
-#[test]
-fn group_pause_ignores_an_interrupted_follow_ups_operation_after_restart() {
+fn ignores_an_interrupted_follow_ups_operation_after_restart() {
     ended_operation(true);
 }
 
 #[test]
-fn group_pause_ignores_a_finished_follow_ups_operation() {
+fn ignores_a_finished_follow_ups_operation() {
     ended_operation(false);
 }
 
@@ -137,8 +91,6 @@ fn ended_operation(restart: bool) {
     plan.working.follows_up(&middle, 2);
     plan.working.pair.harness.push_event(moved_command(&middle, "working"));
     plan.rest();
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "finishing");
     if restart {
         plan = waiting::again(plan);
         assert_eq!(plan.working.turn_state(&middle, 2), "interrupted");
@@ -147,50 +99,6 @@ fn ended_operation(restart: bool) {
     }
     let row = plan.row(0);
     assert_eq!(row["state"], "working", "{row}");
-    assert_eq!(row["pause"]["state"], "paused", "{row}");
-}
-
-#[test]
-fn group_pause_updates_the_parent_when_a_helper_begins_and_ends_after_a_turn() {
-    let (mut plan, middle, _) = nested_group();
-    plan.working.finishes(&middle, 1);
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "paused");
-    for (state, pause) in [("working", "unsupported"), ("done", "paused")] {
-        plan.told.clear();
-        plan.working.pair.harness.push_event(task_helper(&middle, state));
-        plan.rest();
-        let row = plan.row(0);
-        assert_eq!(row["pause"]["state"], pause, "{row}");
-        assert!(
-            plan.told
-                .iter()
-                .any(|t| t["id"] == row["id"] && t["pause"]["state"] == pause),
-            "{pause} {:?}",
-            plan.told
-        );
-    }
-}
-
-#[test]
-fn group_pause_updates_the_parent_when_an_earlier_helper_finishes() {
-    let (mut plan, middle, _) = nested_group();
-    plan.working.pair.harness.push_event(task_helper(&middle, "working"));
-    plan.working.finishes(&middle, 1);
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "unsupported");
-    plan.told.clear();
-    plan.working.pair.harness.push_event(task_helper(&middle, "done"));
-    plan.rest();
-    let row = plan.row(0);
-    assert_eq!(row["pause"]["state"], "paused", "{row}");
-    assert!(
-        plan.told
-            .iter()
-            .any(|t| t["id"] == row["id"] && t["pause"]["state"] == "paused"),
-        "{:?}",
-        plan.told
-    );
 }
 
 fn parked_desktop_ask() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
@@ -198,11 +106,10 @@ fn parked_desktop_ask() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
     plan.open(0);
     let child = plan.child(0).unwrap();
     let answer = park_desktop_ask(&mut plan, &child);
-    change(&mut plan, "pause-group");
     (plan, child, answer)
 }
 
-fn park_desktop_ask(plan: &mut Plan, child: &str) -> std::sync::mpsc::Sender<Answer> {
+pub(super) fn park_desktop_ask(plan: &mut Plan, child: &str) -> std::sync::mpsc::Sender<Answer> {
     let pair = &mut plan.working.pair;
     let (answer, hold) = std::sync::mpsc::channel();
     let mut replies = Some(hold);
@@ -222,7 +129,7 @@ fn park_desktop_ask(plan: &mut Plan, child: &str) -> std::sync::mpsc::Sender<Ans
 }
 
 #[test]
-fn group_pause_shows_a_finishing_desktop_operation_after_the_assignment_is_interrupted() {
+fn a_desktop_operation_reports_once_after_the_assignment_is_interrupted() {
     let (mut plan, child, answer) = parked_desktop_ask();
     let (finish, active) = std::sync::mpsc::channel();
     answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
@@ -231,37 +138,26 @@ fn group_pause_shows_a_finishing_desktop_operation_after_the_assignment_is_inter
     });
     plan.working.pair.harness.mark_exited(&child);
     plan.until("the harness exits", |p| p.row(0)["state"] == "interrupted");
-    let row: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
-    plan.told.clear();
     finish.send(unavailable()).unwrap();
-    assert_eq!(row.pause_status(), Some("Interrupted · Finishing an operation"));
-    assert_eq!(
-        crowbar_protocol::lever::TaskSummary::group_status(&[row]),
-        Some("New starts paused")
-    );
-    plan.until("the outcome reaches Lever", |p| p.working.pair.count("queued") == 1);
+    open_on(&mut plan.working, &child, &child, FULL, MODEL);
+    assert!(plan.working.prompt_in(&child, 2).is_some());
     plan.rest();
-    assert_eq!(plan.row(0)["pause"]["state"], "paused");
-    assert!(
-        plan.told
-            .iter()
-            .any(|task| task["id"] == plan.ids[0] && task["pause"]["state"] == "paused")
-    );
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+    assert_eq!(continuations::follow_up_prompts(&plan, &child), 1);
+    assert_eq!(plan.row(0)["state"], "interrupted");
 }
 
 #[test]
-fn group_pause_keeps_a_desktop_question_across_a_finished_report() {
+fn keeps_a_desktop_question_across_a_finished_report() {
     desktop_at_report(false, false);
 }
 
 #[test]
-fn group_pause_keeps_a_desktop_question_across_an_interrupted_report() {
+fn keeps_a_desktop_question_across_an_interrupted_report() {
     desktop_at_report(true, false);
 }
 
 #[test]
-fn group_pause_keeps_a_desktop_question_across_a_report_lost_at_restart() {
+fn keeps_a_desktop_question_across_a_report_lost_at_restart() {
     desktop_at_report(true, true);
 }
 
@@ -273,7 +169,6 @@ fn desktop_at_report(interrupted: bool, restart: bool) {
         plan.working.finishes(&child, 1);
         assert!(plan.working.prompt_in(&middle, 2).is_some());
         assert_eq!(plan.row(0)["child"]["turn"], 2);
-        change(&mut plan, "pause-group");
         if restart {
             plan = waiting::again(plan);
         } else if interrupted {
@@ -283,7 +178,7 @@ fn desktop_at_report(interrupted: bool, restart: bool) {
         }
         plan.rest();
         if outcome == "stop" {
-            change(&mut plan, "stop-group");
+            stop_group_ok(&mut plan);
             let _ = answer.send(Answer::No);
             plan.rest();
             assert_eq!(plan.working.pair.count("root_asks"), 0);
@@ -291,23 +186,30 @@ fn desktop_at_report(interrupted: bool, restart: bool) {
             assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
             continue;
         }
-        let _helper = if restart {
+        let (respond, helper) = if restart {
             let pair = &mut plan.working.pair;
-            let root = FakeRootHelper::spawn(&pair._dir.0.join("other.sock"), |_| Answer::No);
+            let (respond, held) = std::sync::mpsc::channel();
+            let mut held = Some(held);
+            let root = FakeRootHelper::spawn(&pair._dir.0.join("other.sock"), move |_| {
+                Answer::Hold(held.take().unwrap())
+            });
             pair.service.set_root_helper_socket(root.path.clone());
-            Some(root)
+            pair.service.retry_parked_questions_for_test();
+            plan.until("the question reaches the desktop again", |_| {
+                !root.requests().is_empty()
+            });
+            (respond, Some(root))
         } else {
-            answer.send(Answer::No).unwrap();
-            None
+            (answer, None)
         };
-        plan.until("the desktop replies", |p| p.working.pair.count("root_asks") == 0);
-        plan.rest();
-        assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
-        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
         if outcome == "revoke" {
             continuations::clear_project(&plan);
         }
-        change(&mut plan, "resume-group");
+        respond.send(Answer::No).unwrap();
+        plan.until("the desktop replies", |p| p.working.pair.count("root_asks") == 0);
+        if let Some(helper) = helper {
+            assert_eq!(helper.requests().len(), 1);
+        }
         if interrupted {
             let pair = &mut plan.working.pair;
             drive_harness_start(&mut pair.service, &mut pair.log, &middle);
@@ -324,38 +226,20 @@ fn desktop_at_report(interrupted: bool, restart: bool) {
 }
 
 #[test]
-fn group_pause_checks_a_new_desktop_answer_against_its_own_assignment() {
-    reassigned_question(true);
-}
-
-#[test]
-fn group_pause_checks_a_new_desktop_answer_without_a_second_pause() {
-    reassigned_question(false);
-}
-
-fn reassigned_question(pause_again: bool) {
+fn checks_a_new_desktop_answer_against_its_own_assignment() {
     for remove in [true, false] {
         let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
         let child = plan.child(0).unwrap();
         plan.working.opens(&child, 1, MODEL);
-        change(&mut plan, "pause-group");
         plan.working.pair.harness.mark_exited(&child);
         plan.until("the assignment was interrupted", |p| p.row(0)["state"] == "interrupted");
-        change(&mut plan, "resume-group");
         plan.ids[0] = continue_in_new_group(&mut plan, &child, remove);
         plan.working.opens(&child, 2, MODEL);
         let answer = park_desktop_ask(&mut plan, &child);
-        if pause_again {
-            change(&mut plan, "pause-group");
-        }
         plan.working.finishes(&child, 2);
         answer.send(Answer::No).unwrap();
         plan.until("the answer reaches Lever", |p| p.working.pair.count("root_asks") == 0);
         plan.rest();
-        if pause_again {
-            assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
-            change(&mut plan, "resume-group");
-        }
         assert!(
             plan.working.prompt_in(&child, 3).is_some(),
             "{}",
@@ -366,89 +250,27 @@ fn reassigned_question(pause_again: bool) {
 }
 
 #[test]
-fn group_pause_leaves_an_existing_desktop_question_at_the_desktop() {
-    let (mut plan, _, answer) = parked_desktop_ask();
-    let row: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
-    answer.send(Answer::No).unwrap();
-    assert_eq!(
-        row.pause_status(),
-        Some("This turn can’t pause · Answer on the desktop")
-    );
-}
-
-#[test]
-fn group_pause_stop_withdraws_a_parked_desktop_question_after_the_prompt_ends() {
+fn stop_withdraws_a_parked_desktop_question_after_the_prompt_ends() {
     let (mut plan, child, answer) = parked_desktop_ask();
     plan.working.finishes(&child, 1);
     plan.rest();
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     let _ = answer.send(Answer::No);
     plan.rest();
-    assert_eq!(plan.row(0)["state"], "stopped");
+    assert_eq!(plan.row(0)["group_stopped"], true);
     assert_eq!(plan.working.pair.count("root_asks"), 0);
     assert_eq!(plan.working.pair.count("queued"), 0);
     assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
 }
 
 #[test]
-fn group_pause_holds_a_late_desktop_answer_after_the_prompt_ends() {
-    paused_desktop_answer(false, false);
-}
-
-#[test]
-fn group_pause_rechecks_the_project_before_delivering_a_desktop_answer() {
-    paused_desktop_answer(false, true);
-}
-
-#[test]
-fn group_pause_holds_a_late_desktop_outcome_after_the_prompt_ends() {
-    paused_desktop_answer(true, false);
-}
-
-fn paused_desktop_answer(running: bool, revoke: bool) {
-    let (mut plan, child, answer) = parked_desktop_ask();
-    let answer = if running {
-        let (finish, active) = std::sync::mpsc::channel();
-        answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
-        plan.until("the simulated operation starts", |p| {
-            p.working.pair.count("root_asks") == 0
-        });
-        finish
-    } else {
-        answer
-    };
-    plan.working.finishes(&child, 1);
-    plan.rest();
-    assert_eq!(
-        plan.row(0)["pause"]["state"],
-        if running { "finishing" } else { "desktop" }
-    );
-    answer.send(if running { unavailable() } else { Answer::No }).unwrap();
-    plan.until("the answer reaches Lever", |p| p.working.pair.count("queued") > 0);
-    plan.rest();
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-    assert_eq!(plan.row(0)["pause"]["state"], "paused");
-    if revoke {
-        continuations::clear_project(&plan);
-    }
-    change(&mut plan, "resume-group");
-    assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
-    assert_eq!(
-        plan.working.turn_state(&child, 2),
-        if revoke { "failed" } else { "working" }
-    );
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
-}
-
-#[test]
-fn group_pause_stop_after_an_interruption_withdraws_the_desktop_question() {
+fn stop_after_an_interruption_withdraws_the_desktop_question() {
     let (mut plan, child, answer) = parked_desktop_ask();
     plan.working.pair.harness.mark_exited(&child);
     plan.rest();
     assert_eq!(plan.row(0)["state"], "interrupted");
     assert_eq!(plan.working.pair.count("root_asks"), 1);
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     let _ = answer.send(Answer::No);
     plan.rest();
     assert_eq!(plan.working.pair.count("root_asks"), 0);
@@ -460,42 +282,9 @@ fn group_pause_stop_after_an_interruption_withdraws_the_desktop_question() {
 }
 
 #[test]
-fn group_pause_holds_a_desktop_answer_when_the_assigned_turn_crashes() {
-    interrupted_desktop(false);
-}
-
-#[test]
-fn group_pause_holds_a_desktop_answer_when_the_assigned_turn_is_lost_at_restart() {
-    interrupted_desktop(true);
-}
-
-fn interrupted_desktop(restart: bool) {
-    for outcome in ["resume", "revoke", "stop"] {
-        let (mut plan, child, answer) = parked_desktop_ask();
-        if restart {
-            plan = waiting::again(plan);
-            let pair = &mut plan.working.pair;
-            let root = FakeRootHelper::spawn(&pair._dir.0.join("other.sock"), |_| Answer::No);
-            pair.service.set_root_helper_socket(root.path.clone());
-            plan.until("the desktop returns its answer", |p| {
-                p.working.pair.count("root_asks") == 0
-            });
-        } else {
-            plan.working.pair.harness.mark_exited(&child);
-            plan.rest();
-            answer.send(Answer::No).unwrap();
-            plan.until("the desktop returns its answer", |p| {
-                p.working.pair.count("root_asks") == 0
-            });
-        }
-        interrupted_with_pending_input(plan, &child, outcome, "queued WHERE state='queued'");
-    }
-}
-
-#[test]
 fn recovery_checks_a_delegates_access_before_submitting_a_parked_desktop_question() {
     for missing_harness in [false, true] {
-        let (plan, child, _answer) = desktop_before_pause(false);
+        let (plan, child, _answer) = outstanding_desktop_ask(false);
         let mut plan = if missing_harness {
             continuations::without_harness(plan)
         } else {
@@ -527,7 +316,7 @@ fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
         ("shared_copy_folders", true),
     ] {
         for revoke in [false, true] {
-            let (plan, _, _answer) = desktop_before_pause(false);
+            let (plan, _, _answer) = outstanding_desktop_ask(false);
             let mut plan = waiting::again(plan);
             let pair = &mut plan.working.pair;
             let socket = pair._dir.0.join("check.sock");
@@ -564,7 +353,7 @@ fn recovery_rechecks_a_parked_question_when_its_assignment_can_be_read_again() {
 
 #[test]
 fn recovery_keeps_a_desktop_question_until_the_parent_harness_settings_can_be_read() {
-    let (plan, _, _answer) = desktop_before_pause(false);
+    let (plan, _, _answer) = outstanding_desktop_ask(false);
     let file = plan.working.pair._dir.0.join("lever.json");
     std::fs::write(&file, "{").unwrap();
     let mut plan = plan.restart(|store, harness, fulcrum, dir, log| {
@@ -590,7 +379,7 @@ fn recovery_keeps_a_desktop_question_until_the_parent_harness_settings_can_be_re
 
 #[test]
 fn recovery_keeps_a_desktop_question_while_the_parent_can_cancel_a_move() {
-    let (plan, _, _answer) = desktop_before_pause(false);
+    let (plan, _, _answer) = outstanding_desktop_ask(false);
     let mut plan = waiting::again(plan);
     let parent = plan.working.parent.clone();
     let pair = &mut plan.working.pair;
@@ -621,7 +410,7 @@ fn recovery_keeps_a_desktop_question_when_a_later_parent_stop_cannot_be_saved() 
 }
 
 fn parent_during_desktop_check(stopping: bool) {
-    let (plan, _, _answer) = desktop_before_pause(false);
+    let (plan, _, _answer) = outstanding_desktop_ask(false);
     let mut plan = waiting::again(plan);
     let parent = plan.working.parent.clone();
     let pair = &mut plan.working.pair;
@@ -662,7 +451,7 @@ fn parent_during_desktop_check(stopping: bool) {
 
 #[test]
 fn recovery_keeps_a_desktop_question_while_a_rule_folder_is_unavailable() {
-    let (plan, _, _answer) = desktop_before_pause(false);
+    let (plan, _, _answer) = outstanding_desktop_ask(false);
     let mut plan = waiting::again(plan);
     let pair = &mut plan.working.pair;
     let other = pair._dir.0.join("other");
@@ -689,7 +478,7 @@ fn retry_desktop_question(plan: &mut Plan, helper: &FakeRootHelper, revoke: bool
     plan.rest();
     assert_eq!(helper.requests().len(), usize::from(!revoke));
     assert_eq!(
-        plan.working.pair.count("queued WHERE state='queued'"),
+        plan.working.pair.count("queued WHERE return_from=1"),
         i64::from(!revoke)
     );
 }
@@ -713,7 +502,6 @@ fn recovery_withdraws_a_desktop_question_after_an_interrupted_copy_update() {
         };
         let (_, path) = plan.working.copy_of(&child);
         let _answer = park_desktop_ask(&mut plan, &child);
-        change(&mut plan, "pause-group");
         let mut plan = waiting::again(plan);
         std::fs::create_dir(PathBuf::from(path).join(".git/lever-update")).unwrap();
         let pair = &mut plan.working.pair;
@@ -886,7 +674,7 @@ fn recovery_withdraws_the_childs_desktop_question_when_the_group_reading_its_rep
                 )
                 .unwrap();
         }
-        let reply = control(&mut plan, "stop-group");
+        let reply = stop_group(&mut plan);
         assert_eq!(plan.working.pair.count("task_groups WHERE stopped"), 1, "{reply}");
         assert_eq!(plan.working.pair.count("root_asks"), i64::from(blocked));
         let mut plan = waiting::again(plan);
@@ -929,8 +717,7 @@ fn recovery_withdraws_the_childs_desktop_question_when_an_unread_report_is_suppr
 #[test]
 fn recovery_checks_the_project_rule_for_the_middle_assignment() {
     for (delivered, revoke) in [(false, false), (false, true), (true, true), (true, false)] {
-        let (mut plan, _, child, _answer) = nested_desktop_question(delivered);
-        change(&mut plan, "pause-group");
+        let (plan, _, child, _answer) = nested_desktop_question(delivered);
         let mut plan = waiting::again(plan);
         let pair = &mut plan.working.pair;
         let allowed = if revoke { vec!["fake"] } else { vec!["fake", "opencode"] };
@@ -953,8 +740,7 @@ fn recovery_checks_the_project_rule_for_the_middle_assignment() {
 
 #[test]
 fn recovery_rechecks_the_first_assignments_rule_after_checking_the_second() {
-    let (mut plan, middle, child, _answer) = nested_desktop_question(false);
-    change(&mut plan, "pause-group");
+    let (plan, middle, child, _answer) = nested_desktop_question(false);
     let mut plan = waiting::again(plan);
     let pair = &mut plan.working.pair;
     let before_settings = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
@@ -985,7 +771,6 @@ fn recovery_rechecks_the_first_assignments_rule_after_checking_the_second() {
 fn recovery_rechecks_access_after_checking_the_assignment_folders_together() {
     let (mut plan, _, child) = nested_group();
     let _answer = park_desktop_ask(&mut plan, &child);
-    change(&mut plan, "pause-group");
     let mut plan = waiting::again(plan);
     let pair = &mut plan.working.pair;
     let helper = FakeRootHelper::spawn(&pair._dir.0.join("check.sock"), |_| Answer::No);
@@ -1016,7 +801,6 @@ fn recovery_withdraws_the_question_of_a_disabled_child_harness() {
     plan.working.finishes(&child, 1);
     plan.rest();
     assert_eq!(plan.row(0)["state"], "done");
-    change(&mut plan, "pause-group");
     let mut plan = waiting::again(plan);
     change_instance(&mut plan, "opencode", |instance| instance["enabled"] = json!(false));
     let pair = &mut plan.working.pair;
@@ -1029,7 +813,7 @@ fn recovery_withdraws_the_question_of_a_disabled_child_harness() {
 
 #[test]
 fn recovery_checks_the_current_project_rules_before_retrying_a_desktop_question() {
-    let (plan, _, _answer) = desktop_before_pause(false);
+    let (plan, _, _answer) = outstanding_desktop_ask(false);
     let mut plan = waiting::again(plan);
     let pair = &mut plan.working.pair;
     pair.service.set_root_helper_socket(pair._dir.0.join("absent.sock"));
@@ -1052,7 +836,7 @@ fn recovery_checks_the_current_project_rules_before_retrying_a_desktop_question(
 #[test]
 fn recovery_rechecks_a_desktop_question_after_its_folder_check() {
     for stop in [false, true] {
-        let (plan, _, _answer) = desktop_before_pause(false);
+        let (plan, _, _answer) = outstanding_desktop_ask(false);
         let mut plan = waiting::again(plan);
         let pair = &mut plan.working.pair;
         let helper = FakeRootHelper::spawn(&pair._dir.0.join("ready.sock"), |_| Answer::No);
@@ -1060,7 +844,7 @@ fn recovery_rechecks_a_desktop_question_after_its_folder_check() {
         let release = pair.service.hold_desktop_check_for_test(&mut pair.log).unwrap();
         assert_eq!(pair.count("root_asks"), 1);
         if stop {
-            change(&mut plan, "stop-group");
+            stop_group_ok(&mut plan);
         } else {
             continuations::clear_project(&plan);
         }
@@ -1073,35 +857,12 @@ fn recovery_rechecks_a_desktop_question_after_its_folder_check() {
 }
 
 #[test]
-fn group_pause_keeps_a_desktop_question_after_restart() {
-    let (mut plan, child, _answer) = parked_desktop_ask();
-    plan.working.finishes(&child, 1);
-    let mut plan = waiting::again(plan);
-    let pair = &mut plan.working.pair;
-    let root = FakeRootHelper::spawn(&pair._dir.0.join("other.sock"), |_| Answer::No);
-    pair.service.set_root_helper_socket(root.path.clone());
-    plan.until("the desktop answers after restart", |p| {
-        p.working.pair.count("queued") == 1
-    });
-    plan.rest();
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-    assert_eq!(plan.row(0)["pause"]["state"], "paused");
-    change(&mut plan, "stop-group");
-    plan.rest();
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-}
-
-#[test]
-fn group_pause_does_not_claim_a_later_persons_desktop_answer() {
+fn does_not_claim_a_later_persons_desktop_answer() {
     let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
-    change(&mut plan, "pause-group");
     plan.working.pair.harness.mark_exited(&child);
     plan.until("the assignment was interrupted", |p| p.row(0)["state"] == "interrupted");
-    change(&mut plan, "resume-group");
     continuations::clear_project(&plan);
     let follow = json!({"op":"send","thread":child,"text":"Check the chapter."});
     assert_eq!(person(&mut plan.working.pair, &follow)["reply"], "sent");
@@ -1118,12 +879,6 @@ fn group_pause_does_not_claim_a_later_persons_desktop_answer() {
     );
 }
 
-fn desktop_before_pause(interrupted: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
-    let (mut plan, child, answer) = outstanding_desktop_ask(interrupted);
-    change(&mut plan, "pause-group");
-    (plan, child, answer)
-}
-
 fn outstanding_desktop_ask(interrupted: bool) -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
     let (mut plan, child, answer) = open_desktop_question();
     if interrupted {
@@ -1137,9 +892,9 @@ fn outstanding_desktop_ask(interrupted: bool) -> (Plan, String, std::sync::mpsc:
 }
 
 #[test]
-fn group_pause_a_later_stop_preserves_a_resumed_desktop_question_and_operation() {
+fn a_later_stop_preserves_an_earlier_desktop_question_and_operation() {
     for running in [false, true] {
-        let (mut plan, child, answer) = desktop_before_pause(false);
+        let (mut plan, child, answer) = outstanding_desktop_ask(false);
         let (finish, active) = std::sync::mpsc::channel();
         if running {
             answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
@@ -1147,7 +902,6 @@ fn group_pause_a_later_stop_preserves_a_resumed_desktop_question_and_operation()
                 p.working.pair.count("root_asks") == 0
             });
         }
-        change(&mut plan, "resume-group");
         let parent = plan.working.parent.clone();
         plan.end_parent(1);
         plan.working.follows_up(&parent, 2);
@@ -1177,20 +931,19 @@ fn group_pause_a_later_stop_preserves_a_resumed_desktop_question_and_operation()
 }
 
 #[test]
-fn group_pause_only_a_persons_group_stop_drops_a_resumed_reply_behind_a_later_turn() {
+fn only_a_persons_group_stop_drops_an_earlier_reply_behind_a_later_turn() {
     for by_person in [false, true] {
-        let (mut plan, child, answer) = desktop_before_pause(false);
+        let (mut plan, child, answer) = outstanding_desktop_ask(false);
         plan.working.follows_up(&child, 2);
         answer.send(Answer::No).unwrap();
         plan.until("the desktop reply waits behind the person's turn", |p| {
             p.working.pair.count("queued WHERE state='queued'") == 1
         });
-        change(&mut plan, "resume-group");
         if !by_person {
             let parent = plan.working.parent.clone();
             plan.working.cancels_the("group", &parent, &child);
         }
-        change(&mut plan, "stop-group");
+        stop_group_ok(&mut plan);
         assert_eq!(plan.working.turn_state(&child, 2), "working");
         assert_eq!(
             plan.working.pair.count("queued WHERE state='dropped'"),
@@ -1207,59 +960,65 @@ fn group_pause_only_a_persons_group_stop_drops_a_resumed_reply_behind_a_later_tu
 }
 
 #[test]
-fn group_pause_owns_a_desktop_answer_from_an_already_finished_task() {
-    answer_before_pause(false, false);
+fn owns_a_desktop_answer_from_an_already_finished_task() {
+    check_desktop_reply(false, false);
 }
 
 #[test]
-fn group_pause_owns_a_desktop_answer_from_an_already_interrupted_task() {
-    answer_before_pause(true, false);
+fn owns_a_desktop_answer_from_an_already_interrupted_task() {
+    check_desktop_reply(true, false);
 }
 
 #[test]
-fn group_pause_owns_a_desktop_operation_from_an_already_finished_task() {
-    answer_before_pause(false, true);
+fn owns_a_desktop_operation_from_an_already_finished_task() {
+    check_desktop_reply(false, true);
 }
 
-fn answer_before_pause(interrupted: bool, operation: bool) {
+fn check_desktop_reply(interrupted: bool, operation: bool) {
     for revoke in [false, true] {
-        let (mut plan, child, answer) = desktop_before_pause(interrupted);
-        if operation {
+        let (mut plan, child, answer) = outstanding_desktop_ask(interrupted);
+        let response = if operation {
             let (finish, active) = std::sync::mpsc::channel();
             answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
             plan.until("the simulated operation starts", |p| {
                 p.working.pair.count("root_asks") == 0
             });
-            finish.send(unavailable()).unwrap();
+            finish
         } else {
-            answer.send(Answer::No).unwrap();
-        }
-        plan.until("the desktop replies", |p| p.working.pair.count("queued") > 0);
-        plan.rest();
-        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-        assert_ne!(plan.working.pair.service.poll_timeout_ms(), 0);
+            answer
+        };
         if revoke {
             continuations::clear_project(&plan);
         }
-        change(&mut plan, "resume-group");
+        response
+            .send(if operation { unavailable() } else { Answer::No })
+            .unwrap();
         if interrupted {
             let pair = &mut plan.working.pair;
             drive_harness_start(&mut pair.service, &mut pair.log, &child);
             open_on(&mut plan.working, &child, &child, FULL, MODEL);
         }
         assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
+        plan.rest();
+        assert_eq!(continuations::follow_up_prompts(&plan, &child), usize::from(!revoke));
         assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
+        assert_eq!(
+            plan.working.turn_state(&child, 2),
+            if revoke { "failed" } else { "working" }
+        );
     }
 }
 
 #[test]
-fn group_pause_stop_withdraws_a_desktop_question_from_an_already_finished_task() {
+fn stop_withdraws_a_desktop_question_from_an_already_finished_task() {
     for answered in [false, true] {
-        let (mut plan, child, answer) = desktop_before_pause(false);
+        let (mut plan, child, answer) = outstanding_desktop_ask(false);
         if answered {
+            plan.working.follows_up(&child, 2);
             answer.send(Answer::No).unwrap();
-            plan.until("the desktop replies", |p| p.working.pair.count("queued") > 0);
+            plan.until("the answer waits behind a personal turn", |p| {
+                p.working.pair.count("queued WHERE state='queued'") == 1
+            });
         }
         let stop = json!({"op":"stop-group","thread":plan.working.parent,"group":plan.row(0)["group"]});
         let pair = &mut plan.working.pair;
@@ -1281,46 +1040,25 @@ fn group_pause_stop_withdraws_a_desktop_question_from_an_already_finished_task()
         plan.rest();
         assert_eq!(plan.working.pair.count("root_asks"), 0);
         assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
-        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+        assert_eq!(
+            plan.working.pair.count("turns WHERE turn_number=2"),
+            i64::from(answered)
+        );
+        if answered {
+            assert_eq!(plan.working.turn_state(&child, 2), "working");
+        }
     }
 }
 
 #[test]
-fn group_pause_reports_desktop_activity_after_a_normal_finish() {
-    let (mut plan, _, answer) = desktop_before_pause(false);
-    let question: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
+fn withdraws_a_running_desktop_result_after_a_normal_finish() {
+    let (mut plan, _, answer) = outstanding_desktop_ask(false);
     let (finish, active) = std::sync::mpsc::channel();
     answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
     plan.until("the simulated operation starts", |p| {
         p.working.pair.count("root_asks") == 0
     });
-    let running: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
-    finish.send(unavailable()).unwrap();
-    assert_eq!(running.pause_status(), Some("Done · Finishing an operation"));
-    assert_eq!(question.pause_status(), Some("Done · Answer on the desktop"));
-    plan.until("the desktop replies", |p| p.working.pair.count("queued") > 0);
-    plan.rest();
-    assert!(
-        plan.told
-            .iter()
-            .any(|t| t["id"] == plan.ids[0] && t["pause"]["state"] == "finishing")
-    );
-    assert!(
-        plan.told
-            .iter()
-            .any(|t| t["id"] == plan.ids[0] && t["pause"]["state"] == "paused")
-    );
-}
-
-#[test]
-fn group_pause_withdraws_a_running_desktop_result_after_a_normal_finish() {
-    let (mut plan, _, answer) = desktop_before_pause(false);
-    let (finish, active) = std::sync::mpsc::channel();
-    answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
-    plan.until("the simulated operation starts", |p| {
-        p.working.pair.count("root_asks") == 0
-    });
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     let _ = finish.send(unavailable());
     plan.rest();
     assert_eq!(plan.working.pair.count("queued"), 0);
@@ -1328,26 +1066,7 @@ fn group_pause_withdraws_a_running_desktop_result_after_a_normal_finish() {
 }
 
 #[test]
-fn group_pause_keeps_a_finished_tasks_desktop_question_at_restart() {
-    let (plan, _, _answer) = desktop_before_pause(false);
-    let mut plan = waiting::again(plan);
-    let pair = &mut plan.working.pair;
-    let root = FakeRootHelper::spawn(&pair._dir.0.join("other.sock"), |_| Answer::No);
-    pair.service.set_root_helper_socket(root.path.clone());
-    plan.until("the desktop replies", |p| p.working.pair.count("queued") > 0);
-    plan.rest();
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-    let mut plan = waiting::again(plan);
-    plan.rest();
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-    change(&mut plan, "stop-group");
-    assert_eq!(plan.working.pair.count("queued WHERE state='dropped'"), 1);
-}
-
-#[test]
-fn group_pause_leaves_a_later_persons_desktop_question_alone_on_stop() {
+fn leaves_a_later_persons_desktop_question_alone_on_stop() {
     let mut plan = Plan::new(FULL, "group", &[assign("fake"), assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
@@ -1357,9 +1076,7 @@ fn group_pause_leaves_a_later_persons_desktop_question_alone_on_stop() {
     plan.working.follows_up(&child, 2);
     let answer = park_desktop_ask(&mut plan, &child);
     plan.working.finishes(&child, 2);
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "paused");
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     assert_eq!(plan.working.pair.count("root_asks"), 1);
     answer.send(Answer::No).unwrap();
     plan.until("the desktop answers the later turn", |p| {
@@ -1387,10 +1104,9 @@ pub(super) fn personal_turn_beside_command() -> (Plan, String) {
 }
 
 pub(super) fn resuming_desktop_answer(interrupted: bool) -> (Plan, String) {
-    let (mut plan, child, answer) = desktop_before_pause(interrupted);
+    let (mut plan, child, answer) = outstanding_desktop_ask(interrupted);
     answer.send(Answer::No).unwrap();
     plan.until("the desktop replies", |p| p.working.pair.count("queued") > 0);
-    change(&mut plan, "resume-group");
     (plan, child)
 }
 
@@ -1404,34 +1120,16 @@ fn preparing_desktop_answer() -> (Plan, String) {
 }
 
 #[test]
-fn group_pause_holds_an_unsent_desktop_reply_on_a_second_pause() {
+fn stops_an_unsent_desktop_reply_before_the_prompt() {
     let (mut plan, child) = preparing_desktop_answer();
-    change(&mut plan, "pause-group");
-    open_on(&mut plan.working, &child, &child, FULL, MODEL);
+    stop_group_ok(&mut plan);
     plan.rest();
+    assert_eq!(plan.working.turn_state(&child, 2), "stopped");
     assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
-    assert_ne!(plan.working.pair.service.poll_timeout_ms(), 0);
-    change(&mut plan, "resume-group");
-    assert!(plan.working.prompt_in(&child, 2).is_some());
-    assert_eq!(continuations::follow_up_prompts(&plan, &child), 1);
 }
 
 #[test]
-fn group_pause_stops_an_unsent_desktop_reply_after_resume() {
-    for pause_again in [false, true] {
-        let (mut plan, child) = preparing_desktop_answer();
-        if pause_again {
-            change(&mut plan, "pause-group");
-        }
-        change(&mut plan, "stop-group");
-        plan.rest();
-        assert_eq!(plan.working.turn_state(&child, 2), "stopped");
-        assert_eq!(continuations::follow_up_prompts(&plan, &child), 0);
-    }
-}
-
-#[test]
-fn group_pause_stopping_the_parent_turn_reaches_a_resumed_desktop_reply() {
+fn stopping_the_parent_turn_reaches_an_unsent_desktop_reply() {
     let (mut plan, child) = preparing_desktop_answer();
     let stop = json!({"op":"stop","thread":plan.working.parent,"turn":1});
     assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
@@ -1441,10 +1139,8 @@ fn group_pause_stopping_the_parent_turn_reaches_a_resumed_desktop_reply() {
 }
 
 #[test]
-fn group_pause_rechecks_the_request_on_a_desktop_reply() {
+fn a_request_on_a_desktop_reply_can_only_be_approved_once() {
     let (mut plan, child) = preparing_desktop_answer();
-    change(&mut plan, "pause-group");
-    change(&mut plan, "resume-group");
     open_on(&mut plan.working, &child, &child, FULL, MODEL);
     assert!(plan.working.prompt_in(&child, 2).is_some());
     plan.working.pair.harness.push_event(permission(&child, 77));
@@ -1455,64 +1151,32 @@ fn group_pause_rechecks_the_request_on_a_desktop_reply() {
         .working
         .text("SELECT id FROM requests WHERE thread_id=?1 AND state='waiting'", &child);
     let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
-    continuations::verify_project(&mut plan, &answer);
-}
-
-fn question_across_pauses() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
-    let (mut plan, child, answer) = open_desktop_question();
-    change(&mut plan, "pause-group");
-    plan.working.pair.harness.mark_exited(&child);
-    plan.until("the assignment was interrupted", |p| p.row(0)["state"] == "interrupted");
-    change(&mut plan, "resume-group");
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.working.pair.count("root_asks"), 1);
-    (plan, child, answer)
+    assert_eq!(approvals(&plan), 0);
+    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
+    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "no-request");
+    assert_eq!(approvals(&plan), 1);
 }
 
 #[test]
-fn group_pause_twice_keeps_an_interrupted_assignments_desktop_answer() {
-    for outcome in ["resume", "revoke", "stop"] {
-        let (mut plan, child, answer) = question_across_pauses();
-        answer.send(Answer::No).unwrap();
-        plan.until("the desktop replies", |p| p.working.pair.count("root_asks") == 0);
-        interrupted_with_pending_input(plan, &child, outcome, "queued WHERE state='queued'");
-    }
-}
-
-#[test]
-fn group_pause_twice_withdraws_an_interrupted_assignments_desktop_question_on_stop() {
-    let (mut plan, _, answer) = question_across_pauses();
-    change(&mut plan, "stop-group");
-    assert_eq!(plan.working.pair.count("root_asks"), 0);
-    let _ = answer.send(Answer::No);
-    plan.rest();
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
-    let mut plan = waiting::again(plan);
-    plan.rest();
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
-}
-
-#[test]
-fn group_pause_rechecks_an_earlier_desktop_answer_when_only_the_new_group_paused() {
+fn rechecks_an_earlier_desktop_answer_after_the_new_task_is_interrupted() {
     earlier_desktop_answer(false);
 }
 
 #[test]
-fn group_pause_rechecks_an_earlier_desktop_answer_queued_before_the_new_task_ends() {
+fn rechecks_an_earlier_desktop_answer_queued_before_the_new_task_ends() {
     earlier_desktop_answer(true);
 }
 
 #[test]
-fn group_pause_recovers_an_earlier_answer_parked_by_a_later_group_at_restart() {
+fn recovers_an_earlier_answer_parked_by_a_later_group_at_restart() {
     for remove in [false, true] {
         let (mut plan, child, answer) = desktop_answer_in_later_group(remove);
         answer.send(Answer::No).unwrap();
         plan.until("the earlier desktop answer waits behind the later task", |p| {
             p.working.pair.count("queued WHERE state='queued'") == 1
         });
-        plan.working.finishes(&child, 2);
+        finish_before_wake(&mut plan, &child, 2);
         let mut plan = continuations::without_harness(plan);
-        change(&mut plan, "resume-group");
         plan.until("the later task releases its project place", |p| {
             p.row(0)["state"] == "done"
         });
@@ -1533,7 +1197,6 @@ fn desktop_answer_in_later_group(remove: bool) -> (Plan, String, std::sync::mpsc
     let (mut plan, child, answer) = outstanding_desktop_ask(false);
     plan.ids[0] = continue_in_new_group(&mut plan, &child, remove);
     assert!(plan.working.prompt_in(&child, 2).is_some());
-    change(&mut plan, "pause-group");
     (plan, child, answer)
 }
 
@@ -1551,19 +1214,14 @@ fn earlier_desktop_answer(before_interruption: bool) {
         }
         answer.send(Answer::No).unwrap();
         plan.until("the earlier desktop question was answered", |p| {
-            p.working.pair.count("queued WHERE state='queued'") == 1
+            p.working.pair.count("queued WHERE return_from=1") == 1
         });
         let reply = plan
             .working
-            .text("SELECT text FROM queued WHERE thread_id=?1 AND state='queued'", &child);
+            .text("SELECT text FROM queued WHERE thread_id=?1 AND return_from=1", &child);
         assert!(!reply.is_empty());
         if before_interruption {
             interrupt(&mut plan);
-        }
-        plan.rest();
-        assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
-        change(&mut plan, "resume-group");
-        if before_interruption {
             plan.rest();
             assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
             assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
@@ -1606,12 +1264,12 @@ pub(super) fn wake_reply_queue(plan: &mut Plan, child: &str) {
 }
 
 #[test]
-fn group_pause_leaves_the_persons_desktop_question_between_reports_alone() {
+fn leaves_the_persons_desktop_question_between_reports_alone() {
     desktop_answer_between_reports(false);
 }
 
 #[test]
-fn group_pause_leaves_the_persons_queued_desktop_reply_between_reports_alone() {
+fn leaves_the_persons_queued_desktop_reply_between_reports_alone() {
     desktop_answer_between_reports(true);
 }
 
@@ -1619,52 +1277,25 @@ fn desktop_answer_between_reports(before: bool) {
     let (mut plan, middle, child) = direct_turn_between_reports();
     let answer = park_desktop_ask(&mut plan, &middle);
     carry_report(&mut plan, &middle, &child);
-    change(&mut plan, "pause-group");
-    let row: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
     if !before {
         interrupt_report(&mut plan, &middle);
     }
+    continuations::clear_project(&plan);
     answer.send(Answer::No).unwrap();
     plan.until("the desktop answers the person's question", |p| {
-        p.working.pair.count("queued WHERE state='queued'") == 1
+        p.working.pair.count("queued WHERE return_from=2") == 1
     });
+    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 0);
     if before {
         interrupt_report(&mut plan, &middle);
+        wake_reply_queue(&mut plan, &middle);
     }
-    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 0);
-    resume_personal_turn(&mut plan, &middle, before);
-    assert_eq!(row.pause_status(), Some("This turn can’t pause"));
+    open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
+    assert!(plan.working.prompt_in(&middle, 4).is_some());
 }
 
 #[test]
-fn ownership_a_saved_desktop_answer_goes_only_to_its_authorized_assignment_once() {
-    for revoke in [false, true] {
-        let (mut plan, child, answer) = parked_desktop_ask();
-        plan.working.finishes(&child, 1);
-        answer.send(Answer::No).unwrap();
-        plan.until("the answer is queued", |p| {
-            p.working.pair.count("queued WHERE state='queued'") == 1
-        });
-        saved_input_after_restart(plan, &child, "queued WHERE state='queued'", revoke);
-    }
-}
-
-#[test]
-fn ownership_without_pause_checks_the_assignment_after_the_desktop_question_outlives_the_turn() {
-    for revoke in [true, false] {
-        let (mut plan, child, answer) = outstanding_desktop_ask(false);
-        if revoke {
-            continuations::clear_project(&plan);
-        }
-        answer.send(Answer::No).unwrap();
-        assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
-        plan.rest();
-        assert_eq!(continuations::follow_up_prompts(&plan, &child), usize::from(!revoke));
-    }
-}
-
-#[test]
-fn ownership_without_pause_keeps_the_earlier_answer_when_a_later_group_stops() {
+fn ownership_keeps_the_earlier_answer_when_a_later_group_stops() {
     let (mut plan, child, answer) = outstanding_desktop_ask(false);
     plan.ids[0] = continue_in_new_group(&mut plan, &child, false);
     assert!(plan.working.prompt_in(&child, 2).is_some());
@@ -1672,7 +1303,7 @@ fn ownership_without_pause_keeps_the_earlier_answer_when_a_later_group_stops() {
     plan.until("the earlier reply waits for the later assignment", |p| {
         p.working.pair.count("queued WHERE state='queued'") == 1
     });
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     assert_eq!(
         plan.working.pair.count("queued WHERE state='queued' AND return_from=1"),
         1
@@ -1681,23 +1312,18 @@ fn ownership_without_pause_keeps_the_earlier_answer_when_a_later_group_stops() {
 
 #[test]
 fn ownership_group_stop_keeps_a_personal_desktop_reply_between_reports() {
-    for paused in [false, true] {
-        let (mut plan, middle, child) = direct_turn_between_reports();
-        let answer = park_desktop_ask(&mut plan, &middle);
-        carry_report(&mut plan, &middle, &child);
-        if paused {
-            change(&mut plan, "pause-group");
-        }
-        answer.send(Answer::No).unwrap();
-        let pending = "queued WHERE state='queued' AND return_from=2";
-        plan.until("the person's answer waits behind the report", |p| {
-            p.working.pair.count(pending) == 1
-        });
-        change(&mut plan, "stop-group");
-        assert_eq!(plan.working.pair.count(pending), 1);
-        let plan = waiting::again(plan);
-        assert_eq!(plan.working.pair.count(pending), 1);
-    }
+    let (mut plan, middle, child) = direct_turn_between_reports();
+    let answer = park_desktop_ask(&mut plan, &middle);
+    carry_report(&mut plan, &middle, &child);
+    answer.send(Answer::No).unwrap();
+    let pending = "queued WHERE state='queued' AND return_from=2";
+    plan.until("the person's answer waits behind the report", |p| {
+        p.working.pair.count(pending) == 1
+    });
+    stop_group_ok(&mut plan);
+    assert_eq!(plan.working.pair.count(pending), 1);
+    let plan = waiting::again(plan);
+    assert_eq!(plan.working.pair.count(pending), 1);
 }
 
 fn open_desktop_question() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
@@ -1710,7 +1336,7 @@ fn open_desktop_question() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
 }
 
 #[test]
-fn ownership_cancelling_one_assignment_withdraws_its_question_without_a_pause() {
+fn ownership_cancelling_one_assignment_withdraws_its_question() {
     let (mut plan, child, answer) = open_desktop_question();
     let parent = plan.working.parent.clone();
     plan.working.cancels(&parent, &child);
@@ -1726,7 +1352,7 @@ fn ownership_cancelling_one_assignment_withdraws_its_question_without_a_pause() 
 }
 
 #[test]
-fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
+fn ownership_recovers_a_saved_desktop_answer_once() {
     for (personal, revoke) in [(false, false), (false, true), (true, false), (true, true)] {
         let (mut plan, child, answer) = open_desktop_question();
         if personal {
@@ -1736,14 +1362,7 @@ fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
         plan.until("the answer waits for the assignment to finish", |p| {
             p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
         });
-        let pair = &mut plan.working.pair;
-        pair.harness.push_event(HarnessEvent::PromptFinished {
-            thread_id: child.clone(),
-            turn: 1,
-            outcome: TurnOutcome::Done,
-        });
-        pair.service.on_harness_readable(&mut pair.log);
-        assert_eq!(plan.working.turn_state(&child, 1), "done");
+        finish_before_wake(&mut plan, &child, 1);
         let waiting = 1 + i64::from(personal);
         assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), waiting);
         assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
@@ -1770,6 +1389,10 @@ fn ownership_without_pause_recovers_a_saved_desktop_answer_once() {
             if revoke { "failed" } else { "working" }
         );
         assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+        let owner = format!(
+            "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number={turn}"
+        );
+        assert_eq!(plan.working.text(&owner, &child), plan.ids[0]);
         let mut plan = waiting::again(plan);
         plan.rest();
         assert_eq!(plan.working.pair.count("turns WHERE turn_number>=2"), waiting);
@@ -1792,7 +1415,7 @@ fn ownership_group_stop_keeps_a_personal_desktop_operation_between_reports() {
     plan.until("the simulated operation starts", |p| {
         p.working.pair.count("root_asks") == 0
     });
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     finish.send(unavailable()).unwrap();
     plan.until("the person's outcome waits behind the report", |p| {
         p.working.pair.count("queued WHERE state='queued' AND return_from=2") == 1
@@ -1800,20 +1423,14 @@ fn ownership_group_stop_keeps_a_personal_desktop_operation_between_reports() {
 }
 
 #[test]
-fn ownership_a_past_pause_does_not_change_stop_for_an_assignment_without_other_inputs() {
-    for paused in [false, true] {
-        let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
-        plan.open(0);
-        if paused {
-            change(&mut plan, "pause-group");
-            change(&mut plan, "resume-group");
-        }
-        change(&mut plan, "stop-group");
-        assert_eq!(
-            plan.working
-                .pair
-                .count("threads WHERE waits_stopped AND id IN (SELECT child_thread FROM tasks)"),
-            1
-        );
-    }
+fn group_stop_ends_waits_for_an_assignment_without_other_inputs() {
+    let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+    plan.open(0);
+    stop_group_ok(&mut plan);
+    assert_eq!(
+        plan.working
+            .pair
+            .count("threads WHERE waits_stopped AND id IN (SELECT child_thread FROM tasks)"),
+        1
+    );
 }

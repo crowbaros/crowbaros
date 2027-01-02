@@ -1,8 +1,8 @@
 use super::*;
 
+mod assignments;
 mod copies;
 mod goals;
-mod pause;
 mod recovery;
 
 #[test]

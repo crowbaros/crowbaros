@@ -101,7 +101,7 @@ fn cancelled_with_held_reminder() -> (Plan, String) {
     let parent = plan.working.parent.clone();
     plan.working.finishes(&child, 1);
     plan.rest();
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     let later = continue_in_new_group(&mut plan, &child, false);
     assert!(plan.working.prompt_in(&child, 2).is_some());
     let steer = send_personal_steer(&mut plan, &child);
@@ -199,7 +199,7 @@ fn ownership_a_later_group_stop_holds_the_reminder_whether_the_steer_is_immediat
         } else {
             check_original_reminder(&plan, &child);
         }
-        change(&mut plan, "stop-group");
+        stop_group_ok(&mut plan);
         check_stopped_reminder(&plan, &child);
         assert_eq!(plan.working.turn_state(&child, 2), "working");
         let sibling = plan.child(1).unwrap();
@@ -269,7 +269,7 @@ fn ownership_a_retried_steer_releases_only_the_earlier_hold_on_the_same_child() 
     plan.rest();
     assert_eq!(plan.working.turn_state(&child, 2), "done");
     assert_eq!(plan.working.pair.count("waits WHERE held='moved'"), 1);
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     check_stopped_reminder(&plan, &child);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'wait_source:*'"), 2);
     let mut plan = waiting::again(plan);
@@ -342,7 +342,7 @@ fn ownership_a_person_stopping_the_steered_group_keeps_its_reminder_stopped() {
     ] {
         let (mut plan, child) = reminder_with_sibling();
         cancel_steered_assignment(&mut plan, &child, early);
-        change(&mut plan, "stop-group");
+        stop_group_ok(&mut plan);
         check_stopped_reminder(&plan, &child);
         let sibling = plan.child(1).unwrap();
         plan.working.stops(&sibling, 1);
