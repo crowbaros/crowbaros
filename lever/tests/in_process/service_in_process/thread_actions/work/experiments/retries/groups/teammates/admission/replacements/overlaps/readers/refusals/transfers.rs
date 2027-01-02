@@ -170,10 +170,14 @@ fn moving_a_narrowed_retry_beside_a_writer_keeps_only_the_fresh_refusal() {
     }
 }
 
-fn writer_choices(has_role: bool, task: Value) -> Vec<Value> {
+fn writer_for(has_role: bool, task: Value) -> Value {
     let mut writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
     writer["replaces_task"] = task;
-    let mut choices = vec![writer];
+    writer
+}
+
+fn writer_choices(has_role: bool, task: Value) -> Vec<Value> {
+    let mut choices = vec![writer_for(has_role, task)];
     if !has_role {
         choices.push(asking::assign("fake"));
     }
@@ -221,7 +225,7 @@ fn moved_retry(has_role: bool, source: usize, other_reader: OtherReader) -> (Wor
     other["replaces_task"] = tip["task"].clone();
     let mut moves = vec![other];
     if matches!(other_reader, OtherReader::SameCard { .. }) {
-        moves.push(writer_choices(has_role, second.clone()).remove(0));
+        moves.push(writer_for(has_role, second.clone()));
     }
     approve_choices(&mut work, "move", &moves, None);
     give_writer(&mut work, has_role, "strict-writer", strict["task"].clone());

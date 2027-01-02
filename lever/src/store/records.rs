@@ -258,17 +258,17 @@ impl RefusedLimit {
             && self.prior == other.prior
     }
 
-    pub(crate) fn narrowest<'a>(
+    pub(crate) fn narrowest<'a, P: Ord>(
         choices: impl Iterator<Item = &'a StandingChoice>,
         requested: Option<&String>,
-        displacement: impl Fn(&StandingChoice) -> (bool, bool),
+        priority: impl Fn(&StandingChoice) -> P,
     ) -> Option<Self> {
         let source = choices
             .filter(|item| {
                 !item.system_copy && item.remote.is_none() && !item.replaced_in_place() && item.target.access.limited()
             })
             .reduce(|best, item| {
-                let prefer = |choice: &StandingChoice| (displacement(choice), Some(&choice.task) != requested);
+                let prefer = |choice: &StandingChoice| (priority(choice), Some(&choice.task) != requested);
                 if best.target.access.exceeds(item.target.access)
                     || best.target.access == item.target.access && prefer(item) < prefer(best)
                 {
@@ -325,7 +325,11 @@ impl AssignmentEvidence {
         assignments: &[Assignment],
     ) {
         let target = &limit.target;
-        let role = target.saved.as_ref().map(|saved| saved.members[0].role.as_str());
+        let role = target
+            .saved
+            .as_ref()
+            .and_then(|saved| saved.members.first())
+            .map(|member| member.role.as_str());
         let moved = self.saved.iter().filter(|item| {
             !item.replaced
                 && !item.system_copy
@@ -420,7 +424,14 @@ impl AssignmentEvidence {
                 true
             });
         let mut next = RefusedLimit::narrowest(remaining, limit.requested.as_ref(), |item| {
-            (item.replaced, replacement_in_place(&item.task).is_some())
+            let replacement = replacement_in_place(&item.task);
+            let narrowed_move = replacement == Some(false)
+                && kept.target.access.exceeds(item.target.access)
+                && self
+                    .retry_chain(&item.task)
+                    .iter()
+                    .any(|source| source.target.access.exceeds(item.target.access));
+            (!narrowed_move, item.replaced, replacement.is_some())
         })?;
         next.prior.clone_from(&limit.prior);
         next.released = released;
