@@ -44,22 +44,22 @@ impl AssignmentChoices {
 
     fn late_limit(&self, request: &DelegateGroup, index: usize, review: &AssignmentChoices) -> Option<RefusedLimit> {
         let choice = &request.assignments[index];
-        let linked = choice.replaces_task.as_ref().is_some_and(|task| {
+        let linked = choice.replaces_task.as_ref().and_then(|task| {
             self.evidence
                 .limits
                 .ordinary
                 .iter()
-                .any(|(_, limit)| limit.kept.as_ref() == Some(task))
+                .find(|(_, limit)| limit.kept.as_ref() == Some(task))
         });
-        if !linked {
+        let Some((_, linked)) = linked else {
             return review.refused_limit(request, index);
-        }
-        let displaced = self.evidence.saved.iter().filter(|item| {
-            (item.replaced || request.replaces.contains(&item.task))
+        };
+        let other_limits = self.evidence.saved.iter().filter(|item| {
+            (item.replaced || request.replaces.contains(&item.task) || linked.target.access.exceeds(item.target.access))
                 && item.same_role(choice)
                 && request.replacements.get(&item.task).is_none_or(|next| !next.in_place)
         });
-        RefusedLimit::narrowest(displaced, choice.replaces_task.as_ref(), |id| {
+        RefusedLimit::narrowest(other_limits, choice.replaces_task.as_ref(), |id| {
             request.replacements.contains_key(id)
         })
     }

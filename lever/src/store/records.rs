@@ -217,6 +217,7 @@ pub(crate) struct RefusedLimit {
     pub target: TurnDelegate,
     pub kept: Option<String>,
     pub requested: Option<String>,
+    pub(super) admission: Option<i64>,
 }
 
 impl RefusedLimit {
@@ -248,6 +249,7 @@ impl RefusedLimit {
             target: source.target.clone(),
             kept: Some(source.task.clone()),
             requested: requested.cloned(),
+            admission: None,
         })
     }
 }
@@ -266,7 +268,7 @@ impl AssignmentEvidence {
         self.saved
             .iter()
             .find(|choice| choice.task == task)
-            .or_else(|| self.limits.displaced.get(task))
+            .or_else(|| self.limits.displaced.values().find(|choice| choice.task == task))
     }
 
     pub(crate) fn surviving_limit(
@@ -279,15 +281,29 @@ impl AssignmentEvidence {
             return None;
         }
         let displaced = limit.requested.as_ref().and_then(|id| self.limits.displaced.get(id));
+        let applies = |item: &StandingChoice| {
+            if !item.replaced {
+                return true;
+            }
+            let named_retry =
+                displaced.is_some_and(|tip| tip.task == item.task && Some(&tip.task) != limit.requested.as_ref());
+            let moved_before_refusal = item
+                .moved
+                .zip(limit.admission)
+                .is_some_and(|(moved, refused)| moved < refused);
+            item.retry.is_none() && (item.target != kept.target || named_retry || moved_before_refusal)
+        };
         let remaining = self.saved.iter().chain(displaced).filter(|item| {
             replacement_in_place(&item.task) != Some(true)
                 && item.same_target(kept)
                 && item.role() == kept.role()
-                && (!item.replaced || item.retry.is_none() && item.target != kept.target)
+                && applies(item)
         });
-        RefusedLimit::narrowest(remaining, limit.requested.as_ref(), |id| {
+        let mut next = RefusedLimit::narrowest(remaining, limit.requested.as_ref(), |id| {
             replacement_in_place(id).is_some()
-        })
+        })?;
+        next.admission = limit.admission;
+        Some(next)
     }
 
     pub(crate) fn retry_chain(&self, task: &str) -> Vec<&StandingChoice> {
@@ -316,6 +332,7 @@ pub(crate) struct StandingChoice {
     pub replaced: bool,
     pub(super) admission: i64,
     pub(super) replacement: Option<i64>,
+    pub(super) moved: Option<i64>,
     pub retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,

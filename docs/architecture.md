@@ -3775,10 +3775,15 @@ from what [Lever supports today](../lever/README.md#delegate).
   force unless the person replaces that member in place.
   If another approval retires a sibling’s stricter limit, check
   the remaining choices again for both open and saved refusals.
-  Keep the narrowest applicable grant, including a named reader
-  displaced before the last report. Read that grant separately
-  from the choices that can still retry. A second refusal cannot
-  revive the wider grant of an earlier attempt.
+  Keep the narrowest applicable grant. If the named reader moved
+  before the last report, follow its retries to the last attempt.
+  Read that grant separately from the choices that can still retry.
+  A second refusal keeps a stricter reader’s limit without reviving
+  the wider grant of an earlier attempt.
+  For identical readers, use the order in which the groups started.
+  A reader displaced before a fresh refusal on the same turn can
+  still limit it. If an approval moves the limit to an identical
+  reader, replacing that last reader in place clears the limit.
   Record the first such successor in
   `task_replaced_by:`. Its group’s admission order (`task_groups.seq`)
   determines which grants can be retried without the old limit. The

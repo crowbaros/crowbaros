@@ -72,6 +72,11 @@ fn choice_columns() -> String {
          CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
          t.replaced_turn IS NOT NULL AS replaced,
          g.seq AS admission, {REPLACEMENT_GROUP} AS replacement, t.child_thread, t.child_turn, t.refused_child,
+         CASE WHEN t.replaced_turn IS NOT NULL THEN (
+             SELECT later.seq FROM task_groups later JOIN tasks moved ON moved.group_id=later.id
+             WHERE later.parent_thread=g.parent_thread AND later.parent_turn=t.replaced_turn AND later.seq>g.seq
+               AND moved.replaces_task=t.id AND moved.state<>'refused'
+             ORDER BY later.seq LIMIT 1) END AS moved,
          (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
     )
 }
@@ -92,6 +97,7 @@ fn standing_choice(row: &rusqlite::Row<'_>) -> rusqlite::Result<StandingChoice> 
         replaced: row.get("replaced")?,
         admission: row.get("admission")?,
         replacement: row.get("replacement")?,
+        moved: row.get("moved")?,
         retry: row.get("retry")?,
         message_member: if row.get("from_message")? {
             Some((row.get("message_turn")?, row.get("member")?))
@@ -771,16 +777,16 @@ impl Store {
             report: self.report_limits(thread, turn)?,
             ..AssignmentLimits::default()
         };
-        let original = |id: &str| {
+        let original = |id: &str, prior: Option<&str>| {
             self.conn
                 .prepare_cached(&format!(
                     "SELECT {} FROM tasks t JOIN task_groups g ON g.id=t.group_id
                      LEFT JOIN meta m ON m.key='message_member:'||t.id
                      WHERE t.id=?1 AND g.parent_thread=?2 AND g.parent_turn<=?3 AND t.person_chose
-                       AND m.value->>'$.claim' IS NOT 'limit'",
+                       AND m.value->>'$.claim' IS NOT 'limit' AND (?4 IS NULL OR t.replaces_task=?4)",
                     choice_columns()
                 ))
-                .and_then(|mut query| query.query_row(params![id, thread, turn as i64], standing_choice))
+                .and_then(|mut query| query.query_row(params![id, thread, turn as i64, prior], standing_choice))
                 .map_err(failed)
         };
         let mut held = self
@@ -789,7 +795,7 @@ impl Store {
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
              m.value->>'$.saved' AS choice,NULL AS task_role,
              m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
-             t.id,t.replaces_task,m.value->>'$.kept' AS kept",
+             t.id,g.seq AS admission,t.replaces_task,m.value->>'$.kept' AS kept",
                 "m.value->>'$.claim'='limit' AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)",
             ))
             .map_err(failed)?;
@@ -801,7 +807,7 @@ impl Store {
             let member: Option<u16> = row.get("member").map_err(failed)?;
             match (&kept, message, member) {
                 (Some(id), None, None) => {
-                    let source = original(id)?;
+                    let source = original(id, None)?;
                     if !source.supports_limit(&target) {
                         return Err("The saved limit does not match its assignment.".into());
                     }
@@ -811,8 +817,20 @@ impl Store {
                         && earlier != id
                         && !limits.displaced.contains_key(earlier)
                     {
-                        let named = original(earlier)?;
+                        let mut named = original(earlier, None)?;
                         if named.replaced && !named.replaced_in_place() {
+                            while let Some(next) = &named.retry {
+                                let retry = original(next, Some(&named.task))?;
+                                if retry.admission <= named.admission
+                                    || !named.retried_by(&retry)
+                                    || retry.target.access.exceeds(named.target.access)
+                                    || !retry.replaced
+                                    || retry.replaced_in_place()
+                                {
+                                    return Err("The saved retry does not match its assignment.".into());
+                                }
+                                named = retry;
+                            }
                             limits.displaced.insert(earlier.clone(), named);
                         }
                     }
@@ -822,6 +840,7 @@ impl Store {
                             target,
                             kept,
                             requested,
+                            admission: Some(row.get("admission").map_err(failed)?),
                         },
                     ));
                 }
