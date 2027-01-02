@@ -71,11 +71,14 @@ impl Store {
         self.conn
             .execute(
                 "INSERT INTO stopped_group_inputs
-                 SELECT q.thread_id,q.turn_number,q.id,t.group_id FROM queued q JOIN tasks t ON t.id=?2
+                 SELECT q.thread_id,q.turn_number,q.id,t.group_id FROM queued q
+                 JOIN tasks t ON t.id=?2 AND t.child_thread=q.thread_id
+                 JOIN task_groups g ON g.id=t.group_id
                  WHERE q.thread_id=?1 AND q.state='queued'
+                   AND NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed')
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=q.thread_id)
                    AND return_from IS NULL AND NOT EXISTS (SELECT 1 FROM meta WHERE key='queued_assignment:'||q.id)
-                   AND NOT EXISTS (SELECT 1 FROM stopped_group_inputs WHERE queued_id=q.id)
-                   AND t.group_id IN (SELECT id FROM stopping_groups)",
+                   AND NOT EXISTS (SELECT 1 FROM stopped_group_inputs WHERE queued_id=q.id)",
                 [thread, task],
             )
             .map(drop)

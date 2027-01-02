@@ -125,7 +125,7 @@ fn approve_once(plan: &mut Plan, answer: &Value) {
 }
 
 #[test]
-fn a_group_stop_retries_the_save_once_without_cancelling_other_work() {
+fn retrying_a_group_stop_saves_it_without_cancelling_twice_or_touching_other_work() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
     settings(&mut working, json!({"per_project":1}));
     working.pair.harness.set_decline_steer(true);
@@ -188,10 +188,7 @@ fn a_request_stays_with_its_child_while_a_free_place_goes_to_the_next_start() {
     plan.ends(0, "Checked the API.", TurnOutcome::Done);
     plan.open(2);
     assert_eq!(plan.row(1)["waiting"], true);
-    assert_eq!(approvals(&plan), 0);
-    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
-    assert_eq!(approvals(&plan), 1);
-    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "no-request");
+    approve_once(&mut plan, &answer);
     plan.ends(1, "Tests ready.", TurnOutcome::Done);
     plan.ends(2, "All ready.", TurnOutcome::Done);
     plan.end_parent(1);

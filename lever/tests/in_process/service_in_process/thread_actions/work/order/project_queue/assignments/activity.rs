@@ -101,6 +101,12 @@ fn ended_operation(restart: bool) {
     assert_eq!(row["state"], "working", "{row}");
 }
 
+fn reopen_for_answer(plan: &mut Plan, child: &str) {
+    let pair = &mut plan.working.pair;
+    drive_harness_start(&mut pair.service, &mut pair.log, child);
+    open_on(&mut plan.working, child, child, FULL, MODEL);
+}
+
 fn parked_desktop_ask() -> (Plan, String, std::sync::mpsc::Sender<Answer>) {
     let mut plan = limited(&[assign("fake")]);
     plan.open(0);
@@ -211,9 +217,7 @@ fn desktop_at_report(interrupted: bool, restart: bool) {
             assert_eq!(helper.requests().len(), 1);
         }
         if interrupted {
-            let pair = &mut plan.working.pair;
-            drive_harness_start(&mut pair.service, &mut pair.log, &middle);
-            open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
+            reopen_for_answer(&mut plan, &middle);
         }
         assert_eq!(
             plan.working.prompt_in(&middle, 3).is_some(),
@@ -477,8 +481,11 @@ fn retry_desktop_question(plan: &mut Plan, helper: &FakeRootHelper, revoke: bool
     plan.working.pair.service.retry_parked_questions_for_test();
     plan.rest();
     assert_eq!(helper.requests().len(), usize::from(!revoke));
+    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
     assert_eq!(
-        plan.working.pair.count("queued WHERE return_from=1"),
+        plan.working.pair.count(
+            "task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=2 AND t.origin IS NOT 'task-result'"
+        ),
         i64::from(!revoke)
     );
 }
@@ -922,9 +929,7 @@ fn a_later_stop_preserves_an_earlier_desktop_question_and_operation() {
             assert_eq!(plan.working.pair.count("root_asks"), 1);
             answer.send(Answer::No).unwrap();
         }
-        plan.until("the desktop reply reaches the earlier child", |p| {
-            p.working.prompt_in(&child, 2).is_some()
-        });
+        assert!(plan.working.prompt_in(&child, 2).is_some());
         plan.rest();
         assert_eq!(continuations::follow_up_prompts(&plan, &child), 1);
     }
@@ -994,9 +999,7 @@ fn check_desktop_reply(interrupted: bool, operation: bool) {
             .send(if operation { unavailable() } else { Answer::No })
             .unwrap();
         if interrupted {
-            let pair = &mut plan.working.pair;
-            drive_harness_start(&mut pair.service, &mut pair.log, &child);
-            open_on(&mut plan.working, &child, &child, FULL, MODEL);
+            reopen_for_answer(&mut plan, &child);
         }
         assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
         plan.rest();
@@ -1106,7 +1109,7 @@ pub(super) fn personal_turn_beside_command() -> (Plan, String) {
 pub(super) fn resuming_desktop_answer(interrupted: bool) -> (Plan, String) {
     let (mut plan, child, answer) = outstanding_desktop_ask(interrupted);
     answer.send(Answer::No).unwrap();
-    plan.until("the desktop replies", |p| p.working.pair.count("queued") > 0);
+    plan.until("the desktop replies", |p| p.working.pair.count("root_asks") == 0);
     (plan, child)
 }
 
@@ -1151,10 +1154,7 @@ fn a_request_on_a_desktop_reply_can_only_be_approved_once() {
         .working
         .text("SELECT id FROM requests WHERE thread_id=?1 AND state='waiting'", &child);
     let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
-    assert_eq!(approvals(&plan), 0);
-    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
-    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "no-request");
-    assert_eq!(approvals(&plan), 1);
+    approve_once(&mut plan, &answer);
 }
 
 #[test]
@@ -1200,6 +1200,13 @@ fn desktop_answer_in_later_group(remove: bool) -> (Plan, String, std::sync::mpsc
     (plan, child, answer)
 }
 
+fn input_assignment(plan: &Plan, child: &str, turn: u64) -> String {
+    let owner = format!(
+        "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number={turn}"
+    );
+    plan.working.text(&owner, child)
+}
+
 fn earlier_desktop_answer(before_interruption: bool) {
     for remove in [true, false] {
         let (mut plan, child, answer) = desktop_answer_in_later_group(remove);
@@ -1213,23 +1220,17 @@ fn earlier_desktop_answer(before_interruption: bool) {
             interrupt(&mut plan);
         }
         answer.send(Answer::No).unwrap();
-        plan.until("the earlier desktop question was answered", |p| {
-            p.working.pair.count("queued WHERE return_from=1") == 1
-        });
-        let reply = plan
-            .working
-            .text("SELECT text FROM queued WHERE thread_id=?1 AND return_from=1", &child);
-        assert!(!reply.is_empty());
         if before_interruption {
+            plan.until("the earlier desktop answer waits behind the new assignment", |p| {
+                p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+            });
             interrupt(&mut plan);
             plan.rest();
             assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
             assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
             wake_reply_queue(&mut plan, &child);
         }
-        let pair = &mut plan.working.pair;
-        drive_harness_start(&mut pair.service, &mut pair.log, &child);
-        open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        reopen_for_answer(&mut plan, &child);
         let prompt = plan.working.prompt_in(&child, 3);
         assert_eq!(
             prompt.is_some(),
@@ -1239,8 +1240,9 @@ fn earlier_desktop_answer(before_interruption: bool) {
                 .text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=3", &child)
         );
         if let Some(prompt) = prompt {
-            assert!(prompt.contains(&reply));
+            assert!(prompt.contains("[CrowbarOS] The act as root"));
         }
+        assert_eq!(input_assignment(&plan, &child, 3), input_assignment(&plan, &child, 1));
         assert_eq!(
             plan.working.turn_state(&child, 3),
             if remove { "failed" } else { "working" }
@@ -1250,7 +1252,7 @@ fn earlier_desktop_answer(before_interruption: bool) {
 }
 
 pub(super) fn wake_reply_queue(plan: &mut Plan, child: &str) {
-    let follow = json!({"op":"send","thread":child,"text":"Check the next chapter."});
+    let follow = json!({"op":"send","thread":child,"text":"Check the references."});
     let pair = &mut plan.working.pair;
     let outcome = pair
         .service
@@ -1259,7 +1261,10 @@ pub(super) fn wake_reply_queue(plan: &mut Plan, child: &str) {
         assert_eq!(reply["reply"], "queued");
     }
     plan.until("the person's message follows the desktop answer", |p| {
-        p.working.pair.count("queued WHERE from_person") == 1
+        p.working
+            .pair
+            .count("queued WHERE from_person AND text='Check the references.'")
+            == 1
     });
 }
 
@@ -1282,16 +1287,22 @@ fn desktop_answer_between_reports(before: bool) {
     }
     continuations::clear_project(&plan);
     answer.send(Answer::No).unwrap();
-    plan.until("the desktop answers the person's question", |p| {
-        p.working.pair.count("queued WHERE return_from=2") == 1
-    });
-    assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 0);
     if before {
+        plan.until("the person's answer waits behind the report", |p| {
+            p.working.pair.count("queued WHERE state='queued' AND return_from=2") == 1
+        });
+        assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 0);
         interrupt_report(&mut plan, &middle);
         wake_reply_queue(&mut plan, &middle);
     }
-    open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
+    reopen_for_answer(&mut plan, &middle);
     assert!(plan.working.prompt_in(&middle, 4).is_some());
+    assert_eq!(
+        plan.working
+            .pair
+            .count("task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=4"),
+        0
+    );
 }
 
 #[test]
@@ -1389,10 +1400,7 @@ fn ownership_recovers_a_saved_desktop_answer_once() {
             if revoke { "failed" } else { "working" }
         );
         assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
-        let owner = format!(
-            "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number={turn}"
-        );
-        assert_eq!(plan.working.text(&owner, &child), plan.ids[0]);
+        assert_eq!(input_assignment(&plan, &child, turn), plan.ids[0]);
         let mut plan = waiting::again(plan);
         plan.rest();
         assert_eq!(plan.working.pair.count("turns WHERE turn_number>=2"), waiting);

@@ -47,11 +47,7 @@ fn recovers_a_personal_desktop_reply_when_the_nested_report_is_cancelled() {
     assert!(plan.row(0).get("ended").is_some(), "{}", plan.row(0));
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 0);
     assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-    let mut plan = waiting::again(plan);
-    open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
-    assert!(plan.working.prompt_in(&middle, 3).is_some());
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 1);
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+    restart_personal_queue(plan, &middle, 3);
 }
 
 #[test]
@@ -68,11 +64,32 @@ fn recovers_a_personal_desktop_reply_between_reports_at_restart() {
     plan.until("the report ends without a harness", |p| p.row(0)["state"] == "done");
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 0);
     assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
+    restart_personal_queue(plan, &middle, 4);
+}
+
+fn restart_personal_queue(plan: Plan, thread: &str, turn: u64) -> String {
     let mut plan = waiting::again(plan);
-    open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
-    assert!(plan.working.prompt_in(&middle, 4).is_some());
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=4"), 1);
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
+    let stored = plan
+        .working
+        .text("SELECT text FROM queued WHERE thread_id=?1 AND state='queued'", thread);
+    wake_reply_queue(&mut plan, thread);
+    open_on(&mut plan.working, thread, thread, FULL, MODEL);
+    let prompt = plan.working.prompt_in(thread, turn).unwrap();
+    assert!(prompt.contains(&stored));
+    assert_eq!(plan.working.pair.count(&format!("turns WHERE turn_number={turn}")), 1);
+    assert_eq!(
+        plan.working.pair.count(&format!(
+            "task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number={turn}"
+        )),
+        0
+    );
+    assert_eq!(
+        plan.working
+            .pair
+            .count("queued WHERE state='queued' AND text='Check the references.'"),
+        1
+    );
+    prompt
 }
 
 fn permission_after_reply() -> (Plan, Value) {
@@ -152,10 +169,14 @@ fn stops_a_background_command_without_stopping_a_later_personal_turn() {
 
 #[test]
 fn cancelling_one_task_withdraws_its_desktop_question_after_the_prompt() {
-    let (mut plan, child, answer) = parked_desktop_ask();
-    plan.working.finishes(&child, 1);
+    let (mut plan, middle, child) = nested_group();
+    let answer = park_desktop_ask(&mut plan, &middle);
+    plan.working.finishes(&middle, 1);
+    assert_eq!(plan.row(0)["state"], "working");
     let parent = plan.working.parent.clone();
-    plan.working.cancels(&parent, &child);
+    plan.working.cancels(&parent, &middle);
+    assert!(plan.working.told_to_stop(&child));
+    plan.working.stops(&child, 1);
     plan.rest();
     assert_eq!(plan.row(0)["state"], "stopped");
     assert_eq!(plan.working.pair.count("root_asks"), 0);

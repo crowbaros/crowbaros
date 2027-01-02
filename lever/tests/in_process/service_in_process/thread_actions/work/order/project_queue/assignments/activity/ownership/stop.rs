@@ -91,12 +91,7 @@ fn recover_personal_message(mut plan: Plan, child: String) -> String {
     finish_before_wake(&mut plan, &child, 3);
     assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
     assert_eq!(plan.working.pair.count("meta WHERE key GLOB 'queued_assignment:*'"), 0);
-    let mut plan = waiting::again(plan);
-    open_on(&mut plan.working, &child, &child, FULL, MODEL);
-    let prompt = plan.working.prompt_in(&child, 4).unwrap();
-    assert_eq!(plan.working.pair.count("turns WHERE turn_number=4"), 1);
-    assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
-    prompt
+    restart_personal_queue(plan, &child, 4)
 }
 
 #[test]
@@ -141,22 +136,15 @@ fn stop_reaches_delegates_of_a_finished_desktop_reply() {
 fn retry_drops_the_queue_of_a_reply_that_ended_during_stop() {
     let (mut plan, child) = sending_desktop_reply();
     queue(&mut plan, &child, "Check the next chapter.");
-    plan.working
-        .pair
-        .db
-        .execute_batch(
-            "CREATE TRIGGER hold_stop BEFORE UPDATE OF delivery ON task_groups
-         WHEN NEW.delivery='suppressed' BEGIN SELECT RAISE(ABORT,'full'); END;",
-        )
-        .unwrap();
+    hold_stop(&mut plan);
     assert_eq!(stop_group(&mut plan)["code"], "storage-error");
     plan.working.stops(&child, 2);
     assert_eq!(plan.working.turn_state(&child, 2), "stopped");
     assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
-    plan.working.pair.db.execute_batch("DROP TRIGGER hold_stop").unwrap();
-    plan.until("the group Stop is saved", |p| {
-        p.working.pair.count("task_groups WHERE stopped") == 1
-    });
+    save_stop(&mut plan);
+    assert_eq!(plan.working.pair.count("task_groups WHERE stopped"), 1);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
     assert_eq!(plan.working.pair.count("queued WHERE state='dropped'"), 1);
     assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
 }
