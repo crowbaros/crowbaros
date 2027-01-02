@@ -733,8 +733,9 @@ Harness instances are never passed on Lever's command line.
   file to keep your choices or restart Lever without it to use the defaults.
   New work uses the last valid CPU and memory limits. A corrected file
   reapplies them to running projects even when the values are unchanged.
-  When Lever starts with an unreadable file and has no valid settings,
-  Activity reports the limits as unknown.
+  When Lever starts with an invalid or unreadable file, it keeps all
+  harnesses off until the file is repaired. Activity reports the limits
+  as unknown.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`. When Lever has no local sign-in for Codex
   or Claude Code, `status` and updates to subscribers say
