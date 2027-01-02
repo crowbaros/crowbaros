@@ -1082,7 +1082,6 @@ pub(super) fn scene(name: &str) -> Scene {
                 thread.mode = Some("full-access".into());
                 let mut events = with(thread);
                 events.push(AgentEvent::Instances(InstancesSnapshot {
-                    copy_retention: Default::default(),
                     project_delegation: vec![],
                     delegation: Default::default(),
                     instances: vec![
@@ -1204,7 +1203,6 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     threads("working"),
                     AgentEvent::Instances(InstancesSnapshot {
-                        copy_retention: Default::default(),
                         project_delegation: vec![],
                         delegation: Default::default(),
                         instances: vec![
@@ -1326,7 +1324,6 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     threads("working"),
                     AgentEvent::Instances(InstancesSnapshot {
-                        copy_retention: Default::default(),
                         project_delegation: vec![],
                         delegation: Default::default(),
                         instances: vec![
@@ -1740,7 +1737,6 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     list,
                     AgentEvent::Instances(InstancesSnapshot {
-                        copy_retention: Default::default(),
                         project_delegation: vec![],
                         delegation: Default::default(),
                         instances: vec![
@@ -1895,7 +1891,6 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     list,
                     AgentEvent::Instances(InstancesSnapshot {
-                        copy_retention: Default::default(),
                         project_delegation: vec![],
                         delegation: Default::default(),
                         instances: vec![
@@ -2026,7 +2021,6 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     threads("done"),
                     AgentEvent::Instances(InstancesSnapshot {
-                        copy_retention: Default::default(),
                         project_delegation: vec![],
                         delegation: Default::default(),
                         instances: vec![HarnessInstanceStatus {

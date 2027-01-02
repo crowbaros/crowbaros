@@ -96,6 +96,26 @@ impl Reviews {
 }
 
 #[test]
+fn an_unmerged_reviewers_copy_and_build_survive_archival_and_restart() {
+    use crate::projects::copies::storage::{allocated, storage};
+
+    let mut reviews = Reviews::new();
+    let task = reviews.first_round(1).remove(0);
+    let root = own(&task);
+    fs::write(root.join("notes"), "unmerged review").unwrap();
+    let archived = call(&mut reviews.peer, json!({"op":"archive","thread":reviews.parent}));
+    assert_eq!(archived["reply"], "archived", "{archived}");
+    let (lever, mut peer) = super::super::recovery::restart(&reviews.dir.0, &mut reviews._lever);
+    let total = storage(&mut peer);
+    assert_eq!(total["copies"], 1, "{total}");
+    assert_eq!(total["bytes"], allocated(&lever.state.join("copies")));
+    assert_eq!(fs::read(root.join("target/output")).unwrap(), b"built\n");
+    assert_eq!(fs::read(root.join("notes")).unwrap(), b"unmerged review");
+    assert_eq!(git(root, &["rev-parse", "lever-base"]), reviews.base);
+    assert_eq!(git(root, &["rev-parse", "lever-start"]), reviews.first);
+}
+
+#[test]
 fn the_same_reviewer_keeps_its_build_and_both_diffs_while_an_independent_review_starts_fresh() {
     let mut reviews = Reviews::new();
     let first = reviews.first_round(1).remove(0);

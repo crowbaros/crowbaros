@@ -999,21 +999,21 @@ and the [recovery checks across turns and copies](lever-undo-recovery-2026-12-30
 
 [#1085](https://github.com/crowbaros/crowbaros/issues/1085) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy), [L35](#l35-integrate-selected-changes-with-a-recovery-point) · [Q61](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
-Lever keeps copies by default. The person can
-[set retention after integration](../../lever/README.md#copy-storage-set-copy-retention)
-or [review copies for removal](../../lever/README.md#review-copies-remove-copies).
+[Lever Settings](../../lever/README.md#copy-storage) shows disk use across
+projects. The person can [review and remove copies](../../lever/README.md#review-copies-remove-copies)
+one at a time or by group in the drawer or terminal. The
+[cleanup checks in 5b](lever-project-issues.md#5-concurrent-work) also
+cover copies the person started through the
+[project copy facility](https://github.com/crowbaros/crowbaros/issues/737).
 
-Show storage and retention choices in Lever Settings. Reclaim disposable
-copies only after safe integration or explicit discard. Coordinate deletion
-with the project copy facility in [#737](https://github.com/crowbaros/crowbaros/issues/737).
-Cover copies from threads the person started, with the
-[cleanup checks in 5b](lever-project-issues.md#5-concurrent-work).
-
-- Exercise integrated, discarded, dirty and unpushed work, including a plain
-  folder with unique files. Retain every unintegrated change without an
-  explicit decision.
-- Interrupt cleanup and repeat it. Verify the original is untouched, retained
-  history remains usable and storage totals reflect what is left.
+- Keep both a reviewer’s copy and a fully integrated copy until the person
+  confirms removal. Ask separately about unique work, including an unpushed
+  commit or a file in a plain folder.
+- Block removal while a command, pending assignment or returning teammate
+  needs the copy. Change a file after review and reject the stale confirmation.
+- Interrupt removal and restart. Finish only the approved removal. Verify the
+  original is untouched, history remains usable and storage totals reflect
+  what is left.
 
 ### L39. Try a delegated change in a system copy
 

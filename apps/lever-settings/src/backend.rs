@@ -16,8 +16,7 @@ use crowbar_protocol::lever::{
     DelegationSettings, EffortInfo, Event, Guidance, GuidanceTarget, HarnessInstanceConfig, HarnessInstanceStatus,
     InstanceAccess, InstancesSnapshot, ListProjects, NewThreadStart, Offer, ProjectCapabilityPolicy,
     ProjectCapabilityQuery, ProjectCapabilityStatus, ProjectDelegation, ProjectInfo, ProjectSummary, ProviderConfig,
-    Reply, SecretValue, ServerMessage, SetCopyRetention, SetProjectStart, StatusInfo, TitleModel, UpdateProject,
-    read_reply,
+    Reply, SecretValue, ServerMessage, SetProjectStart, StatusInfo, TitleModel, UpdateProject, read_reply,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -78,6 +77,7 @@ pub(crate) enum LiveEvent {
 pub(crate) trait LeverBackend: Send + Sync {
     #[cfg(any(test, feature = "gallery"))]
     fn status(&self) -> Result<StatusInfo, BackendError>;
+    #[cfg(any(test, feature = "gallery"))]
     fn instances(&self) -> Result<InstancesSnapshot, BackendError>;
     fn check_instances(&self, id: Option<&str>) -> Result<InstancesSnapshot, BackendError>;
     fn add_instance(
@@ -124,7 +124,6 @@ pub(crate) trait LeverBackend: Send + Sync {
     fn update_project(&self, change: UpdateProject) -> Result<String, BackendError>;
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError>;
     fn copy_storage(&self) -> Result<CopyStorage, BackendError>;
-    fn set_copy_retention(&self, change: SetCopyRetention) -> Result<(), BackendError>;
     fn set_delegation(&self, expected: DelegationSettings, delegation: DelegationSettings) -> Result<(), BackendError>;
     fn set_project_delegation(
         &self,
@@ -506,6 +505,7 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
+    #[cfg(any(test, feature = "gallery"))]
     fn instances(&self) -> Result<InstancesSnapshot, BackendError> {
         match self.request(&ClientRequest::Instances)? {
             Reply::Instances(s) => Ok(s),
@@ -744,15 +744,6 @@ impl LeverBackend for LiveLeverBackend {
             Reply::CopyStorage(total) => Ok(total),
             _ => Err(BackendError::Transport(
                 "Lever didn’t return the size of the copies. Try Refresh again.".into(),
-            )),
-        }
-    }
-
-    fn set_copy_retention(&self, change: SetCopyRetention) -> Result<(), BackendError> {
-        match self.request(&ClientRequest::SetCopyRetention(change))? {
-            Reply::Ok => Ok(()),
-            _ => Err(BackendError::Transport(
-                "Refresh to check when Lever will remove copies.".into(),
             )),
         }
     }
@@ -1051,7 +1042,6 @@ mod tests {
 
     fn sample_snapshot() -> InstancesSnapshot {
         InstancesSnapshot {
-            copy_retention: Default::default(),
             project_delegation: vec![],
             instances: vec![HarnessInstanceStatus {
                 config: HarnessInstanceConfig {
@@ -1123,49 +1113,34 @@ mod tests {
     }
 
     #[test]
-    fn copy_storage_and_retention_use_the_person_socket_and_protect_a_newer_choice() {
-        use crowbar_protocol::lever::CopyRetention;
+    fn copy_storage_reads_totals_and_interrupted_work_on_the_person_socket() {
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("person.sock");
         let listener = UnixListener::bind(&sock).unwrap();
         let server = std::thread::spawn(move || {
-            let change = json!({"op":"set-copy-retention","expected":"forever","retention":"thirty-days"});
-            for (expected, reply) in [
-                (
-                    json!({"op":"copy-storage"}),
-                    json!({"reply":"copy-storage","retention":"forever",
-                    "bytes":65536,"copies":2,"prepared":1,"review_updates":1,"removing":0,"incomplete":true}),
-                ),
-                (change.clone(), json!({"reply":"ok"})),
-                (
-                    change,
-                    json!({"reply":"error","code":"refused","message":"Refresh and choose again."}),
-                ),
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
-                stream.write_all(&encode_frame(&json!({"version":VERSION_1}))).unwrap();
-                let raw = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
-                assert_eq!(serde_json::from_slice::<serde_json::Value>(&raw).unwrap(), expected);
-                stream.write_all(&encode_frame(&reply)).unwrap();
-            }
+            let (mut stream, _) = listener.accept().unwrap();
+            read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+            stream.write_all(&encode_frame(&json!({"version":VERSION_1}))).unwrap();
+            let raw = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&raw).unwrap(),
+                json!({"op": "copy-storage"})
+            );
+            let reply = json!({
+                "reply": "copy-storage", "bytes": 65536, "copies": 2, "prepared": 1,
+                "review_updates": 1, "removing": 1, "incomplete": true
+            });
+            stream.write_all(&encode_frame(&reply)).unwrap();
         });
         let backend = LiveLeverBackend::new(sock, None, dir.path().join("launcher.sock"));
         let total = backend.copy_storage().unwrap();
-        assert_eq!(total.retention, CopyRetention::Forever);
         assert_eq!(total.size(), "64.0 KiB");
-        assert_eq!((total.copies, total.prepared, total.review_updates), (2, 1, 1));
-        assert!(total.incomplete);
-        let change = SetCopyRetention {
-            expected: total.retention,
-            retention: CopyRetention::ThirtyDays,
-        };
-        backend.set_copy_retention(change).unwrap();
         assert_eq!(
-            backend.set_copy_retention(change).unwrap_err().message(),
-            "Refresh and choose again."
+            (total.copies, total.prepared, total.review_updates, total.removing),
+            (2, 1, 1, 1)
         );
+        assert!(total.incomplete);
         server.join().unwrap();
     }
 

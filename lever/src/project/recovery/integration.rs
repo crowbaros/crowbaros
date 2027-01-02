@@ -21,7 +21,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-pub(crate) use journal::{Application, Check};
+pub(crate) use journal::Check;
 
 type Result<T> = std::result::Result<T, ProjectError>;
 const NO_START: &str = "Lever didn’t keep the starting files of this copy. Keep the copy and compare it by hand.";
@@ -169,11 +169,10 @@ fn git_at_start(book: &Book, copy: &ProjectCopy) -> Option<copies::removal::GitF
 pub(crate) fn inspect_copies(
     keeper: Option<&Keeper>,
     plan: &copies::removal::Plan,
-    automatic: bool,
     harnesses: &[(u32, u64)],
 ) -> copies::removal::Inspection {
     let book = std::cell::LazyCell::new(|| keeper?.open().ok());
-    let check = copies::removal::Check::new(automatic, harnesses);
+    let check = copies::removal::Check::new(harnesses);
     let mut inspection = plan.inspect(&check, |copy| git_at_start(book.as_ref()?, copy));
     inspection.check_git();
     inspection

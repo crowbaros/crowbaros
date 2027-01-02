@@ -289,7 +289,6 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetDefaultMode { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::SetProjectDelegation { .. }
-        | ClientRequest::SetCopyRetention(_)
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::AddInstance { .. }
         | ClientRequest::UpdateInstance { .. }
@@ -444,7 +443,6 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
             | "set-title-model"
             | "set-project-delegation"
             | "set-project-capabilities"
-            | "set-copy-retention"
             | "set-delegation"
             | "add-instance"
             | "update-instance"
@@ -1558,7 +1556,6 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         | "project-copies"
         | "integrate-copies"
         | "copy-storage"
-        | "set-copy-retention"
         | "review-copies"
         | "remove-copies"
         | "check-work-folder"
@@ -3167,10 +3164,6 @@ mod tests {
                 id: None,
             }),
             ClientRequest::CopyStorage,
-            ClientRequest::SetCopyRetention(crowbar_protocol::lever::SetCopyRetention {
-                expected: Default::default(),
-                retention: crowbar_protocol::lever::CopyRetention::SevenDays,
-            }),
             ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Project {
                 project: "p-book".into(),
                 before: None,
@@ -3868,7 +3861,6 @@ mod tests {
                 "remove-provider-secret",
                 "reset-instance",
                 "set-capabilities",
-                "set-copy-retention",
                 "set-default-mode",
                 "set-delegation",
                 "set-free-models",

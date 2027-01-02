@@ -3427,7 +3427,6 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
     state.set_connected_for_test(true);
     state.apply(
         AgentEvent::Instances(InstancesSnapshot {
-            copy_retention: Default::default(),
             project_delegation: vec![],
             delegation: Default::default(),
             instances: vec![
@@ -4837,7 +4836,6 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
 
     assert_eq!(state.pick_model("acme/small"), SettingPick::Pending);
     let unchanged = crowbar_protocol::lever::InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: Vec::new(),
@@ -4858,7 +4856,6 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
     assert_eq!(state.last_model(), Some("acme/small"));
 
     let cleared = crowbar_protocol::lever::InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: Vec::new(),
@@ -6975,7 +6972,6 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     state.set_connected_for_test(true);
     state.apply(
         AgentEvent::Instances(InstancesSnapshot {
-            copy_retention: Default::default(),
             project_delegation: vec![],
             delegation: Default::default(),
             instances: vec![
@@ -7445,7 +7441,6 @@ fn instances_snapshot(
     instances: Vec<crowbar_protocol::lever::HarnessInstanceStatus>,
 ) -> crowbar_protocol::lever::InstancesSnapshot {
     crowbar_protocol::lever::InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances,

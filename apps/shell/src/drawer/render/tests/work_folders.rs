@@ -709,7 +709,7 @@ fn removing_copies_from_the_keyboard_reviews_names_and_waits_for_a_second_decisi
             result: Ok(CopyResponse::Removed(vec!["c-one".into()])),
         },
     );
-    assert!(has(win, Role::Status, "Copy removed. You can still read its thread."));
+    assert!(has(win, Role::Status, "Copy removed. Thread history stays available."));
     win.simulate_keystrokes("escape");
     assert!(!has(win, Role::Dialog, "Project copies"));
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));

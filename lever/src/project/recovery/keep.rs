@@ -123,13 +123,6 @@ CREATE INDEX IF NOT EXISTS integrations_by_project ON integrations(project,numbe
 CREATE TABLE IF NOT EXISTS copy_git_starts (
     point TEXT PRIMARY KEY NOT NULL REFERENCES points(id) ON DELETE CASCADE,
     files TEXT NOT NULL
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS copy_applications (
-    copy TEXT PRIMARY KEY NOT NULL,
-    start TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
-    point TEXT NOT NULL REFERENCES integrations(point) ON DELETE CASCADE,
-    revision TEXT NOT NULL,
-    evidence TEXT NOT NULL
 ) WITHOUT ROWID;";
 
 pub(crate) type Digest = [u8; 32];

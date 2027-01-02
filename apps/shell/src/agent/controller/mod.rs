@@ -416,6 +416,8 @@ impl AgentController {
         };
         if !self.state.connected() {
             not_ready("Lever is offline", Some(DRAFT))
+        } else if let Some(problem) = self.state.harness_settings_error() {
+            not_ready(problem, Some("Open Lever Settings for details"))
         } else if self.state.no_harness() {
             not_ready("No harness is on", Some("Open the Agent’s surface for setup"))
         } else if self.state.sign_in_unknown() {

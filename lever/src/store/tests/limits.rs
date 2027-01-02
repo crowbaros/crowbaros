@@ -201,8 +201,8 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
 }
 
 #[test]
-fn databases_with_earlier_assignment_formats_keep_their_work_separate() {
-    for version in [79, 81, 82] {
+fn databases_with_earlier_work_formats_keep_their_work_separate() {
+    for version in [79, 81, 82, 83] {
         let dir = tempfile::tempdir().unwrap();
         let earlier = dir.path().join(schema::file_name(version, schema::SCHEMA));
         let store = Store::open(&earlier, 1).unwrap();

@@ -536,7 +536,6 @@ pub enum ClientRequest {
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
     CopyStorage,
-    SetCopyRetention(super::SetCopyRetention),
     ReviewCopies(super::ReviewCopies),
     Versions(super::VersionsRequest),
     IntegrateCopies(super::IntegrateCopies),

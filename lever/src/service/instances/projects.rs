@@ -1362,33 +1362,7 @@ impl Service {
         })
     }
 
-    pub(in super::super) fn delegates_being_checked(&self) -> impl Iterator<Item = &SendDelegate> {
-        self.instances.projects.iter().filter_map(|job| match &job.request {
-            Some((_, ProjectCheck::SendDelegate { request, .. })) => match request.as_ref() {
-                ClientRequest::Send { delegate, .. } => delegate.as_deref(),
-                _ => None,
-            },
-            Some((_, ProjectCheck::Destination { request, .. })) => match request.as_ref() {
-                DirectoryRequest::Send(message) => message.delegate.as_deref(),
-                DirectoryRequest::Client(_) => None,
-            },
-            _ => None,
-        })
-    }
-
-    pub(in super::super) fn returning_children(&self) -> impl Iterator<Item = &String> {
-        let checking = self.instances.projects.iter().filter_map(|job| match &job.request {
-            Some((_, ProjectCheck::ReadRoles { request, .. })) => Some(request.as_ref()),
-            Some((_, ProjectCheck::Assign(check))) => Some(check.request.as_ref()),
-            _ => None,
-        });
-        checking
-            .chain(self.preparing_groups())
-            .flat_map(|group| &group.assignments)
-            .filter_map(|work| work.continue_child.as_ref())
-    }
-
-    fn checking_assignments(&self) -> impl Iterator<Item = &AssignmentCheck> {
+    fn project_checks(&self) -> impl Iterator<Item = &ProjectCheck> {
         let pending = self
             .instances
             .projects
@@ -1400,7 +1374,37 @@ impl Service {
             .as_slice()
             .iter()
             .map(|(_, check, _)| check);
-        pending.chain(ready).filter_map(|check| match check {
+        pending.chain(ready)
+    }
+
+    pub(in super::super) fn delegates_being_checked(&self) -> impl Iterator<Item = &SendDelegate> {
+        self.project_checks().filter_map(|check| match check {
+            ProjectCheck::SendDelegate { request, .. } => match request.as_ref() {
+                ClientRequest::Send { delegate, .. } => delegate.as_deref(),
+                _ => None,
+            },
+            ProjectCheck::Destination { request, .. } => match request.as_ref() {
+                DirectoryRequest::Send(message) => message.delegate.as_deref(),
+                DirectoryRequest::Client(_) => None,
+            },
+            _ => None,
+        })
+    }
+
+    pub(in super::super) fn returning_children(&self) -> impl Iterator<Item = &String> {
+        let checking = self.project_checks().filter_map(|check| match check {
+            ProjectCheck::ReadRoles { request, .. } => Some(request.as_ref()),
+            ProjectCheck::Assign(check) => Some(check.request.as_ref()),
+            _ => None,
+        });
+        checking
+            .chain(self.preparing_groups())
+            .flat_map(|group| &group.assignments)
+            .filter_map(|work| work.continue_child.as_ref())
+    }
+
+    fn checking_assignments(&self) -> impl Iterator<Item = &AssignmentCheck> {
+        self.project_checks().filter_map(|check| match check {
             ProjectCheck::Assign(check) => Some(check),
             _ => None,
         })

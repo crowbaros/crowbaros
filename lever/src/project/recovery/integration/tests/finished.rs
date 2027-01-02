@@ -22,6 +22,28 @@ fn recovery(kit: &Kit, point: &str) -> Act {
 }
 
 #[test]
+fn a_complete_integration_keeps_undo_history_without_recording_the_copy_for_removal() {
+    let mut kit = Kit::new(&[("page", b"earlier")], 1);
+    kit.edit(0, "page", "proposed");
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let saved = applied(&kit, kit.all());
+    assert!(saved.at >= before);
+    kit.restart();
+    let book = kit.keeper.open().unwrap();
+    assert!(!book.conn.table_exists(None, "copy_applications").unwrap());
+    assert_eq!(book.point(&saved.point).unwrap().unwrap().at, saved.at);
+    let (receipt, _, current) = kit.review(&saved.point);
+    assert!(current);
+    assert_eq!(receipt.at, saved.at);
+    assert_eq!(kit.recover(&saved.point).state, IntegrationState::Recovered);
+    assert_eq!(fs::read(kit.root.join("page")).unwrap(), b"earlier");
+    assert_eq!(fs::read(kit.copy(0).join("page")).unwrap(), b"proposed");
+}
+
+#[test]
 fn an_editor_save_keeps_the_later_paragraph_and_its_access_after_recovery() {
     let mut kit = Kit::new(&[("guide", b"a\nb\nc\nd\ne\n")], 1);
     kit.edit(0, "guide", "A\nb\nc\nd\ne\n");

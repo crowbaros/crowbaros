@@ -8,14 +8,6 @@ pub(crate) fn storage(peer: &mut UnixStream) -> Value {
     reply
 }
 
-pub(crate) fn choose(peer: &mut UnixStream, expected: &str, retention: &str) {
-    let reply = ask_lever(
-        peer,
-        json!({"op":"set-copy-retention","expected":expected,"retention":retention}),
-    );
-    assert_eq!(reply["reply"], "ok", "{reply}");
-}
-
 pub(crate) fn allocated(copies: &Path) -> u64 {
     fn visit(path: &Path, seen: &mut BTreeSet<(u64, u64)>) -> u64 {
         let meta = fs::symlink_metadata(path).unwrap();
@@ -54,7 +46,7 @@ pub(crate) fn integrate(peer: &mut UnixStream, project: &Value, id: &Value, path
     receipt["point"].clone()
 }
 
-pub(crate) fn expire(lever: &RunningLever, point: &Value) {
+fn backdate_integration(lever: &RunningLever, point: &Value) {
     let mut db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
     let tx = db.transaction().unwrap();
     let point = point.as_str().unwrap();
@@ -78,7 +70,7 @@ pub(crate) fn expire(lever: &RunningLever, point: &Value) {
     tx.commit().unwrap();
 }
 
-pub(crate) fn wait_removed(lever: &RunningLever, id: &Value) {
+fn wait_removed(lever: &RunningLever, id: &Value) {
     let db = rusqlite::Connection::open(lever.database()).unwrap();
     let id = id.as_str().unwrap();
     wait_until("the copy removal to be recorded", || {
@@ -92,33 +84,43 @@ pub(crate) fn wait_removed(lever: &RunningLever, id: &Value) {
 }
 
 #[test]
-fn only_the_person_sets_retention_and_storage_counts_what_remains_even_outside_the_list() {
+fn neither_client_can_schedule_copy_removal() {
+    let dir = TempDir::new();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let settings = dir.0.join("lever-settings.json");
+    let saved = fs::read(&settings).unwrap();
+    for socket in [&lever.surface, &lever.person] {
+        let mut client = handshake(socket);
+        let request = json!({"op":"set-copy-retention","expected":"forever","retention":"one-day"});
+        let reply = ask_lever(&mut client, request);
+        assert_eq!(reply["reply"], "error", "{reply}");
+        let snapshot = ask_lever(&mut client, json!({"op":"instances"}));
+        assert_eq!(snapshot["reply"], "instances", "{snapshot}");
+        assert!(snapshot.get("copy_retention").is_none(), "{snapshot}");
+    }
+    assert_eq!(fs::read(settings).unwrap(), saved);
+}
+
+#[test]
+fn storage_counts_what_remains_even_outside_the_list() {
     let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
-    let example = |op: &str| {
-        readme
-            .split('`')
-            .filter_map(|sample| serde_json::from_str::<Value>(sample).ok())
-            .find(|request| request["op"] == op)
-            .unwrap_or_else(|| panic!("Missing {op} example"))
-    };
+    let example = readme
+        .split('`')
+        .filter_map(|sample| serde_json::from_str::<Value>(sample).ok())
+        .find(|request| request["op"] == "copy-storage")
+        .expect("Missing copy-storage example");
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
     let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     let mut drawer = handshake(&lever.surface);
-    let empty = ask_lever(&mut peer, example("copy-storage"));
+    let empty = ask_lever(&mut peer, example.clone());
     assert_eq!(empty["reply"], "copy-storage");
     assert_eq!(empty["incomplete"], false);
-    assert_eq!(empty["retention"], "forever");
+    assert!(empty.get("retention").is_none(), "{empty}");
     assert_eq!(empty["bytes"], 0);
-    assert_eq!(ask_lever(&mut drawer, example("copy-storage"))["reply"], "error");
-    let change = example("set-copy-retention");
-    assert_eq!(ask_lever(&mut drawer, change.clone())["reply"], "error");
-    assert_eq!(ask_lever(&mut peer, change.clone())["reply"], "ok");
-    assert_eq!(ask_lever(&mut peer, change)["reply"], "error");
-    let invalid = json!({"op":"set-copy-retention","expected":"seven-days","retention":0});
-    assert_eq!(ask_lever(&mut peer, invalid)["reply"], "error");
+    assert_eq!(ask_lever(&mut drawer, example)["reply"], "error");
     let project = open(&mut peer, &book);
     let make = |key| json!({"op":"create-project-copy","project":project,"key":key});
     let copy = create(&mut peer, &make("draft"));
@@ -133,258 +135,147 @@ fn only_the_person_sets_retention_and_storage_counts_what_remains_even_outside_t
     fs::write(prepared.join("unrecorded"), vec![3; 32_768]).unwrap();
     fs::hard_link(prepared.join("unrecorded"), working(&copy).join("linked")).unwrap();
     symlink(&book, prepared.join("elsewhere")).unwrap();
+    let unrecorded = copies.join(".review-00000000000000000000000000000000");
+    fs::create_dir(&unrecorded).unwrap();
+    fs::write(unrecorded.join("page"), "unapproved").unwrap();
     let before = storage(&mut peer);
-    assert_eq!(before["retention"], "seven-days");
+    assert_eq!(before["copies"], 1, "{before}");
     assert_eq!(before["bytes"], allocated(&copies));
     assert_eq!(before["prepared"], 1);
+    assert_eq!(before["removing"], 1);
     assert_eq!(before["review_updates"], 1);
     lever.kill_and_wait();
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     assert_eq!(storage(&mut peer), before);
+    assert_eq!(fs::read(unrecorded.join("page")).unwrap(), b"unapproved");
     assert_eq!(fs::read(backups.join("text")).unwrap(), b"saved for review");
     assert_eq!(fs::read(prepared.join("unrecorded")).unwrap(), vec![3; 32_768]);
     assert_eq!(fs::read_link(prepared.join("elsewhere")).unwrap(), book);
     fs::write(working(&copy).join("new"), vec![9; 64_000]).unwrap();
     assert_eq!(storage(&mut peer)["bytes"], allocated(&copies));
-    choose(&mut peer, "seven-days", "forever");
-    assert_eq!(storage(&mut peer)["retention"], "forever");
-}
-
-#[test]
-fn a_complete_receipt_can_reclaim_one_copy_and_still_recover_the_project() {
-    let dir = TempDir::new();
-    let book = dir.0.join("Book");
-    fs::create_dir(&book).unwrap();
-    fs::write(book.join("text"), "start").unwrap();
-    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
-    let mut peer = handshake(&lever.person);
-    let project = open(&mut peer, &book);
-    let draft = create(
-        &mut peer,
-        &json!({"op":"create-project-copy","project":project,"key":"draft"}),
-    );
-    fs::write(working(&draft).join("text"), "applied").unwrap();
-    let point = integrate(&mut peer, &project, &draft["id"], "text");
-    let other = create(
-        &mut peer,
-        &json!({"op":"create-project-copy","project":project,"key":"other"}),
-    );
-    fs::write(book.join("later"), "mine").unwrap();
-    expire(&lever, &point);
-    assert!(working(&draft).exists());
-    choose(&mut peer, "forever", "seven-days");
-    wait_removed(&lever, &draft["id"]);
-    assert_eq!(listed(&mut peer, &project).len(), 1);
-    assert!(!working(&draft).exists());
-    assert!(working(&other).exists());
-    assert_eq!(fs::read(book.join("text")).unwrap(), b"applied");
-    lever.kill_and_wait();
-    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
-    let mut peer = handshake(&lever.person);
-    let total = storage(&mut peer);
-    assert_eq!(total["bytes"], allocated(&lever.state.join("copies")));
-    let result = ask_lever(
-        &mut peer,
-        json!({"op":"integrate-copies","project":project,"action":{"type":"review","point":point}}),
-    );
-    assert_eq!(result["current"], true, "{result}");
-    let undo = json!({"type":"recover","point":point,"preview":result["recovery"]["digest"]});
-    let done = ask_lever(
-        &mut peer,
-        json!({"op":"integrate-copies","project":project,"action":undo}),
-    );
-    assert_eq!(done["state"], "recovered", "{done}");
-    assert_eq!(fs::read(book.join("text")).unwrap(), b"start");
-    assert_eq!(fs::read(book.join("later")).unwrap(), b"mine");
 }
 
 fn drafts<const N: usize>(peer: &mut UnixStream, project: &Value) -> [Value; N] {
-    let mut copies = std::array::from_fn(|n| {
+    std::array::from_fn(|n| {
         create(
             peer,
             &json!({"op":"create-project-copy","project":project,"key":format!("copy-{n}")}),
         )
-    });
-    copies.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    copies
+    })
 }
 
-fn apply_file(peer: &mut UnixStream, lever: &RunningLever, copy: &Value, name: &str) -> Value {
+fn apply_file(peer: &mut UnixStream, copy: &Value, name: &str) {
     fs::write(working(copy).join(name), name).unwrap();
-    let point = integrate(peer, &copy["project"], &copy["id"], name);
-    expire(lever, &point);
-    point
+    integrate(peer, &copy["project"], &copy["id"], name);
 }
 
 #[test]
-fn only_an_expired_complete_application_still_matching_both_folders_can_release_a_copy() {
+fn old_integrations_and_unmerged_copies_survive_settings_reload_and_restart() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
-    fs::write(book.join("start"), "mine").unwrap();
-    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &book);
-    let [partial, later, project_edit, no_evidence, undone, young, plain, control] = drafts(&mut peer, &project);
-
-    fs::write(working(&partial).join("another"), "left behind").unwrap();
-    apply_file(&mut peer, &lever, &partial, "partial");
-    fs::write(book.join("another"), "left behind").unwrap();
-
-    apply_file(&mut peer, &lever, &later, "later");
-    for root in [working(&later), &book] {
-        fs::write(root.join("identical"), "after integration").unwrap();
-    }
-    apply_file(&mut peer, &lever, &project_edit, "mine");
-    fs::write(book.join("mine"), "new project work").unwrap();
-
-    let legacy = apply_file(&mut peer, &lever, &no_evidence, "legacy");
-    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
-    db.execute(
-        "UPDATE integrations SET receipt=json_remove(receipt,'$.copy_edits') WHERE point=?1",
-        [legacy.as_str().unwrap()],
-    )
-    .unwrap();
-    let point = apply_file(&mut peer, &lever, &undone, "undo");
-    let result = ask_lever(
-        &mut peer,
-        json!({"op":"integrate-copies","project":project,"action":{"type":"review","point":point}}),
-    );
-    let action = json!({"type":"recover","point":point,"preview":result["recovery"]["digest"]});
-    let recovered = ask_lever(
-        &mut peer,
-        json!({"op":"integrate-copies","project":project,"action":action}),
-    );
-    assert_eq!(recovered["state"], "recovered", "{recovered}");
-    fs::write(book.join("undo"), "undo").unwrap();
-    fs::write(working(&young).join("new"), "new").unwrap();
-    integrate(&mut peer, &project, &young["id"], "new");
-    fs::write(working(&plain).join("unique"), "never integrated").unwrap();
-    apply_file(&mut peer, &lever, &control, "ready");
-    for copy in [&partial, &later, &no_evidence, &undone, &young] {
-        assert_eq!(
-            removal::review(&mut peer, &project, &copy["id"])["copies"][0]["work"],
-            "clean"
-        );
-    }
-    choose(&mut peer, "forever", "seven-days");
-    wait_removed(&lever, &control["id"]);
-    assert_eq!(listed(&mut peer, &project).len(), 7);
-    assert!(!working(&control).exists());
-    assert_eq!(fs::read(book.join("mine")).unwrap(), b"new project work");
-    assert_eq!(fs::read(working(&project_edit).join("mine")).unwrap(), b"mine");
-    assert_eq!(fs::read(working(&partial).join("another")).unwrap(), b"left behind");
-    assert_eq!(
-        fs::read(working(&later).join("identical")).unwrap(),
-        b"after integration"
-    );
-    assert_eq!(fs::read(working(&plain).join("unique")).unwrap(), b"never integrated");
-    for copy in [&no_evidence, &undone, &young] {
-        assert!(working(copy).is_dir());
-    }
-    let review = removal::review(&mut peer, &project, &plain["id"]);
-    let discard = removal::confirm(&mut peer, &review);
-    assert_eq!(discard["discard"], true, "{discard}");
-    assert!(working(&plain).exists());
-    assert_eq!(removal::confirm(&mut peer, &discard)["reply"], "copies-removed");
-    assert!(!working(&plain).exists());
-    assert_eq!(storage(&mut peer)["bytes"], allocated(&lever.state.join("copies")));
-}
-
-#[test]
-fn a_damaged_receipt_does_not_block_the_next_expired_copy() {
-    let dir = TempDir::new();
-    let book = dir.0.join("Book");
-    fs::create_dir(&book).unwrap();
-    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
-    let mut peer = handshake(&lever.person);
-    let project = open(&mut peer, &book);
-    let [damaged, malformed, ready] = drafts(&mut peer, &project);
-    let point = apply_file(&mut peer, &lever, &damaged, "damaged");
-    let broken = apply_file(&mut peer, &lever, &malformed, "malformed");
-    apply_file(&mut peer, &lever, &ready, "control");
-    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
-    assert_eq!(
-        db.execute(
-            "UPDATE integrations SET receipt=json_remove(receipt,'$.at') WHERE point=?1",
-            [point.as_str().unwrap()]
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        db.execute(
-            "UPDATE integrations SET receipt='{' WHERE point=?1",
-            [broken.as_str().unwrap()]
-        )
-        .unwrap(),
-        1
-    );
-    choose(&mut peer, "forever", "one-day");
-    wait_removed(&lever, &ready["id"]);
-    assert_eq!(fs::read(working(&damaged).join("damaged")).unwrap(), b"damaged");
-    assert_eq!(fs::read(working(&malformed).join("malformed")).unwrap(), b"malformed");
-}
-
-#[test]
-fn the_person_can_read_retention_independently_of_the_storage_walk() {
-    let dir = TempDir::new();
-    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
-    let mut peer = handshake(&lever.person);
-    let mut watcher = handshake(&lever.person);
-    let mut drawer = handshake(&lever.surface);
-    for listener in [&mut watcher, &mut drawer] {
-        assert_eq!(ask_lever(listener, json!({"op":"watch"}))["reply"], "activity");
-    }
-    choose(&mut peer, "forever", "one-day");
-    let snapshot = ask_lever(&mut peer, json!({"op":"instances"}));
-    assert_eq!(snapshot["copy_retention"], "one-day");
-    let event = |stream: &mut UnixStream| read_until(stream, |frame| frame["event"] == "instances");
-    assert_eq!(event(&mut watcher)["copy_retention"], "one-day");
-    assert!(event(&mut drawer)["copy_retention"].is_null());
-    assert!(ask_lever(&mut drawer, json!({"op":"instances"}))["copy_retention"].is_null());
+    let [applied, unmerged] = drafts(&mut peer, &project);
+    fs::write(working(&unmerged).join("notes"), "only here").unwrap();
+    fs::write(working(&applied).join("page"), "shared").unwrap();
+    let point = integrate(&mut peer, &project, &applied["id"], "page");
+    backdate_integration(&lever, &point);
+    let total = storage(&mut peer);
+    assert_eq!(total["copies"], 2, "{total}");
     let settings = dir.0.join("lever-settings.json");
     let saved = fs::read(&settings).unwrap();
+    let mut obsolete: Value = serde_json::from_slice(&saved).unwrap();
+    obsolete["version"] = json!(7);
+    obsolete["copy_retention"] = json!("one-day");
+    let obsolete = serde_json::to_vec(&obsolete).unwrap();
     let replace = |data: &[u8]| {
         let temp = settings.with_extension("tmp");
         fs::write(&temp, data).unwrap();
         fs::rename(temp, &settings).unwrap();
     };
-    replace(b"{} invalid");
-    let invalid = read_until(&mut watcher, |frame| {
-        frame["event"] == "instances" && frame["settings_error"].is_string()
-    });
-    assert!(invalid["copy_retention"].is_null());
+    let check = |peer: &mut UnixStream, reply: Value| {
+        assert!(
+            reply["settings_error"]
+                .as_str()
+                .is_some_and(|s| s.contains("copy_retention")),
+            "{reply}"
+        );
+        assert!(reply.get("copy_retention").is_none(), "{reply}");
+        let edit = ask_lever(peer, json!({"op":"set-new-thread","new_thread":{}}));
+        assert_eq!(edit["code"], "settings-error", "{edit}");
+        assert_eq!(fs::read(&settings).unwrap(), obsolete);
+        assert_eq!(storage(peer), total);
+        assert_eq!(listed(peer, &project).len(), 2);
+        assert_eq!(fs::read(working(&unmerged).join("notes")).unwrap(), b"only here");
+        assert_eq!(fs::read(working(&applied).join("page")).unwrap(), b"shared");
+    };
+    let previous = ask_lever(&mut peer, json!({"op":"instances"}));
+    let mut watcher = handshake(&lever.person);
+    assert_eq!(ask_lever(&mut watcher, json!({"op":"watch"}))["reply"], "activity");
+    replace(&obsolete);
+    let event = read_until(&mut watcher, |frame| frame["event"] == "instances");
+    assert_eq!(event["instances"], previous["instances"]);
+    check(&mut peer, event);
+    lever.kill_and_wait();
+
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.display().to_string()],
+        &[],
+    );
+    let mut peer = handshake(&lever.person);
+    let snapshot = ask_lever(&mut peer, json!({"op":"instances"}));
+    assert!(
+        snapshot["instances"]
+            .as_array()
+            .is_some_and(|instances| instances.iter().all(|instance| instance["enabled"] == false)),
+        "{snapshot}"
+    );
+    check(&mut peer, snapshot);
+    assert_eq!(ask_lever(&mut peer, json!({"op":"watch"}))["reply"], "activity");
     replace(&saved);
-    let repaired = read_until(&mut watcher, |frame| {
+    let repaired = read_until(&mut peer, |frame| {
         frame["event"] == "instances" && frame["settings_error"].is_null()
     });
-    assert_eq!(repaired["copy_retention"], "one-day");
+    assert!(repaired.get("copy_retention").is_none(), "{repaired}");
+    assert_eq!(storage(&mut peer), total);
+    let edit = ask_lever(&mut peer, json!({"op":"set-new-thread","new_thread":{}}));
+    assert_eq!(edit["reply"], "new-thread", "{edit}");
 }
 
 #[test]
-fn staging_and_committing_the_same_result_preserve_retention_but_an_edited_result_stays() {
+fn review_distinguishes_a_staged_or_committed_result_from_an_edit() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &book);
-    let [committed, staged, changed, ready] = drafts(&mut peer, &project);
-    apply_file(&mut peer, &lever, &committed, "committed");
-    apply_file(&mut peer, &lever, &changed, "changed");
+    let [committed, staged, changed] = drafts(&mut peer, &project);
+    apply_file(&mut peer, &committed, "committed");
+    apply_file(&mut peer, &changed, "changed");
     fs::write(book.join("changed"), "revised while committing").unwrap();
     git(&book, &["add", "committed", "changed"]);
     git(&book, &["commit", "-m", "Keep the result with a revision"]);
-    apply_file(&mut peer, &lever, &staged, "staged");
+    apply_file(&mut peer, &staged, "staged");
     git(&book, &["add", "staged"]);
-    apply_file(&mut peer, &lever, &ready, "control");
     let revision = git(&book, &["rev-parse", "HEAD"]);
-    choose(&mut peer, "forever", "seven-days");
-    wait_removed(&lever, &ready["id"]);
-    assert!(!working(&committed).exists());
-    assert!(!working(&staged).exists());
+    for copy in [&committed, &staged] {
+        removal::remove_clean(&mut peer, &project, &copy["id"]);
+        assert!(!working(copy).exists());
+    }
+    let review = removal::review(&mut peer, &project, &changed["id"]);
+    assert_eq!(
+        review["copies"][0]["work"]["unique"]["paths"],
+        json!(["changed"]),
+        "{review}"
+    );
+    assert_eq!(removal::confirm(&mut peer, &review)["discard"], true);
     assert_eq!(fs::read(working(&changed).join("changed")).unwrap(), b"changed");
     assert_eq!(git(&book, &["rev-parse", "HEAD"]), revision);
     assert_eq!(git(&book, &["show", "HEAD:committed"]), "committed");
@@ -400,15 +291,14 @@ fn local_tags_and_branches_keep_their_copies_even_when_the_commit_is_in_the_proj
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &book);
-    let [tag, packed, branch, dangling, ready] = drafts(&mut peer, &project);
+    let [tag, packed, branch, dangling] = drafts(&mut peer, &project);
     for (copy, name) in [
         (&tag, "notes"),
         (&packed, "packed"),
         (&branch, "branch"),
         (&dangling, "dangling"),
-        (&ready, "control"),
     ] {
-        apply_file(&mut peer, &lever, copy, name);
+        apply_file(&mut peer, copy, name);
     }
     git(working(&tag), &["tag", "-a", "draft", "-m", "only in this copy"]);
     git(working(&packed), &["tag", "saved"]);
@@ -417,8 +307,6 @@ fn local_tags_and_branches_keep_their_copies_even_when_the_commit_is_in_the_proj
     git(working(&dangling), &["tag", "-a", "draft", "-m", "unreferenced notes"]);
     let object = git(working(&dangling), &["rev-parse", "draft"]);
     git(working(&dangling), &["tag", "-d", "draft"]);
-    choose(&mut peer, "forever", "seven-days");
-    wait_removed(&lever, &ready["id"]);
     assert!(working(&tag).is_dir());
     assert_eq!(
         git(working(&tag), &["tag", "-l", "--format=%(contents)"]),
@@ -456,7 +344,7 @@ fn local_tags_and_branches_keep_their_copies_even_when_the_commit_is_in_the_proj
 }
 
 #[test]
-fn local_git_settings_unapplied_patches_and_unreferenced_objects_survive_retention() {
+fn removal_requires_a_separate_decision_for_local_git_settings_patches_and_unreferenced_objects() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
@@ -475,7 +363,7 @@ fn local_git_settings_unapplied_patches_and_unreferenced_objects_survive_retenti
         (&missing, "missing"),
         (&ready, "control"),
     ] {
-        apply_file(&mut peer, &lever, copy, name);
+        apply_file(&mut peer, copy, name);
     }
     let queue = working(&patch).join(".git/rebase-apply");
     fs::create_dir(&queue).unwrap();
@@ -493,8 +381,8 @@ fn local_git_settings_unapplied_patches_and_unreferenced_objects_survive_retenti
     let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
     assert_eq!(
         db.execute(
-            "DELETE FROM copy_git_starts WHERE point=(SELECT start FROM copy_applications WHERE copy=?1)",
-            [missing["id"].as_str().unwrap()]
+            "DELETE FROM copy_git_starts WHERE point GLOB ?1",
+            [format!("{}:*", missing["id"].as_str().unwrap())]
         )
         .unwrap(),
         1
@@ -502,8 +390,7 @@ fn local_git_settings_unapplied_patches_and_unreferenced_objects_survive_retenti
     drop(db);
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
-    choose(&mut peer, "forever", "one-day");
-    wait_removed(&lever, &ready["id"]);
+    removal::remove_clean(&mut peer, &project, &ready["id"]);
     assert_eq!(listed(&mut peer, &project).len(), 5);
     assert_eq!(git(working(&notes), &["config", "--local", &key]), "my branch notes");
     assert_eq!(fs::read(queue.join("0001")).unwrap(), b"unapplied patch");
@@ -537,15 +424,11 @@ fn a_complete_merge_keeps_the_only_standalone_version_of_a_git_edit() {
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &book);
-    let [draft, ready] = drafts(&mut peer, &project);
+    let [draft] = drafts(&mut peer, &project);
     let standalone = "Draft\nTwo\nThree\nFour\nFive\n";
     fs::write(working(&draft).join("text"), standalone).unwrap();
     fs::write(book.join("text"), "One\nTwo\nThree\nFour\nOther\n").unwrap();
-    let point = integrate(&mut peer, &project, &draft["id"], "text");
-    expire(&lever, &point);
-    apply_file(&mut peer, &lever, &ready, "control");
-    choose(&mut peer, "forever", "one-day");
-    wait_removed(&lever, &ready["id"]);
+    integrate(&mut peer, &project, &draft["id"], "text");
     assert_eq!(
         fs::read_to_string(book.join("text")).unwrap(),
         "Draft\nTwo\nThree\nFour\nOther\n"
@@ -571,7 +454,7 @@ fn a_complete_merge_keeps_the_only_standalone_version_of_a_git_edit() {
 }
 
 #[test]
-fn retention_review_names_git_notes_alongside_files_hooks_and_commits_before_discard() {
+fn removal_review_names_git_notes_alongside_files_hooks_and_commits_before_discard() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
@@ -617,7 +500,7 @@ fn retention_review_names_git_notes_alongside_files_hooks_and_commits_before_dis
 }
 
 #[test]
-fn retention_review_shares_examples_between_git_and_the_persons_uncommitted_files() {
+fn removal_review_shares_examples_between_git_and_the_persons_uncommitted_files() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
@@ -647,7 +530,7 @@ fn retention_review_shares_examples_between_git_and_the_persons_uncommitted_file
 }
 
 #[test]
-fn retention_review_counts_every_hook_once_past_the_git_name_limit() {
+fn removal_review_counts_every_hook_once_past_the_git_name_limit() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
@@ -693,10 +576,9 @@ fn a_plain_copy_keeps_the_last_version_of_an_unrelated_file() {
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &book);
     let [previous, ready] = drafts(&mut peer, &project);
-    apply_file(&mut peer, &lever, &previous, "page");
-    apply_file(&mut peer, &lever, &ready, "other");
-    choose(&mut peer, "forever", "seven-days");
-    wait_removed(&lever, &ready["id"]);
+    apply_file(&mut peer, &previous, "page");
+    apply_file(&mut peer, &ready, "other");
+    removal::remove_clean(&mut peer, &project, &ready["id"]);
     assert_eq!(fs::read(working(&previous).join("other")).unwrap(), b"the old version");
     assert_eq!(fs::read(book.join("other")).unwrap(), b"other");
     let saved = removal::review(&mut peer, &project, &previous["id"]);
@@ -704,7 +586,7 @@ fn a_plain_copy_keeps_the_last_version_of_an_unrelated_file() {
 }
 
 #[test]
-fn generated_and_ignored_files_outside_the_comparison_stay_for_manual_review() {
+fn edits_to_generated_and_ignored_files_invalidate_a_removal_review() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
@@ -714,20 +596,20 @@ fn generated_and_ignored_files_outside_the_comparison_stay_for_manual_review() {
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &book);
-    let [generated, ignored, ready] = drafts(&mut peer, &project);
+    let [generated, ignored] = drafts(&mut peer, &project);
     fs::create_dir(working(&generated).join("target")).unwrap();
     fs::write(working(&generated).join("target/notes"), "keep this").unwrap();
-    apply_file(&mut peer, &lever, &generated, "generated");
-    apply_file(&mut peer, &lever, &ignored, "ignored");
+    apply_file(&mut peer, &generated, "generated");
+    apply_file(&mut peer, &ignored, "ignored");
     fs::write(working(&ignored).join("ignored.bin"), "new work").unwrap();
-    apply_file(&mut peer, &lever, &ready, "control");
-    choose(&mut peer, "forever", "seven-days");
-    wait_removed(&lever, &ready["id"]);
-    assert_eq!(
-        fs::read(working(&generated).join("target/notes")).unwrap(),
-        b"keep this"
-    );
-    assert_eq!(fs::read(working(&ignored).join("ignored.bin")).unwrap(), b"new work");
+    for (copy, file) in [(&generated, "target/notes"), (&ignored, "ignored.bin")] {
+        let review = removal::review(&mut peer, &project, &copy["id"]);
+        let path = working(copy).join(file);
+        fs::write(&path, "updated during review").unwrap();
+        let refused = removal::confirm(&mut peer, &review);
+        assert_eq!(refused["code"], "refused", "{refused}");
+        assert_eq!(fs::read(path).unwrap(), b"updated during review");
+    }
 }
 
 #[test]
@@ -747,7 +629,7 @@ fn an_application_never_discards_local_git_history_or_edits_inside_or_outside_th
         (&update, "update"),
         (&ready, "ready"),
     ] {
-        apply_file(&mut peer, &lever, copy, name);
+        apply_file(&mut peer, copy, name);
     }
     for copy in [&branch, &dangling] {
         fs::write(working(copy).join("text"), "unpublished").unwrap();
@@ -763,8 +645,7 @@ fn an_application_never_discards_local_git_history_or_edits_inside_or_outside_th
     fs::create_dir(&backup).unwrap();
     fs::write(backup.join("text"), "before review").unwrap();
 
-    choose(&mut peer, "forever", "seven-days");
-    wait_removed(&lever, &ready["id"]);
+    removal::remove_clean(&mut peer, &project, &ready["id"]);
     assert_eq!(listed(&mut peer, &project).len(), 5);
     assert!(!working(&ready).exists());
     assert_eq!(git(&book, &["rev-parse", "HEAD"]), head);
@@ -787,49 +668,66 @@ fn an_application_never_discards_local_git_history_or_edits_inside_or_outside_th
 }
 
 #[test]
-fn an_interruption_after_erasure_settles_once_and_preserves_the_receipt_and_original() {
+fn an_interruption_settles_only_the_approved_removal_and_keeps_the_integration_recoverable() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
-    fs::write(book.join("original"), "untouched").unwrap();
+    fs::write(book.join("text"), "start").unwrap();
     let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &book);
-    let [copy] = drafts(&mut peer, &project);
-    let point = apply_file(&mut peer, &lever, &copy, "applied");
+    let [copy, kept] = drafts(&mut peer, &project);
+    fs::write(working(&kept).join("notes"), "mine").unwrap();
+    fs::write(working(&copy).join("text"), "applied").unwrap();
+    let point = integrate(&mut peer, &project, &copy["id"], "text");
+    fs::write(book.join("later"), "unrelated").unwrap();
+    let other = removal::review(&mut peer, &project, &kept["id"]);
+    let discard = removal::confirm(&mut peer, &other);
+    assert_eq!(discard["discard"], true, "{discard}");
+    let decision = removal::review(&mut peer, &project, &copy["id"]);
     let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch(
         "CREATE TRIGGER pause BEFORE UPDATE OF setup ON project_copies
          WHEN json_extract(new.setup,'$')='removed' BEGIN SELECT RAISE(ABORT,'hold'); END;",
     )
     .unwrap();
-    choose(&mut peer, "forever", "one-day");
-    let root = lever.state.join("copies");
-    wait_until("erasure before settlement", || {
-        fs::read_dir(&root).unwrap().next().is_none()
-    });
+    assert_eq!(removal::confirm(&mut peer, &decision)["reply"], "error");
+    assert!(!working(&copy).exists());
     lever.kill_and_wait();
-    assert!(
-        db.query_row("SELECT setup->>'$.removing.automatic' FROM project_copies", [], |r| {
-            r.get::<_, bool>(0)
-        })
-        .unwrap()
-    );
     db.execute_batch("DROP TRIGGER pause").unwrap();
     let mut restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&restarted.person);
     wait_removed(&restarted, &copy["id"]);
-    assert_eq!(storage(&mut peer)["bytes"], 0);
+    assert_eq!(removal::confirm(&mut peer, &discard)["reply"], "error");
+    let total = storage(&mut peer);
+    assert_eq!(total["copies"], 1);
+    assert_eq!(total["removing"], 0);
+    assert_eq!(total["bytes"], allocated(&restarted.state.join("copies")));
     restarted.kill_and_wait();
     let again = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&again.person);
-    assert!(listed(&mut peer, &project).is_empty());
+    assert_eq!(storage(&mut peer), total);
+    let copies = listed(&mut peer, &project);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0]["copy"]["id"], kept["id"]);
     let history = ask_lever(
         &mut peer,
         json!({"op":"integrate-copies","project":project,"action":{"type":"history"}}),
     );
     assert_eq!(history["receipts"][0]["point"], point, "{history}");
-    assert_eq!(fs::read(book.join("original")).unwrap(), b"untouched");
-    assert_eq!(fs::read(book.join("applied")).unwrap(), b"applied");
-    assert_eq!(storage(&mut peer)["bytes"], allocated(&root));
+    assert_eq!(fs::read(book.join("text")).unwrap(), b"applied");
+    let result = ask_lever(
+        &mut peer,
+        json!({"op":"integrate-copies","project":project,"action":{"type":"review","point":point}}),
+    );
+    assert_eq!(result["current"], true, "{result}");
+    let undo = json!({"type":"recover","point":point,"preview":result["recovery"]["digest"]});
+    let done = ask_lever(
+        &mut peer,
+        json!({"op":"integrate-copies","project":project,"action":undo}),
+    );
+    assert_eq!(done["state"], "recovered", "{done}");
+    assert_eq!(fs::read(book.join("text")).unwrap(), b"start");
+    assert_eq!(fs::read(book.join("later")).unwrap(), b"unrelated");
+    assert_eq!(fs::read(working(&kept).join("notes")).unwrap(), b"mine");
 }

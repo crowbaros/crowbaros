@@ -1912,7 +1912,7 @@ fn copy_edits(kit: &mut Kit, original: Option<&str>) -> RecoveryJob {
 }
 
 #[test]
-fn selective_undo_locates_a_displaced_edit_when_a_copy_expires_before_take_back() {
+fn selective_undo_locates_a_displaced_edit_when_a_recovery_point_expires_before_take_back() {
     let mut kit = Kit::new();
     let mut job = copy_edits(&mut kit, Some("original"));
     let Recovery::Preview(seen) = job.clone().run().unwrap() else {

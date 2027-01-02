@@ -550,10 +550,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   clear a missing folder. You can still read a thread whose copy was
   removed. Start a new thread in the project to continue.
 
-  **Lever Settings → General → Project copies** shows total disk use.
-  To remove fully integrated copies after a delay, choose
-  [how long to keep them](../README.md#copy-storage-set-copy-retention).
-  The default is **Forever**.
+  Even fully integrated copies stay until you remove them. Save any ignored
+  files or build output you need before confirming. Choose **Refresh** in
+  **Lever Settings → General → Project copies** to [check total disk use](../README.md#copy-storage).
 - **Starting choices.** When exactly one project matches, a fresh thread
   uses its [saved choices](../README.md#set-project-start) before the
   defaults in Lever Settings. Explicit `--harness`, `--model` and

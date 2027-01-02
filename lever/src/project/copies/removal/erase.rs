@@ -149,7 +149,7 @@ impl<'a> Staged<'a> {
             };
             let measured = measure(self.copy, &dir, &path, until, inventory, check, None)?;
             let seal = self.removal.seal.strip_prefix(PREPARED).unwrap_or(&self.removal.seal);
-            if measured.seal != seal || self.removal.automatic && measured.work != super::CopyWork::Clean {
+            if measured.seal != seal {
                 return Err(failure(CHANGED));
             }
             if !saved {
@@ -171,23 +171,12 @@ impl<'a> Staged<'a> {
         Ok(())
     }
 
-    fn erase<G>(self, hold_result: &impl Fn() -> Option<G>) -> Result<Outcome> {
+    fn erase(self) -> Result<Outcome> {
         let saved = Saved::read(&self.parent, self.removal)?.ok_or_else(|| failure(CHANGED))?;
         let name = format!(".discard-{}", self.removal.nonce);
         if !self.erasing {
             self.directory()?;
-            let permission = if self.removal.automatic {
-                let Some(guard) = hold_result() else {
-                    drop(saved);
-                    self.restore()?;
-                    return Ok(Outcome::Kept(failure(CHANGED)));
-                };
-                Some(guard)
-            } else {
-                None
-            };
             rename(&self.parent, &self.name, &name)?;
-            drop(permission);
         }
         let dir = root(&self.parent, &name, self.copy)?.ok_or_else(|| failure(CHANGED))?;
         empty(&dir, Path::new(""), &saved)?;
@@ -199,31 +188,14 @@ impl<'a> Staged<'a> {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn remove(approved: &[Approved]) -> Vec<Outcome> {
-    remove_if_applied(approved, &[], || None::<()>)
-}
-
-pub(crate) fn remove_if_applied<G>(
-    approved: &[Approved],
-    harnesses: &[(u32, u64)],
-    hold_result: impl Fn() -> Option<G>,
-) -> Vec<Outcome> {
+pub(crate) fn remove(approved: &[Approved], harnesses: &[(u32, u64)]) -> Vec<Outcome> {
     let staged: Vec<_> = approved.iter().map(Staged::open).collect();
-    let check = Check::new(approved.iter().any(|item| item.removal.automatic), harnesses);
-    let checked = staged
-        .iter()
-        .try_for_each(|step| match step {
-            Ok(Some(folder)) => folder.check(&check),
-            Ok(None) => Ok(()),
-            Err(error) => Err(error.clone()),
-        })
-        .and_then(|()| {
-            if approved.len() != 1 && approved.iter().any(|item| item.removal.automatic) {
-                return Err(failure(CHANGED));
-            }
-            Ok(())
-        });
+    let check = Check::new(harnesses);
+    let checked = staged.iter().try_for_each(|step| match step {
+        Ok(Some(folder)) => folder.check(&check),
+        Ok(None) => Ok(()),
+        Err(error) => Err(error.clone()),
+    });
     staged
         .into_iter()
         .map(|step| match step {
@@ -238,7 +210,7 @@ pub(crate) fn remove_if_applied<G>(
                         Err(_) => Outcome::Interrupted,
                     };
                 }
-                folder.erase(&hold_result).unwrap_or(Outcome::Interrupted)
+                folder.erase().unwrap_or(Outcome::Interrupted)
             }
         })
         .collect()
@@ -248,7 +220,7 @@ pub(crate) fn remove_if_applied<G>(
 mod tests {
     use super::*;
     use crate::project::copies::tests::Fixture;
-    use crate::project::copies::tests::removal::{approved, made};
+    use crate::project::copies::tests::removal::{approved, made, remove};
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
@@ -262,7 +234,7 @@ mod tests {
         let entries = approved(&[&copy]);
         let item = &entries[0];
         let staged = Staged::open(item).unwrap().unwrap();
-        staged.check(&Check::new(false, &[])).unwrap();
+        staged.check(&Check::new(&[])).unwrap();
         let name = format!(".discard-{}", item.removal.nonce);
         rename(&staged.parent, &staged.name, &name).unwrap();
         let hidden = path.with_file_name(name);
@@ -271,59 +243,8 @@ mod tests {
     }
 
     #[test]
-    fn automatic_removal_needs_fresh_evidence_until_erasure_begins() {
-        let fixture = Fixture::repository();
-        let copy = made(&fixture);
-        let path = Path::new(&copy.working.path);
-        let mut entries = approved(&[&copy]);
-        entries[0].removal.automatic = true;
-        let staged = Staged::open(&entries[0]).unwrap().unwrap();
-        staged.check(&Check::new(true, &[])).unwrap();
-        assert!(!path.exists());
-        assert!(matches!(remove(&entries).as_slice(), [Outcome::Kept(_)]));
-        assert!(path.join("page").exists());
-        assert!(matches!(
-            remove_if_applied(&entries, &[], || None::<()>).as_slice(),
-            [Outcome::Kept(_)]
-        ));
-        assert!(path.join("page").exists());
-        let recovery = std::sync::Mutex::new(());
-        assert!(matches!(
-            remove_if_applied(&entries, &[], || recovery.try_lock().ok()).as_slice(),
-            [Outcome::Removed]
-        ));
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn retention_permission_covers_the_rename_and_ends_before_unlinking() {
-        struct Permission<'a>(&'a Path);
-        impl Drop for Permission<'_> {
-            fn drop(&mut self) {
-                assert_eq!(fs::read(self.0.join("page")).unwrap(), b"original");
-            }
-        }
-        let fixture = Fixture::repository();
-        let copy = made(&fixture);
-        let mut entries = approved(&[&copy]);
-        entries[0].removal.automatic = true;
-        let path = Path::new(&copy.working.path);
-        let nonce = &entries[0].removal.nonce;
-        let erasing = path.with_file_name(format!(".discard-{nonce}"));
-        let result = remove_if_applied(&entries, &[], || {
-            assert!(path.with_file_name(format!(".review-{nonce}")).join("page").exists());
-            assert!(path.with_file_name(format!(".approved-{nonce}")).is_file());
-            assert!(!erasing.exists());
-            Some(Permission(&erasing))
-        });
-        assert!(matches!(result.as_slice(), [Outcome::Removed]));
-        assert!(!erasing.exists());
-    }
-
-    #[test]
-    fn after_erasure_begins_an_automatic_removal_resumes_only_the_approved_inventory() {
-        let (_fixture, mut entries, hidden) = interrupted();
-        entries[0].removal.automatic = true;
+    fn after_erasure_begins_a_removal_resumes_only_the_approved_inventory() {
+        let (_fixture, entries, hidden) = interrupted();
         fs::write(hidden.join("later"), "not approved").unwrap();
         assert!(matches!(remove(&entries).as_slice(), [Outcome::Interrupted]));
         assert_eq!(fs::read(hidden.join("later")).unwrap(), b"not approved");
@@ -373,7 +294,7 @@ mod tests {
             let copy = made(&fixture);
             let entries = approved(&[&copy]);
             let job = Staged::open(&entries[0]).unwrap().unwrap();
-            job.check(&Check::new(false, &[])).unwrap();
+            job.check(&Check::new(&[])).unwrap();
             let name = format!(".{step}-{}", job.removal.nonce);
             if step == "discard" {
                 rename(&job.parent, &job.name, &name).unwrap();

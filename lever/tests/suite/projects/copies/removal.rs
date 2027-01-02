@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn review(peer: &mut UnixStream, project: &Value, id: &Value) -> Value {
+pub(crate) fn review(peer: &mut UnixStream, project: &Value, id: &Value) -> Value {
     let request = json!({"op":"review-copies","type":"copy","project":project,"id":id});
     let reply = ask_lever(peer, request);
     assert_eq!(reply["reply"], "copy-review", "{reply}");
@@ -9,11 +9,19 @@ pub(super) fn review(peer: &mut UnixStream, project: &Value, id: &Value) -> Valu
     reply
 }
 
-pub(super) fn confirm(peer: &mut UnixStream, review: &Value) -> Value {
+pub(crate) fn confirm(peer: &mut UnixStream, review: &Value) -> Value {
     ask_lever(
         peer,
         json!({"op":"remove-copies","confirmation":review["confirmation"]}),
     )
+}
+
+pub(crate) fn remove_clean(peer: &mut UnixStream, project: &Value, id: &Value) {
+    let decision = review(peer, project, id);
+    assert_eq!(decision["copies"][0]["work"], "clean", "{decision}");
+    let result = confirm(peer, &decision);
+    assert_eq!(result["reply"], "copies-removed", "{result}");
+    assert_eq!(result["copies"], json!([id]));
 }
 
 #[test]

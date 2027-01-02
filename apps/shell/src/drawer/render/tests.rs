@@ -1090,7 +1090,6 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     let acp = make_inst("custom-acp", HarnessKind::Acp, "Custom ACP");
     state.apply(
         AgentEvent::Instances(InstancesSnapshot {
-            copy_retention: Default::default(),
             project_delegation: vec![],
             delegation: Default::default(),
             instances: vec![claude.clone(), opencode.clone(), acp.clone()],
@@ -1231,7 +1230,6 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     new_thread_state.set_connected_for_test(true);
     new_thread_state.apply(
         AgentEvent::Instances(InstancesSnapshot {
-            copy_retention: Default::default(),
             project_delegation: vec![],
             delegation: Default::default(),
             instances: vec![
@@ -6901,14 +6899,35 @@ fn a_side_or_assignment_with_a_missing_harness_offers_only_possible_recovery(cx:
         win.simulate_resize(size(px(360.), px(540.)));
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
         win.simulate_input("Keep this note");
-        for (status, action, hint) in [
-            ("Work (Off)", "Lever Settings", "Turn on this harness in Lever Settings"),
+        let invalid = parse_agent_event(&json!({
+            "event":"instances","instances":[],"settings_error":"Invalid field"
+        }))
+        .unwrap();
+        let AgentEvent::Instances(mut removed) = picker_instances(false) else {
+            unreachable!()
+        };
+        removed.instances.retain(|inst| inst.config.id == "target");
+        for (event, status, action, hint) in [
             (
+                invalid,
+                "Settings file error",
+                "Lever Settings",
+                "Lever couldn’t read its settings file",
+            ),
+            (
+                picker_instances(false),
+                "Work (Off)",
+                "Lever Settings",
+                "Turn on this harness in Lever Settings",
+            ),
+            (
+                AgentEvent::Instances(removed),
                 "Work (Removed)",
                 "New thread",
                 "This harness was removed. Start a new thread",
             ),
         ] {
+            projects::deliver_event(&view, win, event);
             win.simulate_keystrokes("enter");
             win.update(gpui::Window::simulate_next_frame);
             win.run_until_parked();
@@ -6944,16 +6963,14 @@ fn a_side_or_assignment_with_a_missing_harness_offers_only_possible_recovery(cx:
                     .iter()
                     .any(|(id, _, _)| id == "picker" || id == "mode")
             }));
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(action) && n.description() == Some(hint))
+            );
             if action == "Lever Settings" {
                 focus_button(win, action);
                 assert_settings_opens_once(&model, win, "enter");
-                model.update(win, |m, _| {
-                    let AgentEvent::Instances(mut instances) = picker_instances(false) else {
-                        unreachable!()
-                    };
-                    instances.instances.retain(|inst| inst.config.id == "target");
-                    m.agent.handle_event(AgentEvent::Instances(instances));
-                });
                 win.update(|w, cx| {
                     w.focus(&view.read(cx).input.focus_handle(cx), cx);
                     w.refresh();

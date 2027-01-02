@@ -1,6 +1,6 @@
 mod integration;
-mod removal;
-pub(crate) mod retention;
+pub(crate) mod removal;
+pub(crate) mod storage;
 
 use super::folders::open;
 use crate::common::*;

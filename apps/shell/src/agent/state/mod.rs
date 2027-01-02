@@ -36,6 +36,7 @@ struct ThreadCommands {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum InstanceUnusable {
     NoInstanceOn,
+    SettingsFile,
     Off { name: String },
     Removed { name: String },
     NotInstalled { name: String },
@@ -76,6 +77,7 @@ impl InstanceUnusable {
         match self {
             Self::Removed { .. } => "This harness was removed. Start a new thread",
             Self::NoInstanceOn | Self::Off { .. } => "Turn on this harness in Lever Settings",
+            Self::SettingsFile => "Lever couldn’t read its settings file",
             Self::CheckingSignIn { .. } => "Checking sign-in…",
             Self::SignInUnknown { .. } => "Choose Check harnesses in Lever Settings",
             Self::NotSignedIn { .. } => "Sign in to this harness",
@@ -89,6 +91,7 @@ impl InstanceUnusable {
     pub(crate) fn badge_tag(&self) -> &'static str {
         match self {
             Self::NoInstanceOn => "No harness",
+            Self::SettingsFile => "Settings file error",
             Self::Off { .. } => "Off",
             Self::Removed { .. } => "Removed",
             Self::NotInstalled { .. } => "Not installed",
@@ -103,7 +106,7 @@ impl InstanceUnusable {
     /// Label shown on the muted composer harness chip.
     pub(crate) fn chip_label(&self) -> String {
         match self {
-            Self::NoInstanceOn => "No harness".into(),
+            Self::NoInstanceOn | Self::SettingsFile => self.badge_tag().into(),
             Self::Off { name }
             | Self::Removed { name }
             | Self::NotInstalled { name }
@@ -119,6 +122,7 @@ impl InstanceUnusable {
     pub(crate) fn placeholder(&self, has_other_enabled: bool) -> String {
         match self {
             Self::NoInstanceOn => "No harness is on — open Lever Settings".into(),
+            Self::SettingsFile => self.fixed_harness_hint().into(),
             Self::Off { name } => format!("{name} is off — pick another harness below to continue"),
             Self::Removed { name } => format!("{name} was removed — pick another harness below to continue"),
             Self::NotInstalled { name } if has_other_enabled => {
@@ -1088,7 +1092,11 @@ impl AgentState {
             return None;
         }
         if self.no_harness {
-            return Some(InstanceUnusable::NoInstanceOn);
+            return Some(if self.settings_error.is_some() {
+                InstanceUnusable::SettingsFile
+            } else {
+                InstanceUnusable::NoInstanceOn
+            });
         }
         let target_id = self.active_instance()?;
         if self.instances.unknown(target_id)
@@ -1554,6 +1562,24 @@ impl AgentState {
         };
     }
 
+    fn no_harness_refusal(&self) -> String {
+        match self.harness_settings_error() {
+            Some(problem) => format!("{problem}. Open Lever Settings for details."),
+            None => "Draft not sent. Turn on a harness in Lever Settings.".into(),
+        }
+    }
+
+    fn update_harness_availability(&mut self, no_harness: bool, settings_error: Option<String>) {
+        if self.no_harness
+            && (!no_harness || self.settings_error.is_some() != settings_error.is_some())
+            && self.error == Some(self.no_harness_refusal())
+        {
+            self.error = self.draft_folder_error().map(str::to_owned);
+        }
+        self.no_harness = no_harness;
+        self.settings_error = settings_error;
+    }
+
     /// Takes Lever's status: its version, whether a harness has started, the
     /// enabled harness instances, the free hosted Models, whether Models were
     /// chosen, the new-thread defaults, the default mode, and any settings
@@ -1583,8 +1609,7 @@ impl AgentState {
         self.enabled_instance_ids = status.harness_ids;
         changed |= self.instances.update_sign_in(status.sign_in);
         self.models_chosen = status.models_chosen;
-        self.no_harness = no_harness;
-        self.settings_error = status.settings_error;
+        self.update_harness_availability(no_harness, status.settings_error);
         changed |= self.apply_new_thread_defaults(&status.new_thread, &status.last_pick, status.default_mode);
         self.reset_catalog_for_instance_switch(prev_active);
         if free_changed || harness_came_up {
@@ -1878,8 +1903,8 @@ impl AgentState {
             ) {
                 return Some(reason.placeholder(false));
             }
-            if reason == InstanceUnusable::NoInstanceOn {
-                return Some("Draft not sent. Turn on a harness in Lever Settings.".into());
+            if self.no_harness {
+                return Some(self.no_harness_refusal());
             }
             return Some(format!(
                 "{}. Choose another harness or check Project settings.",
@@ -2216,6 +2241,10 @@ impl AgentState {
 
     pub(crate) fn no_harness(&self) -> bool {
         self.no_harness
+    }
+
+    pub(crate) fn harness_settings_error(&self) -> Option<&'static str> {
+        (self.no_harness && self.settings_error.is_some()).then(|| InstanceUnusable::SettingsFile.fixed_harness_hint())
     }
 
     pub(crate) fn accepts_attachments(&self, thread: &str) -> bool {

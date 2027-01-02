@@ -451,6 +451,32 @@ fn a_matching_instance_update_keeps_the_model_source_known_at_startup(cx: &mut T
 }
 
 #[gpui::test]
+fn an_unreadable_settings_file_explains_why_setup_cannot_start(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = before_first_model(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 320., false, cx));
+    win.simulate_resize(size(px(320.), px(720.)));
+    let title = "Lever couldn’t read its settings file";
+    deliver(
+        &view,
+        win,
+        json!({"reply":"status","version":"test","harnesses":[],"settings_error":"Invalid field"}),
+    );
+    assert!(has(win, Role::Heading, title));
+    assert!(has(win, Role::Button, "Open Lever Settings"));
+    model.read_with(win, |m, _| {
+        assert!(m.agent.state().needs_first_run_card());
+        assert_eq!(m.agent.not_ready().unwrap().why, title);
+        assert_eq!(m.agent.render_snapshot().send_blocker(), Some(title));
+    });
+    deliver(&view, win, json!({"event":"instances","instances":[]}));
+    assert!(!has(win, Role::Heading, title));
+    assert!(has(win, Role::Heading, "No harness is on"));
+    assert!(has(win, Role::Button, "Open Lever Settings"));
+}
+
+#[gpui::test]
 fn the_first_run_card_waits_for_sign_in_before_suggesting_setup(cx: &mut TestAppContext) {
     bind(cx);
     let model = before_first_model(cx);

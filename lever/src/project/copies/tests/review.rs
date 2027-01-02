@@ -312,8 +312,8 @@ fn neither_the_message_nor_the_tree_alone_proves_lever_made_a_filtered_commit() 
 
 #[test]
 fn removing_a_returning_reviewers_copy_counts_only_the_work_it_keeps_alone() {
-    use super::removal::{approved, work};
-    use crate::project::copies::removal::{Outcome, remove};
+    use super::removal::{approved, remove, work};
+    use crate::project::copies::removal::Outcome;
 
     let review = Review::new();
     let updated = review.update(|| Ok(()), true).unwrap();

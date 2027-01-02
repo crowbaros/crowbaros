@@ -591,7 +591,7 @@ impl InstanceCoordinator {
 /// Generic surface-safe settings error message (never discloses the person's
 /// home path on the surface socket).
 pub(super) const SURFACE_SETTINGS_ERROR: &str =
-    "Lever's harness settings file could not be read; keeping last good settings.";
+    "Lever could not read its settings file. Open Lever Settings for details.";
 
 /// Strips person-private fields (`program`, `config_dir`, `args`, `env`,
 /// `sensitive_env`, `watch_paths`, `signed_in_as`, `state_detail`,
@@ -602,7 +602,6 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
     snapshot.settings_path = None;
     snapshot.delegation = Default::default();
     snapshot.project_delegation.clear();
-    snapshot.copy_retention = Default::default();
     if snapshot.settings_error.is_some() {
         snapshot.settings_error = Some(SURFACE_SETTINGS_ERROR.to_string());
     }
@@ -657,10 +656,6 @@ impl Service {
         self.capabilities().capability_broadcast_if_changed()
     }
 
-    pub(super) fn copy_removal_check(&self) -> settings::CopyRemovalCheck {
-        self.instances.settings.copy_removal_check()
-    }
-
     pub(super) fn settings_file_unchanged(&self) -> bool {
         !self.instances.provider_keys.writing() && self.instances.settings.backing_file_unchanged()
     }
@@ -681,10 +676,6 @@ impl Service {
     /// Pollable `inotify` descriptor watching `~/.config/crowbaros/lever.json`.
     pub fn settings_watcher_fd(&self) -> Option<RawFd> {
         self.instances.settings.watcher_fd()
-    }
-
-    pub(super) fn settings_reload_pending(&self) -> bool {
-        self.instances.settings.reload_pending()
     }
 
     /// Pollable self-pipe descriptor woken when a background instance probe finishes.

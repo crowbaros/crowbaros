@@ -25,7 +25,7 @@ use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{LimitedSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
-use crate::project::copies::removal::{Approved, Inspection, Outcome, Plan, Recovery};
+use crate::project::copies::removal::{Approved, Outcome, Plan, Recovery};
 use crate::project::copies::version::StartingPaths;
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
@@ -334,6 +334,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn removal_plan(&self, target: ReviewCopies, caller: Option<&str>) -> Result<Plan, ProjectError> {
         self.store.removal_plan(target, caller)
+    }
+
+    pub(super) fn selected_for_return(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        self.store.selected_for_return(copy)
     }
 
     pub(super) fn version_plan(&self, parent: &str, task: &str, revised: Option<u64>) -> Result<Plan, ProjectError> {
@@ -2906,10 +2910,6 @@ impl<'a> Recorder<'a> {
         seals: &[String],
     ) -> Result<Vec<Approved>, ProjectError> {
         self.store.begin_removal(plan, caller, seals)
-    }
-
-    pub(super) fn begin_retention(&self, plan: &Plan, inspection: &Inspection) -> Result<Vec<Approved>, ProjectError> {
-        self.store.begin_retention(plan, inspection)
     }
 
     pub(super) fn save_versions(

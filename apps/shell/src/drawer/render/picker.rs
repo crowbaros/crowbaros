@@ -671,7 +671,7 @@ impl AgentSurface {
                     |p| crowbar_protocol::lever::project_settings_page(&p.id),
                 )),
             };
-            if unusable == agent::InstanceUnusable::NoInstanceOn {
+            if state.no_harness() {
                 return div().flex_1().min_w_0().flex().items_center().child(
                     self.composer_link(
                         "open-lever-settings",

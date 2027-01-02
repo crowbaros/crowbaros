@@ -316,6 +316,15 @@ impl AgentSurface {
     }
 }
 
+fn settings_notice(state: &agent::AgentState) -> Option<(&'static str, String)> {
+    state.harness_settings_error().map(|title| {
+        (
+            title,
+            "Harnesses are off. Open Lever Settings to see what needs fixing.".into(),
+        )
+    })
+}
+
 fn empty_thread_notice(state: &agent::AgentState) -> Option<(&'static str, String)> {
     if !state.configured() || !state.connected() {
         Some((
@@ -327,6 +336,8 @@ fn empty_thread_notice(state: &agent::AgentState) -> Option<(&'static str, Strin
             "Ask in Side",
             "The parent keeps working. Side starts with its access and can work in the same folder. To bring an answer back, select the part you want and choose Add to conversation.".into(),
         ))
+    } else if let Some(notice) = settings_notice(state) {
+        Some(notice)
     } else if state.no_harness() {
         Some((
             "No harness is on",
@@ -920,7 +931,9 @@ impl Render for AgentSurface {
         } else if needs_choice {
             let sign_in = state.no_harness_signed_in();
             let unknown = state.sign_in_unknown();
-            let (title, says) = if state.no_harness() {
+            let (title, says) = if let Some(notice) = settings_notice(state) {
+                notice
+            } else if state.no_harness() {
                 (
                     "No harness is on",
                     "Switch a harness on in Lever Settings to start a thread.".to_owned(),
@@ -974,6 +987,10 @@ impl Render for AgentSurface {
                         .gap(px(8.))
                         .child(
                             div()
+                                .id("setup-introduction")
+                                .role(Role::Heading)
+                                .aria_label(title)
+                                .aria_description(says.clone())
                                 .text_size(p.interface.px(style::HEADING))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text))

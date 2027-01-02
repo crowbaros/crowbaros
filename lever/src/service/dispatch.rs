@@ -490,7 +490,6 @@ impl Service {
                 | ClientRequest::ProjectCopies(_)
                 | ClientRequest::IntegrateCopies(_)
                 | ClientRequest::CopyStorage
-                | ClientRequest::SetCopyRetention(_)
                 | ClientRequest::ReviewCopies(_)
                 | ClientRequest::Versions(_)
                 | ClientRequest::RemoveCopies(_)
@@ -837,7 +836,6 @@ impl Service {
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
             ClientRequest::IntegrateCopies(request) => self.integrate_copies(peer_id, is_person, request),
             ClientRequest::CopyStorage => self.copy_storage(peer_id),
-            ClientRequest::SetCopyRetention(request) => self.handle_set_copy_retention(request),
             ClientRequest::ReviewCopies(request) => self.review_copies(peer_id, request, None),
             ClientRequest::Versions(request) => self.versions(peer_id, request),
             ClientRequest::RemoveCopies(request) => self.confirm_copy_removal(peer_id, &request.confirmation, log),
@@ -1153,7 +1151,6 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "set-project-delegation"
         | "set-project-start"
         | "copy-storage"
-        | "set-copy-retention"
         | "set-delegation"
         | "set-title-model"
         | "thread-image-status"

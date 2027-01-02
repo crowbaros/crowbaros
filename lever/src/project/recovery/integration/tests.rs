@@ -7,7 +7,6 @@ mod layout;
 mod partial;
 mod protection;
 mod remount;
-mod retention;
 mod safeguards;
 
 use super::*;

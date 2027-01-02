@@ -7,7 +7,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 83;
+pub(super) const SCHEMA_VERSION: u32 = 84;
 
 /// How a subagent that worked when Lever ended is recorded: as stopped where
 /// the person had asked for a Stop, and as interrupted otherwise.
@@ -1017,6 +1017,7 @@ CREATE INDEX IF NOT EXISTS subagents_by_seq ON subagents(thread_id, seq) WHERE s
 CREATE INDEX IF NOT EXISTS steers_by_seq ON steers(thread_id, seq) WHERE seq > 0;
 CREATE INDEX IF NOT EXISTS notes_by_seq ON notes(thread_id, activity_seq) WHERE activity_seq > 0;
 CREATE INDEX IF NOT EXISTS threads_by_session ON threads(harness_session_id);
+CREATE INDEX IF NOT EXISTS pending_delegates ON queued(seq) WHERE delegate IS NOT NULL AND state IN ('queued','steering','confirming');
 CREATE INDEX IF NOT EXISTS pending_waits ON waits(thread_id) WHERE pending IS NOT NULL AND held IS NULL;
 CREATE INDEX IF NOT EXISTS input_turns_by_task ON task_input_turns(task);
 CREATE INDEX IF NOT EXISTS tasks_by_copy ON tasks(copy->>'$.copy_id') WHERE copy IS NOT NULL;

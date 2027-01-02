@@ -66,7 +66,6 @@ pub(crate) enum Dropdown {
     TitlesModel,
     GeneralSurface,
     GeneralWidth,
-    CopyRetention,
 }
 
 const ACTION_SAVING: &str = "Wait for the action to finish saving.";
@@ -113,7 +112,6 @@ impl Dropdown {
             Self::TitlesModel => "titles-model-select",
             Self::GeneralSurface => "general-surface-select",
             Self::GeneralWidth => "general-width-select",
-            Self::CopyRetention => "copy-retention-select",
         };
         key.into()
     }
@@ -431,12 +429,6 @@ impl LeverSettingsView {
                             LiveEvent::Instances(snapshot) => {
                                 if this.state.snapshot() != snapshot.as_ref() {
                                     this.projects.invalidate();
-                                }
-                                if this.open_dropdown == Some(Dropdown::CopyRetention)
-                                    && (snapshot.settings_error.is_some()
-                                        || snapshot.copy_retention != this.state.snapshot().copy_retention)
-                                {
-                                    this.open_dropdown = None;
                                 }
                                 let diff = this.state.apply_snapshot(*snapshot);
                                 if diff.selected_offer_stale && this.state.page != PageId::Projects {

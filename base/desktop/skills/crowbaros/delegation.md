@@ -320,9 +320,8 @@ committed, and what changed inside another repository in the copy.
 `git diff lever-start` alone shows files that Git never tracked as deleted.
 Without Git use the same copy comparison. Never delete a file here only because a copy lacks it.
 Tell the person what you brought over and what is still only in a copy.
-By default, copies stay on disk at `copy_path`. The person can set a period
-to keep fully integrated copies in Lever Settings. Only when the person
-asks to remove one, call `remove_task_copies` with its `task` from this
+Copies stay on disk at `copy_path` even after integration. Only when the
+person asks to remove one, call `remove_task_copies` with its `task` from this
 thread’s receipt. For all the copies in one group, give its `group` instead.
 Lever asks the person to confirm and asks separately about unique work.
 Never delete the folders yourself. A thread with `copy_removed` stays
