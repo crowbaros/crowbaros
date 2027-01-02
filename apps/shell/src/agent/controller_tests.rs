@@ -4507,7 +4507,6 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
     );
 
     let inst_effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![
@@ -4687,7 +4686,6 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![make_inst("opencode", "OpenCode"), make_inst("work", "Work")],
@@ -4767,7 +4765,6 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_intent(AgentIntent::PickerOpened);
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![make_inst("opencode", vec![]), make_inst("second", vec![])],
@@ -4800,7 +4797,6 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
     assert!(ctrl.state().has_instance_offer("second"));
 
     let effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![
@@ -4969,7 +4965,6 @@ fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![a.clone(), b.clone()],
@@ -5065,7 +5060,6 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
         resume_error: None,
     });
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![
@@ -5180,7 +5174,6 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
     assert!(ctrl.state().list_view());
 
     let effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![HarnessInstanceStatus {
@@ -5225,7 +5218,6 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
     );
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![HarnessInstanceStatus {
@@ -5305,7 +5297,6 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![make_inst("a", true), make_inst("b", true)],
@@ -5339,7 +5330,6 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
     assert_eq!(ctrl.state().pending_effort(), Some("high"));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![make_inst("a", true), make_inst("b", false)],
@@ -5397,7 +5387,6 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_intent(AgentIntent::PickerOpened);
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![make_inst("a"), make_inst("b")],
@@ -5477,7 +5466,6 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
     let _ = ctrl.handle_intent(AgentIntent::PickerOpened);
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![make_inst("a", true, vec![]), make_inst("b", true, vec![])],
@@ -5497,7 +5485,6 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
     assert_eq!(ctrl.state().last_model(), Some("a/pinned"));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![make_inst("a", false, vec![]), make_inst("b", true, vec![])],
@@ -5541,7 +5528,6 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
     assert!(ctrl.state().has_instance_offer("b"));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![make_inst("a", false, vec![]), make_inst("b", true, vec!["--new"])],
@@ -8658,7 +8644,6 @@ fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_
     }));
 
     let effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![
@@ -8777,7 +8762,6 @@ fn new_thread_sent_sets_session_instance_so_cancel_move_works() {
 
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![
@@ -8874,7 +8858,6 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![
@@ -9045,7 +9028,6 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![

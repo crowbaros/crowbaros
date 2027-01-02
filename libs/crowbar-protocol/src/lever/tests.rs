@@ -11,6 +11,18 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[test]
+fn copy_storage_reports_usage_without_accepting_a_removal_schedule() {
+    let change = json!({"op": "set-copy-retention", "expected": "forever", "retention": "seven-days"});
+    assert!(serde_json::from_value::<ClientRequest>(change).is_err());
+    let usage = json!({
+        "reply": "copy-storage", "bytes": 65536, "copies": 2, "prepared": 1,
+        "review_updates": 0, "removing": 1, "incomplete": true
+    });
+    let message = serde_json::from_value::<ServerMessage>(usage.clone()).unwrap();
+    assert_eq!(serde_json::to_value(message).unwrap(), usage);
+}
+
+#[test]
 fn the_copy_review_counts_commands_and_other_tools() {
     assert_eq!(integration_effects(0), None);
     assert_eq!(
@@ -832,7 +844,6 @@ fn harness_instance_requests_replies_and_events_roundtrip() {
     );
 
     let snap = InstancesSnapshot {
-        copy_retention: CopyRetention::SevenDays,
         project_delegation: vec![],
         delegation: Default::default(),
         instances: vec![HarnessInstanceStatus {

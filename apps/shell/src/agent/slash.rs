@@ -2040,7 +2040,6 @@ mod tests {
         state.set_thread_instance_for_test(Some("opencode".into()));
         state.apply(
             AgentEvent::Instances(InstancesSnapshot {
-                copy_retention: Default::default(),
                 project_delegation: vec![],
                 delegation: Default::default(),
                 instances: vec![

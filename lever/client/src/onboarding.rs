@@ -908,7 +908,6 @@ mod tests {
     #[test]
     fn resolve_login_instance_finds_explicit_claude_or_falls_back_to_opencode() {
         let snap = InstancesSnapshot {
-            copy_retention: Default::default(),
             project_delegation: vec![],
             delegation: Default::default(),
             instances: vec![

@@ -1556,7 +1556,6 @@ pub(super) fn instances_for(active: Option<&str>) -> AgentEvent {
         instances.push(instance("codex", HarnessKind::Codex, "Codex", "#49D7E8", true));
     }
     AgentEvent::Instances(InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         delegation: Default::default(),
         instances,

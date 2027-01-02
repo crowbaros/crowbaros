@@ -11,14 +11,14 @@ use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
     AccessChange, AccessChoice, AccessSource, AddedModel, AgentHomeReply, AgentHomeRequest, BackendReadiness,
     CapabilityAvailability, CapabilityBackend, CapabilityHarnessWire, CapabilityResolvedTarget, CapabilityStatus,
-    ClientRequest, CopyRetention, CopyStorage, DEFAULT_OPENCODE_PROGRAM, DefinitionChange, DefinitionContext,
-    DefinitionKind, DefinitionPath, DefinitionVersion, DelegationSettings, EffortInfo, Guidance, GuidanceTarget,
-    HarnessGuidance, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire,
-    InstanceAccess, InstanceModelsConfig, InstanceState, InstancesSnapshot, InstructionSource, InstructionState,
-    LastPick, ModelInfo, NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityRule,
-    ProjectCapabilityStatus, ProjectDelegation, ProjectInfo, ProjectScript, ProjectSetupTrust, ProjectSummary,
-    ProviderKeyStatus, ProviderKind, ProviderStatusWire, RepositoryGuidance, Route, RouteCandidate, SecretValue,
-    SessionInstructions, SetCopyRetention, StatusInfo, SwitchInfo, TitleModel, UpdateProject, resolve_image_route,
+    ClientRequest, CopyStorage, DEFAULT_OPENCODE_PROGRAM, DefinitionChange, DefinitionContext, DefinitionKind,
+    DefinitionPath, DefinitionVersion, DelegationSettings, EffortInfo, Guidance, GuidanceTarget, HarnessGuidance,
+    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire, InstanceAccess,
+    InstanceModelsConfig, InstanceState, InstancesSnapshot, InstructionSource, InstructionState, LastPick, ModelInfo,
+    NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation,
+    ProjectInfo, ProjectScript, ProjectSetupTrust, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire,
+    RepositoryGuidance, Route, RouteCandidate, SecretValue, SessionInstructions, StatusInfo, SwitchInfo, TitleModel,
+    UpdateProject, resolve_image_route,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -329,7 +329,7 @@ pub(crate) fn sample_actions(scene: &str) -> ProjectInfo {
 }
 
 pub(crate) struct GalleryBackend {
-    copies: std::sync::Mutex<CopyStorage>,
+    copies: CopyStorage,
     access: std::sync::Mutex<InstanceAccess>,
     capabilities: std::sync::Mutex<CapabilityStatus>,
     home: std::sync::Arc<std::sync::Mutex<GalleryHome>>,
@@ -418,19 +418,14 @@ impl GalleryBackend {
         }
         let recovery = scene == "copy-recovery";
         let backend = Self {
-            copies: std::sync::Mutex::new(CopyStorage {
-                retention: if recovery {
-                    CopyRetention::SevenDays
-                } else {
-                    CopyRetention::Forever
-                },
+            copies: CopyStorage {
                 bytes: 5 << 29,
                 copies: 6,
                 prepared: u64::from(recovery),
                 review_updates: u64::from(recovery),
                 removing: u64::from(recovery),
                 incomplete: recovery,
-            }),
+            },
             access: std::sync::Mutex::new(InstanceAccess {
                 mode: AccessChoice::AskFirst.mode().id(),
                 source: Some(AccessSource::User),
@@ -521,10 +516,7 @@ impl LeverBackend for GalleryBackend {
     }
 
     fn instances(&self) -> Result<InstancesSnapshot, BackendError> {
-        Ok(InstancesSnapshot {
-            copy_retention: self.copy_storage()?.retention,
-            ..sample_snapshot()
-        })
+        Ok(sample_snapshot())
     }
 
     fn check_instances(&self, _id: Option<&str>) -> Result<InstancesSnapshot, BackendError> {
@@ -688,23 +680,7 @@ impl LeverBackend for GalleryBackend {
     }
 
     fn copy_storage(&self) -> Result<CopyStorage, BackendError> {
-        Ok(self
-            .copies
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone())
-    }
-
-    fn set_copy_retention(&self, change: SetCopyRetention) -> Result<(), BackendError> {
-        let mut copies = self.copies.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if copies.retention != change.expected {
-            return Err(BackendError::Refused {
-                code: "refused".into(),
-                message: "Copy settings changed. Refresh and choose again.".into(),
-            });
-        }
-        copies.retention = change.retention;
-        Ok(())
+        Ok(self.copies.clone())
     }
 
     fn set_delegation(
@@ -995,7 +971,6 @@ fn sample_snapshot() -> InstancesSnapshot {
     let mut work_env = BTreeMap::new();
     work_env.insert("OPENAI_BASE_URL".into(), "https://models.example.org/v1".into());
     InstancesSnapshot {
-        copy_retention: Default::default(),
         project_delegation: vec![],
         instances: vec![
             HarnessInstanceStatus {
