@@ -283,6 +283,53 @@ fn a_field_name_matching_private_input_does_not_hide_the_assignment_card() {
 }
 
 #[test]
+fn context_that_becomes_private_before_the_group_is_saved_stays_with_the_parent() {
+    for (role, terminal) in [(true, false), (true, true), (false, false), (false, true)] {
+        let dir = TempDir::new();
+        let (mut svc, _, mut log, db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
+        let sample = "example-private-field";
+        let mut request = if terminal {
+            direct_group(&parent, "pending")
+        } else {
+            delegate(&auth, "pending", &json!({}))
+        };
+        let fields = if terminal {
+            &mut request
+        } else {
+            &mut request["arguments"]
+        };
+        fields["assignments"][1]["context"] = json!(sample);
+        if role {
+            svc.use_agent_home_for_test(dir.0.clone());
+            let edit = json!({"op":"agent-home","action":"edit","path":"global/roles/reviewer.md","text":"Check every number."});
+            assert_eq!(direct_reply(&mut svc, &mut log, &edit)["result"], "saved");
+            fields["assignments"][0]["role"] = json!("reviewer");
+        }
+        assert!(
+            svc.handle_request(22, terminal, !terminal, &request, &mut log)
+                .reply
+                .is_none()
+        );
+        let _input = supply_private_input(&dir, &mut svc, &mut log, &parent, &auth, &token, sample);
+        let refused = project_reply(&mut svc, &mut log, 22);
+        let message = if terminal { "message" } else { "text" };
+        assert!(
+            refused[message]
+                .as_str()
+                .is_some_and(|text| text.contains("private input")),
+            "role={role} terminal={terminal} {refused}"
+        );
+        assert!(!refused.to_string().contains(sample));
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM task_groups", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
 fn private_input_and_its_file_stay_out_of_briefs_context_and_messages() {
     let dir = TempDir::new();
     let (mut svc, _, mut log, db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);

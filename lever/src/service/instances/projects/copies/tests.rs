@@ -2847,6 +2847,7 @@ fn group(key: &str) -> DelegateGroup {
         team: None,
         team_offer: None,
         roles: Vec::new(),
+        submitted_text: Vec::new(),
         goal: None,
         inherited_goal: false,
         allow_unreviewed: None,

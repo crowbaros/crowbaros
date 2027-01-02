@@ -283,6 +283,13 @@ fn session_error(error: ProjectError) -> RequestOutcome {
     error_outcome(error.code(), error.message())
 }
 
+fn private_assignment() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::InvalidRequest,
+        "Keep private input and shares out of assignments.",
+    )
+}
+
 fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
 }
@@ -662,20 +669,15 @@ impl Service {
 
     pub(super) fn admit_assignment(
         &mut self,
-        request: &DelegateGroup,
+        request: &mut DelegateGroup,
         arguments: &serde_json::Value,
     ) -> Result<ThreadMeta, RequestOutcome> {
+        if !request.is_outgoing() {
+            request.submitted_text = super::requests::local_assignment_text(arguments);
+        }
         let parent = self.admit_group(request, false)?;
-        let public = if request.is_outgoing() {
-            super::requests::task_scope(self.secret_files(), &request.thread, arguments)
-        } else {
-            super::requests::local_assignment_scope(self.secret_files(), &request.thread, arguments)
-        };
-        if !public {
-            return Err(error_outcome(
-                ErrorCode::InvalidRequest,
-                "Keep private input and shares out of assignments.",
-            ));
+        if request.is_outgoing() && !super::requests::task_scope(self.secret_files(), &request.thread, arguments) {
+            return Err(private_assignment());
         }
         Ok(parent)
     }
@@ -683,10 +685,10 @@ impl Service {
     pub(super) fn handle_delegate(
         &mut self,
         peer: u64,
-        request: DelegateGroup,
+        mut request: DelegateGroup,
         frame: &serde_json::Value,
     ) -> RequestOutcome {
-        let parent = match self.admit_assignment(&request, frame) {
+        let parent = match self.admit_assignment(&mut request, frame) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
@@ -791,7 +793,11 @@ impl Service {
         }
     }
 
-    pub(super) fn admit_group(&self, request: &DelegateGroup, prepared: bool) -> Result<ThreadMeta, RequestOutcome> {
+    pub(super) fn admit_group(
+        &mut self,
+        request: &DelegateGroup,
+        prepared: bool,
+    ) -> Result<ThreadMeta, RequestOutcome> {
         let record = self.recorded();
         let used = || {
             error_outcome(
@@ -855,6 +861,9 @@ impl Service {
             ));
         }
         self.require_room(&request.thread, Some(request), 1)?;
+        if request.fleet.is_none() && !super::requests::local_assignment_scope(self.secret_files(), request) {
+            return Err(private_assignment());
+        }
         Ok(parent)
     }
 

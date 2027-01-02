@@ -412,7 +412,7 @@ impl Service {
                 request.inherited_goal = inherited && goal.is_some();
                 request.goal = goal;
                 super::super::decode::validate_group(&request)?;
-                let parent = self.admit_assignment(&request, call.arguments)?;
+                let parent = self.admit_assignment(&mut request, call.arguments)?;
                 if request.assignments.iter().any(|choice| choice.role.is_some()) {
                     if self.restricted_bridge(thread) {
                         return Err(bad_request("A read-only assignment cannot give out personal roles."));
@@ -715,13 +715,14 @@ impl Service {
                 log,
             );
         }
+        let parent = match self.admit_group(&request, false) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
+        };
         if let Err(outcome) = self.apply_roles(&mut request, roster) {
             return outcome;
         }
-        match self.admit_group(&request, false) {
-            Ok(parent) => self.give_persons_work(peer, request, parent),
-            Err(outcome) => outcome,
-        }
+        self.give_persons_work(peer, request, parent)
     }
 
     pub(super) fn run_task_tool(

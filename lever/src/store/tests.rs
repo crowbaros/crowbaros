@@ -4347,6 +4347,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         team: None,
         team_offer: None,
         roles: Vec::new(),
+        submitted_text: Vec::new(),
         goal: None,
         inherited_goal: false,
         allow_unreviewed: None,

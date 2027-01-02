@@ -27,26 +27,42 @@ pub(super) fn public_scope(secrets: &super::secrets::Secrets, thread: &str, valu
     public_fields(value, &|text| secrets.redact_values(thread, text) == text)
 }
 
-pub(super) fn task_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
-    public_fields(value, &|text| {
-        !secrets.names_private_file(thread, text) && secrets.redact(thread, text) == text
-    })
+fn public_task_text(secrets: &super::secrets::Secrets, thread: &str, text: &str) -> bool {
+    !secrets.names_private_file(thread, text) && secrets.redact(thread, text) == text
 }
 
-pub(super) fn local_assignment_scope(secrets: &super::secrets::Secrets, thread: &str, arguments: &Value) -> bool {
-    fn values(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
+pub(super) fn task_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
+    public_fields(value, &|text| public_task_text(secrets, thread, text))
+}
+
+pub(super) fn local_assignment_text(arguments: &Value) -> Vec<String> {
+    fn collect(value: &Value, text: &mut Vec<String>) {
         match value {
-            Value::Array(items) => items.iter().all(|item| values(secrets, thread, item)),
-            Value::Object(items) => items.values().all(|item| values(secrets, thread, item)),
-            _ => task_scope(secrets, thread, value),
+            Value::String(s) => text.push(s.clone()),
+            Value::Array(items) => items.iter().for_each(|item| collect(item, text)),
+            Value::Object(items) => items.values().for_each(|item| collect(item, text)),
+            _ => {}
         }
     }
 
-    arguments.as_object().is_some_and(|fields| {
-        fields
+    let mut text = Vec::new();
+    if let Some(fields) = arguments.as_object() {
+        for (name, value) in fields {
+            if !matches!(name.as_str(), "op" | "thread" | "turn") {
+                collect(value, &mut text);
+            }
+        }
+    }
+    text
+}
+
+pub(super) fn local_assignment_scope(secrets: &super::secrets::Secrets, request: &crate::store::DelegateGroup) -> bool {
+    !request.submitted_text.is_empty()
+        && request
+            .submitted_text
             .iter()
-            .all(|(name, value)| matches!(name.as_str(), "op" | "thread" | "turn") || values(secrets, thread, value))
-    })
+            .chain(request.roles.iter().map(|role| &role.text))
+            .all(|text| can_record_scope(text) && public_task_text(secrets, &request.thread, text))
 }
 
 pub(super) fn public_fields(value: &Value, allowed: &impl Fn(&str) -> bool) -> bool {

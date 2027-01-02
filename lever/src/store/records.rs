@@ -690,6 +690,8 @@ pub(crate) struct DelegateGroup {
     pub team_offer: Option<crowbar_protocol::lever::TeamOffer>,
     #[serde(skip)]
     pub roles: Vec<ResolvedRole>,
+    #[serde(skip)]
+    pub submitted_text: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal: Option<crowbar_protocol::lever::GoalWork>,
     #[serde(skip)]
@@ -735,6 +737,7 @@ impl From<DelegateRequest> for DelegateGroup {
             team: request.team,
             team_offer: None,
             roles: Vec::new(),
+            submitted_text: Vec::new(),
             inherited_goal: false,
             allow_unreviewed: None,
             fleet: None,
@@ -831,6 +834,7 @@ impl DelegateGroup {
             team: None,
             team_offer: None,
             roles: Vec::new(),
+            submitted_text: Vec::new(),
             inherited_goal: false,
             allow_unreviewed: None,
             fleet: Some(fleet),
