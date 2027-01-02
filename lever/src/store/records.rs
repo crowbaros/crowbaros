@@ -238,6 +238,14 @@ impl RefusedLimit {
         }
     }
 
+    pub(crate) fn exclude_linked_retries(&mut self, tasks: impl IntoIterator<Item = String>) {
+        for task in tasks {
+            if self.kept.as_ref() != Some(&task) && self.requested.as_ref() != Some(&task) {
+                self.released.insert(task, ReaderRelease::Superseded);
+            }
+        }
+    }
+
     fn transferred(&self, task: &str) -> bool {
         self.released.get(task) == Some(&ReaderRelease::Transferred)
     }
@@ -346,6 +354,7 @@ impl AssignmentEvidence {
             }
             let tip = self.limit_source(assignments[next.index].replaces_task.as_deref()?)?;
             (tip.same_target(source)
+                && limit.released.get(&tip.task) != Some(&ReaderRelease::Superseded)
                 && source.target.access.exceeds(tip.target.access)
                 && target.access.exceeds(tip.target.access))
             .then_some(tip)
@@ -381,6 +390,7 @@ impl AssignmentEvidence {
                 && item.retry.is_none()
                 && item.same_target(kept)
                 && item.role() == kept.role()
+                && !limit.released.contains_key(&item.task)
                 && !transferred(&item.task)
         });
         limit.prior =

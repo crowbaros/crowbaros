@@ -115,6 +115,11 @@ impl AssignmentChoices {
         let mut refusals = std::mem::take(&mut request.unapproved);
         for (&index, held) in &mut refusals {
             let Some(limit) = held else { continue };
+            if limit.kept != limit.requested
+                && let Some((_, kept)) = self.linked_limits(request, index)
+            {
+                limit.exclude_linked_retries(kept);
+            }
             self.evidence.keep_displaced_reader(limit);
             for item in &self.evidence.saved {
                 if !item.replaced
@@ -126,19 +131,8 @@ impl AssignmentChoices {
                         .release_reader(limit, item, request.assignments[*index].replaces_task.as_deref());
                 }
             }
-            let mut moved = limit.clone();
             self.evidence
-                .keep_narrowest_move(&mut moved, &request.replacements, &request.assignments);
-            if limit.kept != limit.requested
-                && moved.kept != limit.kept
-                && let Some(task) = &moved.kept
-                && self
-                    .linked_limits(request, index)
-                    .is_some_and(|(_, kept)| kept.contains(task))
-            {
-                continue;
-            }
-            *limit = moved;
+                .keep_narrowest_move(limit, &request.replacements, &request.assignments);
         }
         request.unapproved = refusals;
     }
