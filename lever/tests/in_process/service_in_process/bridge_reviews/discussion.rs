@@ -220,13 +220,65 @@ fn a_terminal_retry_keeps_its_receipt_when_its_context_later_matches_private_inp
 }
 
 #[test]
-fn the_terminal_operation_name_is_not_part_of_the_text_sent_to_a_child() {
+fn assignment_field_names_and_terminal_routing_are_not_text_sent_to_a_child() {
+    for sample in ["effort", "delegate"] {
+        let dir = TempDir::new();
+        let (mut svc, _, mut log, _db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
+        let _input = supply_private_input(&dir, &mut svc, &mut log, &parent, &auth, &token, sample);
+        let mut request = direct_group(&parent, "ordinary");
+        request["assignments"].as_array_mut().unwrap().truncate(1);
+        request["assignments"][0]["context"] = json!("Check the pear count.");
+        let mut call = delegate(&auth, "chosen", &json!({}));
+        call["arguments"]["assignments"] = request["assignments"].clone();
+        let mut private = call.clone();
+        private["arguments"]["assignments"][0]["context"] = json!(sample);
+        let refused = ask(&mut svc, &mut log, private);
+        assert_eq!(refused["ok"], false);
+        assert!(refused["text"].as_str().unwrap().contains("private input"));
+        let direct = direct_reply(&mut svc, &mut log, &request);
+        let agent = ask(&mut svc, &mut log, call);
+        assert_eq!(direct["reply"], "delegated", "{sample} {direct} {agent}");
+        assert_eq!(payload(agent)["reply"], "delegated");
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn a_field_name_matching_private_input_does_not_hide_the_assignment_card() {
     let dir = TempDir::new();
-    let (mut svc, _, mut log, _db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
-    let _input = supply_private_input(&dir, &mut svc, &mut log, &parent, &auth, &token, "delegate");
-    let mut request = direct_group(&parent, "ordinary");
-    request["assignments"][1]["context"] = json!("Check the pear count.");
-    assert_eq!(direct_reply(&mut svc, &mut log, &request)["reply"], "delegated");
+    let (mut svc, _, mut log, db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let when = json!({"op":"set-delegation","expected":{},"delegation":{"when":"only-when-i-ask"}});
+    assert_eq!(
+        svc.handle_request(1, true, false, &when, &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    let _input = supply_private_input(&dir, &mut svc, &mut log, &parent, &auth, &token, "effort");
+    let mut call = delegate(&auth, "chosen", &json!({}));
+    call["arguments"]["assignments"][0]["context"] = json!("Check the pear count.");
+    let result = svc.handle_request(22, false, true, &call, &mut log);
+    assert!(result.reply.is_none(), "{:?}", result.reply);
+    let card = result
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap();
+    assert!(
+        card.message["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Check the pear count.")
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM task_groups", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let yes = json!({"op":"answer","thread":parent,"request":card.message["request"],"answer":"once"});
+    assert_eq!(
+        svc.handle_request(1, true, false, &yes, &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    assert_eq!(payload(project_reply(&mut svc, &mut log, 22))["reply"], "delegated");
     svc.shutdown(&mut log).unwrap();
 }
 

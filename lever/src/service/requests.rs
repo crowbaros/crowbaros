@@ -33,6 +33,22 @@ pub(super) fn task_scope(secrets: &super::secrets::Secrets, thread: &str, value:
     })
 }
 
+pub(super) fn local_assignment_scope(secrets: &super::secrets::Secrets, thread: &str, arguments: &Value) -> bool {
+    fn values(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
+        match value {
+            Value::Array(items) => items.iter().all(|item| values(secrets, thread, item)),
+            Value::Object(items) => items.values().all(|item| values(secrets, thread, item)),
+            _ => task_scope(secrets, thread, value),
+        }
+    }
+
+    arguments.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .all(|(name, value)| matches!(name.as_str(), "op" | "thread" | "turn") || values(secrets, thread, value))
+    })
+}
+
 pub(super) fn public_fields(value: &Value, allowed: &impl Fn(&str) -> bool) -> bool {
     match value {
         Value::String(text) => can_record_scope(text) && allowed(text),

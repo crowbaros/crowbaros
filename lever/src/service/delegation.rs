@@ -666,7 +666,12 @@ impl Service {
         arguments: &serde_json::Value,
     ) -> Result<ThreadMeta, RequestOutcome> {
         let parent = self.admit_group(request, false)?;
-        if !super::requests::task_scope(self.secret_files(), &request.thread, arguments) {
+        let public = if request.is_outgoing() {
+            super::requests::task_scope(self.secret_files(), &request.thread, arguments)
+        } else {
+            super::requests::local_assignment_scope(self.secret_files(), &request.thread, arguments)
+        };
+        if !public {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
                 "Keep private input and shares out of assignments.",
@@ -681,13 +686,7 @@ impl Service {
         request: DelegateGroup,
         frame: &serde_json::Value,
     ) -> RequestOutcome {
-        let mut arguments = frame.clone();
-        if let Some(fields) = arguments.as_object_mut() {
-            for name in ["op", "thread", "turn"] {
-                fields.remove(name);
-            }
-        }
-        let parent = match self.admit_assignment(&request, &arguments) {
+        let parent = match self.admit_assignment(&request, frame) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };

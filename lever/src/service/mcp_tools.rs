@@ -956,7 +956,8 @@ impl Service {
                 {
                     return mcp_error(&message);
                 }
-                if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
+                let local_assignment = proposal.is_some_and(|work| !work.request.is_outgoing());
+                if !local_assignment && !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
                 let (card, workspace) = match &task {
