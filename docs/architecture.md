@@ -1203,9 +1203,9 @@ that takes no other program's word for who is asking.
   thread or action directory and its project directory in the thread
   store. An action records the managed copy it runs in, even when its
   thread works in a different folder. Placement, cleanup and checks for
-  remaining work use one open handle to the action group. Review and
-  automatic removal wait while the action has a worker or Lever cannot
-  inspect its group. If recovery is interrupted, the project, copy and
+  remaining work use one open handle to the action group. Copy review
+  and removal wait while the action has a worker or Lever cannot inspect
+  its group. If recovery is interrupted, the project, copy and
   thread or standalone run IDs keep the copy reserved until Lever confirms
   that the action group is empty or gone. To watch the action, the
   manager verifies both the saved project and the owner directory
