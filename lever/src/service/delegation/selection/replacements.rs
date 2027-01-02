@@ -26,13 +26,17 @@ pub(super) fn bind(
                 .insert(source.task.clone(), Replacement { index, in_place });
         }
     }
-    for index in request.unapproved.keys().copied().collect::<Vec<_>>() {
-        let limit = review.refused_limit(request, index, current);
-        request.unapproved.insert(index, limit);
-    }
+    current.bind_refusals(request, review);
 }
 
 impl AssignmentChoices {
+    fn bind_refusals(&self, request: &mut DelegateGroup, review: &AssignmentChoices) {
+        for index in request.unapproved.keys().copied().collect::<Vec<_>>() {
+            let limit = review.refused_limit(request, index, self);
+            request.unapproved.insert(index, limit);
+        }
+    }
+
     fn linked_limit(&self, request: &DelegateGroup, index: usize) -> Option<(&RefusedLimit, String)> {
         let task = request.assignments[index].replaces_task.as_ref()?;
         let (_, linked) = self
@@ -105,10 +109,16 @@ impl AssignmentChoices {
         plans: &[DelegatePlan],
         reviewed: Option<&AssignmentChoices>,
     ) -> bool {
+        let proposed = request.replacements.len();
         request
             .replacements
             .retain(|_, member| !matches!(plans[member.index], DelegatePlan::Refused { .. }));
         request.replaces.retain(|task| request.replacements.contains_key(task));
+        if request.replacements.len() != proposed
+            && let Some(review) = reviewed
+        {
+            self.bind_refusals(request, review);
+        }
         for (index, plan) in plans.iter().enumerate() {
             if matches!(plan, DelegatePlan::Refused { .. }) {
                 if !request.unapproved.contains_key(&index) {
