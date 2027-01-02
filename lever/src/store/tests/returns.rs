@@ -607,7 +607,20 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
             request.turn = turn;
             request.key = "approved".into();
             let named = way != "approved without naming it";
-            request.replaces = named.then(|| chosen.into()).into_iter().collect();
+            if named {
+                request.assignments[0].replaces_task = Some(chosen.into());
+                request.assignments[0].model = "replacement".into();
+                request.reviewed_target = Some(true);
+                request.evidence = Some(Box::new(store.assignment_evidence("parent", turn, turn).unwrap()));
+                request.replaces.push(chosen.into());
+                request.replacements.insert(
+                    chosen.into(),
+                    Replacement {
+                        index: 0,
+                        in_place: false,
+                    },
+                );
+            }
             let plan = |child: &str| DelegatePlan::Limited {
                 tools: crate::store::DelegateTools::None,
                 why: None,

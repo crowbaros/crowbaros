@@ -420,7 +420,7 @@ fn a_return_still_requires_the_model_in_the_project_catalogue() {
 fn a_partial_model_refusal_preserves_the_mode_of_the_original_choice() {
     let mut work = asking::parent_on(HarnessKind::ClaudeCode, "auto");
     let parent = work.parent.clone();
-    let assignments = [
+    let mut assignments = [
         asking::with("antigravity", &json!({"role":"researcher"})),
         asking::with("claude", &json!({"role":"reviewer"})),
     ];
@@ -439,7 +439,8 @@ fn a_partial_model_refusal_preserves_the_mode_of_the_original_choice() {
     assert_eq!(work.pair.begin(&call), None);
     let first = work.auto_receipt("team");
     assert_eq!(first["tasks"].as_array().unwrap().len(), 2, "{first}");
-    for task in first["tasks"].as_array().unwrap() {
+    for (choice, task) in assignments.iter_mut().zip(first["tasks"].as_array().unwrap()) {
+        choice["replaces_task"] = task["task"].clone();
         assert_eq!(task["mode"], "auto", "{first}");
         let child = task["child"].as_str().unwrap();
         work.prompt_in(child, 1).unwrap();
@@ -489,7 +490,9 @@ fn a_role_refused_before_a_mode_was_chosen_needs_confirmation_to_start() {
         "{first}"
     );
     asking::parent_reports(&mut work, HarnessKind::ClaudeCode, FULL);
-    let retry = call_for(&work.pair, "work", &requests[1..]);
+    let mut implementer = requests[1].clone();
+    implementer["replaces_task"] = first["tasks"][1]["task"].clone();
+    let retry = call_for(&work.pair, "work", &[implementer]);
     let card = work.pair.request(&retry);
     let detail = card["detail"].as_str().unwrap();
     assert!(

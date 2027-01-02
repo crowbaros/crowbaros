@@ -63,7 +63,6 @@ impl Selection {
         Card {
             title: crate::mcp::workspace_approval_title(self.action, self.workspace),
             detail,
-            replaces: Vec::new(),
             elsewhere: None,
             system_copy: None,
         }

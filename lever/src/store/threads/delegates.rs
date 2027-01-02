@@ -12,7 +12,7 @@ use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
 use crate::project::ProjectError;
 use crate::project::copies::version::StartingPaths;
-use crate::store::{AssignmentEvidence, NoteInput, NoteReplay, RefusedLimit};
+use crate::store::{AssignmentEvidence, DisplacedChoice, NoteInput, NoteReplay, RefusedLimit};
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
@@ -62,7 +62,7 @@ const REPLACEMENT_GROUP: &str = "(SELECT other.seq FROM meta r JOIN tasks next O
 
 fn choice_columns() -> String {
     format!(
-        "t.id,t.instance,t.model,t.effort,g.parent_turn,
+        "t.id,t.instance,t.model,t.effort,g.parent_turn,t.position,
          m.key IS NOT NULL AS from_message,m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
          coalesce(m.value->>'$.access',t.limited_to) AS limited_to,
          t.system_copy IS NOT NULL AS in_system_copy,
@@ -71,7 +71,7 @@ fn choice_columns() -> String {
          m.value->>'$.saved' AS choice,
          CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
          t.replaced_turn IS NOT NULL AS replaced,
-         g.seq AS admission, {REPLACEMENT_GROUP} AS replacement, t.child_thread, t.child_turn,
+         g.seq AS admission, {REPLACEMENT_GROUP} AS replacement, t.child_thread, t.child_turn, t.refused_child,
          (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
     )
 }
@@ -79,6 +79,7 @@ fn choice_columns() -> String {
 fn standing_choice(row: &rusqlite::Row<'_>) -> rusqlite::Result<StandingChoice> {
     Ok(StandingChoice {
         task: row.get(0)?,
+        position: row.get("position")?,
         parent_turn: row.get::<_, i64>("parent_turn")? as u64,
         child: match row.get::<_, Option<String>>("child_thread")? {
             Some(thread) => Some(TaskChild {
@@ -87,6 +88,7 @@ fn standing_choice(row: &rusqlite::Row<'_>) -> rusqlite::Result<StandingChoice> 
             }),
             None => None,
         },
+        refused_child: row.get("refused_child")?,
         replaced: row.get("replaced")?,
         admission: row.get("admission")?,
         replacement: row.get("replacement")?,
@@ -643,8 +645,25 @@ impl Store {
         else {
             return Ok(None);
         };
+        let same = hash == request.digest()?;
+        if same {
+            let mut query = self
+                .conn
+                .prepare_cached("SELECT replaces_task FROM tasks WHERE group_id=?1 ORDER BY position")
+                .map_err(|e| format!("could not check the assignment sources: {e}"))?;
+            let sources = query
+                .query_map([&group], |row| row.get::<_, Option<String>>(0))
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(|e| format!("could not read the assignment sources: {e}"))?;
+            if sources
+                .iter()
+                .ne(request.assignments.iter().map(|choice| &choice.replaces_task))
+            {
+                return Err("The saved assignment does not match the request.".into());
+            }
+        }
         let tasks = self.group_tasks(&request.thread, &group)?;
-        Ok(Some((self.receipt(request, group, &tasks)?, hash == request.digest()?)))
+        Ok(Some((self.receipt(request, group, &tasks)?, same)))
     }
 
     pub(crate) fn turn_has_other_group(&self, thread: &str, first: u64, turn: u64, key: &str) -> Result<bool, String> {
@@ -690,8 +709,13 @@ impl Store {
                 self.assignment_limits(thread, turn)?,
             )
         };
+        let parent_mode = self
+            .conn
+            .query_row("SELECT mode FROM threads WHERE id=?1", [thread], |row| row.get(0))
+            .map_err(|e| format!("could not check the parent’s access: {e}"))?;
         Ok(AssignmentEvidence {
             source,
+            parent_mode: (parent_mode, self.planning(thread)?),
             current,
             saved,
             limits,
@@ -745,7 +769,19 @@ impl Store {
         let failed = |e| format!("could not read the access limits for refused assignments: {e}");
         let mut limits = AssignmentLimits {
             report: self.report_limits(thread, turn)?,
-            ordinary: Vec::new(),
+            ..AssignmentLimits::default()
+        };
+        let original = |id: &str, prior: Option<&str>| {
+            self.conn
+                .prepare_cached(&format!(
+                    "SELECT {} FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                     LEFT JOIN meta m ON m.key='message_member:'||t.id
+                     WHERE t.id=?1 AND g.parent_thread=?2 AND g.parent_turn<=?3 AND t.person_chose
+                       AND m.value->>'$.claim' IS NOT 'limit' AND (?4 IS NULL OR t.replaces_task=?4)",
+                    choice_columns()
+                ))
+                .and_then(|mut query| query.query_row(params![id, thread, turn as i64, prior], standing_choice))
+                .map_err(failed)
         };
         let mut held = self
             .conn
@@ -753,7 +789,9 @@ impl Store {
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
              m.value->>'$.saved' AS choice,NULL AS task_role,
              m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
-             t.id,m.value->>'$.kept' AS kept",
+             t.id,t.replaces_task,m.value->>'$.kept' AS kept,m.value->>'$.prior' AS prior,
+             coalesce(m.value->>'$.ends_with_requested',0) AS ends_with_requested,
+             coalesce(m.value->>'$.released','{}') AS released",
                 "m.value->>'$.claim'='limit' AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)",
             ))
             .map_err(failed)?;
@@ -765,22 +803,67 @@ impl Store {
             let member: Option<u16> = row.get("member").map_err(failed)?;
             match (&kept, message, member) {
                 (Some(id), None, None) => {
-                    let source = self
-                        .conn
-                        .prepare_cached(&format!(
-                            "SELECT {} FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                             LEFT JOIN meta m ON m.key='message_member:'||t.id
-                             WHERE t.id=?1 AND g.parent_thread=?2 AND g.parent_turn<=?3 AND t.person_chose
-                               AND m.value->>'$.claim' IS NOT 'limit'",
-                            choice_columns()
-                        ))
-                        .and_then(|mut query| query.query_row(params![id, thread, turn as i64], standing_choice))
-                        .map_err(failed)?;
+                    let source = original(id, None)?;
                     if !source.supports_limit(&target) {
                         return Err("The saved limit does not match its assignment.".into());
                     }
                     let task = row.get("id").map_err(failed)?;
-                    limits.ordinary.push((task, RefusedLimit { target, kept }));
+                    let requested: Option<String> = row.get("replaces_task").map_err(failed)?;
+                    let ends_with_requested = row.get("ends_with_requested").map_err(failed)?;
+                    if ends_with_requested {
+                        let Some(id) = &requested else {
+                            return Err("The saved limit has no original assignment.".into());
+                        };
+                        let named = original(id, None)?;
+                        if !named.target.access.limited()
+                            || !named.same_target(&source)
+                            || !named.target.access.exceeds(source.target.access)
+                        {
+                            return Err("The saved limit does not narrow the original assignment.".into());
+                        }
+                    }
+                    let prior: Option<String> = row.get("prior").map_err(failed)?;
+                    for earlier in requested.iter().chain(&prior) {
+                        if earlier == id || limits.displaced.contains_key(earlier) {
+                            continue;
+                        }
+                        let mut named = original(earlier, None)?;
+                        if named.replaced && !named.replaced_in_place() {
+                            let original_access = named.target.access;
+                            while let Some(next) = &named.retry {
+                                let retry = original(next, Some(&named.task))?;
+                                if retry.admission <= named.admission
+                                    || !named.retried_by(&retry)
+                                    || retry.target.access.exceeds(named.target.access)
+                                {
+                                    return Err("The saved retry does not match its assignment.".into());
+                                }
+                                named = retry;
+                            }
+                            if !named.replaced || named.replaced_in_place() {
+                                continue;
+                            }
+                            limits.displaced.insert(
+                                earlier.clone(),
+                                DisplacedChoice {
+                                    original_access,
+                                    latest: named,
+                                },
+                            );
+                        }
+                    }
+                    limits.ordinary.push((
+                        task,
+                        RefusedLimit {
+                            target,
+                            kept,
+                            requested,
+                            ends_with_requested,
+                            prior,
+                            released: from_json(row, "released", &row.get::<_, String>("released").map_err(failed)?)
+                                .map_err(failed)?,
+                        },
+                    ));
                 }
                 (None, Some(_), Some(_)) if target.access.limited() => limits.report.push(target),
                 _ => return Err("The saved limit has no matching member.".into()),
@@ -1250,6 +1333,7 @@ impl Store {
             if count == 0
                 || plans.len() != request.assignments.len()
                 || !request.matching_alternatives(plans)
+                || !request.matching_sources(plans, by_person)
                 || !limits.room(taken).is_ok_and(|room| count <= room)
                 || within.as_ref().is_some_and(|task| task.stopped)
             {
@@ -1381,9 +1465,9 @@ impl Store {
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
                                         child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose,limited_to,
-                                        why,can_delegate,system_copy)
+                                        why,can_delegate,system_copy,replaces_task,refused_child)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,COALESCE((
-                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21),?22)",
+                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21),?22,?23,?24)",
                         params![
                             id,
                             group,
@@ -1407,6 +1491,8 @@ impl Store {
                             plan.why(),
                             request.fleet.is_none() && below_last_level && plan.tools() == crate::store::DelegateTools::Tasks,
                             system_copy_start(plan,child.as_deref())?,
+                            choice.replaces_task,
+                            choice.continue_child.as_deref().filter(|_| by_person && choice.role.is_none() && state == "refused"),
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;

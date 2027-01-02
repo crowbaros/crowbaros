@@ -12,7 +12,7 @@ pub(super) struct AssignmentChoices {
 pub(super) struct OfferedPlacement {
     pub(super) members: Vec<Proposed>,
     pub(super) retries: std::collections::BTreeMap<usize, String>,
-    pub(super) replaces: Vec<String>,
+    pub(super) sources: Vec<Option<String>>,
 }
 
 pub(super) struct AllowedWork {

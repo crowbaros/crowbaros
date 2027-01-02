@@ -2,7 +2,7 @@ mod replacements;
 
 use super::super::proposed::{AssignmentChoices, Given, Place, Proposed};
 use super::super::wire::RequestOutcome;
-use super::{Service, storage};
+use super::{Service, refused, storage};
 use crate::store::{DelegateGroup, RefusedLimit, StandingChoice};
 use crowbar_protocol::lever::{Assignment, DelegateAccess, LaunchWorkspace, SavedChoice, SavedMember, TurnDelegate};
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ pub(super) struct ChosenTargets<'a> {
     limits: &'a [TurnDelegate],
     ordinary_limits: &'a [(String, RefusedLimit)],
     standing: &'a [StandingChoice],
-    available: Vec<&'a StandingChoice>,
+    effective: &'a [StandingChoice],
 }
 
 impl AssignmentChoices {
@@ -45,6 +45,8 @@ impl AssignmentChoices {
                 })
         };
         self.matches_review(review, replaces)
+            && (self.evidence.parent_mode == review.evidence.parent_mode
+                || request.assignments.iter().all(|choice| choice.replaces_task.is_none()))
             && self
                 .evidence
                 .saved
@@ -58,22 +60,39 @@ impl AssignmentChoices {
             && self.evidence.limits.report == review.evidence.limits.report
             && review.pending.covers(&self.pending)
             && review.evidence.limits.ordinary.iter().all(|entry| {
-                entry.1.kept.as_ref().is_none_or(|task| !replaces.contains(task))
+                entry.1.replacement_source().is_none_or(|task| !replaces.contains(task))
                     || self.evidence.limits.ordinary.contains(entry)
             })
             && replaces.iter().all(|id| {
                 self.same_grant(review, id)
                     || self.evidence.limits.ordinary.iter().any(|entry| {
                         &entry.0 == id
-                            && review
-                                .evidence
-                                .limits
-                                .ordinary
-                                .iter()
-                                .all(|seen| seen.0 != entry.0 || seen == entry)
-                            && self.kept_choice(&entry.1, replaces).is_some()
+                            && self.matches_limit(review, entry)
+                            && entry.1.replacement_source().is_some_and(|task| replaces.contains(task))
                     })
             })
+    }
+
+    fn matches_limit(&self, review: &AssignmentChoices, (id, current): &(String, RefusedLimit)) -> bool {
+        let Some((_, seen)) = review.evidence.limits.ordinary.iter().find(|(task, _)| task == id) else {
+            return true;
+        };
+        if seen == current {
+            return true;
+        }
+        let replacement_in_place = |task: &String| {
+            self.evidence
+                .saved
+                .iter()
+                .find(|item| &item.task == task && item.replaced)
+                .map(StandingChoice::replaced_in_place)
+        };
+        seen.kept.as_ref().is_some_and(|task| self.same_grant(review, task))
+            && (current.transferred_from(seen)
+                || self
+                    .evidence
+                    .surviving_limit(seen, replacement_in_place)
+                    .is_some_and(|next| next.same_source(current)))
     }
 
     fn kept_choice(&self, limit: &RefusedLimit, replaces: &[String]) -> Option<&StandingChoice> {
@@ -93,11 +112,7 @@ impl AssignmentChoices {
             limits,
             ordinary_limits: &self.evidence.limits.ordinary,
             standing: &self.evidence.saved,
-            available: self
-                .effective
-                .iter()
-                .filter(|item| item.remote.is_none() && !self.in_use.contains(&item.task))
-                .collect(),
+            effective: &self.effective,
         }
     }
 }
@@ -112,11 +127,14 @@ impl ChosenTargets<'_> {
         request: &DelegateGroup,
         index: usize,
         place: Option<&Place>,
-    ) -> (Option<DelegateAccess>, Option<usize>) {
+    ) -> Option<DelegateAccess> {
         let choice = &request.assignments[index];
-        let candidate = reservation_index(&self.available, request, index, place, None);
-        let source = candidate.map(|at| self.available[at]);
-        let copy_retry = source.is_some_and(|item| item.system_copy);
+        let source = self.effective.iter().find(|item| {
+            choice.replaces_task.as_ref() == Some(&item.task)
+                && item.system_copy == in_system_copy(choice, place)
+                && item.same_role(choice)
+        });
+        let copy_retry = source.is_some_and(|item| item.system_copy && matches_retry(request, item, index, None));
         let applies = |item: &StandingChoice| source.is_none_or(|next| item.applies_to(next));
         let same_role = |target: &TurnDelegate| {
             target.saved.as_ref().is_some_and(|saved| {
@@ -137,8 +155,13 @@ impl ChosenTargets<'_> {
             .filter(|(_, limit)| {
                 self.standing
                     .iter()
-                    .find(|item| limit.kept.as_ref() == Some(&item.task))
-                    .is_none_or(applies)
+                    .find(|item| limit.replacement_source() == Some(&item.task))
+                    .is_none_or(|item| {
+                        applies(item)
+                            && source.is_none_or(|next| {
+                                choice.role.is_none() || item.role().is_some() || item.same_member(next)
+                            })
+                    })
             })
             .map(|(_, limit)| &limit.target);
         let targets = self.limits.iter().chain(ordinary).chain(
@@ -154,29 +177,19 @@ impl ChosenTargets<'_> {
                 .map(|item| &item.target),
         );
         let named = targets.clone().any(same_role);
-        let access = targets
+        targets
             .filter(|target| !named || target.saved.is_none() || same_role(target))
             .filter_map(|target| target.chosen_access(choice))
-            .reduce(narrower);
-        (access, candidate)
-    }
-
-    pub(super) fn reserve(&mut self, candidate: Option<usize>, member: &Proposed) {
-        if member.place().is_some()
-            && let Some(at) = candidate
-        {
-            self.available.remove(at);
-        }
+            .reduce(narrower)
     }
 }
 
 impl AssignmentChoices {
-    pub(super) fn pending_retry(&self, retries: &BTreeMap<usize, String>) -> bool {
-        retries.values().any(|task| self.in_use.contains(task))
-    }
-
-    pub(super) fn can_retry(&self, retries: &BTreeMap<usize, String>) -> bool {
-        !retries.is_empty() && !self.pending_retry(retries)
+    fn available(&self, choice: &Assignment) -> bool {
+        let Some(id) = &choice.replaces_task else {
+            return true;
+        };
+        !self.in_use.contains(id) && self.evidence.saved.iter().any(|item| item.available_for(choice))
     }
 
     pub(super) fn selection_current(
@@ -202,22 +215,23 @@ impl AssignmentChoices {
         if let Some((_, requested)) = &self.evidence.current {
             return reviewed.is_some() || !request.is_outgoing() && matches_choice(request, shown, requested);
         }
-        let retries = self.retries(request, shown);
-        if !request.retries.is_empty() {
-            return request.retries == retries
-                && self.can_retry(&retries)
-                && request.evidence.as_ref().is_some_and(|expected| {
-                    retries.values().all(|id| {
-                        let current = self.evidence.saved.iter().find(|item| &item.task == id);
-                        let earlier = expected.saved.iter().find(|item| &item.task == id);
-                        current.is_some() && current == earlier
-                    })
-                });
+        if request.retries != self.retries(request, shown) {
+            return false;
         }
-        if reviewed.is_none() {
-            return self.evidence.saved.is_empty();
+        if reviewed.is_none() && !self.evidence.saved.is_empty() && !self.only_retries(request, shown) {
+            return false;
         }
-        retries.values().all(|task| request.replaces.contains(task))
+        request.evidence.as_ref().is_some_and(|expected| {
+            request
+                .assignments
+                .iter()
+                .filter_map(|choice| choice.replaces_task.as_ref())
+                .all(|id| {
+                    let current = self.evidence.saved.iter().find(|item| &item.task == id);
+                    let earlier = expected.saved.iter().find(|item| &item.task == id);
+                    expected.parent_mode == self.evidence.parent_mode && current.is_some() && current == earlier
+                })
+        })
     }
 }
 
@@ -228,6 +242,12 @@ impl Service {
             .assignment_choices(&request.thread, request.turn)
             .map_err(storage)?;
         choices.in_use.extend(self.pending_choices_for(request).cloned());
+        if !request.assignments.iter().all(|choice| choices.available(choice)) {
+            return Err(refused(
+                "The original task is unavailable for this assignment. Check the task in this thread. \
+                 If the choice has ended, omit replaces_task and give the work as new. Earlier refusals still apply.",
+            ));
+        }
         Ok(choices)
     }
 }
@@ -264,60 +284,12 @@ fn matches_unnamed(request: &DelegateGroup, target: &TurnDelegate, choice: &Assi
         && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ChoiceMatch {
-    Target,
-    Role,
-    Placement,
-}
-
-fn choice_match(item: &StandingChoice, assignment: &Assignment, place: Option<&Place>) -> Option<ChoiceMatch> {
-    item.target.chosen_access(assignment)?;
-    Some(if item.role() != assignment.role.as_deref() {
-        ChoiceMatch::Target
-    } else if item.system_copy != in_system_copy(assignment, place) {
-        ChoiceMatch::Role
-    } else {
-        ChoiceMatch::Placement
-    })
-}
-
-fn return_owner(request: &DelegateGroup, source: &StandingChoice) -> Option<usize> {
-    if source.system_copy {
-        return None;
-    }
-    let child = &source.child.as_ref()?.thread;
-    request
-        .assignments
-        .iter()
-        .position(|choice| choice.continue_child.as_ref() == Some(child))
-}
-
-fn reservation_index(
-    remaining: &[&StandingChoice],
-    request: &DelegateGroup,
-    index: usize,
-    place: Option<&Place>,
-    member: Option<&Proposed>,
-) -> Option<usize> {
-    let assignment = &request.assignments[index];
-    if assignment.continue_child.is_some()
-        && let Some(at) = remaining.iter().position(|item| {
-            item.retry_available()
-                && return_owner(request, item) == Some(index)
-                && choice_match(item, assignment, place) == Some(ChoiceMatch::Placement)
-        })
-    {
-        return Some(at);
-    }
-    retry_index(remaining, request, index, place, member)
-}
-
 fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize, proposed: Option<&Proposed>) -> bool {
     let target = &source.target;
     let choice = &request.assignments[index];
-    let owner = return_owner(request, source);
-    if owner.is_some_and(|owner| owner != index) {
+    if let Some(Proposed::Start { given, place, .. }) = proposed
+        && given.chosen_access(place) != target.access
+    {
         return false;
     }
     match &target.saved {
@@ -338,86 +310,43 @@ fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize,
         }
         None => {
             matches_unnamed(request, target, choice)
-                && (choice.continue_child.is_none() || owner == Some(index))
+                && source.refused_child.is_none()
+                && (!source.system_copy || choice.continue_child.is_none())
                 && choice.access.is_none_or(|access| access == target.access)
-                && match proposed {
-                    Some(Proposed::Start { given, place, .. }) => given.chosen_access(place) == target.access,
-                    Some(Proposed::Refused { access, .. }) => *access == target.access,
-                    None => true,
-                }
+                && !matches!(proposed, Some(Proposed::Refused { access, .. }) if *access != target.access)
         }
     }
-}
-
-fn retry_index(
-    remaining: &[&StandingChoice],
-    request: &DelegateGroup,
-    index: usize,
-    place: Option<&Place>,
-    member: Option<&Proposed>,
-) -> Option<usize> {
-    let system_copy = in_system_copy(&request.assignments[index], place);
-    let matches = |item: &&StandingChoice| {
-        item.retry_available() && item.system_copy == system_copy && matches_retry(request, item, index, member)
-    };
-    if let Some(expected) = request.retries.get(&index)
-        && let Some(at) = remaining
-            .iter()
-            .position(|item| &item.task == expected && matches(item))
-    {
-        return Some(at);
-    }
-    remaining.iter().position(matches)
-}
-
-fn take_retry<'a>(
-    remaining: &mut Vec<&'a StandingChoice>,
-    request: &DelegateGroup,
-    index: usize,
-    member: Option<&Proposed>,
-) -> Option<&'a StandingChoice> {
-    let matched = retry_index(remaining, request, index, member.and_then(Proposed::place), member)?;
-    Some(remaining.remove(matched))
-}
-
-fn starts_and_refusals(request: &DelegateGroup, members: &[Proposed]) -> (Vec<usize>, Vec<usize>) {
-    let mut order: Vec<_> = (0..members.len()).collect();
-    order.sort_by_key(|&index| request.assignments[index].continue_child.is_none());
-    order.into_iter().partition(|&index| members[index].place().is_some())
 }
 
 impl AssignmentChoices {
-    fn candidates<'a>(&self, choices: &'a [StandingChoice]) -> Vec<&'a StandingChoice> {
-        let mut remaining: Vec<_> = choices.iter().collect();
-        if !self.in_use.is_empty() {
-            remaining.sort_by_key(|choice| self.in_use.contains(&choice.task));
-        }
-        remaining
+    fn exact_retry(&self, request: &DelegateGroup, index: usize, member: &Proposed) -> Option<&StandingChoice> {
+        let choice = &request.assignments[index];
+        let task = choice.replaces_task.as_ref()?;
+        self.effective.iter().find(|item| {
+            &item.task == task
+                && item.system_copy == in_system_copy(choice, member.place())
+                && matches_retry(request, item, index, Some(member))
+        })
+    }
+
+    pub(super) fn only_retries(&self, request: &DelegateGroup, members: &[Proposed]) -> bool {
+        !members.is_empty()
+            && !self.evidence.saved.iter().any(|item| item.remote.is_some())
+            && members
+                .iter()
+                .enumerate()
+                .all(|(index, member)| self.exact_retry(request, index, member).is_some())
     }
 
     pub(super) fn retries(&self, request: &DelegateGroup, members: &[Proposed]) -> BTreeMap<usize, String> {
-        if request.is_outgoing()
-            || self.evidence.saved.is_empty()
-            || self.evidence.saved.iter().any(|item| item.remote.is_some())
-        {
-            return BTreeMap::new();
-        }
-        let mut remaining = self.candidates(&self.effective);
-        if !request.replaces.is_empty() {
-            remaining.sort_by_key(|choice| !request.replaces.contains(&choice.task));
-        }
-        let mut retries = BTreeMap::new();
-        let (starts, refused) = starts_and_refusals(request, members);
-        for index in starts.into_iter().chain(refused) {
-            let member = &members[index];
-            let Some(choice) = take_retry(&mut remaining, request, index, Some(member)) else {
-                return BTreeMap::new();
-            };
-            if member.place().is_some() {
-                retries.insert(index, choice.task.clone());
-            }
-        }
-        retries
+        members
+            .iter()
+            .enumerate()
+            .filter_map(|(index, member)| {
+                member.place()?;
+                Some((index, self.exact_retry(request, index, member)?.task.clone()))
+            })
+            .collect()
     }
 
     pub(super) fn apply(
@@ -426,14 +355,19 @@ impl AssignmentChoices {
         members: &[Proposed],
         reviewed: Option<&AssignmentChoices>,
     ) {
-        let (starts, refused) = starts_and_refusals(request, members);
-        request.unapproved = refused.iter().map(|&index| (index, None)).collect();
+        request.unapproved = members
+            .iter()
+            .enumerate()
+            .filter(|(_, member)| member.place().is_none())
+            .map(|(index, _)| (index, None))
+            .collect();
         if self.evidence.current.is_some() {
             request.message_choice.clone_from(&self.evidence.current);
-        } else if request.replaces.is_empty() {
-            request.retries = self.retries(request, members);
-        } else {
-            replacements::bind(request, members, reviewed.unwrap_or(self), &starts, &refused);
+            return;
+        }
+        request.retries = self.retries(request, members);
+        if let Some(review) = reviewed {
+            replacements::bind(request, members, review, self);
             self.reconcile_limits(request);
         }
     }

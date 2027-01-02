@@ -455,18 +455,19 @@ fn a_failed_reviewer_cannot_be_replaced_or_duplicated_in_its_report() {
     parent.child_ends(&first, failed());
     let (_, report) = parent.reported(2);
     assert_eq!(report["state"], "failed");
-    require_replacement(&mut parent, assignment_for("researcher"));
-    require_replacement(&mut parent, two_reviewers());
-    let again = parent.gives("retry", assignment_for("reviewer"));
+    require_replacement(&mut parent, replacing(&first, assignment_for("researcher")));
+    require_replacement(&mut parent, replacing(&first, two_reviewers()));
+    let request = replacing(&first, assignment_for("reviewer"));
+    let again = parent.gives("retry", request.clone());
     assert!(parent.chose(&again));
-    assert_eq!(parent.gives("retry", assignment_for("reviewer")), again);
+    assert_eq!(parent.gives("retry", request), again);
     require_replacement(&mut parent, assignment_for("reviewer"));
     parent.child_ends(&again, failed());
     let (_, report) = parent.reported(3);
     assert_eq!(report["state"], "failed");
-    require_replacement(&mut parent, assignment_for("researcher"));
-    require_replacement(&mut parent, two_reviewers());
-    let retry = receipt_or_card(&mut parent, "next", assignment_for("reviewer")).unwrap();
+    require_replacement(&mut parent, replacing(&again, assignment_for("researcher")));
+    require_replacement(&mut parent, replacing(&again, two_reviewers()));
+    let retry = receipt_or_card(&mut parent, "next", replacing(&again, assignment_for("reviewer"))).unwrap();
     assert!(parent.chose(&retry));
     require_replacement(&mut parent, assignment_for("reviewer"));
     parent.svc.shutdown(&mut parent.log).unwrap();
@@ -488,7 +489,8 @@ fn a_retry_that_could_not_be_saved_keeps_the_original_choice_available() {
              BEGIN SELECT RAISE(ABORT,'full'); END",
         )
         .unwrap();
-    let request = delegate_call(&parent.auth, "retry", assignment_for("reviewer"));
+    let assignments = replacing(&first, assignment_for("reviewer"));
+    let request = delegate_call(&parent.auth, "retry", assignments.clone());
     let reply = parent
         .svc
         .handle_request(2, false, true, &request, &mut parent.log)
@@ -497,7 +499,7 @@ fn a_retry_that_could_not_be_saved_keeps_the_original_choice_available() {
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(task_count(&parent.db), 1);
     parent.db.execute_batch("DROP TRIGGER reject_role_retry").unwrap();
-    let retry = receipt_or_card(&mut parent, "retry", assignment_for("reviewer")).unwrap();
+    let retry = receipt_or_card(&mut parent, "retry", assignments).unwrap();
     assert!(parent.chose(&retry));
     assert_eq!(task_count(&parent.db), 2);
     require_replacement(&mut parent, assignment_for("reviewer"));
@@ -543,7 +545,7 @@ fn the_failed_member_of_a_team_can_retry_alone_without_replacing_the_choice() {
     let (report, _) = parent.reported(2);
     assert!(report.contains("failed") && report.contains("done"), "{report}");
     require_review(&mut parent, assignment_for("researcher"), "Requested: Team second-look");
-    let retry = parent.gives("retry", assignment_for("reviewer"));
+    let retry = parent.gives("retry", replacing(&review, assignment_for("reviewer")));
     assert!(parent.chose(&retry));
     assert_ne!(retry["tasks"][0]["child"], review["tasks"][0]["child"]);
     parent.svc.shutdown(&mut parent.log).unwrap();
@@ -559,7 +561,7 @@ fn a_running_retry_cannot_be_duplicated_on_another_members_result_turn() {
         parent.child_ends(&members[index], failed());
         let (_, report) = parent.reported(2);
         assert_eq!(report["state"], "failed", "{report}");
-        let retry = parent.gives("retry", assignment_for(role));
+        let retry = parent.gives("retry", replacing(&members[index], assignment_for(role)));
         assert!(parent.chose(&retry));
         parent.child_ends(&members[1 - index], TurnOutcome::Done);
         let (_, report) = parent.reported(3);
@@ -573,13 +575,14 @@ fn a_running_retry_cannot_be_duplicated_on_another_members_result_turn() {
 fn a_group_report_allows_one_separate_retry_for_each_failed_member() {
     let dir = TempDir::new();
     let mut parent = whenever_useful(&dir);
-    for member in start_team(&mut parent, true) {
-        parent.child_ends(&member, failed());
+    let members = start_team(&mut parent, true);
+    for member in &members {
+        parent.child_ends(member, failed());
     }
     parent.reported(2);
-    for role in ["researcher", "reviewer"] {
-        let retry =
-            receipt_or_card(&mut parent, role, assignment_for(role)).expect("An exact retry needed confirmation");
+    for (role, member) in ["researcher", "reviewer"].into_iter().zip(&members) {
+        let assignments = replacing(member, assignment_for(role));
+        let retry = receipt_or_card(&mut parent, role, assignments).expect("An exact retry needed confirmation");
         assert!(parent.chose(&retry));
         require_review(&mut parent, assignment_for(role), "Requested: Team second-look");
     }
@@ -590,18 +593,22 @@ fn a_group_report_allows_one_separate_retry_for_each_failed_member() {
 fn a_partial_refusal_does_not_multiply_the_failed_members_retry() {
     let dir = TempDir::new();
     let mut parent = whenever_useful(&dir);
-    for member in start_team(&mut parent, true) {
-        parent.child_ends(&member, failed());
+    let members = start_team(&mut parent, true);
+    for member in &members {
+        parent.child_ends(member, failed());
     }
     parent.reported(2);
     let mut review = assignment_for("reviewer")[0].clone();
     review.as_object_mut().unwrap().remove("access");
     review["files"] = json!(["src/main.rs"]);
-    let choices = json!([assignment_for("researcher")[0], review]);
+    let mut choices = json!([assignment_for("researcher")[0], review]);
+    for (index, member) in members.iter().enumerate() {
+        choices[index]["replaces_task"] = member["tasks"][0]["task"].clone();
+    }
     let partial = receipt_or_card(&mut parent, "both", choices).unwrap();
     assert_eq!(partial["tasks"][0]["access"], "commands", "{partial}");
     assert!(partial["tasks"][1]["refusal"].is_string(), "{partial}");
-    let retry = receipt_or_card(&mut parent, "retry", assignment_for("reviewer")).unwrap();
+    let retry = receipt_or_card(&mut parent, "retry", replacing(&members[1], assignment_for("reviewer"))).unwrap();
     assert_eq!(retry["tasks"][0]["access"], "commands", "{retry}");
     require_review(&mut parent, assignment_for("reviewer"), "Requested: Team second-look");
     parent.svc.shutdown(&mut parent.log).unwrap();
@@ -623,8 +630,10 @@ fn ordinary_delegates_in_one_group_can_retry_separately() {
         parent.child_ends(&member, failed());
     }
     parent.prompted(2);
-    for model in models {
-        let retry = receipt_or_card(&mut parent, model, target(model)).expect("An ordinary retry needed confirmation");
+    for (index, model) in models.into_iter().enumerate() {
+        let mut assignment = target(model);
+        assignment[0]["replaces_task"] = first["tasks"][index]["task"].clone();
+        let retry = receipt_or_card(&mut parent, model, assignment).expect("An ordinary retry needed confirmation");
         assert!(parent.chose(&retry));
         assert_eq!(retry["tasks"][0]["access"], "commands");
         require_review(&mut parent, target(model), "Requested: Review Codex");
@@ -649,13 +658,13 @@ fn retries_keep_the_separate_access_of_two_roles_on_one_model() {
         parent.reported(2);
         let roles = ["researcher", "reviewer"];
         require_review(&mut parent, chosen_target("gpt-5.4"), "Access: Read-only commands");
-        let mut wider = assignment_for(roles[1 - full]);
+        let mut wider = replacing(&members[1 - full], assignment_for(roles[1 - full]));
         wider[0]["access"] = json!("parent");
         require_review(&mut parent, wider, "Requested: Team second-look");
         for i in if explicit { [1, 0] } else { [0, 1] } {
             let role = roles[i];
             let expected = if i == full { "parent" } else { "commands" };
-            let mut assignment = assignment_for(role);
+            let mut assignment = replacing(&members[i], assignment_for(role));
             if explicit {
                 assignment[0]["access"] = json!(expected);
             } else {

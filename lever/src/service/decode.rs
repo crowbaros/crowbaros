@@ -576,7 +576,7 @@ const MAX_EXPECTED_FILES: usize = 32;
 const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
 const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
-     Role, access, after, continue_child, context, files, workspace, deadline, done_when and stop_when belong to one assignment. \
+     Role, access, after, replaces_task, continue_child, context, files, workspace, deadline, done_when and stop_when belong to one assignment. \
      Team, messages, earlier_turns, alternatives and report belong to the whole request.";
 
 pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
@@ -725,6 +725,7 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
             return invalid("A system copy needs a local delegate without group messages.");
         }
     }
+    let mut replaced = std::collections::HashSet::new();
     let mut continued = std::collections::HashSet::new();
     for choice in &group.assignments {
         if group.earlier_turns && choice.context.is_some() {
@@ -736,6 +737,17 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
             .is_some_and(|context| !text(context, MAX_ASSIGNMENT_BYTES))
         {
             return invalid("Give context as nonempty text of up to 64 KiB, or omit it.");
+        }
+        if let Some(task) = &choice.replaces_task {
+            if !task
+                .strip_prefix("task-")
+                .is_some_and(|id| id.len() == 24 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            {
+                return invalid("Give the original task ID from the receipt or omit replaces_task for new work.");
+            }
+            if !replaced.insert(task) {
+                return invalid("Only one assignment can retry or replace each task.");
+            }
         }
         if let Some(child) = &choice.continue_child {
             if !valid(child, 128) {
@@ -1645,6 +1657,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 fields.remove("op");
             }
             let request = delegate_request(fields).map_err(Box::new)?;
+            if request.assignments.iter().any(|choice| choice.replaces_task.is_some()) {
+                return refused("Only the Agent can retry a task by ID. Leave out replaces_task to give new work.");
+            }
             validate_group(&request.clone().into()).map_err(Box::new)?;
             ClientRequest::Delegate(request)
         }
@@ -2407,6 +2422,35 @@ mod tests {
             },
             watch_paths: vec!["/tmp/a-harness/sessions".into()],
         }
+    }
+
+    #[test]
+    fn only_the_agent_can_name_one_distinct_task_per_replacement() {
+        let first = "task-0123456789abcdef01234567";
+        let other = "task-0123456789abcdef01234568";
+        let assignment = json!({"instance":"work","model":"one","effort":"high","brief":"Look"});
+        let mut whole = json!({"thread":"parent","turn":1,"key":"again","assignments":[assignment,assignment]});
+        let accepts = |fields: &serde_json::Value| {
+            delegate_request(fields.clone()).is_ok_and(|group| validate_group(&group.into()).is_ok())
+        };
+        assert!(accepts(&whole));
+        assert!(request("delegate", &whole).is_ok());
+        whole["assignments"][1]["replaces_task"] = json!(first);
+        assert!(accepts(&whole));
+        assert!(request("delegate", &whole).is_err());
+        for invalid in [
+            json!(null),
+            json!(1),
+            json!(" "),
+            json!("task-"),
+            json!("task-0123456789abcdef0123456G"),
+            json!(first),
+        ] {
+            whole["assignments"][0]["replaces_task"] = invalid;
+            assert!(!accepts(&whole), "{whole}");
+        }
+        whole["assignments"][0]["replaces_task"] = json!(other);
+        assert!(accepts(&whole));
     }
 
     #[test]
@@ -3274,6 +3318,7 @@ mod tests {
                     purpose: some("Read the change"),
                     brief: "Read the change.".into(),
                     access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
+                    replaces_task: None,
                     continue_child: some("t-child"),
                     context: some("Only this."),
                     files: Vec::new(),

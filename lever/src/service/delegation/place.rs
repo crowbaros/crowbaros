@@ -314,6 +314,7 @@ mod tests {
             purpose: None,
             brief: "Write.".into(),
             access: None,
+            replaces_task: None,
             continue_child: goes_on.then(|| "t-one".into()),
             context: None,
             files: file.map(str::to_owned).into_iter().collect(),

@@ -18,7 +18,7 @@ use crowbar_protocol::lever::{
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MessageSource {
@@ -212,31 +212,293 @@ pub(crate) enum TaskEvidence<'a> {
     Discussion(&'a str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum ReaderRelease {
+    Transferred,
+    Superseded,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RefusedLimit {
     pub target: TurnDelegate,
     pub kept: Option<String>,
+    pub requested: Option<String>,
+    pub(super) ends_with_requested: bool,
+    pub(super) prior: Option<String>,
+    pub(super) released: BTreeMap<String, ReaderRelease>,
+}
+
+impl RefusedLimit {
+    pub(crate) fn replacement_source(&self) -> Option<&String> {
+        if self.ends_with_requested {
+            self.requested.as_ref()
+        } else {
+            self.kept.as_ref()
+        }
+    }
+
+    pub(crate) fn exclude_linked_retries(&mut self, tasks: impl IntoIterator<Item = String>) {
+        for task in tasks {
+            if self.kept.as_ref() != Some(&task) && self.requested.as_ref() != Some(&task) {
+                self.released.insert(task, ReaderRelease::Superseded);
+            }
+        }
+    }
+
+    fn transferred(&self, task: &str) -> bool {
+        self.released.get(task) == Some(&ReaderRelease::Transferred)
+    }
+
+    pub(crate) fn transferred_from(&self, seen: &Self) -> bool {
+        self.target == seen.target
+            && self.requested == seen.requested
+            && self.ends_with_requested == seen.ends_with_requested
+            && self.prior == seen.prior
+            && seen.kept.as_deref().is_some_and(|task| self.transferred(task))
+    }
+
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.kept == other.kept
+            && self.requested == other.requested
+            && self.ends_with_requested == other.ends_with_requested
+            && self.prior == other.prior
+    }
+
+    pub(crate) fn narrowest<'a, P: Ord>(
+        choices: impl Iterator<Item = &'a StandingChoice>,
+        requested: Option<&String>,
+        priority: impl Fn(&StandingChoice) -> P,
+    ) -> Option<Self> {
+        let source = choices
+            .filter(|item| {
+                !item.system_copy && item.remote.is_none() && !item.replaced_in_place() && item.target.access.limited()
+            })
+            .reduce(|best, item| {
+                let prefer = |choice: &StandingChoice| (priority(choice), Some(&choice.task) != requested);
+                if best.target.access.exceeds(item.target.access)
+                    || best.target.access == item.target.access && prefer(item) < prefer(best)
+                {
+                    item
+                } else {
+                    best
+                }
+            })?;
+        Some(Self {
+            target: source.target.clone(),
+            kept: Some(source.task.clone()),
+            requested: requested.cloned(),
+            ends_with_requested: false,
+            prior: None,
+            released: BTreeMap::new(),
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AssignmentEvidence {
     pub source: u64,
+    pub parent_mode: (String, bool),
     pub current: Option<(u64, Box<TurnDelegate>)>,
     pub saved: Vec<StandingChoice>,
     pub limits: AssignmentLimits,
+}
+
+impl AssignmentEvidence {
+    pub(crate) fn limit_source(&self, task: &str) -> Option<&StandingChoice> {
+        self.saved.iter().find(|choice| choice.task == task).or_else(|| {
+            self.limits
+                .displaced
+                .values()
+                .map(|choice| &choice.latest)
+                .find(|choice| choice.task == task)
+        })
+    }
+
+    pub(crate) fn release_reader(&self, limit: &mut RefusedLimit, source: &StandingChoice, latest: Option<&str>) {
+        limit.released.insert(source.task.clone(), ReaderRelease::Transferred);
+        if let Some(tip) = latest.and_then(|task| self.limit_source(task))
+            && tip.target.access == source.target.access
+            && tip.same_target(source)
+        {
+            limit.released.insert(tip.task.clone(), ReaderRelease::Transferred);
+        }
+    }
+
+    pub(crate) fn linked_limits(
+        &self,
+        request: &DelegateGroup,
+        index: usize,
+    ) -> Option<(DelegateAccess, BTreeSet<String>)> {
+        let choice = &request.assignments[index];
+        let task = choice.replaces_task.as_ref()?;
+        let mut kept = BTreeSet::new();
+        let access = self
+            .limits
+            .ordinary
+            .iter()
+            .filter_map(|(_, linked)| {
+                if linked.replacement_source() != Some(task) || !matches_role(&linked.target, choice) {
+                    return None;
+                }
+                kept.extend(linked.kept.iter().cloned());
+                let mut after = linked.clone();
+                self.keep_narrowest_move(&mut after, &request.replacements, &request.assignments);
+                kept.insert(after.kept?);
+                Some(after.target.access)
+            })
+            .reduce(|one, two| if one.exceeds(two) { two } else { one })?;
+        Some((access, kept))
+    }
+
+    pub(crate) fn keep_narrowest_move(
+        &self,
+        limit: &mut RefusedLimit,
+        replacements: &BTreeMap<String, Replacement>,
+        assignments: &[Assignment],
+    ) {
+        let target = &limit.target;
+        let role = target_role(target);
+        let moved = self.saved.iter().filter(|item| {
+            !item.replaced
+                && !item.system_copy
+                && item.remote.is_none()
+                && item.role() == role
+                && item
+                    .target
+                    .matches_assignment(&target.instance, &target.model, &target.effort)
+        });
+        let retries = moved.filter_map(|source| {
+            let next = replacements.get(&source.task)?;
+            if next.in_place {
+                return None;
+            }
+            let tip = self.limit_source(assignments[next.index].replaces_task.as_deref()?)?;
+            (tip.same_target(source)
+                && limit.released.get(&tip.task) != Some(&ReaderRelease::Superseded)
+                && source.target.access.exceeds(tip.target.access)
+                && target.access.exceeds(tip.target.access))
+            .then_some(tip)
+        });
+        if let Some(narrowest) = retries.reduce(|one, two| {
+            if one.target.access.exceeds(two.target.access) {
+                two
+            } else {
+                one
+            }
+        }) {
+            limit.ends_with_requested |= limit.kept == limit.requested;
+            limit.kept = Some(narrowest.task.clone());
+            limit.target.clone_from(&narrowest.target);
+        }
+    }
+
+    pub(crate) fn keep_displaced_reader(&self, limit: &mut RefusedLimit) {
+        let Some(kept) = limit.kept.as_deref().and_then(|task| self.limit_source(task)) else {
+            return;
+        };
+        if kept.replaced || limit.kept == limit.requested {
+            return;
+        }
+        let transferred = |task: &String| {
+            self.limits
+                .ordinary
+                .iter()
+                .any(|(_, earlier)| earlier.transferred(task))
+        };
+        let moved = self.saved.iter().filter(|item| {
+            item.replaced
+                && item.retry.is_none()
+                && item.same_target(kept)
+                && item.role() == kept.role()
+                && !limit.released.contains_key(&item.task)
+                && !transferred(&item.task)
+        });
+        limit.prior =
+            RefusedLimit::narrowest(moved, limit.requested.as_ref(), |_| (true, false)).and_then(|item| item.kept);
+    }
+
+    pub(crate) fn surviving_limit(
+        &self,
+        limit: &RefusedLimit,
+        replacement_in_place: impl Fn(&String) -> Option<bool>,
+    ) -> Option<RefusedLimit> {
+        let source = limit.replacement_source()?;
+        if replacement_in_place(source) != Some(true) || Some(source) == limit.requested.as_ref() {
+            return None;
+        }
+        let kept = self.saved.iter().find(|item| &item.task == source)?;
+        let displaced = limit.requested.as_ref().and_then(|id| self.limits.displaced.get(id));
+        let mut released = limit.released.clone();
+        let remaining = self
+            .saved
+            .iter()
+            .chain(displaced.map(|choice| &choice.latest))
+            .chain(limit.prior.as_deref().and_then(|task| self.limit_source(task)))
+            .filter(|item| {
+                replacement_in_place(&item.task) != Some(true) && item.same_target(kept) && item.role() == kept.role()
+            })
+            .filter(|item| {
+                if !item.replaced {
+                    return true;
+                }
+                if item.retry.is_some() || item.replaced_in_place() || released.contains_key(&item.task) {
+                    return false;
+                }
+                let narrowed = displaced.is_some_and(|choice| {
+                    choice.latest.task == item.task && choice.original_access.exceeds(item.target.access)
+                });
+                if item.target.access == kept.target.access && !narrowed && Some(&item.task) != limit.prior.as_ref() {
+                    released.insert(item.task.clone(), ReaderRelease::Superseded);
+                    return false;
+                }
+                true
+            });
+        let mut next = RefusedLimit::narrowest(remaining, limit.requested.as_ref(), |item| {
+            let replacement = replacement_in_place(&item.task);
+            let narrowed_move = replacement == Some(false)
+                && kept.target.access.exceeds(item.target.access)
+                && self
+                    .retry_chain(&item.task)
+                    .iter()
+                    .any(|source| source.target.access.exceeds(item.target.access));
+            (!narrowed_move, item.replaced, replacement.is_some())
+        })?;
+        next.prior.clone_from(&limit.prior);
+        next.released = released;
+        Some(next)
+    }
+
+    pub(crate) fn retry_chain(&self, task: &str) -> Vec<&StandingChoice> {
+        let tip = self
+            .saved
+            .iter()
+            .find(|item| item.task == task && item.retry_available());
+        std::iter::successors(tip, |next| self.saved.iter().find(|item| item.retried_by(next))).collect()
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct AssignmentLimits {
     pub report: Vec<TurnDelegate>,
     pub ordinary: Vec<(String, RefusedLimit)>,
+    pub(super) displaced: BTreeMap<String, DisplacedChoice>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DisplacedChoice {
+    pub(super) original_access: DelegateAccess,
+    pub(super) latest: StandingChoice,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
+    pub position: u16,
     pub parent_turn: u64,
     pub child: Option<TaskChild>,
+    pub refused_child: Option<String>,
     pub replaced: bool,
     pub(super) admission: i64,
     pub(super) replacement: Option<i64>,
@@ -245,6 +507,15 @@ pub(crate) struct StandingChoice {
     pub system_copy: bool,
     pub target: TurnDelegate,
     pub remote: Option<Box<FleetTaskView>>,
+}
+
+fn target_role(target: &TurnDelegate) -> Option<&str> {
+    Some(&target.saved.as_ref()?.members.first()?.role)
+}
+
+fn matches_role(target: &TurnDelegate, choice: &Assignment) -> bool {
+    target_role(target) == choice.role.as_deref()
+        && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
 
 impl StandingChoice {
@@ -270,8 +541,10 @@ impl StandingChoice {
 
     pub(crate) fn same_authority(&self, other: &Self) -> bool {
         self.task == other.task
+            && self.position == other.position
             && self.parent_turn == other.parent_turn
             && self.child == other.child
+            && self.refused_child == other.refused_child
             && self.message_member == other.message_member
             && self.admission == other.admission
             && self.system_copy == other.system_copy
@@ -302,6 +575,33 @@ impl StandingChoice {
         !self.replaced && self.retry.is_none()
     }
 
+    fn selected_child(&self) -> Option<&str> {
+        if let Some(child) = &self.child {
+            return Some(&child.thread);
+        }
+        let Some(saved) = &self.target.saved else {
+            return self.refused_child.as_deref();
+        };
+        let [member] = saved.members.as_slice() else {
+            return None;
+        };
+        member.continue_child.as_deref()
+    }
+
+    pub(crate) fn available_for(&self, choice: &Assignment) -> bool {
+        choice.replaces_task.as_ref() == Some(&self.task)
+            && self.remote.is_none()
+            && self.retry_available()
+            && choice
+                .continue_child
+                .as_deref()
+                .is_none_or(|child| self.selected_child() == Some(child))
+    }
+
+    pub(crate) fn same_role(&self, choice: &Assignment) -> bool {
+        matches_role(&self.target, choice)
+    }
+
     pub(crate) fn retried_by(&self, other: &Self) -> bool {
         self.retry.as_deref() == Some(&other.task) && self.same_target(other)
     }
@@ -311,7 +611,7 @@ impl StandingChoice {
     }
 
     pub(crate) fn role(&self) -> Option<&str> {
-        Some(&self.target.saved.as_ref()?.members.first()?.role)
+        target_role(&self.target)
     }
 
     pub(crate) fn same_member(&self, other: &Self) -> bool {
@@ -494,6 +794,7 @@ impl DelegateGroup {
         fleet: FleetGroup,
     ) -> Self {
         let choice = |work: &FleetWork| Assignment {
+            replaces_task: None,
             role: None,
             instance: work.instance.clone(),
             model: work.model.clone(),

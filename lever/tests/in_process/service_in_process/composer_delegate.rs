@@ -1385,6 +1385,11 @@ fn target(model: &str) -> Value {
     json!([{"instance":"review-codex","model":model,"effort":"high","brief":"Check the parser.","access":"commands"}])
 }
 
+fn replacing(receipt: &Value, mut assignments: Value) -> Value {
+    assignments[0]["replaces_task"] = receipt["tasks"][0]["task"].clone();
+    assignments
+}
+
 impl Parent {
     fn new(dir: &TempDir) -> Self {
         let (svc, handle, log, db_path, thread, auth) = setup_delegate_environment(dir);
@@ -1575,18 +1580,20 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     assert_eq!(result["state"], "failed", "{result}");
     assert_eq!(result["person_chose_target"], true, "{result}");
     assert!(message.contains("ask before using another"), "{message}");
-    parent.must_ask("other", target("gpt-5.4-mini"), "no");
-    let mut mixed = target("gpt-5.4");
+    assert!(message.contains("replaces_task"), "{message}");
+    assert_eq!(result["id"], first["tasks"][0]["task"]);
+    parent.must_ask("other", replacing(&first, target("gpt-5.4-mini")), "no");
+    let mut mixed = replacing(&first, target("gpt-5.4"));
     mixed.as_array_mut().unwrap().push(target("gpt-5.4-mini")[0].clone());
     parent.must_ask("mixed", mixed, "no");
 
-    let again = parent.gives("again", target("gpt-5.4"));
+    let again = parent.gives("again", replacing(&first, target("gpt-5.4")));
     assert!(parent.chose(&again));
     parent.child_ends(&again, failed());
     let (_, result) = parent.reported(3);
     assert_eq!(result["id"], again["tasks"][0]["task"]);
     assert_eq!(result["person_chose_target"], true, "{result}");
-    let approved = parent.must_ask("approved", target("gpt-5.4-mini"), "once");
+    let approved = parent.must_ask("approved", replacing(&again, target("gpt-5.4-mini")), "once");
     assert!(parent.chose(&approved));
     parent.child_ends(&approved, TurnOutcome::Done);
     let (message, result) = parent.reported(4);
@@ -1628,8 +1635,8 @@ fn a_direct_request_keeps_its_target() {
     assert_eq!(parent.ask(&direct), first);
     parent.child_ends(&first, failed());
     parent.prompted(2);
-    parent.must_ask("other", target("gpt-5.4-mini"), "no");
-    let again = parent.gives("again", target("gpt-5.4"));
+    parent.must_ask("other", replacing(&first, target("gpt-5.4-mini")), "no");
+    let again = parent.gives("again", replacing(&first, target("gpt-5.4")));
     assert!(parent.chose(&again));
     parent.svc.shutdown(&mut parent.log).unwrap();
 }
@@ -1645,7 +1652,7 @@ fn a_chosen_target_that_failed_is_kept_on_the_turns_before_its_report() {
     let thread = parent.thread.clone();
     finish_turn(&mut parent.svc, &parent.handle, &mut parent.log, &thread, 2);
     parent.begins(3, None);
-    parent.must_ask("other", target("gpt-5.4-mini"), "no");
+    parent.must_ask("other", replacing(&first, target("gpt-5.4-mini")), "no");
     parent.svc.shutdown(&mut parent.log).unwrap();
 }
 
@@ -1671,7 +1678,12 @@ fn an_approval_replaces_a_chosen_target_only_if_its_card_said_so_and_its_work_wa
             parent.db.execute_batch(refuse).unwrap();
         }
         let model = if what == "refused" { "missing" } else { "gpt-5.4-mini" };
-        let (title, request) = parent.card("other", target(model));
+        let assignments = if unrelated {
+            target(model)
+        } else {
+            replacing(&first, target(model))
+        };
+        let (title, request) = parent.card("other", assignments);
         if unrelated {
             parent.child_exits(&first);
         }
@@ -1746,7 +1758,7 @@ fn a_target_picked_as_read_only_stays_so_until_the_person_agrees_to_more() {
         assert_eq!(first["tasks"][0]["access"], "commands", "{queued} {first}");
         parent.child_ends(&first, failed());
         parent.reported(turn);
-        let call = delegate_call(&parent.auth, "again", more);
+        let call = delegate_call(&parent.auth, "again", replacing(&first, more));
         let asked = parent.svc.handle_request(2, false, true, &call, &mut parent.log);
         let card = asked
             .broadcasts
@@ -1763,7 +1775,7 @@ fn a_target_picked_as_read_only_stays_so_until_the_person_agrees_to_more() {
         );
         let request = card.message["request"].clone();
         assert_eq!(parent.answers(&request, "no")["ok"], false);
-        let again = parent.gives("retry", chosen_target("gpt-5.4"));
+        let again = parent.gives("retry", replacing(&first, chosen_target("gpt-5.4")));
         assert_eq!(again["tasks"][0]["access"], "commands", "{queued} {again}");
         parent.svc.shutdown(&mut parent.log).unwrap();
     }

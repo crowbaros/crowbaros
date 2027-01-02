@@ -177,7 +177,7 @@ impl Service {
         parent: &ThreadMeta,
         request: &DelegateGroup,
         shown: Option<&[Proposed]>,
-        mut targets: ChosenTargets<'_>,
+        targets: ChosenTargets<'_>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
         if request.team.is_some() && request.team_offer.is_none() {
             return Err(refused("Check the team before giving it work."));
@@ -203,7 +203,7 @@ impl Service {
         for (index, choice) in request.assignments.iter().enumerate() {
             let shown = shown.and_then(|shown| shown.get(index));
             let place = shown.and_then(Proposed::place);
-            let (chosen, candidate) = targets.access(request, index, place);
+            let chosen = targets.access(request, index, place);
             let mut member = match self.propose_one(&giving, parent, request, (index, place), chosen) {
                 Ok(Proposed::Start {
                     given: Given::Limited(access, Some(why)),
@@ -218,7 +218,6 @@ impl Service {
                 Err(refusal) => refusal.recorded(choice.access.or(chosen))?,
             };
             member.refuse_after(&choice.after, &proposed);
-            targets.reserve(candidate, shown.unwrap_or(&member));
             if place.is_none()
                 && let (Proposed::Refused { access, .. }, Some(limit)) = (&mut member, chosen)
                 && access.exceeds(limit)

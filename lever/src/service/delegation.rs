@@ -186,6 +186,8 @@ fn failure_guidance<'a>(mut tasks: impl Iterator<Item = &'a TaskSummary>) -> &'s
       When it is true the work may have had effects that partial and files don’t show. \
       Check for them before giving it again, and leave an effect you can’t confirm to the person. \
       Keep a target the person chose, whether person_chose_target or their own words say so, and ask before using another. \
+      To retry or replace a failed local task while the person’s choice still stands, give its ID in replaces_task with a new key. \
+      If the choice has ended, omit replaces_task and give the work as new. \
       For a project goal, report a failed choice and wait before changing harnesses. For other tasks you chose yourself, another available target can take the work within the same access, privacy and cost limits."
 }
 
