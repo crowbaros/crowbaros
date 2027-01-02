@@ -141,8 +141,13 @@ fn a_narrowed_retry_still_limits_work_without_a_twin() {
 }
 
 fn check_narrowed_retry(other_reader: OtherReader) {
+    let cases: &[(usize, bool)] = match other_reader {
+        OtherReader::Absent => &[(0, true)],
+        OtherReader::Standing => &[(0, true), (1, true)],
+        OtherReader::Moved | OtherReader::Replaced => &[(0, false), (0, true), (1, true), (1, false)],
+    };
     for has_role in [true, false] {
-        for between in [false, true] {
+        for &(source, between) in cases {
             let other_access = if matches!(other_reader, OtherReader::Absent) {
                 "parent"
             } else {
@@ -160,14 +165,14 @@ fn check_narrowed_retry(other_reader: OtherReader) {
                 }
                 approve_choices(work, key, &choices, None);
             };
-            let [second, third] = [1, 2].map(|at| replacing(&work, 0, at, json!({}))["replaces_task"].clone());
+            let [second, third] = [1 - source, 2].map(|at| replacing(&work, 0, at, json!({}))["replaces_task"].clone());
             give_writer(&mut work, "third", third);
             let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
             let card = group_card(&mut work, "strict", std::slice::from_ref(&reader));
             let given = allow_group(&mut work, &card);
             let strict = &given["tasks"][0];
             fail(&mut work, strict, reader["model"].as_str().unwrap());
-            let choice = replacing(&work, 0, 0, as_reviewer(asking::assign("opencode"), has_role));
+            let choice = replacing(&work, 0, source, as_reviewer(asking::assign("opencode"), has_role));
             let given = asking::receipt(&asking::reply(
                 &mut work.pair,
                 asking::request("retry", std::slice::from_ref(&choice)),
@@ -200,7 +205,6 @@ fn check_narrowed_retry(other_reader: OtherReader) {
             for turn in last..=end {
                 finish_report(&mut work, turn);
             }
-            check_reader_limit(&work, &held, tip["task"].as_str().unwrap());
             if matches!(other_reader, OtherReader::Standing | OtherReader::Absent) {
                 let default = as_reviewer(asking::assign("opencode"), has_role);
                 let card = group_card(&mut work, "default", &[default]);
@@ -209,6 +213,7 @@ fn check_narrowed_retry(other_reader: OtherReader) {
             } else {
                 check_default(&mut work, has_role, "files-only");
             }
+            check_reader_limit(&work, &held, tip["task"].as_str().unwrap());
         }
     }
 }
