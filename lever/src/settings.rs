@@ -1969,9 +1969,13 @@ mod tests {
         ] {
             let mut file = json!({"version": SETTINGS_VERSION});
             file[key] = value;
-            let error = file_error(file);
-            assert!(error.contains(expected), "{error}");
-            assert!(!error.contains("variant identifier"), "{error}");
+            let raw = serde_json::to_string_pretty(&file).unwrap();
+            let field = format!(r#""{expected}":"#);
+            let line = raw.lines().position(|line| line.contains(&field)).unwrap() + 1;
+            let error = document::parse(raw.as_bytes()).unwrap_err();
+            assert_eq!(error.line(), line, "{error}");
+            assert!(error.to_string().contains(expected), "{error}");
+            assert!(!error.to_string().contains("variant identifier"), "{error}");
         }
     }
 

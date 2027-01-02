@@ -21,7 +21,7 @@ pub(super) fn problem(raw: &[u8], error: &serde_json::Error) -> String {
 
     match serde_json::from_slice::<Header>(raw) {
         Ok(Header { version }) if version != SETTINGS_VERSION && raw.trim_ascii_start().starts_with(b"{") => {
-            format!("is invalid: {} {error}", unsupported_version(version))
+            format!("is invalid: {} ({error})", unsupported_version(version))
         }
         Err(syntax) if !syntax.is_data() => format!("is not valid JSON: {syntax}"),
         _ => format!("is invalid: {error}"),
@@ -189,7 +189,7 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for Fields<A> {
         let value = self
             .map
             .next_value::<String>()
-            .map_err(|_| A::Error::custom(format_args!("{tag} must be text")))?;
+            .map_err(|error| A::Error::custom(format_args!("In {tag}, {error}")))?;
         seed.deserialize(value.into_deserializer())
     }
 }
