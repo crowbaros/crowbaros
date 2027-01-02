@@ -298,11 +298,23 @@ impl AssignmentEvidence {
 
     pub(crate) fn release_reader(&self, limit: &mut RefusedLimit, source: &StandingChoice, latest: Option<&str>) {
         limit.released.insert(source.task.clone(), ReaderRelease::Transferred);
-        if let Some(tip) = latest.and_then(|task| self.limit_source(task))
-            && tip.target.access == source.target.access
-            && tip.same_target(source)
-        {
+        let Some(tip) = latest
+            .and_then(|task| self.limit_source(task))
+            .filter(|tip| tip.same_target(source))
+        else {
+            return;
+        };
+        if tip.target.access == source.target.access {
             limit.released.insert(tip.task.clone(), ReaderRelease::Transferred);
+        } else if source.target.access.exceeds(tip.target.access)
+            && limit.requested.as_ref() != Some(&source.task)
+            && limit
+                .prior
+                .as_deref()
+                .and_then(|id| self.limit_source(id))
+                .is_none_or(|prior| prior.target.access.exceeds(tip.target.access))
+        {
+            limit.prior = Some(tip.task.clone());
         }
     }
 
