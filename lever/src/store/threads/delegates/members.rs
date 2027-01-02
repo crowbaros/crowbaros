@@ -53,7 +53,18 @@ impl DelegateGroup {
                 if let Some(kept) = &limit.kept
                     && let Some(&(index, true)) = replaced.get(kept)
                 {
-                    replaced.insert(task, (index, false));
+                    if let Some(own) = facts.surviving_limit(limit, |id| replaced.get(id).is_some_and(|entry| entry.1))
+                    {
+                        if !self
+                            .reassigned_limits
+                            .iter()
+                            .any(|(id, transfer)| id == task && *transfer == own)
+                        {
+                            return false;
+                        }
+                    } else {
+                        replaced.insert(task, (index, false));
+                    }
                 }
             }
         }

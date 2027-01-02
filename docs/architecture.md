@@ -3770,8 +3770,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   If another member takes a refused reader’s place, link the limit to
   its source task in `message_member:`. Only a reader with the same
   original grant can carry that limit. When several limits apply,
-  keep the narrowest one. Prefer an identical reader that still
-  stands. A wider grant for one assignment leaves the limit in
+  keep the narrowest one. If another approval retires that limit,
+  recheck the remaining choices. For a saved refusal, keep the
+  named task’s own limit while it still applies. Prefer an identical
+  reader that still stands. A wider grant for one assignment leaves the limit in
   force unless the person replaces that member in place.
   Record the first such successor in
   `task_replaced_by:`. Its group’s admission order (`task_groups.seq`)

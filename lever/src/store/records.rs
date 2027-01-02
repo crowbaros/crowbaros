@@ -216,6 +216,7 @@ pub(crate) enum TaskEvidence<'a> {
 pub(crate) struct RefusedLimit {
     pub target: TurnDelegate,
     pub kept: Option<String>,
+    pub requested: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -228,6 +229,32 @@ pub(crate) struct AssignmentEvidence {
 }
 
 impl AssignmentEvidence {
+    pub(crate) fn surviving_limit(
+        &self,
+        limit: &RefusedLimit,
+        in_place: impl Fn(&String) -> bool,
+    ) -> Option<RefusedLimit> {
+        let kept = self.saved.iter().find(|item| Some(&item.task) == limit.kept.as_ref())?;
+        if !in_place(&kept.task) {
+            return None;
+        }
+        let requested = limit.requested.as_ref()?;
+        let source = self.saved.iter().find(|item| &item.task == requested)?;
+        (!source.system_copy
+            && source.remote.is_none()
+            && !source.replaced_in_place()
+            && !in_place(requested)
+            && source.same_target(kept)
+            && source.role() == kept.role()
+            && source.target.access.limited()
+            && source.target.access.exceeds(limit.target.access))
+        .then(|| RefusedLimit {
+            target: source.target.clone(),
+            kept: Some(requested.clone()),
+            requested: Some(requested.clone()),
+        })
+    }
+
     pub(crate) fn retry_chain(&self, task: &str) -> Vec<&StandingChoice> {
         let tip = self
             .saved

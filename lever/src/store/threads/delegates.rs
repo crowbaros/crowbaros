@@ -777,7 +777,7 @@ impl Store {
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
              m.value->>'$.saved' AS choice,NULL AS task_role,
              m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
-             t.id,m.value->>'$.kept' AS kept",
+             t.id,t.replaces_task,m.value->>'$.kept' AS kept",
                 "m.value->>'$.claim'='limit' AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)",
             ))
             .map_err(failed)?;
@@ -804,7 +804,15 @@ impl Store {
                         return Err("The saved limit does not match its assignment.".into());
                     }
                     let task = row.get("id").map_err(failed)?;
-                    limits.ordinary.push((task, RefusedLimit { target, kept }));
+                    let requested = row.get("replaces_task").map_err(failed)?;
+                    limits.ordinary.push((
+                        task,
+                        RefusedLimit {
+                            target,
+                            kept,
+                            requested,
+                        },
+                    ));
                 }
                 (None, Some(_), Some(_)) if target.access.limited() => limits.report.push(target),
                 _ => return Err("The saved limit has no matching member.".into()),

@@ -48,6 +48,7 @@ impl AssignmentChoices {
         Some(RefusedLimit {
             target: limit.target.clone(),
             kept: Some(limit.task.clone()),
+            requested: choice.replaces_task.clone(),
         })
     }
 
@@ -97,6 +98,7 @@ impl AssignmentChoices {
                 *held = Some(RefusedLimit {
                     target: source.target.clone(),
                     kept: Some(task.clone()),
+                    requested: request.assignments[index].replaces_task.clone(),
                 });
             }
             false
@@ -108,7 +110,16 @@ impl AssignmentChoices {
             return false;
         }
         for (task, limit) in &self.evidence.limits.ordinary {
-            if let Some(source) = self.kept_choice(limit, &request.replaces)
+            if let Some(own) = self.evidence.surviving_limit(limit, |id| {
+                request
+                    .replacements
+                    .get(id)
+                    .is_some_and(|replacement| replacement.in_place)
+            }) {
+                request.replaces.retain(|id| id != task);
+                request.replacements.remove(task);
+                request.reassigned_limits.push((task.clone(), own));
+            } else if let Some(source) = self.kept_choice(limit, &request.replaces)
                 && !source.replaced
                 && let Some(Replacement { in_place: false, .. }) = request.replacements.get(&source.task)
                 && let Some(reader) = self.remaining_reader(source, &request.replaces)
@@ -146,7 +157,8 @@ impl AssignmentChoices {
         request: &mut DelegateGroup,
         reviewed: Option<&AssignmentChoices>,
     ) -> bool {
-        for held in request.unapproved.values_mut() {
+        let mut retired = Vec::new();
+        for (&index, held) in &mut request.unapproved {
             let Some(task) = held.as_mut().and_then(|limit| limit.kept.as_mut()) else {
                 continue;
             };
@@ -158,7 +170,7 @@ impl AssignmentChoices {
                     if !reviewed.is_some_and(|review| self.same_grant(review, task)) {
                         return false;
                     }
-                    *held = None;
+                    retired.push(index);
                     continue;
                 }
                 if !reviewed.is_some_and(|review| review.was_replaced(task))
@@ -185,6 +197,10 @@ impl AssignmentChoices {
             {
                 task.clone_from(&reader.task);
             }
+        }
+        for index in retired {
+            let current = self.refused_limit(request, index);
+            request.unapproved.insert(index, current);
         }
         true
     }

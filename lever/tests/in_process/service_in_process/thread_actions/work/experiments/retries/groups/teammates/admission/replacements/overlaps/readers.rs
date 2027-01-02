@@ -288,3 +288,63 @@ fn a_late_refusal_keeps_a_narrowed_retry_over_its_wider_predecessor() {
         check_reader_limit(&work, &refused, task["task"].as_str().unwrap());
     }
 }
+
+#[test]
+fn replacing_one_reader_cannot_drop_a_refused_teammates_limit() {
+    for has_role in [true, false] {
+        for early in [true, false] {
+            for overlap in [true, false] {
+                check_sibling_limit(has_role, early, overlap);
+            }
+        }
+    }
+}
+
+fn check_sibling_limit(has_role: bool, early: bool, overlap: bool) {
+    let mut work = different_limits(has_role);
+    let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+    let mut writers = vec![replacing(&work, 0, 0, writer)];
+    if !has_role {
+        writers.push(asking::assign("fake"));
+    }
+    let bad = if early {
+        as_reviewer(with("opencode", &json!({"files":["text"]})), has_role)
+    } else {
+        invalid_copy(has_role)
+    };
+    let bad = replacing(&work, 0, 1, bad);
+    let source = bad["replaces_task"].as_str().unwrap().to_owned();
+    let first = overlap.then(|| group_card(&mut work, "writer", &writers));
+    let second = teammate_card(&mut work.pair, &[named(asking::assign("fake"), "researcher"), bad]);
+    if let Some(card) = first {
+        approve_writers(&mut work, &card, &writers);
+    }
+    assert_eq!(work.pair.answer(&second, "once")["reply"], "ok");
+    let given = asking::receipt(&project_reply(&mut work.pair.service, &mut work.pair.log, TOOL + 1));
+    let rejected = &given["tasks"][1];
+    assert!(rejected["refusal"].is_string(), "{given}");
+    let child = given["tasks"][0]["child"].as_str().unwrap();
+    work.opens(child, 1, MODEL);
+    work.finishes(child, 1);
+    if !overlap {
+        replace_with_writer(&mut work, has_role, 0);
+    }
+    let other = replacing(&work, 0, 1, named(asking::asks("opencode", "files-only"), "researcher"));
+    approve_choices(&mut work, "displace", &[other], None);
+    finish_report(&mut work, 2);
+    let default = as_reviewer(asking::assign("opencode"), has_role);
+    let reply = asking::reply(&mut work.pair, asking::request("default", &[default]));
+    assert_eq!(
+        reply["ok"], false,
+        "role={has_role} early={early} overlap={overlap}: {reply}"
+    );
+    refused(&reply, "cannot run commands with private scratch space");
+    assert_eq!(
+        work.text(
+            "SELECT value->>'$.kept' FROM meta
+             WHERE key='message_member:'||?1 AND value->>'$.access'='commands-with-scratch'",
+            rejected["task"].as_str().unwrap()
+        ),
+        source
+    );
+}
