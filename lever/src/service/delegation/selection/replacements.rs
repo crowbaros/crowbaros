@@ -68,7 +68,11 @@ impl AssignmentChoices {
             return review.refused_limit(request, index, self);
         };
         let other_limits = self.evidence.saved.iter().filter(|item| {
-            (item.replaced || request.replaces.contains(&item.task) || linked.target.access.exceeds(item.target.access))
+            linked.kept.as_ref() != Some(&item.task)
+                && (!item.replaced || item.retry.is_none())
+                && (item.replaced
+                    || request.replaces.contains(&item.task)
+                    || linked.target.access.exceeds(item.target.access))
                 && item.same_role(choice)
                 && request.replacements.get(&item.task).is_none_or(|next| !next.in_place)
         });
