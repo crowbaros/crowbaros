@@ -575,8 +575,7 @@ fn a_row_without_a_value_that_decides_access_is_never_saved() {
     }
 }
 
-#[test]
-fn a_refused_limit_requires_the_original_grant_of_its_source() {
+fn refusal_with_two_sources() -> (Store, Vec<TaskSummary>) {
     let store = store_in_temp("limits-source");
     begin_thread(&store, "parent", "Check");
     let mut request = task();
@@ -595,6 +594,57 @@ fn a_refused_limit_requires_the_original_grant_of_its_source() {
     let (_, tasks) = store
         .begin_group(&request, &folder(), &plans, admission(true, 12))
         .unwrap();
+    (store, tasks)
+}
+
+#[test]
+fn a_named_refusal_can_only_follow_a_stricter_grant_from_the_same_target() {
+    let (store, tasks) = refusal_with_two_sources();
+    let link = serde_json::json!({
+        "claim":"limit","kept":tasks[1].id,"access":"files-only","refused":true,"ends_with_requested":true
+    });
+    store
+        .conn
+        .execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES ('message_member:'||?1,?2)",
+            (&tasks[2].id, link.to_string()),
+        )
+        .unwrap();
+    assert!(store.assignment_evidence("parent", 1, 1).is_err());
+    store
+        .conn
+        .execute(
+            "UPDATE tasks SET replaces_task=?1 WHERE id=?2",
+            (&tasks[0].id, &tasks[2].id),
+        )
+        .unwrap();
+    for (access, model, valid) in [
+        ("commands", "example", true),
+        ("commands", "other", false),
+        ("files-only", "example", false),
+        ("parent", "example", false),
+    ] {
+        store
+            .conn
+            .execute(
+                "UPDATE tasks SET limited_to=?1,model=?2 WHERE id=?3",
+                (access, model, &tasks[0].id),
+            )
+            .unwrap();
+        let result = store.assignment_evidence("parent", 1, 1);
+        if valid {
+            let limits = result.unwrap().limits;
+            assert_eq!(limits.ordinary[0].1.replacement_source(), Some(&tasks[0].id));
+        } else {
+            assert!(result.is_err(), "{access} {model}");
+        }
+    }
+    discard(store);
+}
+
+#[test]
+fn a_refused_limit_requires_the_original_grant_of_its_source() {
+    let (store, tasks) = refusal_with_two_sources();
     for (grant, source, access, valid) in [
         ("files-only", 1usize, "files-only", true),
         ("files-only", 0, "files-only", false),
