@@ -93,6 +93,33 @@ fn two_reversed_retries_keep_their_own_receipts_beside_a_new_reviewer() {
 }
 
 #[test]
+fn an_ended_choice_explains_how_to_give_new_work() {
+    let writer = asking::asks("opencode", "parent");
+    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, false);
+    let parent = work.parent.clone();
+    let first = by_person(
+        &mut work.pair,
+        &json!({"op":"delegate","thread":parent,"turn":1,"key":"first","assignments":[writer]}),
+    );
+    fail(&mut work, &first["tasks"][0], writer["model"].as_str().unwrap());
+    work.finishes(&parent, 1);
+    let report = work.prompt_in(&parent, 2).unwrap();
+    work.finishes(&parent, 2);
+    by_person(
+        &mut work.pair,
+        &json!({"op":"send","thread":parent,"text":"Try that again."}),
+    );
+    work.prompt_in(&parent, 3).unwrap();
+    refresh_parent(&mut work.pair);
+    let expired = replacing(&work, 0, 0, writer.clone());
+    refused(&call(&mut work, "later", &[expired]), "omit replaces_task");
+    assert!(report.contains("omit replaces_task"), "{report}");
+    let fresh = asking::receipt(&call(&mut work, "fresh", &[writer]));
+    assert!(fresh["tasks"][0]["child"].is_string(), "{fresh}");
+    assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
+}
+
+#[test]
 fn a_duplicate_or_foreign_source_refuses_the_whole_group() {
     let mut work = twins();
     let local = replacing(&work, 0, 0, reviewer("files-only"));

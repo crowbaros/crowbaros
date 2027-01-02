@@ -71,7 +71,7 @@ fn choice_columns() -> String {
          m.value->>'$.saved' AS choice,
          CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
          t.replaced_turn IS NOT NULL AS replaced,
-         g.seq AS admission, {REPLACEMENT_GROUP} AS replacement, t.child_thread, t.child_turn,
+         g.seq AS admission, {REPLACEMENT_GROUP} AS replacement, t.child_thread, t.child_turn, t.refused_child,
          (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
     )
 }
@@ -88,6 +88,7 @@ fn standing_choice(row: &rusqlite::Row<'_>) -> rusqlite::Result<StandingChoice> 
             }),
             None => None,
         },
+        refused_child: row.get("refused_child")?,
         replaced: row.get("replaced")?,
         admission: row.get("admission")?,
         replacement: row.get("replacement")?,
@@ -1405,9 +1406,9 @@ impl Store {
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
                                         child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose,limited_to,
-                                        why,can_delegate,system_copy,replaces_task)
+                                        why,can_delegate,system_copy,replaces_task,refused_child)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,COALESCE((
-                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21),?22,?23)",
+                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21),?22,?23,?24)",
                         params![
                             id,
                             group,
@@ -1432,6 +1433,7 @@ impl Store {
                             request.fleet.is_none() && below_last_level && plan.tools() == crate::store::DelegateTools::Tasks,
                             system_copy_start(plan,child.as_deref())?,
                             choice.replaces_task,
+                            choice.continue_child.as_deref().filter(|_| by_person && choice.role.is_none() && state == "refused"),
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;

@@ -31,6 +31,7 @@ impl DelegateGroup {
             if let Some(prior) = self.retries.get(&index) {
                 if prior != task
                     || !same
+                    || source.refused_child.is_some()
                     || source.system_copy != copy
                     || plan.access().exceeds(source.effective(&facts.saved).target.access)
                 {

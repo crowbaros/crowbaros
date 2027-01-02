@@ -3750,6 +3750,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   When a named member was chosen to start fresh, returning to its
   child still needs approval.
   Save the requested ID in `tasks.replaces_task`, even on a refusal.
+  A refused return has no started child. Match the child the person
+  chose in the saved member. For a direct return without a role, keep
+  the requested child in `tasks.refused_child` and ask for approval
+  before starting it.
   A refusal leaves the choice available. For an exact retry, link the old
   task to the new one in `task_retry:`, even if another assignment
   needed approval. If the retry fails, its own ID identifies the next

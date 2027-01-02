@@ -1519,6 +1519,7 @@ CREATE TABLE tasks (
     goal_attempt_turn INTEGER CHECK(goal_attempt_turn>0),
     goal_copy_id TEXT,
     replaces_task TEXT,
+    refused_child TEXT CHECK (refused_child IS NULL OR (state='refused' AND person_chose)),
     replaced_turn INTEGER,
     return_turn INTEGER,
     read_turn INTEGER,

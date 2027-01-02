@@ -249,6 +249,7 @@ pub(crate) struct StandingChoice {
     pub position: u16,
     pub parent_turn: u64,
     pub child: Option<TaskChild>,
+    pub refused_child: Option<String>,
     pub replaced: bool,
     pub(super) admission: i64,
     pub(super) replacement: Option<i64>,
@@ -285,6 +286,7 @@ impl StandingChoice {
             && self.position == other.position
             && self.parent_turn == other.parent_turn
             && self.child == other.child
+            && self.refused_child == other.refused_child
             && self.message_member == other.message_member
             && self.admission == other.admission
             && self.system_copy == other.system_copy
@@ -319,7 +321,10 @@ impl StandingChoice {
         if let Some(child) = &self.child {
             return Some(&child.thread);
         }
-        let [member] = self.target.saved.as_ref()?.members.as_slice() else {
+        let Some(saved) = &self.target.saved else {
+            return self.refused_child.as_deref();
+        };
+        let [member] = saved.members.as_slice() else {
             return None;
         };
         member.continue_child.as_deref()

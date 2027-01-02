@@ -6155,6 +6155,10 @@ identifies the next attempt. Two reviewers with the same role and Model
 can retry in either order. Lever refuses the whole group if an ID appears
 twice, belongs to another parent or no longer names an available choice.
 
+A refused return can name only the child chosen for that assignment.
+If the person requested the return directly without a role, Lever asks
+for approval before starting it.
+
 An exact retry keeps the approved choice. A changed choice needs the
 person’s approval. When Lever records that change, it replaces only
 the named assignment and its earlier attempts. Their access limits can

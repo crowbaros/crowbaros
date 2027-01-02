@@ -227,7 +227,8 @@ impl Service {
         choices.in_use.extend(self.pending_choices_for(request).cloned());
         if !request.assignments.iter().all(|choice| choices.available(choice)) {
             return Err(refused(
-                "The original task is unavailable for this assignment. Check the task in this thread before trying again.",
+                "The original task is unavailable for this assignment. Check the task in this thread. \
+                 If the choice has ended, omit replaces_task and give the work as new. Earlier refusals still apply.",
             ));
         }
         Ok(choices)
@@ -292,6 +293,7 @@ fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize,
         }
         None => {
             matches_unnamed(request, target, choice)
+                && source.refused_child.is_none()
                 && (!source.system_copy || choice.continue_child.is_none())
                 && choice.access.is_none_or(|access| access == target.access)
                 && !matches!(proposed, Some(Proposed::Refused { access, .. }) if *access != target.access)
