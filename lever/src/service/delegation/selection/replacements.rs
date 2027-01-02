@@ -83,6 +83,9 @@ impl AssignmentChoices {
             if in_place
                 && let Some(source) = self.evidence.saved.iter().find(|choice| &choice.task == task)
                 && source.target.access.limited()
+                && held
+                    .as_ref()
+                    .is_none_or(|limit| limit.target.access.exceeds(source.target.access))
                 && !request.evidence.as_ref().is_some_and(|confirmed| {
                     confirmed
                         .limits
