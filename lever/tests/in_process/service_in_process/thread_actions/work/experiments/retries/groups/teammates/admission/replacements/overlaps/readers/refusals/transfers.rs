@@ -488,3 +488,28 @@ fn a_failed_move_cannot_take_a_standing_retry_away_from_an_early_refusal() {
         check_default(&mut work, has_role, "files-only");
     }
 }
+
+#[test]
+fn another_refusal_of_the_same_reader_cannot_make_access_depend_on_the_request_key() {
+    for has_role in [true, false] {
+        for key in ["another-refusal", "second-refusal"] {
+            for late in [true, false] {
+                let (mut work, second, _, _) = moved_retry(has_role, 0, OtherReader::NamedWriterLast);
+                for (key, copy) in [(key, false), ("third-refusal", late)] {
+                    let mut bad = if copy {
+                        invalid_copy(has_role)
+                    } else {
+                        as_reviewer(with("opencode", &json!({"files":["text"]})), has_role)
+                    };
+                    bad["replaces_task"] = second.clone();
+                    approve_pair(&mut work, key, [named(asking::assign("fake"), "researcher"), bad], 1);
+                }
+                give_writer(&mut work, has_role, "last-writer", second);
+                for turn in 2..=10 {
+                    finish_report(&mut work, turn);
+                }
+                check_default(&mut work, has_role, "parent");
+            }
+        }
+    }
+}
