@@ -7,7 +7,6 @@ use rusqlite::{OptionalExtension, params};
 
 const MESSAGE_LIMIT: i64 = 12;
 const REPLY_LIMIT: i64 = 4;
-const HISTORY_BYTES: usize = 16 * 1024;
 const OPEN: &str = "g.delivery IN ('collecting','held') AND NOT g.stopped";
 const VISIBLE: &str = "(?2=?3 OR m.sender=?3 OR m.recipient IS NULL OR m.recipient=?3)";
 const LOST_NOTE: &str =
@@ -324,51 +323,5 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| format!("Could not check the parent’s turn: {e}"))
-    }
-
-    pub(crate) fn parent_history(&self, parent: &str, before: u64) -> Result<serde_json::Value, String> {
-        let failed = |e| format!("Could not read the earlier turns: {e}");
-        let mut query = self
-            .conn
-            .prepare(
-                "SELECT turn_number,message,CASE WHEN EXISTS(SELECT 1 FROM goal_note_readers WHERE id=t.id)
-                    THEN '' ELSE answer END AS shared_answer,sender FROM turns t
-             WHERE thread_id=?1 AND turn_number<?2 AND state='done' AND NOT import_pending
-               AND origin IS NULL AND sent_input IS NULL AND shares IS NULL AND images IS NULL AND documents IS NULL
-               AND length(CAST(message AS BLOB))+length(CAST(shared_answer AS BLOB))<=?3
-               AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.thread_id AND q.turn_number=t.turn_number)
-               AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=t.thread_id AND s.turn_number=t.turn_number)
-             ORDER BY turn_number DESC LIMIT 8",
-            )
-            .map_err(failed)?;
-        let mut history = Vec::new();
-        let mut remaining = HISTORY_BYTES - "[]".len();
-        let mut rows = query
-            .query(params![parent, before as i64, HISTORY_BYTES as i64])
-            .map_err(failed)?;
-        while let Some(row) = rows.next().map_err(failed)? {
-            let message: String = row.get(1).map_err(failed)?;
-            let answer: String = row.get(2).map_err(failed)?;
-            if [message.as_str(), answer.as_str()].into_iter().any(|text| {
-                crate::fulcrum::strip_share_fences(text) != text || crate::store::contains_base64_png_payload(text)
-            }) {
-                continue;
-            }
-            let turn = row.get::<_, i64>(0).map_err(failed)?;
-            let entry = match Self::read_sender(row, 3).map_err(failed)? {
-                Some(sender) => serde_json::json!({
-                    "turn":turn, "sender":sender, "message":message, "agent":answer
-                }),
-                None => serde_json::json!({"turn":turn, "person":message, "agent":answer}),
-            };
-            let size = crate::format::escape_prompt_json(&entry.to_string()).len() + usize::from(!history.is_empty());
-            if size > remaining {
-                break;
-            }
-            remaining -= size;
-            history.push(entry);
-        }
-        history.reverse();
-        Ok(serde_json::Value::Array(history))
     }
 }

@@ -577,7 +577,7 @@ const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
 const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
      Role, access, after, replaces_task, continue_child, context, files, workspace, deadline, done_when and stop_when belong to one assignment. \
-     Team, messages, earlier_turns, alternatives and report belong to the whole request.";
+     Team, messages, alternatives and report belong to the whole request.";
 
 pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
     let invalid = |message: &str| error_outcome(ErrorCode::InvalidRequest, message);
@@ -680,11 +680,6 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
             return invalid("Give each team member a role in the team’s order.");
         }
     }
-    if group.earlier_turns && !group.messages {
-        return invalid(
-            "Earlier turns go only to delegates that exchange messages. Turn messages on or choose text for context.",
-        );
-    }
     if group.alternatives {
         if !(2..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES).contains(&group.assignments.len()) {
             return invalid("Give two or three alternatives to compare.");
@@ -728,9 +723,6 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
     let mut replaced = std::collections::HashSet::new();
     let mut continued = std::collections::HashSet::new();
     for choice in &group.assignments {
-        if group.earlier_turns && choice.context.is_some() {
-            return invalid("Choose selected text or earlier turns for context, not both.");
-        }
         if choice
             .context
             .as_ref()
@@ -3307,7 +3299,6 @@ mod tests {
                 key: "council".into(),
                 purpose: some("Check the count"),
                 messages: true,
-                earlier_turns: false,
                 alternatives: false,
                 report: crowbar_protocol::lever::TaskReport::Group,
                 assignments: vec![crowbar_protocol::lever::Assignment {

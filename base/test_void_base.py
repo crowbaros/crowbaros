@@ -1282,9 +1282,9 @@ class Desktop(BuildFixture):
             self.assertIn(f'`{tool}`', delegation)
         for phrase in ('native helper', 'Side', 'attached', 'Super+Escape', 'verified project', 'No project'):
             self.assertIn(phrase, delegation)
-        for option in ('access', 'after', 'continue_child', 'context', 'messages', 'earlier_turns', 'files', 'done_when', 'stop_when'):
+        for option in ('access', 'after', 'continue_child', 'context', 'messages', 'files', 'done_when', 'stop_when'):
             self.assertIn(f'`{option}`', delegation)
-        for gone in ('review_targets', 'reuse_child', '`research', '"desktop"', '"work"'):
+        for gone in ('review_targets', 'reuse_child', 'earlier_turns', '`research', '"desktop"', '"work"'):
             self.assertNotIn(gone, entry + delegation + council)
         self.assertIn('A native helper belongs to the harness', delegation)
         self.assertIn('can keep working after the turn ends', ' '.join(delegation.split()))

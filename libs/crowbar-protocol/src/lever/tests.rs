@@ -1851,7 +1851,7 @@ fn a_mode_can_write_unless_it_only_reads_only_plans_or_is_unknown() {
 #[test]
 fn a_request_to_delegate_carries_each_option_and_refuses_what_it_does_not_know() {
     let whole = json!({
-        "thread":"t-p","turn":4,"key":"council-1","purpose":"Review the retry fix","messages":true,"earlier_turns":true,
+        "thread":"t-p","turn":4,"key":"council-1","purpose":"Review the retry fix","messages":true,
         "report":"group","assignments":[{
             "instance":"codex","model":"example","effort":"high","purpose":"Review with Codex","brief":"Check it.",
             "access":"parent","continue_child":"t-a","context":"Only this.","files":["src/store.rs"],
@@ -1866,6 +1866,13 @@ fn a_request_to_delegate_carries_each_option_and_refuses_what_it_does_not_know()
     assert_eq!(request.assignments[0].access, None);
     assert_eq!(request.report, TaskReport::Each);
     assert_eq!(serde_json::to_value(&request).unwrap(), least);
+    for enabled in [false, true] {
+        let mut wire = least.clone();
+        wire["op"] = json!("delegate");
+        wire["messages"] = json!(true);
+        wire["earlier_turns"] = json!(enabled);
+        assert!(serde_json::from_value::<ClientRequest>(wire).is_err(), "{enabled}");
+    }
     for unknown in ["research", "desktop", "work", "kind"] {
         let mut request = least.clone();
         request[unknown] = json!({});
@@ -1873,6 +1880,7 @@ fn a_request_to_delegate_carries_each_option_and_refuses_what_it_does_not_know()
     }
     for (field, value) in [
         ("tools", json!("commands")),
+        ("earlier_turns", json!(true)),
         ("reuse_child", json!("t-a")),
         ("access", json!("full-access")),
         ("access", json!(null)),

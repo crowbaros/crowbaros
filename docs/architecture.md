@@ -3888,12 +3888,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   running work counts only when it matches a tool call the session is waiting
   for. The outer process dies with its parent. Scratch files live only for
   that process. Keep ordinary sessions on their existing launch path.
-- **Coordination carries no authority.** A collaborator can ask the parent for
-  context and engineering decisions. Start a fresh child for an independent
-  opinion. Sharing context never transfers a protected decision, a credential,
-  a share or private reasoning. A parent can replace an automatic choice
-  within the same limits. Preserve a person's explicit instance, Model and
-  effort.
+- **Coordination carries no authority.** The parent gives each child a
+  self-contained brief and chooses any extra text for that assignment.
+  Lever never copies the parent’s conversation into the brief, even when
+  the group exchanges messages. Apply the same private input and project
+  note checks to the selected text as to the brief. A returning child
+  keeps its own conversation. Start a fresh child for an independent
+  opinion. A collaborator can ask the parent for context and engineering
+  decisions. Sharing context never transfers a protected decision, a
+  credential, a share or private reasoning. A parent can replace an
+  automatic choice within the same limits. Preserve a person's explicit
+  instance, Model and effort.
 - **A delegate runs in an ordinary session under the parent's access.** There
   is one [delegate](../lever/README.md#delegate), whatever its brief asks for.
   It takes the ordinary turn, approval and Stop paths, with the tools and MCP

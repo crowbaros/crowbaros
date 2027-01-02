@@ -238,9 +238,6 @@ impl Service {
                 "They can exchange messages with each other and this thread.\n\n"
             });
         }
-        if request.earlier_turns {
-            text.push_str("Each also gets the text of this thread’s recent turns.\n\n");
-        }
         let separate = members.iter().filter_map(Proposed::place).any(Place::separate);
         for (index, (choice, member)) in request.assignments.iter().zip(members).enumerate() {
             if index > 0 {

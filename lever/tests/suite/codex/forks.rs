@@ -21,7 +21,7 @@ fn fork(peer: &mut UnixStream, source: &str, key: &str) -> String {
     reply["thread"].as_str().unwrap().into()
 }
 
-fn history(dir: &Path, thread: &str) -> Vec<Value> {
+pub(super) fn history(dir: &Path, thread: &str) -> Vec<Value> {
     serde_json::from_str(&std::fs::read_to_string(dir.join(format!("native-{thread}.json"))).unwrap()).unwrap()
 }
 

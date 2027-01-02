@@ -64,7 +64,7 @@ impl Service {
         request: DelegateGroup,
         incoming: Option<Box<IncomingTask>>,
     ) -> RequestOutcome {
-        let check = || {
+        let mut check = || {
             super::super::decode::validate_group(&request)?;
             let parent = self.admit_group(&request, false)?;
             if !self.allows_paired_work(&request.thread) {

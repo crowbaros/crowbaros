@@ -201,8 +201,8 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
 }
 
 #[test]
-fn databases_without_assignment_sources_keep_their_work_separate() {
-    for version in [79, 81] {
+fn databases_with_earlier_assignment_formats_keep_their_work_separate() {
+    for version in [79, 81, 82] {
         let dir = tempfile::tempdir().unwrap();
         let earlier = dir.path().join(schema::file_name(version, schema::SCHEMA));
         let store = Store::open(&earlier, 1).unwrap();
@@ -510,10 +510,9 @@ fn a_key_repeats_a_request_only_when_every_option_is_the_same() {
         Some("changed".into())
     }
     type Change = fn(&mut DelegateGroup);
-    let changes: [(&str, Change); 18] = [
+    let changes: [(&str, Change); 17] = [
         ("purpose", |group| group.purpose = some()),
         ("messages", |group| group.messages = true),
-        ("earlier turns", |group| group.earlier_turns = true),
         ("report", |group| {
             group.report = crowbar_protocol::lever::TaskReport::Group;
         }),

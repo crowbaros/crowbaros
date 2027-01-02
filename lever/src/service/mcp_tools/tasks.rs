@@ -412,10 +412,7 @@ impl Service {
                 request.inherited_goal = inherited && goal.is_some();
                 request.goal = goal;
                 super::super::decode::validate_group(&request)?;
-                let parent = self.admit_group(&request, false)?;
-                if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
-                    return Err(bad_request("Keep private input and shares out of assignments."));
-                }
+                let parent = self.admit_assignment(&mut request, call.arguments)?;
                 if request.assignments.iter().any(|choice| choice.role.is_some()) {
                     if self.restricted_bridge(thread) {
                         return Err(bad_request("A read-only assignment cannot give out personal roles."));
@@ -436,7 +433,6 @@ impl Service {
                     self.apply_roles(&mut request, roster)?;
                 }
                 let allowed = approval.and_then(|approval| approval.work);
-                self.add_earlier_turns(&mut request)?;
                 let shown = allowed.as_ref().map(|allowed| allowed.shown.members.as_slice());
                 let mut proposal = self.proposal(parent, request, shown)?;
                 let approved = if let Some(allowed) = allowed {
@@ -719,10 +715,14 @@ impl Service {
                 log,
             );
         }
+        let parent = match self.admit_group(&request, false) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
+        };
         if let Err(outcome) = self.apply_roles(&mut request, roster) {
             return outcome;
         }
-        self.give_persons_work(peer, request)
+        self.give_persons_work(peer, request, parent)
     }
 
     pub(super) fn run_task_tool(

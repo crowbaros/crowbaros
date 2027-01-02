@@ -59,7 +59,7 @@ fn works_in_a_copy(choice: &Assignment) -> bool {
 
 impl WaitingTask {
     pub(crate) fn prompt(&self) -> Cow<'_, str> {
-        assignment_prompt(&self.assignment, None)
+        assignment_prompt(&self.assignment)
     }
 }
 

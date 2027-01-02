@@ -5,27 +5,26 @@ fn collaborative(key: &str, options: &Value) -> Value {
     let mut request = bridge_assignment(key, "Read the draft.");
     request["arguments"]["messages"] = json!(true);
     for (option, value) in options.as_object().unwrap() {
-        if option == "earlier_turns" {
-            request["arguments"][option] = value.clone();
-        } else {
-            request["arguments"]["assignments"][0][option] = value.clone();
-        }
+        request["arguments"]["assignments"][0][option] = value.clone();
     }
     request
 }
 
 #[test]
-fn fresh_selected_and_inherited_context_leave_reasoning_and_tool_details_in_the_parent() {
-    for (options, selected, inherited) in [
-        (json!({}), false, false),
-        (json!({"context":"The short selection."}), true, false),
-        (json!({"earlier_turns":true}), false, true),
-    ] {
+fn fresh_delegates_get_only_their_own_brief_and_selected_context_even_when_they_can_talk() {
+    for messages in [false, true] {
         let dir = TempDir::new();
+        std::fs::write(dir.0.join("with-forks"), "").unwrap();
         let (lever, mut peer, parent) = delegate_parent(&dir.0);
         let (_, turn) = send(&mut peer, Some(&parent), "stream-status");
         assert_eq!(text_of(&turn_events(&mut peer, &parent, turn)), "status streamed");
-        let request = collaborative("context", &options);
+        let briefs = ["Review the map.", "Read the schedule.", "Check the spelling."];
+        let selections = ["Start at the west gate.", "The last train leaves at six."];
+        let mut request = give("context", &briefs);
+        request["arguments"]["messages"] = json!(messages);
+        for (i, text) in selections.iter().enumerate() {
+            request["arguments"]["assignments"][i]["context"] = json!(text);
+        }
         let turn = send_calls(
             &dir.0,
             &mut peer,
@@ -41,37 +40,59 @@ fn fresh_selected_and_inherited_context_leave_reasoning_and_tool_details_in_the_
         assert_eq!(replies[0]["targets"][0]["read_only"]["messages"], true);
         assert!(replies[1]["error"].is_string());
         assert_eq!(replies[2], replies[3]);
-        let child = replies[2]["tasks"][0]["child"].as_str().unwrap();
-        assert_eq!(text_of(&turn_events(&mut peer, &parent, turn + 1)), "answered");
-        let prompt = std::fs::read_to_string(dir.0.join("reviews")).unwrap();
-        assert_eq!(prompt.matches("Read the draft.").count(), 1);
-        assert_eq!(prompt.contains("The short selection."), selected, "{prompt}");
-        assert_eq!(prompt.contains("Private parent question"), inherited, "{prompt}");
-        assert_eq!(prompt.contains("status streamed"), inherited, "{prompt}");
-        for excluded in [
-            "Inspecting state",
-            "echo hi",
-            "line 1",
-            "shared-clipboard",
-            "Use the review tools",
-        ] {
-            assert!(!prompt.contains(excluded), "{prompt}");
+        let tasks = replies[2]["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), briefs.len());
+        let results = report(&mut peer, &parent, turn);
+        assert!(results.iter().all(|result| result["state"] == "done"), "{results:?}");
+        let children: Vec<_> = tasks.iter().map(|task| task["child"].as_str().unwrap()).collect();
+        let histories: Vec<_> = children.iter().map(|child| forks::history(&dir.0, child)).collect();
+        for (i, history) in histories.iter().enumerate() {
+            assert_eq!(history.len(), 1, "{history:?}");
+            let prompt = history[0]["items"][0]["content"].to_string();
+            for (j, &text) in briefs.iter().enumerate().chain(selections.iter().enumerate()) {
+                assert_eq!(prompt.matches(text).count(), usize::from(i == j), "{prompt}");
+            }
+            for excluded in [
+                "Private parent question",
+                "stream-status",
+                "status streamed",
+                "Inspecting state",
+                "echo hi",
+                "line 1",
+                "shared-clipboard",
+                "Use the review tools",
+            ] {
+                assert!(!prompt.contains(excluded), "{prompt}");
+            }
         }
-        let db = store(&lever);
-        let count: i64 = db
+        let count: i64 = store(&lever)
             .query_row("SELECT COUNT(*) FROM task_groups", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 1);
-        let mut downgrade = bridge_assignment("different", "Read");
-        downgrade["arguments"]["assignments"][0]["continue_child"] = json!(child);
-        let reuse = collaborative("again", &json!({"continue_child":child}));
-        let turn = send_calls(&dir.0, &mut peer, &parent, json!([downgrade, reuse]));
+        let child = children[0];
+        let mut changed = bridge_assignment("different", "Read");
+        changed["arguments"]["messages"] = json!(!messages);
+        changed["arguments"]["assignments"][0]["continue_child"] = json!(child);
+        let mut reuse = collaborative("again", &json!({"continue_child":child}));
+        reuse["arguments"]["messages"] = json!(messages);
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([changed, reuse]));
         let result = tool_results(&mut peer, &parent, turn);
         let replies = &result["replies"];
         assert!(replies[0]["error"].is_string(), "{replies}");
         assert_eq!(replies[1]["tasks"][0]["child"], child, "{replies}");
         assert_eq!(text_of(&turn_events(&mut peer, &parent, turn + 1)), "answered");
+        let continued = forks::history(&dir.0, child);
+        assert_eq!(continued.len(), 2);
+        assert_eq!(continued[0], histories[0][0]);
+        assert!(
+            continued[1]["items"][0]["content"]
+                .to_string()
+                .contains("Read the draft.")
+        );
         assert_eq!(resume(&mut peer, child)["turns"].as_array().unwrap().len(), 2);
+        for (child, history) in children.iter().zip(histories).skip(1) {
+            assert_eq!(forks::history(&dir.0, child), history);
+        }
     }
 }
 

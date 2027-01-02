@@ -4347,14 +4347,13 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         team: None,
         team_offer: None,
         roles: Vec::new(),
+        submitted_text: Vec::new(),
         goal: None,
         inherited_goal: false,
         allow_unreviewed: None,
         fleet: None,
         messages: false,
-        earlier_turns: false,
         alternatives: false,
-        history: None,
         report: crowbar_protocol::lever::TaskReport::Each,
         thread: "parent".into(),
         turn: 1,
@@ -4423,7 +4422,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
             .conn
             .query_row("SELECT request_hash FROM task_groups", [], |r| r.get::<_, String>(0))
             .unwrap(),
-        "7e4ac5905cc54c2a266186c4b4755d2ae64d8c00a1123a1c9a71e6b692c62914"
+        "321244f3c7903efefcba6a69a539062f3ae737cb26c85f1cf655af0a3782617b"
     );
     store.conn.execute("UPDATE task_groups SET report='group'", []).unwrap();
     store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();

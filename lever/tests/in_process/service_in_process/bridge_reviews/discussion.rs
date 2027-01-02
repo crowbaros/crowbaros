@@ -25,7 +25,8 @@ fn only_explicit_collaboration_opens_a_discussion_and_the_retry_cannot_change_it
     let group = delegate(&auth, "pair", &json!({"messages":true}));
     for options in [
         json!({"messages":null}),
-        json!({"messages":true,"earlier_turns":"yes"}),
+        json!({"messages":true,"earlier_turns":true}),
+        json!({"messages":true,"earlier_turns":false}),
         json!({"messages":true,"continue_child":"other"}),
         json!({"messages":true,"context":"chosen"}),
         json!({"messages":true,"history":"unverified"}),
@@ -39,11 +40,7 @@ fn only_explicit_collaboration_opens_a_discussion_and_the_retry_cannot_change_it
     assert_eq!(receipt["reply"], "delegated");
     assert_eq!(receipt["tasks"].as_array().unwrap().len(), 2);
     assert_eq!(ask(&mut svc, &mut log, group), reply);
-    for options in [
-        json!({}),
-        json!({"messages":false}),
-        json!({"messages":true,"earlier_turns":true}),
-    ] {
+    for options in [json!({}), json!({"messages":false})] {
         let changed = ask(&mut svc, &mut log, delegate(&auth, "pair", &options));
         assert_eq!(changed["ok"], false, "{options} {changed}");
         assert!(
@@ -156,30 +153,199 @@ fn the_parent_and_person_see_the_same_group_and_messages_cannot_convey_authority
     svc.shutdown(&mut log).unwrap();
 }
 
-#[test]
-fn private_input_and_its_file_stay_out_of_briefs_context_and_messages() {
+fn supply_private_input(
+    dir: &TempDir,
+    svc: &mut Service,
+    log: &mut Log,
+    parent: &str,
+    auth: &str,
+    token: &str,
+    sample: &str,
+) -> (TempDir, Value) {
     use std::os::unix::fs::DirBuilderExt;
-    let dir = TempDir::new();
     let runtime = PathBuf::from("/dev/shm").join(dir.0.file_name().unwrap());
     std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
     let runtime = TempDir(runtime);
-    let (mut svc, _, mut log, db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
     svc.set_secret_runtime_dir_for_test(runtime.0.clone());
-    let mut prompt = tool(&auth, "request_secret", json!({"label":"Example","reason":"Sign in"}));
+    let mut prompt = tool(auth, "request_secret", json!({"label":"Example","reason":"Sign in"}));
     prompt["session"] = json!(token);
-    let pending = svc.handle_request(2, false, true, &prompt, &mut log);
+    let pending = svc.handle_request(2, false, true, &prompt, log);
     let id = &pending
         .broadcasts
         .iter()
         .find(|b| b.message["event"] == "request")
         .unwrap()
         .message["request"];
-    let sample = "example-private-field";
     let answer = json!({"op":"answer-secret","thread":parent,"request":id,"values":{"secret":sample}});
-    let supplied = svc.handle_request(3, false, false, &answer, &mut log);
+    let supplied = svc.handle_request(3, false, false, &answer, log);
     assert_eq!(supplied.reply.unwrap()["reply"], "ok");
     let delivery = payload(svc.take_peer_replies().pop().unwrap().message);
+    (runtime, delivery)
+}
+
+fn direct_group(parent: &str, key: &str) -> Value {
+    let mut request = delegate("", key, &json!({}))["arguments"].take();
+    request["op"] = json!("delegate");
+    request["thread"] = json!(parent);
+    request["turn"] = json!(1);
+    request
+}
+
+fn direct_reply(svc: &mut Service, log: &mut Log, request: &Value) -> Value {
+    svc.handle_request(1, true, false, request, log)
+        .reply
+        .unwrap_or_else(|| project_reply(svc, log, 1))
+}
+
+#[test]
+fn a_terminal_retry_keeps_its_receipt_when_its_context_later_matches_private_input() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let sample = "example-private-field";
+    let mut request = direct_group(&parent, "original");
+    request["assignments"][1]["context"] = json!(sample);
+    let receipt = direct_reply(&mut svc, &mut log, &request);
+    assert_eq!(receipt["reply"], "delegated");
+    let _input = supply_private_input(&dir, &mut svc, &mut log, &parent, &auth, &token, sample);
+    assert_eq!(direct_reply(&mut svc, &mut log, &request), receipt);
+    request["key"] = json!("fresh");
+    let refused = direct_reply(&mut svc, &mut log, &request);
+    assert!(refused["message"].as_str().unwrap().contains("private input"));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM task_groups", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn assignment_field_names_and_terminal_routing_are_not_text_sent_to_a_child() {
+    for sample in ["effort", "delegate"] {
+        let dir = TempDir::new();
+        let (mut svc, _, mut log, _db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
+        let _input = supply_private_input(&dir, &mut svc, &mut log, &parent, &auth, &token, sample);
+        let mut request = direct_group(&parent, "ordinary");
+        request["assignments"].as_array_mut().unwrap().truncate(1);
+        request["assignments"][0]["context"] = json!("Check the pear count.");
+        let mut call = delegate(&auth, "chosen", &json!({}));
+        call["arguments"]["assignments"] = request["assignments"].clone();
+        let mut private = call.clone();
+        private["arguments"]["assignments"][0]["context"] = json!(sample);
+        let refused = ask(&mut svc, &mut log, private);
+        assert_eq!(refused["ok"], false);
+        assert!(refused["text"].as_str().unwrap().contains("private input"));
+        let direct = direct_reply(&mut svc, &mut log, &request);
+        let agent = ask(&mut svc, &mut log, call);
+        assert_eq!(direct["reply"], "delegated", "{sample} {direct} {agent}");
+        assert_eq!(payload(agent)["reply"], "delegated");
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn a_field_name_matching_private_input_does_not_hide_the_assignment_card() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let when = json!({"op":"set-delegation","expected":{},"delegation":{"when":"only-when-i-ask"}});
+    assert_eq!(
+        svc.handle_request(1, true, false, &when, &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    let _input = supply_private_input(&dir, &mut svc, &mut log, &parent, &auth, &token, "effort");
+    let mut call = delegate(&auth, "chosen", &json!({}));
+    call["arguments"]["assignments"][0]["context"] = json!("Check the pear count.");
+    let result = svc.handle_request(22, false, true, &call, &mut log);
+    assert!(result.reply.is_none(), "{:?}", result.reply);
+    let card = result
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap();
+    assert!(
+        card.message["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Check the pear count.")
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM task_groups", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let yes = json!({"op":"answer","thread":parent,"request":card.message["request"],"answer":"once"});
+    assert_eq!(
+        svc.handle_request(1, true, false, &yes, &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    assert_eq!(payload(project_reply(&mut svc, &mut log, 22))["reply"], "delegated");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn context_that_becomes_private_before_the_group_is_saved_stays_with_the_parent() {
+    for (role, terminal) in [(true, false), (true, true), (false, false), (false, true)] {
+        let dir = TempDir::new();
+        let (mut svc, _, mut log, db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
+        let sample = "example-private-field";
+        let mut request = if terminal {
+            direct_group(&parent, "pending")
+        } else {
+            delegate(&auth, "pending", &json!({}))
+        };
+        let fields = if terminal {
+            &mut request
+        } else {
+            &mut request["arguments"]
+        };
+        fields["assignments"][1]["context"] = json!(sample);
+        if role {
+            svc.use_agent_home_for_test(dir.0.clone());
+            let edit = json!({"op":"agent-home","action":"edit","path":"global/roles/reviewer.md","text":"Check every number."});
+            assert_eq!(direct_reply(&mut svc, &mut log, &edit)["result"], "saved");
+            fields["assignments"][0]["role"] = json!("reviewer");
+        }
+        assert!(
+            svc.handle_request(22, terminal, !terminal, &request, &mut log)
+                .reply
+                .is_none()
+        );
+        let _input = supply_private_input(&dir, &mut svc, &mut log, &parent, &auth, &token, sample);
+        let refused = project_reply(&mut svc, &mut log, 22);
+        let message = if terminal { "message" } else { "text" };
+        assert!(
+            refused[message]
+                .as_str()
+                .is_some_and(|text| text.contains("private input")),
+            "role={role} terminal={terminal} {refused}"
+        );
+        assert!(!refused.to_string().contains(sample));
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM task_groups", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn private_input_and_its_file_stay_out_of_briefs_context_and_messages() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let sample = "example-private-field";
+    let (_runtime, delivery) = supply_private_input(&dir, &mut svc, &mut log, &parent, &auth, &token, sample);
     let file = delivery["file"].as_str().unwrap();
+    for private in [sample, file] {
+        for field in ["context", "brief"] {
+            let mut request = direct_group(&parent, "direct");
+            request["assignments"][1][field] = json!(private);
+            let rejected = direct_reply(&mut svc, &mut log, &request);
+            assert_eq!(rejected["reply"], "error");
+            assert!(rejected["message"].as_str().unwrap().contains("private input"));
+            assert!(!rejected.to_string().contains(private));
+        }
+    }
     let accepted = payload(ask(
         &mut svc,
         &mut log,
