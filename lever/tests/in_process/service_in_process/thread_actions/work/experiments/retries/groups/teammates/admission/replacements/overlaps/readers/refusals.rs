@@ -425,3 +425,38 @@ fn check_overlapping_moves(late: bool) {
         }
     }
 }
+
+#[test]
+fn an_unchanged_retry_does_not_revive_a_limit_transferred_to_an_identical_reader() {
+    for has_role in [true, false] {
+        for turn in [2, 5] {
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let mut work = failed_group_in(&[reader.clone(), reader.clone()], true);
+            std::fs::write(work.pair.project.join("text"), "original").unwrap();
+            copies::repository(&work.pair.project);
+            let held = refuse_reader(&mut work, has_role, Some(0), false);
+            let retry = replacing(&work, 0, 0, reader.clone());
+            check_reader_limit(&work, &held, retry["replaces_task"].as_str().unwrap());
+            let given = asking::receipt(&asking::reply(
+                &mut work.pair,
+                asking::request("retry", std::slice::from_ref(&retry)),
+            ));
+            let task = &given["tasks"][0];
+            assert_eq!(task["access"], "files-only", "{given}");
+            fail(&mut work, task, retry["model"].as_str().unwrap());
+            let mut other = named(asking::asks("opencode", "files-only"), "researcher");
+            other["replaces_task"] = task["task"].clone();
+            approve_choices(&mut work, "displace-retry", &[other], None);
+            let last = replacing(&work, 0, 1, reader);
+            check_reader_limit(&work, &held, last["replaces_task"].as_str().unwrap());
+            for report in 2..turn {
+                finish_report(&mut work, report);
+            }
+            replace_with_writer(&mut work, has_role, 0, 1);
+            for report in turn..=5 {
+                finish_report(&mut work, report);
+            }
+            check_default(&mut work, has_role, "parent");
+        }
+    }
+}

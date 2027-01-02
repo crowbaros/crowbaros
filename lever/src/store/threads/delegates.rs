@@ -12,7 +12,7 @@ use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
 use crate::project::ProjectError;
 use crate::project::copies::version::StartingPaths;
-use crate::store::{AssignmentEvidence, NoteInput, NoteReplay, RefusedLimit};
+use crate::store::{AssignmentEvidence, DisplacedChoice, NoteInput, NoteReplay, RefusedLimit};
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
@@ -819,6 +819,7 @@ impl Store {
                     {
                         let mut named = original(earlier, None)?;
                         if named.replaced && !named.replaced_in_place() {
+                            let original_access = named.target.access;
                             while let Some(next) = &named.retry {
                                 let retry = original(next, Some(&named.task))?;
                                 if retry.admission <= named.admission
@@ -831,7 +832,13 @@ impl Store {
                                 }
                                 named = retry;
                             }
-                            limits.displaced.insert(earlier.clone(), named);
+                            limits.displaced.insert(
+                                earlier.clone(),
+                                DisplacedChoice {
+                                    original_access,
+                                    latest: named,
+                                },
+                            );
                         }
                     }
                     limits.ordinary.push((

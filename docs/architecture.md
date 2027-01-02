@@ -3784,6 +3784,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   A reader displaced before a fresh refusal on the same turn can
   still limit it. If an approval moves the limit to an identical
   reader, replacing that last reader in place clears the limit.
+  Retrying with the same access does not restore it. A retry whose
+  access narrowed keeps that narrower grant when it moves.
   Record the first such successor in
   `task_replaced_by:`. Its group’s admission order (`task_groups.seq`)
   determines which grants can be retried without the old limit. The
