@@ -239,11 +239,11 @@ impl Service {
         let Some(meta) = self.recorded().meta(child)? else {
             return Ok(AssignmentAccess::Withdrawn);
         };
-        let active = DelegateSession::saved(&meta, assignment.turn, assignment.turn);
+        let active = DelegateSession::saved(&meta, assignment.turn);
         assignment_access(self.verify_delegate_access(child, active, &meta.harness_instance, folders, result))
     }
 
-    pub(super) fn verify_delegate_access(
+    fn verify_delegate_access(
         &self,
         child: &str,
         active: DelegateSession<'_>,
@@ -254,7 +254,7 @@ impl Service {
         let changed = || refused(CHANGED);
         let record = self.recorded();
         let link = record.delegate_link(child).map_err(storage)?.ok_or_else(changed)?;
-        let assigned = match active.paused_assignment {
+        let assigned = match active.parked_assignment {
             Some(turn) => turn,
             None => {
                 record

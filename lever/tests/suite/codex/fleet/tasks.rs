@@ -162,7 +162,7 @@ fn member(pair: &FleetPair, owner: &Machine, brief: &str) -> FleetAssignment {
 }
 
 #[test]
-fn group_pause_is_unavailable_on_the_receiving_machine_but_stop_is_available() {
+fn a_receiving_machine_can_stop_an_incoming_group() {
     use crowbar_protocol::lever::TaskSummary;
 
     let mut origin = Machine::new();
@@ -174,7 +174,6 @@ fn group_pause_is_unavailable_on_the_receiving_machine_but_stop_is_available() {
     assert_eq!(receipt.state, State::Working);
     let received: TaskSummary = serde_json::from_value(owner.tasks().remove(0)).unwrap();
     assert!(received.can_stop_group());
-    assert_eq!(TaskSummary::group_action([&received]), None);
     origin.status(&tasks[0], address, true);
     owner.wait_for("stopped", 1);
 }

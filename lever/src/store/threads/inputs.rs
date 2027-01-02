@@ -1,113 +1,24 @@
-use super::{InputOwner, StoppedGroupInputs, Store, TaskChild, TaskSummary};
-use crowbar_protocol::lever::{PauseState, TaskPause};
+use super::{InputOwner, StoppedGroupInputs, Store, TaskChild};
 use rusqlite::OptionalExtension;
 
 fn failed(e: rusqlite::Error) -> String {
-    format!("could not check the group pause: {e}")
-}
-
-pub(super) fn summary(row: &rusqlite::Row<'_>, attached: bool, waiting: bool) -> rusqlite::Result<Option<TaskPause>> {
-    let Some(revision) = row.get::<_, Option<i64>>("pause_revision")? else {
-        return Ok(None);
-    };
-    let inherited = row.get::<_, Option<bool>>("inherited_pause")?;
-    let state = if inherited.is_none() {
-        PauseState::Released
-    } else if row.get::<_, bool>("desktop_running")? {
-        PauseState::Finishing
-    } else if row.get::<_, bool>("desktop_ask")? {
-        PauseState::Desktop
-    } else if !attached && waiting {
-        PauseState::Waiting
-    } else if !attached {
-        PauseState::Paused
-    } else if row.get::<_, bool>("external_work")? {
-        PauseState::Unsupported
-    } else if row.get::<_, bool>("finishing")? {
-        PauseState::Finishing
-    } else if row.get::<_, bool>("in_flight")? {
-        PauseState::Unsupported
-    } else if waiting {
-        PauseState::Waiting
-    } else {
-        PauseState::Paused
-    };
-    Ok(Some(TaskPause {
-        revision: revision as u64,
-        state,
-        inherited: inherited.unwrap_or(false),
-    }))
+    format!("could not track assignment inputs: {e}")
 }
 
 impl Store {
-    pub(crate) fn group_paused(&self, group: &str) -> Result<bool, String> {
-        self.conn
-            .prepare_cached("SELECT 1 FROM paused_groups WHERE id=?1")
-            .and_then(|mut query| query.exists([group]))
-            .map_err(failed)
-    }
-
-    pub(crate) fn wait_paused(&self, id: &str) -> Result<bool, String> {
-        self.conn
-            .prepare_cached("SELECT 1 FROM paused_waits WHERE id=?1")
-            .and_then(|mut query| query.exists([id]))
-            .map_err(failed)
-    }
-
-    pub(crate) fn assignment_paused(&self, thread: &str) -> Result<bool, String> {
-        self.conn
-            .prepare_cached("SELECT 1 FROM paused_assignments WHERE child_thread=?1")
-            .and_then(|mut query| query.exists([thread]))
-            .map_err(failed)
-    }
-
-    pub(crate) fn request_paused(&self, thread: &str, turn: u64) -> Result<bool, String> {
-        self.assignment_controls_operation(thread, turn, false)
-    }
-
     pub(crate) fn operation_affects_rows(&self, thread: &str, turn: u64) -> Result<bool, String> {
-        self.assignment_controls_operation(thread, turn, true)
-    }
-
-    fn assignment_controls_operation(&self, thread: &str, turn: u64, include_suppressed: bool) -> Result<bool, String> {
         self.conn
             .prepare_cached(
-                "SELECT 1 FROM paused_assignments a WHERE a.child_thread=?1
-                   AND (a.ended_at IS NULL OR EXISTS (SELECT 1 FROM meta WHERE key='pause_interruption:'||a.id))
-                 UNION ALL
-                 SELECT 1 FROM assignment_inputs i WHERE i.thread_id=?1 AND i.turn_number=?2
-                   AND (i.group_id IN (SELECT id FROM paused_groups)
-                     OR ?3 AND EXISTS (SELECT 1 FROM suppressed_groups_to_refresh WHERE id=i.group_id))",
+                "SELECT 1 FROM assignment_inputs i WHERE i.thread_id=?1 AND i.turn_number=?2
+                   AND EXISTS (SELECT 1 FROM suppressed_groups_to_refresh WHERE id=i.group_id)",
             )
-            .and_then(|mut query| query.exists(rusqlite::params![thread, turn as i64, include_suppressed]))
-            .map_err(failed)
-    }
-
-    pub(crate) fn queue_paused(&self, thread: &str) -> Result<bool, String> {
-        self.conn
-            .prepare_cached(
-                "SELECT 1 FROM paused_assignments WHERE child_thread=?1
-                 UNION ALL
-                 SELECT 1 FROM assignment_messages WHERE id=(
-                    SELECT id FROM queued WHERE thread_id=?1 AND state='queued' ORDER BY seq LIMIT 1)
-                   AND group_id IN (SELECT id FROM paused_groups)",
-            )
-            .and_then(|mut query| query.exists([thread]))
+            .and_then(|mut query| query.exists(rusqlite::params![thread, turn as i64]))
             .map_err(failed)
     }
 
     pub(crate) fn queue_needs_recovery(&self, thread: &str) -> Result<bool, String> {
         self.conn
-            .prepare_cached(
-                "SELECT 1 FROM assignment_messages WHERE thread_id=?1
-                 UNION ALL
-                 SELECT 1 FROM tasks t JOIN meta p ON p.key='pause_revision:'||t.group_id
-                 WHERE t.child_thread=?1 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)
-                   AND (t.ended_at IS NULL OR EXISTS (
-                       SELECT 1 FROM queued q WHERE q.thread_id=?1 AND q.state='queued'
-                         AND (q.return_from<=t.child_turn
-                              OR EXISTS (SELECT 1 FROM meta WHERE key='paused_reply:'||q.id AND value=t.id))))",
-            )
+            .prepare_cached("SELECT 1 FROM assignment_messages WHERE thread_id=?1")
             .and_then(|mut query| query.exists([thread]))
             .map_err(failed)
     }
@@ -271,10 +182,6 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn request_assignment(&self, child: &TaskChild) -> Result<Option<(String, TaskSummary)>, String> {
-        self.child_assignment(&child.thread, self.input_assignment(&child.thread, child.turn)?)
-    }
-
     pub(crate) fn parked_assignment(
         &self,
         thread: &str,
@@ -294,102 +201,5 @@ impl Store {
                     .optional()
             })
             .map_err(failed)
-    }
-
-    pub(crate) fn set_group_pause(
-        &self,
-        parent: &str,
-        group: &str,
-        pause: bool,
-    ) -> Result<Option<Vec<(String, TaskSummary)>>, String> {
-        self.all_or_none("save the group pause", || {
-            let current = self
-                .conn
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM meta WHERE key='task_pause:'||g.id),
-                            EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||g.id)
-                     FROM task_groups g JOIN threads p ON p.id=g.parent_thread
-                     WHERE g.parent_thread=?1 AND g.id=?2 AND NOT g.stopped AND NOT p.archived
-                       AND (g.delivery IN ('collecting','ready','held') OR g.report_only_stop
-                            OR g.delivery='suppressed' AND EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||g.id))
-                       AND NOT EXISTS (SELECT 1 FROM paused_groups WHERE id=g.id AND inherited)",
-                    [parent, group],
-                    |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
-                )
-                .optional()
-                .map_err(failed)?;
-            let Some((current, recorded)) = current else {
-                return Ok(None);
-            };
-            if current == pause {
-                return Ok((current || recorded && !self.group_paused(group)?).then(Vec::new));
-            }
-            let changed = if pause {
-                if self.group_paused(group)?
-                    || !self
-                        .group_tasks(parent, group)?
-                        .iter()
-                        .any(TaskSummary::can_pause)
-                {
-                    return Ok(None);
-                }
-                self.conn
-                    .execute("INSERT INTO meta(key,value) VALUES('task_pause:'||?1,?1)", [group])
-            } else {
-                self.conn
-                    .execute("DELETE FROM meta WHERE key='task_pause:'||?1", [group])
-            }
-            .map_err(failed)?;
-            if changed != 1 {
-                return Err("Lever could not save the group pause.".into());
-            }
-            self.pause_changed(self.groups_under(group)?).map(Some)
-        })
-    }
-
-    pub(super) fn pause_changed(&self, groups: Vec<(String, String)>) -> Result<Vec<(String, TaskSummary)>, String> {
-        let mut changes = Vec::new();
-        for (parent, group) in groups {
-            if self.group_paused(&group)? {
-                self.conn
-                    .execute(
-                        "INSERT OR IGNORE INTO meta(key,value)
-                         SELECT 'paused_reply:'||id,task FROM messages_held_by_pause WHERE group_id=?1",
-                        [&group],
-                    )
-                    .map_err(failed)?;
-            } else {
-                self.conn
-                    .execute(
-                        "DELETE FROM meta WHERE key IN (SELECT 'pause_interruption:'||id FROM tasks WHERE group_id=?1)",
-                        [&group],
-                    )
-                    .map_err(failed)?;
-            }
-            let held: bool = self
-                .conn
-                .query_row(
-                    "INSERT INTO meta(key,value) VALUES('pause_revision:'||?1,1)
-                     ON CONFLICT(key) DO UPDATE SET value=value+1
-                     RETURNING (SELECT delivery='held' FROM task_groups WHERE id=?1)",
-                    [&group],
-                    |row| row.get(0),
-                )
-                .map_err(failed)?;
-            if held {
-                self.conn
-                    .query_row(
-                        "UPDATE task_groups SET recovery_version=recovery_version+1
-                         WHERE id=?1 AND delivery='held' RETURNING id",
-                        [&group],
-                        |_| Ok(()),
-                    )
-                    .map_err(failed)?;
-            }
-            for task in self.group_tasks(&parent, &group)? {
-                changes.push((parent.clone(), task));
-            }
-        }
-        Ok(changes)
     }
 }

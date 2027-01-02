@@ -15,7 +15,6 @@ impl RecoverTasks {
         self.thread == thread
             && self.group == task.group
             && (task.group_stopped
-                || task.group_paused()
                 || task.recovery.is_none_or(|r| {
                     r.revision > self.revision
                         || r.revision == self.revision
@@ -66,7 +65,6 @@ impl RecoveryAction {
             || !tasks.iter().any(|t| t.recovery.is_some_and(|r| r.state.held()))
             || tasks.iter().any(|t| {
                 t.group_stopped
-                    || t.group_paused()
                     || t.group != first.group
                     || t.turn != first.turn
                     || matches!(t.state, TaskState::Other(_))
@@ -93,7 +91,6 @@ impl RecoveryAction {
 
     pub fn selects(&self, task: &TaskSummary) -> bool {
         if task.group_stopped
-            || task.group_paused()
             || task.return_pending
             || task.state != TaskState::Interrupted
             || task.ended.is_none()
@@ -156,13 +153,11 @@ mod proofs {
         let independent: bool = kani::any();
         let same: bool = kani::any();
         let group_stopped: bool = kani::any();
-        let paused: bool = kani::any();
         let return_pending: bool = kani::any();
         let eligible = attached
             && ended
             && !independent
             && !group_stopped
-            && !paused
             && !return_pending
             && matches!(state, TaskState::Interrupted);
         let task = TaskSummary {
@@ -178,11 +173,6 @@ mod proofs {
             group_stopped,
             group_work_pending: false,
             stopping: false,
-            pause: paused.then_some(crate::lever::TaskPause {
-                revision: 1,
-                state: crate::lever::PauseState::Paused,
-                inherited: false,
-            }),
             return_pending,
             report: TaskReport::Group,
             recovery: recovery.map(|state| TaskRecovery {

@@ -6,9 +6,9 @@ mod workspace;
 use super::places::WorksIn;
 use super::*;
 use crowbar_protocol::lever::{
-    DelegateAccess, FleetTaskState, FleetTaskView, GroupAction, OverlapEvidence, PauseState, REPEAT_WARNING,
-    RecoveryAction, RecoveryState, RetryState, TaskDelegates, TaskDiscussion, TaskState, TaskSummary, TaskSystemCopy,
-    ThreadState, ThreadSummary, full_mode_name, mode_can_write, same_access,
+    DelegateAccess, FleetTaskState, FleetTaskView, GROUP_STOP_SCOPE, OverlapEvidence, REPEAT_WARNING, RecoveryAction,
+    RecoveryState, RetryState, TaskDelegates, TaskDiscussion, TaskState, TaskSummary, TaskSystemCopy, ThreadState,
+    ThreadSummary, full_mode_name, mode_can_write, same_access,
 };
 use std::fmt::Write as _;
 
@@ -35,14 +35,6 @@ impl Activity {
         let active = task.state.is_active() || child.is_some_and(|c| c.working || c.waiting);
         if active && !online {
             return Self::Offline;
-        }
-        if task.active_and_attached()
-            && task.group_paused()
-            && task
-                .pause
-                .is_some_and(|p| matches!(p.state, PauseState::Paused | PauseState::Waiting))
-        {
-            return Self::Queued;
         }
         if let Some(status) = task.fleet.as_deref().and_then(FleetTaskView::status) {
             return match status {
@@ -206,9 +198,6 @@ fn discussion(parent: &agent::AgentState, tasks: &[TaskSummary], p: Palette) -> 
 }
 
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
-    if online && let Some(status) = task.pause_status() {
-        return status;
-    }
     if let Some(status) = task.fleet.as_deref().and_then(FleetTaskView::status) {
         return if !online && task.state.is_active() {
             "Offline"
@@ -248,9 +237,6 @@ fn task_error(task: &TaskSummary) -> Option<String> {
 
 /// The line a task row adds when the assignment did not start at once.
 pub(super) fn retry_line(task: &TaskSummary, child: Option<&ThreadSummary>, online: bool) -> Option<String> {
-    if task.pause_status().is_some() {
-        return None;
-    }
     let retry = task.retry.as_ref()?;
     match Activity::of(task, child, online) {
         Activity::Retrying => task
@@ -301,7 +287,7 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             })
             .or_else(|| (!task.state.is_active()).then(|| "Follow-up working".to_string())),
         Activity::Retrying => None,
-        Activity::Queued => task.wait_status().filter(|_| task.pause_status().is_none()),
+        Activity::Queued => task.wait_status(),
         Activity::Waiting => task
             .activity
             .as_deref()
@@ -327,7 +313,6 @@ fn waits_for_delegates(task: &TaskSummary) -> bool {
 fn delegates_line(task: &TaskSummary, activity: Activity) -> Option<String> {
     task.delegates_status().filter(|_| {
         matches!(activity, Activity::Working | Activity::Independent)
-            || task.group_paused() && task.active_and_attached()
             || task.delegates.as_ref().is_some_and(TaskDelegates::has_paired_stop)
     })
 }
@@ -354,9 +339,6 @@ impl<'a> AskingDelegate<'a> {
             })
             .filter_map(|child| {
                 let task = &child.parent.as_ref()?.task;
-                if state.tasks().any(|member| member.id == *task && member.group_paused()) {
-                    return None;
-                }
                 let mut below = asking
                     .iter()
                     .filter(|thread| thread.thread == child.thread || attachments.is_under(thread, &child.thread));
@@ -394,7 +376,7 @@ pub(super) fn stop_group_help(tasks: &[TaskSummary]) -> &'static str {
             };
         }
     }
-    "Stop unfinished work in this group and cancel its report. Independent threads keep working."
+    GROUP_STOP_SCOPE
 }
 
 pub(super) fn paired_task_note(task: &TaskSummary) -> Option<String> {
@@ -1233,59 +1215,6 @@ impl AgentSurface {
         links
     }
 
-    fn group_activity_button(
-        &self,
-        parent: &str,
-        action: GroupAction,
-        group: &str,
-        label: &str,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let (name, tip) = match action {
-            GroupAction::Pause => (
-                "pause-group",
-                "Hold new starts, requests and results. Running turns may finish.",
-            ),
-            GroupAction::Resume => (
-                "resume-group",
-                "Check access and let the group continue. Requests still need your answer.",
-            ),
-        };
-        let intent = AgentIntent::GroupActivity {
-            parent: parent.into(),
-            group: group.into(),
-            action,
-        };
-        let id = format!("{name}:{group}");
-        let title = action.label();
-        let button = controls::button_frame(
-            SharedString::from(id.clone()).into(),
-            title.into(),
-            true,
-            controls::button_colors(p, false),
-            false,
-            p,
-        )
-        .aria_label(format!("{title} {label}"))
-        .aria_description(tip)
-        .flex_none()
-        .px(px(9.))
-        .text_size(p.interface.px(style::SMALL))
-        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
-        .child(self.control(id, true))
-        .child(title);
-        activate_once(
-            button,
-            move |this, w, cx| {
-                this.dispatch_intent(intent.clone(), w, cx);
-                this.focus_composer(w, cx);
-            },
-            cx,
-        )
-    }
-
     pub(super) fn inline_task_group(
         &self,
         rows: TaskRows<'_>,
@@ -1306,16 +1235,12 @@ impl AgentSurface {
             .group_purpose
             .as_ref()
             .map_or_else(|| first.group.clone(), |purpose| format!("{purpose} · {}", first.group));
-        let status = TaskSummary::group_status(tasks);
-        let paused = tasks.iter().any(TaskSummary::group_paused);
-        let mut buttons = None;
         let mut heading = div()
             .w_full()
             .min_w_0()
             .px(px(6.))
             .py(px(4.))
             .flex()
-            .when(paused, gpui::Styled::flex_wrap)
             .items_center()
             .gap(px(6.))
             .text_size(p.interface.px(style::SMALL))
@@ -1347,33 +1272,33 @@ impl AgentSurface {
                             .min_w_0()
                             .child(text)
                     }))
+                    .children(TaskSummary::group_status(tasks).map(|text| {
+                        div()
+                            .id(SharedString::from(format!("task-group-status:{}", first.group)))
+                            .debug_selector(|| "task-group-status".into())
+                            .role(Role::Label)
+                            .aria_label(text)
+                            .w_full()
+                            .min_w_0()
+                            .child(text)
+                    }))
                     .tooltip({
                         let label = label.clone();
                         move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()
                     }),
-            )
-            .children(status.map(|text| {
-                div()
-                    .id(SharedString::from(format!("task-group-status:{}", first.group)))
-                    .debug_selector(|| "task-group-status".into())
-                    .role(Role::Label)
-                    .aria_label(text)
-                    .flex_none()
-                    .when(paused, |status| status.w_full().whitespace_normal())
-                    .when(!paused, gpui::Styled::whitespace_nowrap)
-                    .child(text)
-            }));
+            );
         if state.connected()
             && state.configured()
             && !tasks.iter().any(|t| t.group_stopped)
             && tasks.iter().any(TaskSummary::can_stop_group)
             && let Some(thread) = parent.thread()
         {
+            let help = stop_group_help(tasks);
             let stop = self
                 .stop_button(
                     parent,
                     Some("Stop group"),
-                    stop_group_help(tasks),
+                    help,
                     AgentIntent::StopGroup {
                         parent: thread.into(),
                         group: first.group.clone(),
@@ -1381,24 +1306,9 @@ impl AgentSurface {
                     p,
                     cx,
                 )
-                .aria_label(format!("Stop group {label}"));
-            if let Some(action) = TaskSummary::group_action(tasks) {
-                buttons = Some(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .child(self.group_activity_button(thread, action, &first.group, &label, p, cx))
-                        .child(stop),
-                );
-            } else if paused {
-                buttons = Some(div().flex().child(stop));
-            } else {
-                heading = heading.child(stop);
-            }
+                .aria_label(format!("Stop group {label}"))
+                .aria_description(help);
+            heading = heading.child(stop);
         }
         let mut col = div()
             .w_full()
@@ -1407,8 +1317,7 @@ impl AgentSurface {
             .flex_col()
             .gap(px(2.))
             .children(self.task_decision(rows, first, true))
-            .child(heading)
-            .children(buttons);
+            .child(heading);
         if let Some(thread) = parent.thread().filter(|thread| Some(*thread) == state.thread())
             && first.alternative().is_some()
             && !state.in_side()
@@ -1548,7 +1457,6 @@ impl AgentSurface {
         let state = &controller.state;
         let thread = parent.thread().unwrap_or_default();
         let stopped = tasks.iter().any(|t| t.group_stopped);
-        let paused = tasks.iter().any(TaskSummary::group_paused);
         let first = &tasks[0];
         let checking = controller.recovering_group.as_ref() == Some(&first.group);
         let enabled = state.connected()
@@ -1572,9 +1480,6 @@ impl AgentSurface {
                 .children(self.task_decision(rows, task, false))
                 .child(self.inline_task_row(rows, task, window, cx));
             let Some(recovery) = task.recovery else { continue };
-            if paused {
-                continue;
-            }
             let request = RecoveryAction::for_task(task)
                 .and_then(|action| action.request(thread, tasks))
                 .filter(|_| !stopped);
@@ -1691,14 +1596,6 @@ impl AgentSurface {
             let said = status.filter(|_| TaskSummary::group_status(tasks).is_none());
             return column.children(said.map(|state| footer.child(note(&state.label()))));
         }
-        if paused {
-            let text = if tasks.iter().any(|task| task.pause.is_some_and(|p| p.inherited)) {
-                "Resume the parent group to review saved results."
-            } else {
-                "Resume the group to review saved results."
-            };
-            return column.child(footer.child(note(text)));
-        }
         if checking {
             return column.child(footer.child("Checking access and assignments…"));
         }
@@ -1786,7 +1683,6 @@ impl AgentSurface {
         let child = linked(task, state.threads());
         let activity = Activity::of(task, child, state.connected());
         let status = task_status(task, activity == Activity::Waiting, state.connected());
-        let pause = task.pause_status().filter(|_| state.connected());
         let elapsed = agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started));
         let has_draft = !task.independent && child.is_some_and(|c| controller.draft_threads.contains(&c.thread));
         let stale = controller
@@ -1814,7 +1710,6 @@ impl AgentSurface {
         let delegates = delegates_line(task, activity);
         let preview = preview.filter(|text| reason.as_ref() != Some(text));
         let right_text = match activity {
-            _ if pause.is_some() => String::new(),
             Activity::Waiting if remote.is_some() => String::new(),
             _ if remote.is_some() && !matches!(activity, Activity::Independent | Activity::Waiting) => {
                 status.to_owned()
@@ -1862,8 +1757,7 @@ impl AgentSurface {
             let _ = write!(details, "\n{}", fleet.details());
         }
         let retried = task.retry_status().filter(|_| {
-            pause.is_none()
-                && activity != Activity::Offline
+            activity != Activity::Offline
                 && task.dispatch_warning().is_none()
                 && (task.retry_reason().is_some() || !task.waits_to_retry())
         });
@@ -1898,7 +1792,6 @@ impl AgentSurface {
         let files = FileNote::all(task);
         let only_in_its_copy = task.only_in_its_copy();
         let aria_status = match activity {
-            _ if pause.is_some() => status,
             Activity::Waiting => "Waiting for you",
             Activity::Retrying => "Trying again",
             Activity::Working if task.state == TaskState::Done => "Working",
@@ -2193,7 +2086,6 @@ impl AgentSurface {
             .iter()
             .any(|line| line.is_some())
             || system
-            || pause.is_some()
             || !files.is_empty()
             || only_in_its_copy.is_some()
         {
@@ -2226,14 +2118,6 @@ impl AgentSurface {
                                 .when(show_open, |marks| marks.child(experiment::open_hint(p))),
                         )
                     })
-                    .children(pause.map(|text| {
-                        div()
-                            .debug_selector(|| "task-pause".into())
-                            .w_full()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(text)
-                    }))
                     .children(paired_note)
                     .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
                     .children(delegates.map(|text| div().debug_selector(|| "task-delegates".into()).child(text)))

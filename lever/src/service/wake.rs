@@ -518,16 +518,6 @@ impl Service {
                     self.resume_root_asks(Some((check, result)), log);
                     continue;
                 }
-                ProjectCheck::ReleaseGroup(resume) => {
-                    if peer_id.is_none() {
-                        continue;
-                    }
-                    self.release_group(*resume, result.resume_valid)
-                }
-                ProjectCheck::ResumeGroup { resume, folders, .. } => {
-                    let Some(peer) = peer_id else { continue };
-                    self.checked_group_resume(peer, *resume, folders, result)
-                }
                 ProjectCheck::Prompt {
                     child, turn, folders, ..
                 } => {
@@ -680,8 +670,7 @@ impl Service {
         effects.broadcasts.extend(self.keep_sides_within_parents(log));
         let (wait_events, due) = self.look_at_later_waits(log);
         effects.broadcasts.extend(wait_events);
-        let (finished, deferred) = self.finish_tasks(&self.assignments_with_ready_waits(), log);
-        effects.broadcasts.extend(finished);
+        effects.broadcasts.extend(self.finish_tasks(log));
         self.start_background_readers(log);
         self.advance_preparing(log);
         effects
@@ -705,15 +694,6 @@ impl Service {
             .broadcasts
             .extend(self.drain_queues_after(&starts, had_delegate_drains, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, due, log));
-        if !deferred.is_empty() {
-            let ready = self.assignments_with_ready_waits();
-            if deferred
-                .iter()
-                .any(|thread| !self.recorded().starting_follow_up(thread) && !ready.contains(thread))
-            {
-                effects.broadcasts.extend(self.finish_tasks(&ready, log).0);
-            }
-        }
         effects.broadcasts.extend(self.private_receipts(log));
         effects.broadcasts.extend(self.record().changed_returns(log));
         let previous = effects.broadcasts.len();

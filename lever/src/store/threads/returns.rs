@@ -75,7 +75,7 @@ impl Store {
                 "SELECT g.parent_thread,{TASK_COLUMNS},g.note_input IS NOT NULL AS protected_brief
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id
                  WHERE g.parent_thread=?1 AND {SAME_ORIGIN} AND {TO_TELL}
-                   AND g.id NOT IN (SELECT id FROM paused_groups) ORDER BY g.seq,t.position"
+                 ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?
             .query_map(params![parent, turn as i64], |row| {
@@ -225,7 +225,6 @@ impl Store {
                     &format!(
                         "UPDATE tasks SET read_turn=?2 WHERE id=?3 AND ended_at IS NOT NULL
                        AND return_turn IS NULL AND read_turn IS NULL
-                       AND group_id NOT IN (SELECT id FROM paused_groups)
                        AND group_id IN (SELECT g.id FROM task_groups g WHERE g.parent_thread=?1 AND {SAME_ORIGIN}
                          AND NOT EXISTS (SELECT 1 FROM tasks w WHERE w.id=g.within_task AND w.ended_at IS NULL
                            AND w.child_turn<>?2))

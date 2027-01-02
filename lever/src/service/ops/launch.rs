@@ -371,8 +371,7 @@ impl Service {
             if matches!(
                 context,
                 TaskContext::FollowUp(_) | TaskContext::Report(Some(_)) | TaskContext::Handoff(Some(_))
-            ) || context == TaskContext::Report(None) && self.recheck_after_pause(thread)
-            {
+            ) {
                 return self.checked_task_prompt(thread, turn, folders, result, log);
             }
             return self.checked_parent_prompt(thread, turn, session, result.folder(), log);

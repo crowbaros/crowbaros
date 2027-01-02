@@ -245,7 +245,7 @@ Report the cause, attempted recovery and remaining work when blocked.
 | --- | --- |
 | Coordination · [L47], [L14]–[L18] | Preserve the goal and stopping conditions through handoff and recovery. Let the parent choose dependencies and messages. Avoid automatic chains of specialists. |
 | Agent’s home · [L19]–[L22] | Resolve guidance globally and by machine, harness and project. Keep teams optional. Show where applicable guidance came from and distinguish availability from observed use. |
-| Activity · [L23]–[L27], [L42] | Explain queues and actual budgets. Preserve current work through a pause or compaction. Count the cost of summaries prepared but never used. |
+| Activity · [L23]–[L27], [L42] | Explain queues and actual budgets. Preserve current work through compaction. Count the cost of summaries prepared but never used. |
 | Desktop · [L28]–[L30] | Keep new actions [discoverable through the bridge][L48]. Explain window ownership, active shares and the person’s priority. |
 | Copies · [L31]–[L39] | Identify what is disposable, what touches the original and where approval is needed. Check the integrated result before declaring success. |
 | Paired machines · [L40]–[L41] | Recheck authority and limits at the destination. Preserve the goal across a disconnect and show when completion is unknown. |
@@ -264,7 +264,7 @@ goal is complete.
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a child](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#task-evidence) and request a fresh check. The parent can [read the full assigned answer][L43]. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | A parent hears of [each result](../../lever/README.md#when-results-return) or of the whole group. [Assignment conditions][L47] survive a move and restart. A group can [exchange messages][L17]. The person or parent can [stop a group][L13]. The person can [recover interrupted work][L14]. A delegate can [give part of its work to others][L18]. A task can [start after others][L16]. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | [Saved roles and teams](../../lever/README.md#named-teams) work with ordinary assignments. A parent can resume an idle teammate in the same project. The council still takes explicit choices. [L19 through L22 checks](lever-roles-teams-2026-12-30.md) | Q29–36 |
-| [5. Managing activity](lever-issues.md#5-managing-activity) | The mark opens [Activity][L24] across the machine. A parent can [check capacity][L46] before delegating. Parents share [project places][L25] and [resource limits][L26]. The person can [pause a group](../../lever/README.md#pause-group-and-resume-group). | Q37, Q41, Q45–46, Q52 |
+| [5. Managing activity](lever-issues.md#5-managing-activity) | The mark opens [Activity][L24] across the machine. A parent can [check capacity][L46] before delegating. Parents share [project places][L25] and [resource limits][L26]. The person can [stop a group][L27] and keep its finished answers. | Q37, Q41, Q45–46, Q52 |
 | [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows and get a [completion rule for visible work][L50]. [L48] is complete with [checks of action discovery in a large catalog](lever-action-discovery-2026-12-15.md). A delegate has its own workspace. [Preview it in its row][L30], visit it or ask the Agent to take you there. | Q14–15, Q19, Q40–41 |
 | [7. Room to experiment](lever-issues.md#7-room-to-experiment) | Delegates can read and edit the parent’s folder with [warnings about overlaps][L31], work in [their own copies][L32] and [try alternatives][L34]. The person can [compare, apply and recover selected changes][L35]. They can [undo one change, turn or task][L36] or [review and undo a group or thread][L37]. | Q6, Q8, Q17, Q50, Q53–61 |
 | [8. Working across machines](lever-issues.md#8-working-across-machines) | A person can assign a group across paired machines or offer a destination to the Agent for a reviewed read-only handoff. | Q20, Q32 |
@@ -407,7 +407,7 @@ Keep these numbers stable when updating status.
 | **Q49** | Reject dependency cycles, bound repeated delegation and automatic replies, and show the parent what is stuck. | **In use** · A message or reply limit closes discussion with a warning. Stop breaks a pending wait. An order of tasks can’t have a cycle, and a waiting task names what holds it. A thread can’t give work to itself or to one above it, and the levels and the number at once are limited. [L16] [L17] [L18] |
 | **Q50** | Identify the revision or snapshot examined. Flag possibly stale evidence and allow a focused recheck, including observable files or settings outside Git. | **In use** · Lever labels the child’s answer separately from its own comparison of the revision, folder metadata and Lever settings. A recheck gets its own turn. [C6] [L12] |
 | **Q51** | Keep a local history of assignments, actual targets, instructions, messages, requests, outcomes and changes. Respect deletion and retention. Exclude credentials and private Model reasoning. | **Partial** · The assigned turn keeps its observation. The group keeps attributed messages. Deletion removes dependent records. The file history pairs edit reports with recovery points. Concurrent edits to the same lines can remain inseparable. [B3] [C1] [L12] [L17] [L36] |
-| **Q52** | Pause new starts immediately. Suspend active work at safe points where supported. Distinguish paused work from an operation still finishing. Let the person resume or stop the group. | **In use** · [Pause group](../../lever/README.md#pause-group-and-resume-group) holds starts and reports across restart. The drawer and terminal distinguish work that can still finish. Resume checks outstanding requests and leaves uncertain prompts for recovery. [L27] |
+| **Q52** | A harness can keep working once it has a prompt. Offer Stop for the group and let the person give new work later. | **In use** · [Stop group](../../lever/README.md#stop-group) ends attached work and cancels its pending report. [Recovery][L14] leaves uncertain sends for the person to decide. [L27] |
 
 ### Q53 to Q61. Copies, integration and undo
 
@@ -474,7 +474,7 @@ Keep these numbers stable when updating status.
 [L24]: lever-issues.md#l24-inspect-activity-across-the-machine
 [L25]: lever-issues.md#l25-queue-assignments-that-exceed-a-project-budget
 [L26]: lever-issues.md#l26-show-and-limit-resource-use-by-project
-[L27]: lever-issues.md#l27-pause-and-resume-an-attached-group
+[L27]: lever-issues.md#l27-keep-stop-available-for-attached-work
 [L28]: lever-issues.md#l28-give-a-delegated-desktop-task-its-own-workspace
 [L29]: lever-issues.md#l29-visit-a-childs-workspace-from-its-row
 [L30]: lever-issues.md#l30-preview-a-childs-workspace-only-while-visible

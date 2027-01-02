@@ -1826,58 +1826,6 @@ impl<'a> Recorded<'a> {
         self.store.group_to_stop(parent, group, by_person)
     }
 
-    pub(super) fn cancel_would_end_pause(&self, parent: &str, group: &str, task: Option<&str>) -> Result<bool, String> {
-        self.store.cancel_would_end_pause(parent, group, task)
-    }
-
-    pub(super) fn paused_requests(&self, parent: &str, group: &str) -> Result<Vec<(TaskChild, String)>, String> {
-        self.store.paused_requests(parent, group)
-    }
-
-    pub(super) fn request_assignment(&self, child: &TaskChild) -> Result<Option<(String, TaskSummary)>, String> {
-        self.store.request_assignment(child)
-    }
-
-    pub(super) fn can_resume_requests(&self, thread: &str, turn: u64, allow_direct: bool) -> bool {
-        let mut requests = self
-            .request_links(Some(thread))
-            .filter(|(link, _, _)| link.turn == turn)
-            .peekable();
-        requests.peek().is_some()
-            && requests.all(|(_, _, helper)| helper.map_or(allow_direct, |id| self.can_approve_helper(thread, id)))
-    }
-
-    pub(super) fn requests_in_turns(&self, waiting: &[(TaskChild, String)]) -> BTreeSet<RequestLink> {
-        self.request_links(None)
-            .map(|(link, _, _)| link)
-            .filter(|link| {
-                waiting
-                    .iter()
-                    .any(|(turn, _)| turn.thread == link.thread && turn.turn == link.turn)
-            })
-            .collect()
-    }
-
-    pub(super) fn group_paused(&self, group: &str) -> Result<bool, String> {
-        self.store.group_paused(group)
-    }
-
-    pub(super) fn assignment_paused(&self, thread: &str) -> Result<bool, String> {
-        self.store.assignment_paused(thread)
-    }
-
-    pub(super) fn request_paused(&self, thread: &str, turn: u64) -> Result<bool, String> {
-        self.store.request_paused(thread, turn)
-    }
-
-    pub(super) fn wait_paused(&self, id: &str) -> Result<bool, String> {
-        self.store.wait_paused(id)
-    }
-
-    pub(super) fn queue_paused(&self, thread: &str) -> Result<bool, String> {
-        self.store.queue_paused(thread)
-    }
-
     pub(super) fn queue_needs_recovery(&self, thread: &str) -> Result<bool, String> {
         self.store.queue_needs_recovery(thread)
     }
@@ -2113,14 +2061,6 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn went_on_after(&self, assigned: &TaskChild) -> Result<bool, String> {
         self.store.went_on_after(assigned)
-    }
-
-    pub(super) fn has_open_task(&self, thread: &str) -> bool {
-        self.turns.has_open_task(thread)
-    }
-
-    pub(super) fn starting_follow_up(&self, thread: &str) -> bool {
-        self.turns.works(thread) || self.turns.drain_pending(thread)
     }
 
     pub(super) fn waits_for_delegates(&self, thread: &str) -> bool {
@@ -3836,12 +3776,15 @@ impl<'a> Recorder<'a> {
         task: &str,
         mode: Option<&str>,
         over: &[String],
-    ) -> Result<Vec<(String, TaskSummary)>, String> {
+    ) -> Result<Vec<Broadcast>, String> {
         let assignments = self.store.promote_in(thread, task, mode, over)?;
         if !assignments.is_empty() {
             self.turns.remember_parent(thread, None);
         }
-        Ok(assignments)
+        Ok(assignments
+            .into_iter()
+            .map(|(parent, task)| task_event(parent, task))
+            .collect())
     }
 
     pub(super) fn cancel_task(&mut self, stop: &TaskStop) -> Result<(), String> {
@@ -3875,15 +3818,6 @@ impl<'a> Recorder<'a> {
                 .map(|task| task_event(scope.parent.clone(), task))
                 .collect(),
         ))
-    }
-
-    pub(super) fn set_group_pause(
-        &mut self,
-        parent: &str,
-        group: &str,
-        pause: bool,
-    ) -> Result<Option<Vec<(String, TaskSummary)>>, String> {
-        self.store.set_group_pause(parent, group, pause)
     }
 
     pub(super) fn drop_stopped_group_queue(&mut self, thread: &str) -> Result<Vec<(u64, QueuedRecord)>, String> {
@@ -4031,14 +3965,8 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn finish_tasks(
-        &mut self,
-        buffered: impl Fn(&str) -> bool,
-        due: &HashSet<String>,
-        log: &mut Log,
-    ) -> (Vec<Broadcast>, Vec<String>) {
+    pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
-        let mut deferred = Vec::new();
         let endings = self.journal.take_task_endings();
         let mut ended = self.store.tasks_to_finish().unwrap_or_else(|err| {
             store_failed(log, &err);
@@ -4058,22 +3986,6 @@ impl<'a> Recorder<'a> {
                 }
                 continue;
             }
-            if self.turns.drain_pending(&thread) || due.contains(&thread) {
-                match self.store.task_for_child(&thread) {
-                    Ok(Some((_, task)))
-                        if task.pause.is_some() && task.active_and_attached() && !task.group_stopped =>
-                    {
-                        deferred.push(thread);
-                        continue;
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        store_failed(log, &err);
-                        self.journal.keep_task_ending(thread, turn, true);
-                        continue;
-                    }
-                }
-            }
             match self.store.finish_task(&thread, turn, unix_now()) {
                 Ok(TaskEnding::Finished(finished)) => events.push(self.task_ended(*finished)),
                 Ok(TaskEnding::Awaits) => self.turns.check_row_of(&thread),
@@ -4087,7 +3999,7 @@ impl<'a> Recorder<'a> {
         if !events.is_empty() {
             self.turns.look_at_waiting_tasks_again(Some(std::time::Instant::now()));
         }
-        (events, deferred)
+        events
     }
 
     /// Begins a turn with a message and attachment metadata in one
@@ -5704,9 +5616,6 @@ impl<'a> Recorder<'a> {
     pub(super) fn defer_private_request(&mut self, request: &str) {
         if let Some(waiting) = self.turns.waiting_request_mut(request) {
             waiting.target = super::turns::RequestTarget::DeferredSecret;
-            self.store.set_request_deferred(request, true);
-            let thread = waiting.thread_id.clone();
-            self.turns.check_input_rows(&thread);
         }
     }
 
@@ -5756,9 +5665,6 @@ impl<'a> Recorder<'a> {
         let Some(waiting) = self.turns.take_waiting_request(request_id) else {
             return Vec::new();
         };
-        if waiting.target == super::turns::RequestTarget::DeferredSecret {
-            self.store.set_request_deferred(request_id, false);
-        }
         self.turns.heard_from(&waiting.thread_id);
         let ended = self
             .store

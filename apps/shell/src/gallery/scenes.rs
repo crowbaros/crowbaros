@@ -2650,7 +2650,6 @@ fn delegates(name: &str) -> Scene {
             group_stopped: name == "delegates-stopped",
             group_work_pending: false,
             stopping: false,
-            pause: None,
             return_pending: false,
             report: Default::default(),
             independent: parent.independent,
@@ -3145,7 +3144,6 @@ fn waiting_delegates(name: &str) -> Scene {
             group_stopped: false,
             group_work_pending: false,
             stopping: false,
-            pause: None,
             return_pending: false,
             report: if writes {
                 crowbar_protocol::lever::TaskReport::Each

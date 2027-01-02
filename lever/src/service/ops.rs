@@ -612,7 +612,6 @@ impl Service {
             .filter_map(|(tid, delay)| {
                 if self.turns.is_drain_stuck(tid)
                     || self.checking_automatic_start(tid)
-                    || self.recorded().queue_paused(tid) == Ok(true)
                     || self.turns.capturing_changes(tid)
                     || self.turns.has_working_turn(tid)
                     || self.session_change_pending(tid)
@@ -934,8 +933,7 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         }
-        if self.recorded().queue_paused(thread_id) != Ok(false)
-            || self.turns.capturing_changes(thread_id)
+        if self.turns.capturing_changes(thread_id)
             || self.ending_process_group(thread_id)
             || self.starting_own_turn(thread_id)
             || self.session_change_pending(thread_id)
@@ -1300,18 +1298,6 @@ impl Service {
         let mut waits = BTreeMap::new();
         for mut target in ready {
             let parent = &target.parent;
-            match self.recorded().group_paused(&target.group) {
-                Ok(false) => {}
-                Ok(true) => {
-                    self.record().keep_return(target, false);
-                    continue;
-                }
-                Err(err) => {
-                    store_failed(log, &err);
-                    self.record().keep_return(target, true);
-                    continue;
-                }
-            }
             if started.contains(parent)
                 || self.recorded().return_waits_for_work(parent)
                 || self.recorded().waits_for_retry(parent)
@@ -1501,11 +1487,10 @@ impl Service {
                     continue;
                 }
                 if hold.is_some()
-                    && (self.recheck_after_pause(&start.record.thread_id)
-                        || self
-                            .recorded()
-                            .parked_assignment(&start.record.thread_id, None, Some(&start.record.id))
-                            .is_ok_and(|turn| turn.is_some()))
+                    && self
+                        .recorded()
+                        .parked_assignment(&start.record.thread_id, None, Some(&start.record.id))
+                        .is_ok_and(|turn| turn.is_some())
                 {
                     match self.record().wait_held(&start.record.id, "moved", unix_now()) {
                         Ok(Some(wait)) => broadcasts.extend(self.moved_waits(&[wait])),
@@ -4111,9 +4096,6 @@ impl Service {
             ));
         }
 
-        if let Some(thread) = parsed.requested_thread {
-            self.require_unpaused(thread, None)?;
-        }
         let parked_assignment = match (parsed.requested_thread, origin) {
             (Some(thread), SendOrigin::PrivateInput { source, .. }) => self.recorded().input_assignment(thread, source),
             (Some(thread), SendOrigin::Wait(wait)) => self.recorded().parked_assignment(thread, None, Some(&wait.id)),
@@ -4476,7 +4458,7 @@ impl Service {
                 let TurnDispatch::WaitingForAuthorization { session, tasks } = &active.dispatch else {
                     return None;
                 };
-                if self.starting_own_turn(thread) || self.recorded().assignment_paused(thread) != Ok(false) {
+                if self.starting_own_turn(thread) {
                     return None;
                 }
                 Some((thread.clone(), active.turn, session.clone(), tasks.clone()))
@@ -4545,7 +4527,6 @@ impl Service {
             matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck)
                 && (active.system_copy.is_none() || !self.has_pending_act(thread, active.turn))
                 && !self.parent_starting(thread, active)
-                && self.recorded().assignment_paused(thread) == Ok(false)
         })
     }
 
@@ -4597,8 +4578,7 @@ impl Service {
                     session: session.to_owned(),
                     folders: self.folder_rules(cwd),
                 }
-            } else if context == Some(TaskContext::Handoff(None))
-                || context == Some(TaskContext::Report(None)) && !self.recheck_after_pause(&child)
+            } else if matches!(context, Some(TaskContext::Handoff(None) | TaskContext::Report(None)))
                 || continuation && context.is_none()
             {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
@@ -4881,9 +4861,9 @@ impl Service {
         let Some(folder) = result.folder() else {
             return Err(refused("The task folder could not be checked."));
         };
-        if (!active.from_person || active.paused_assignment.is_some())
+        if (!active.from_person || active.parked_assignment.is_some())
             && !self
-                .given_folder_matches(child, active.paused_assignment.unwrap_or(active.turn), folder)
+                .given_folder_matches(child, active.parked_assignment.unwrap_or(active.turn), folder)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
         {
             return Err(refused("The task’s folder changed before the message was sent."));
@@ -4967,7 +4947,7 @@ impl Service {
             Ok(crate::store::GoalTurn::Unscoped) => false,
             _ => return self.stop_turn_work(child, Some(turn), false, false, log),
         };
-        let access = if self.parent_starting(child, active) || self.recorded().assignment_paused(child) != Ok(false) {
+        let access = if self.parent_starting(child, active) {
             Ok(AssignmentAccess::Retry)
         } else if active.parked_assignment().is_some() {
             self.checked_assignment_parents(child, turn, result)
@@ -5133,23 +5113,6 @@ impl Service {
             self.recorded()
                 .check_assignment_project(child, assigned)
                 .map_err(|error| error_outcome(error.code(), error.message()))?;
-        } else if self.turns.has_open_task(child) || active.is_follow_up() {
-            let record = self.recorded();
-            let storage = |err: String| error_outcome(ErrorCode::StorageError, &err);
-            let changed = || error_outcome(ErrorCode::Refused, "The assignment changed. Give the work again.");
-            let (_, task) = record.task_for_child(child).map_err(storage)?.ok_or_else(changed)?;
-            if !task.independent && task.pause.is_some() {
-                let assigned = task.child.ok_or_else(changed)?.turn;
-                record
-                    .check_assignment_project(child, assigned)
-                    .map_err(|error| error_outcome(error.code(), error.message()))?;
-                if !self
-                    .given_folder_matches(child, assigned, result.folder().ok_or_else(changed)?)
-                    .map_err(storage)?
-                {
-                    return Err(changed());
-                }
-            }
         }
         Ok(session)
     }
@@ -5565,14 +5528,6 @@ impl Service {
         }
     }
 
-    fn recheck_after_pause(&self, thread: &str) -> bool {
-        self.turns.has_open_task(thread)
-            && match self.recorded().task_for_child(thread) {
-                Ok(Some((_, task))) => task.pause.is_some() && !task.access.limited(),
-                Ok(None) | Err(_) => true,
-            }
-    }
-
     fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {
         let RecordedTurn { prepared, files, turn } = recorded;
         let PreparedTurn {
@@ -5732,15 +5687,8 @@ impl Service {
             && !matches!(self.recorded().read_only_thread(&target.thread_id), Ok(Some(_)))
         {
             Some(TaskContext::Report(parked_assignment))
-        } else if parked_assignment.is_some()
-            || matches!(
-                origin,
-                SendOrigin::PrivateInput { .. } | SendOrigin::Wait(_) | SendOrigin::Queued { .. }
-            ) && self.recheck_after_pause(&target.thread_id)
-        {
-            Some(TaskContext::FollowUp(parked_assignment))
         } else {
-            None
+            parked_assignment.map(TaskContext::FollowUp)
         };
         let handoff_pending = handoff_prompt.is_some()
             || !is_slash

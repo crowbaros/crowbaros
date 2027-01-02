@@ -49,10 +49,10 @@ pub(super) fn attached_groups(roots: &str) -> String {
 
 pub(super) fn group_tree(roots: &str, include_finished: bool) -> String {
     format!(
-        "WITH RECURSIVE roots(id) AS ({roots}), attached(id,origin) AS (
-             SELECT id,id FROM roots
+        "WITH RECURSIVE roots(id) AS ({roots}), attached(id) AS (
+             SELECT id FROM roots
              UNION
-             SELECT g.id,a.origin FROM attached a CROSS JOIN tasks t ON t.group_id=a.id
+             SELECT g.id FROM attached a CROSS JOIN tasks t ON t.group_id=a.id
                CROSS JOIN task_groups g ON g.within_task=t.id
              WHERE ({include_finished} OR NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed'))
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
@@ -68,44 +68,19 @@ pub(in crate::store) fn suppressed_groups_to_stop() -> String {
          WHERE root.report_only_stop AND EXISTS (
              {groups}
              SELECT 1 FROM attached a CROSS JOIN task_groups g ON g.id=a.id
-             WHERE g.delivery IN ('collecting','ready','held') OR g.id IN (SELECT id FROM paused_groups)
+             WHERE g.delivery IN ('collecting','ready','held')
                 OR EXISTS (SELECT 1 FROM assignments_to_stop t WHERE t.group_id=a.id)
                 OR EXISTS (SELECT 1 FROM group_inputs i WHERE i.group_id=a.id)
                 OR caller.by_person AND EXISTS (SELECT 1 FROM deferred_group_holds d WHERE d.group_id=a.id))"
     )
 }
 
-pub(in crate::store) fn paused_groups() -> String {
-    let groups = attached_groups(
-        "SELECT g.id FROM meta m CROSS JOIN task_groups g ON g.id=m.value
-         WHERE m.key GLOB 'task_pause:*' AND NOT g.stopped
-           AND g.delivery IN ('collecting','ready','held','suppressed')",
-    );
-    format!(
-        "{groups} SELECT id,max(id<>origin) AS inherited,
-            CASE WHEN count(*)=1 THEN min(origin) END AS sole_owner FROM attached GROUP BY id"
-    )
-}
-
-pub(in crate::store) fn assignment_continuations() -> String {
+pub(in crate::store) fn tasks_waiting_for_delegates() -> String {
     let results_can_return = results_can_return();
     format!(
-        "SELECT t.id AS task,
-            {results_can_return} AND NOT {UNSETTLED_ASSIGNMENT_WORK} AS delegated,
-            EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||t.group_id)
-              AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread) AS was_paused,
-            t.group_id IN (SELECT id FROM paused_groups) AS paused,
-            EXISTS (SELECT 1 FROM queued WHERE thread_id=t.child_thread AND state='queued') AS queued,
-            EXISTS (SELECT 1 FROM queued WHERE thread_id=t.child_thread AND state='queued'
-                     AND NOT requires_caller) AS saved_message,
-            EXISTS (SELECT 1 FROM waits WHERE thread_id=t.child_thread AND pending IS NOT NULL AND held IS NULL) AS due,
-            EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND asking)
-              OR EXISTS (SELECT 1 FROM held_access WHERE thread_id=t.child_thread AND turn_number>=t.child_turn
-                         AND NOT coalesce(binding->>'$.had_share',0)) AS saved_step,
-            EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND running)
-              OR EXISTS (SELECT 1 FROM pending_private_inputs WHERE thread_id=t.child_thread) AS live_step
-         FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-         WHERE t.ended_at IS NULL AND t.stop_scope IS NULL AND c.state IN ('done','failed') AND c.ended_at IS NOT NULL"
+        "SELECT t.id AS task FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+         WHERE t.ended_at IS NULL AND t.stop_scope IS NULL AND c.state IN ('done','failed') AND c.ended_at IS NOT NULL
+           AND {results_can_return} AND NOT {UNSETTLED_ASSIGNMENT_WORK}"
     )
 }
 
@@ -245,68 +220,6 @@ impl BranchLimits {
 }
 
 impl Store {
-    pub(crate) fn cancel_would_end_pause(&self, parent: &str, group: &str, task: Option<&str>) -> Result<bool, String> {
-        self.conn
-            .prepare_cached(
-                "WITH RECURSIVE branch(id) AS (
-                    SELECT id FROM task_groups WHERE parent_thread=?1 AND id=?2
-                    UNION
-                    SELECT g.id FROM branch b CROSS JOIN tasks t ON t.group_id=b.id
-                      CROSS JOIN task_groups g ON g.within_task=t.id
-                    WHERE (b.id<>?2 OR ?3 IS NULL OR t.id=?3)
-                      AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
-                 ) SELECT 1 FROM branch WHERE id IN (SELECT id FROM paused_groups)",
-            )
-            .and_then(|mut query| query.exists(params![parent, group, task]))
-            .map_err(failed)
-    }
-
-    pub(crate) fn paused_requests(&self, parent: &str, group: &str) -> Result<Vec<(TaskChild, String)>, String> {
-        self.conn
-            .prepare_cached(
-                "SELECT DISTINCT t.child_thread,q.turn_number,
-                        CASE WHEN q.turn_number=t.child_turn THEN t.access ELSE c.mode END
-                   FROM paused_groups a
-                   JOIN task_groups g ON g.id=a.id JOIN tasks t ON t.group_id=a.id
-                   JOIN task_groups owner ON owner.id=a.sole_owner
-                   JOIN waiting_decisions q ON q.thread_id=t.child_thread
-                   LEFT JOIN turns c ON c.thread_id=q.thread_id AND c.turn_number=q.turn_number
-                 WHERE owner.parent_thread=?1 AND owner.id=?2 AND NOT owner.stopped
-                   AND (t.ended_at IS NULL OR EXISTS (SELECT 1 FROM assignment_inputs i
-                      WHERE i.task=t.id AND i.turn_number=q.turn_number))
-                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
-                 ORDER BY g.seq,t.position,q.turn_number",
-            )
-            .and_then(|mut q| {
-                q.query_map([parent, group], |row| {
-                    let child = TaskChild {
-                        thread: row.get(0)?,
-                        turn: row.get::<_, i64>(1)? as u64,
-                    };
-                    Ok((child, row.get(2)?))
-                })?
-                .collect()
-            })
-            .map_err(failed)
-    }
-
-    pub(super) fn release_inherited_pause(&self, thread: &str) -> Result<Vec<(String, super::TaskSummary)>, String> {
-        let groups = attached_groups(
-            "SELECT g.id FROM task_groups g JOIN tasks t ON t.id=g.within_task
-             WHERE t.child_thread=?1 AND t.group_id IN (SELECT id FROM paused_groups)
-               AND NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed')",
-        );
-        let released = self
-            .conn
-            .prepare_cached(&format!(
-                "{groups} SELECT parent_thread,id FROM task_groups
-                WHERE id IN (SELECT id FROM attached) ORDER BY seq"
-            ))
-            .and_then(|mut q| q.query_map([thread], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
-            .map_err(failed)?;
-        self.pause_changed(released)
-    }
-
     pub(super) fn save_task_stop<T>(
         &self,
         roots: &str,
@@ -323,9 +236,8 @@ impl Store {
                 .execute(
                     &format!(
                         "{groups} INSERT INTO stopping_groups
-                         SELECT DISTINCT id,{by_person} FROM attached
-                         WHERE EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||attached.id)
-                            OR EXISTS (SELECT 1 FROM group_inputs WHERE group_id=attached.id)
+                         SELECT id,{by_person} FROM attached
+                         WHERE EXISTS (SELECT 1 FROM group_inputs WHERE group_id=attached.id)
                             OR {by_person} AND (EXISTS (SELECT 1 FROM group_input_owners WHERE group_id=attached.id)
                                 OR EXISTS (SELECT 1 FROM deferred_group_holds WHERE group_id=attached.id))"
                     ),
@@ -415,16 +327,6 @@ impl Store {
         self.conn
             .prepare_cached(&format!("{groups} SELECT 1 FROM attached WHERE id=?2"))
             .and_then(|mut query| query.exists([group, pending]))
-            .map_err(failed)
-    }
-
-    pub(super) fn groups_under(&self, group: &str) -> Result<Vec<(String, String)>, String> {
-        let groups = attached_groups("SELECT ?1");
-        self.conn
-            .prepare_cached(&format!(
-                "{groups} SELECT parent_thread,id FROM task_groups WHERE id IN (SELECT id FROM attached) ORDER BY seq"
-            ))
-            .and_then(|mut q| q.query_map([group], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
             .map_err(failed)
     }
 
@@ -614,7 +516,7 @@ impl Store {
             .and_then(|_| {
                 self.conn.execute(
                     "UPDATE task_groups SET delivery='suppressed',report_only_stop=0
-                     WHERE (delivery IN ('collecting','ready','held') OR report_only_stop OR id IN (SELECT id FROM paused_groups))
+                     WHERE (delivery IN ('collecting','ready','held') OR report_only_stop)
                        AND parent_thread IN (SELECT value FROM json_each(?1))",
                     [&owners],
                 )
@@ -665,7 +567,7 @@ impl Store {
     pub(super) fn assignment_waits(&self, thread: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM tasks_with_pending_work WHERE task IN (
+                "SELECT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task IN (
                      SELECT id FROM tasks WHERE child_thread=?1 AND child_turn=?2 AND ended_at IS NULL))",
                 params![thread, turn as i64],
                 |row| row.get(0),
@@ -690,7 +592,7 @@ impl Store {
                  CROSS JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
                  WHERE t.child_thread IS NOT NULL AND t.ended_at IS NULL AND c.ended_at IS NOT NULL
                    AND c.state IN ('done','failed','stopped','interrupted')
-                   AND NOT EXISTS (SELECT 1 FROM tasks_with_pending_work w WHERE w.task=t.id)",
+                   AND NOT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates w WHERE w.task=t.id)",
             )
             .and_then(|mut q| {
                 q.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
@@ -785,13 +687,13 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn set_waiting_shares(&self, shares: &BTreeSet<(String, u64, Option<String>)>) -> Result<(), String> {
+    pub(crate) fn set_waiting_shares(&self, shares: &BTreeSet<(String, u64)>) -> Result<(), String> {
         let shares = serde_json::to_string(shares).map_err(|e| e.to_string())?;
         self.conn
             .execute("DELETE FROM waiting_shares", [])
             .and_then(|_| {
                 self.conn.execute(
-                    "INSERT INTO waiting_shares SELECT value->>0,value->>1,value->>2 FROM json_each(?1)",
+                    "INSERT INTO waiting_shares SELECT value->>0,value->>1 FROM json_each(?1)",
                     [shares],
                 )
             })

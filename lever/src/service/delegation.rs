@@ -7,7 +7,6 @@ mod guide;
 mod order;
 mod ordinary;
 mod own_copy;
-mod pause;
 mod place;
 mod plan;
 mod project_queue;
@@ -53,12 +52,12 @@ pub(super) struct DelegateSession<'a> {
     pub(super) model: Option<&'a str>,
     pub(super) effort: Option<&'a str>,
     pub(super) from_person: bool,
-    pub(super) paused_assignment: Option<u64>,
+    pub(super) parked_assignment: Option<u64>,
     recovery: Option<&'a super::turns::RecoveryBinding>,
 }
 
 impl<'a> DelegateSession<'a> {
-    fn saved(meta: &'a ThreadMeta, turn: u64, assignment: u64) -> Self {
+    fn saved(meta: &'a ThreadMeta, turn: u64) -> Self {
         Self {
             turn,
             cwd: &meta.cwd,
@@ -66,7 +65,7 @@ impl<'a> DelegateSession<'a> {
             model: meta.model.as_deref(),
             effort: meta.effort.as_deref(),
             from_person: false,
-            paused_assignment: Some(assignment),
+            parked_assignment: Some(turn),
             recovery: None,
         }
     }
@@ -81,7 +80,7 @@ impl<'a> From<&'a super::turns::WorkingTurn> for DelegateSession<'a> {
             model: active.desired_model.as_deref(),
             effort: active.desired_effort.as_deref(),
             from_person: active.from_person,
-            paused_assignment: active.parked_assignment().filter(|&turn| turn != active.turn),
+            parked_assignment: active.parked_assignment().filter(|&turn| turn != active.turn),
             recovery: active.recovery.as_deref(),
         }
     }
@@ -455,8 +454,7 @@ impl Service {
         let promoted = match task {
             Some(expected) => self
                 .record()
-                .promote(child, expected, (mode != before).then_some(mode.as_str()), &over)
-                .map(|changes| self.publish_group_changes(changes)),
+                .promote(child, expected, (mode != before).then_some(mode.as_str()), &over),
             None => self.record().promote_side(child, &source, &mode, &over).map(|changed| {
                 if changed {
                     vec![thread_updated(child, ThreadChange::default())]
@@ -799,7 +797,6 @@ impl Service {
                 broadcasts: Vec::new(),
             });
         }
-        self.require_unpaused(&request.thread, None)?;
         if !record
             .goal_inputs_visible(&request.thread, request.turn)
             .map_err(storage)?
@@ -984,7 +981,7 @@ impl Service {
                 "The thread or its harness changed before the message was sent.",
             ));
         }
-        let continuing = active.paused_assignment.is_some() && active.recovery.is_none();
+        let continuing = active.parked_assignment.is_some() && active.recovery.is_none();
         let verification = self.limited_verification(instance);
         if continuing && verification.is_some() {
             let saved = record
@@ -1181,7 +1178,7 @@ impl Service {
             let mut decisions = Vec::new();
             let mut decisions_truncated = false;
             if let Some(child) = &task.result.task.child {
-                let hide_text = task.used_goal_notes || task.result.task.group_paused();
+                let hide_text = task.used_goal_notes;
                 let requests = record.task_decisions(child);
                 decisions_truncated = requests.len() > MAX_DECISION_ITEMS;
                 for request in requests.into_iter().take(MAX_DECISION_ITEMS) {

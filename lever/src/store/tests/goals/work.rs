@@ -609,36 +609,36 @@ fn a_thread_stop_can_drop_goal_and_ordinary_messages_without_reading_the_thread(
 }
 
 #[test]
-fn group_pause_goal_stop_releases_an_interrupted_child_with_a_suppressed_report() {
-    let (tree, query, [first, second]) = setup("goal-paused-report");
+fn goal_stop_reaches_the_working_sibling_of_an_interrupted_child_with_a_suppressed_report() {
+    let (tree, query, [first, second]) = setup("goal-suppressed-report");
     start(&tree, &message(&first, 1, "one")).unwrap();
-    let task = tree.give("book", &["reader"]).remove(0);
-    let group = tree.group_of(&task);
-    tree.store.set_group_pause("book", &group, true).unwrap().unwrap();
+    let tasks = tree.give("book", &["reader", "writer"]);
+    let group = tree.group_of(&tasks[0]);
     tree.end("reader", &TurnState::Interrupted);
     tree.end("book", &TurnState::Done);
     let turn = start(&tree, &message(&second, 1, "two")).unwrap();
     tree.store.stop_tasks(Some("book"), Some(turn), None).unwrap();
-    assert_eq!(tree.state(&task), "interrupted");
-    assert_eq!(tree.delivery(&task), "suppressed");
-    assert!(tree.store.assignment_paused("reader").unwrap());
+    assert_eq!(tree.state(&tasks[0]), "interrupted");
+    assert_eq!(tree.delivery(&tasks[0]), "suppressed");
+    assert_eq!(tree.state(&tasks[1]), "working");
     let (_, stopped) = tree
         .store
         .change_goal(&stop(&query, &first, 1), false, GoalActor::Terminal, 23)
         .unwrap();
     assert_eq!(stopped.groups, [("book".to_owned(), group.clone())]);
-    assert!(!tree.store.assignment_paused("reader").unwrap());
-    assert!(!tree.store.group_paused(&group).unwrap());
+    assert!(stopped.turns.contains(&tree.child(&tasks[1])));
+    assert!(stopped.turns.iter().all(|at| at.thread != "book" || at.turn != turn));
+    assert_eq!(tree.text("SELECT stop_scope FROM tasks WHERE id=?1", &tasks[1]), "task");
+    assert_eq!(tree.state(&tasks[0]), "interrupted");
     assert!(tree.store.group_tasks("book", &group).unwrap()[0].group_stopped);
     tree.close();
 }
 
 #[test]
-fn group_pause_goal_stop_announces_the_queued_answer_once_and_keeps_personal_messages() {
-    let (tree, query, [goal, _]) = setup("goal-paused-answers");
+fn goal_stop_announces_the_queued_answer_once_and_keeps_personal_messages() {
+    let (tree, query, [goal, _]) = setup("goal-answers");
     let parent_turn = start(&tree, &message(&goal, 1, "one")).unwrap();
-    let tasks = tree.give("book", &["reader", "writer"]);
-    let group = tree.group_of(&tasks[0]);
+    tree.give("book", &["reader", "writer"]);
     let turn = tree.last_turn("reader");
     let ask = RootAskRecord {
         id: "first".into(),
@@ -649,7 +649,6 @@ fn group_pause_goal_stop_announces_the_queued_answer_once_and_keeps_personal_mes
     };
     tree.store.insert_root_ask(&ask, 11).unwrap();
     let reminder = wait(&tree, "reader", "chapter");
-    tree.store.set_group_pause("book", &group, true).unwrap().unwrap();
     tree.store.forget_root_ask(&ask.id).unwrap();
     tree.store
         .insert_root_ask(

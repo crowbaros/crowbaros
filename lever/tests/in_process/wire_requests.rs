@@ -56,8 +56,6 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SteerSubagent { .. }
         | ClientRequest::StopCommand { .. }
         | ClientRequest::WithdrawTask { .. }
-        | ClientRequest::PauseGroup { .. }
-        | ClientRequest::ResumeGroup { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -458,14 +456,6 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::WithdrawTask {
             thread: thread(),
             task: "task-missing".into(),
-        },
-        ClientRequest::PauseGroup {
-            thread: thread(),
-            group: "g-missing".into(),
-        },
-        ClientRequest::ResumeGroup {
-            thread: thread(),
-            group: "g-missing".into(),
         },
         ClientRequest::StopGroup {
             thread: thread(),

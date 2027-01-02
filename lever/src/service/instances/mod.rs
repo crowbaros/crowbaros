@@ -17,9 +17,9 @@ use providers::{Capabilities, ProviderKeys};
 pub(super) use projects::{
     ActionFolders, AssignmentAccess, AssignmentCheck, AutomaticCopy, AutomaticStart, COPY_CHANGED, CancelledCopy,
     CheckedActions, CheckedTaskCopy, CopyCompletion, CopyOrder, CopyOrders, DesktopCheck, DirectoryRequest,
-    FolderRules, GroupResume, ImageScope, LaunchCallerFolder, LaunchCopyJoin, Preparing, ProjectCaller, ProjectCheck,
-    ProjectMove, ProjectResult, ProjectScope, RecoveryCheck, RequestKey, ScopeCheck, ScopeStart, Slot, StartCheck,
-    StartCopy, VerifiedScope,
+    FolderRules, ImageScope, LaunchCallerFolder, LaunchCopyJoin, Preparing, ProjectCaller, ProjectCheck, ProjectMove,
+    ProjectResult, ProjectScope, RecoveryCheck, RequestKey, ScopeCheck, ScopeStart, Slot, StartCheck, StartCopy,
+    VerifiedScope,
 };
 pub(super) use providers::ResolvedImageTarget;
 

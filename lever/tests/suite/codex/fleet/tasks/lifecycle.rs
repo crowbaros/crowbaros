@@ -725,11 +725,6 @@ fn a_suppressed_paired_group_refreshes_every_row_after_the_last_worker_becomes_i
     );
     let child = origin.status(&tasks[0], address, false).child.unwrap().thread;
     assert_eq!(origin.status(&tasks[1], address, false).state, State::Working);
-    let thread = origin.thread.clone();
-    let control = |op: &str| json!({"op":op,"thread":thread,"group":group});
-    for op in ["pause-group", "resume-group"] {
-        assert_eq!(call(&mut origin.person, control(op))["reply"], "ok");
-    }
     owner.release(1);
     owner.wait_for("done", 1);
     assert_eq!(origin.status(&tasks[1], address, false).state, State::Done);
@@ -759,5 +754,6 @@ fn a_suppressed_paired_group_refreshes_every_row_after_the_last_worker_becomes_i
         }
         pending.is_empty()
     });
-    assert_eq!(call(&mut origin.person, control("stop-group"))["code"], "refused");
+    let stop_group = json!({"op":"stop-group","thread":origin.thread,"group":group});
+    assert_eq!(call(&mut origin.person, stop_group)["code"], "refused");
 }

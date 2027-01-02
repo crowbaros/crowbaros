@@ -11,18 +11,18 @@ class GroupStop(unittest.TestCase):
             desktop_check.ONLY['group-stop']('desktop', 'built')
             run.assert_called_once_with('desktop', 'built', group_stop)
 
-    def test_each_group_has_only_its_own_pause_or_resume_command(self):
-        actions = {'g-1': 'resume', 'g-10': 'pause'}
-        text = """Draft · g-1 · New starts paused
-  crowbar-agent resume-group parent g-1
+    def test_each_group_has_only_its_own_stop_command(self):
+        groups = {'g-1', 'g-10'}
+        text = """Draft · g-1
   crowbar-agent stop-group parent g-1
-  crowbar-agent pause-group parent g-10"""
-        self.assertTrue(group_stop.group_actions(text, 'parent', actions))
+Notes · g-10
+  crowbar-agent stop-group parent g-10"""
+        self.assertTrue(group_stop.group_actions(text, 'parent', groups))
         for altered in [text.replace('parent', 'other'), text.replace('g-10', 'g-1'),
-                        text.replace('resume', 'pause'), text.splitlines()[-1],
-                        text + '\n  crowbar-agent pause-group parent g-10']:
+                        text.replace('stop-group', 'other-group'), text.splitlines()[-1],
+                        text + '\n  crowbar-agent stop-group parent g-10']:
             with self.subTest(altered=altered):
-                self.assertFalse(group_stop.group_actions(altered, 'parent', actions))
+                self.assertFalse(group_stop.group_actions(altered, 'parent', groups))
 
     def test_terminal_outcomes_belong_to_the_exact_group_and_task(self):
         expected = {'t-1': ('g-1', 'done', True, 'Answer'), 't-2': ('g-1', 'stopped', True, None),

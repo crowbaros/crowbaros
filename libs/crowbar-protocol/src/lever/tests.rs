@@ -3393,16 +3393,11 @@ fn only_an_unsent_experiment_without_a_selection_or_history_may_resume() {
 }
 
 #[test]
-fn group_pause_keeps_a_running_delegate_visible_after_the_middle_turn_ends() {
+fn a_running_delegate_stays_visible_after_the_middle_turn_ends() {
     let task = TaskSummary {
         state: TaskState::Working,
         ended: None,
         recovery: None,
-        pause: Some(TaskPause {
-            revision: 1,
-            state: PauseState::Paused,
-            inherited: false,
-        }),
         delegates: Some(TaskDelegates {
             working: 1,
             awaited: true,
@@ -3411,74 +3406,34 @@ fn group_pause_keeps_a_running_delegate_visible_after_the_middle_turn_ends() {
         ..held_assignment()
     };
     assert_eq!(task.delegates_status().as_deref(), Some("Waiting for 1 delegate"));
-    assert_eq!(TaskSummary::group_status(&[task]), Some("New starts paused"));
+    assert!(task.can_stop_group());
 }
 
 #[test]
-fn group_pause_keeps_desktop_work_visible_beside_the_saved_outcome() {
-    for (state, label) in [
-        (TaskState::Done, "Done"),
-        (TaskState::Interrupted, "Interrupted"),
-        (TaskState::Failed, "Failed"),
-    ] {
-        let mut task = TaskSummary {
-            state,
-            recovery: None,
-            pause: Some(TaskPause {
-                revision: 1,
-                state: PauseState::Paused,
-                inherited: false,
-            }),
-            ..held_assignment()
-        };
-        for (step, detail) in [
-            (PauseState::Desktop, Some("Answer on the desktop")),
-            (PauseState::Unsupported, Some("This turn can’t pause")),
-            (PauseState::Finishing, Some("Finishing an operation")),
-            (PauseState::Paused, None),
-        ] {
-            let previous = task.clone();
-            task.pause.as_mut().unwrap().state = step;
-            assert!(task.supersedes(&previous));
-            let expected = detail.map(|detail| format!("{label} · {detail}"));
-            assert_eq!(task.pause_status(), expected.as_deref());
-            let heading = if detail.is_some() {
-                "New starts paused"
-            } else {
-                "Group paused"
-            };
-            assert_eq!(TaskSummary::group_status(std::slice::from_ref(&task)), Some(heading));
+fn only_an_explicit_stop_group_request_stops_a_group() {
+    let request = |op: &str| serde_json::from_value::<ClientRequest>(json!({"op":op,"thread":"parent","group":"work"}));
+    assert_eq!(
+        request("stop-group").unwrap(),
+        ClientRequest::StopGroup {
+            thread: "parent".into(),
+            group: "work".into(),
         }
-        let previous = task.clone();
-        task.waiting = true;
-        task.pause.as_mut().unwrap().state = PauseState::Waiting;
-        assert!(task.supersedes(&previous));
-        assert_eq!(task.pause_status(), Some("Paused · Resume the group to answer"));
-        assert_eq!(
-            TaskSummary::group_status(std::slice::from_ref(&task)),
-            Some("Group paused")
-        );
-        task.pause.as_mut().unwrap().inherited = true;
-        assert_eq!(task.pause_status(), Some("Paused · Resume the parent group to answer"));
-        assert_eq!(TaskSummary::group_status(&[task]), Some("Paused by a parent group"));
+    );
+    for op in ["pause-group", "resume-group"] {
+        assert!(request(op).is_err(), "{op}");
     }
 }
 
 #[test]
-fn group_controls_require_one_current_pause_state_across_the_group() {
+fn the_group_is_stopping_only_when_all_its_active_attached_tasks_are_stopping() {
     let working = TaskSummary {
         state: TaskState::Working,
         ended: None,
         recovery: None,
         ..held_assignment()
     };
-    let mut ended = held_assignment();
-    ended.id = "saved".into();
-    assert_eq!(TaskSummary::group_action([&ended]), None);
-    assert_eq!(TaskSummary::group_action([&working, &ended]), Some(GroupAction::Pause));
     let mut stopping = working.clone();
     stopping.stopping = true;
-    assert_eq!(TaskSummary::group_action([&stopping, &ended]), None);
     assert_eq!(
         TaskSummary::group_status(std::slice::from_ref(&stopping)),
         Some("Stopping group")
@@ -3486,50 +3441,15 @@ fn group_controls_require_one_current_pause_state_across_the_group() {
     assert!(stopping.supersedes(&working));
     assert!(!working.supersedes(&stopping));
     stopping.id = "other".into();
-    assert_eq!(
-        TaskSummary::group_action([&stopping, &working]),
-        Some(GroupAction::Pause)
-    );
-    assert_eq!(TaskSummary::group_status(&[stopping, working.clone()]), None);
-    let pause = |state| {
-        Some(TaskPause {
-            revision: 1,
-            state,
-            inherited: false,
-        })
+    assert_eq!(TaskSummary::group_status(&[stopping.clone(), working.clone()]), None);
+    let independent = TaskSummary {
+        independent: true,
+        ..working
     };
-    ended.pause = pause(PauseState::Paused);
-    assert_eq!(TaskSummary::group_action([&working, &ended]), None);
-    assert_eq!(TaskSummary::group_action([&ended]), Some(GroupAction::Resume));
-    assert!(RecoveryAction::for_task(&ended).is_none());
-    assert!(ended.can_stop_group());
-    for state in [
-        PauseState::Paused,
-        PauseState::Waiting,
-        PauseState::Finishing,
-        PauseState::Desktop,
-        PauseState::Unsupported,
-    ] {
-        let mut task = working.clone();
-        task.pause = pause(state);
-        assert_eq!(TaskSummary::group_action([&task, &ended]), Some(GroupAction::Resume));
-        assert!(task.pause_status().is_some());
-        let held = task.clone();
-        task.pause.as_mut().unwrap().inherited = true;
-        assert_eq!(TaskSummary::group_action([&task, &ended]), None);
-        assert!(task.can_stop_group());
-        task.pause = Some(TaskPause {
-            revision: 2,
-            state: PauseState::Released,
-            inherited: false,
-        });
-        assert_eq!(TaskSummary::group_action([&task, &ended]), None);
-        assert_eq!(TaskSummary::group_action([&task]), Some(GroupAction::Pause));
-        assert!(task.supersedes(&held));
-        assert!(!held.supersedes(&task));
-        task.group_stopped = true;
-        assert_eq!(TaskSummary::group_action([&task]), None);
-    }
+    assert_eq!(
+        TaskSummary::group_status(&[stopping, independent]),
+        Some("Stopping group")
+    );
 }
 
 #[test]

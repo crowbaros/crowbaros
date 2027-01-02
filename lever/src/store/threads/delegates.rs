@@ -244,8 +244,7 @@ pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
 
 fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite::Result<TaskResult> {
     let mut task = super::task_for_agent(row)?;
-    let hide_result = withhold || task.group_paused();
-    let bytes = if hide_result {
+    let bytes = if withhold {
         None
     } else {
         row.get::<_, Option<Vec<u8>>>("excerpt")?
@@ -260,7 +259,7 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite
             bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
-    let activity = if hide_result {
+    let activity = if withhold {
         None
     } else {
         task.activity.take().or(first_line_preview(row.get("failed_act")?))
@@ -372,7 +371,6 @@ impl Store {
              LEFT JOIN assignments_to_stop t ON t.group_id=g.id AND NOT g.stopped
              WHERE g.parent_thread=?1 AND g.id=?2 AND g.delivery<>'delivered'
                AND (g.stopped OR g.delivery IN ('collecting','ready','held') OR t.id IS NOT NULL
-                    OR g.id IN (SELECT id FROM paused_groups)
                     OR EXISTS (SELECT 1 FROM suppressed_groups_to_stop s WHERE s.id=g.id AND s.by_person=?3))
                AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
              ORDER BY t.position",
@@ -925,9 +923,6 @@ impl Store {
     ) -> Result<(), String> {
         self.all_or_none("record what the task started from", || {
             self.check_goal_turn(thread, turn)?;
-            if self.assignment_paused(thread)? {
-                return Err("This group is paused.".into());
-            }
             self.check_assignment_project(thread, turn)
                 .map_err(|error| error.message().to_owned())?;
             self.save_delegate_source(thread, turn, source)?;
@@ -1257,7 +1252,6 @@ impl Store {
                 || !request.matching_alternatives(plans)
                 || !limits.room(taken).is_ok_and(|room| count <= room)
                 || within.as_ref().is_some_and(|task| task.stopped)
-                || self.assignment_paused(&request.thread)?
             {
                 return Err("This parent cannot take the requested tasks.".into());
             }
@@ -1837,11 +1831,7 @@ impl Store {
                 |row| {
                     let used_goal_notes = row.get("used_goal_notes")?;
                     let mut result = read_result(row, 0, used_goal_notes)?;
-                    let activity = if used_goal_notes || result.task.group_paused() {
-                        None
-                    } else {
-                        row.get("activity")?
-                    };
+                    let activity = if used_goal_notes { None } else { row.get("activity")? };
                     let progress = if result.task.ended.is_none() {
                         result.answer.take()
                     } else {
@@ -1924,7 +1914,6 @@ impl Store {
                 &format!(
                     "UPDATE tasks AS t SET return_turn=?3 FROM task_groups g JOIN threads p ON p.id=g.parent_thread
                      WHERE g.id=?1 AND p.id=?2 AND t.group_id=g.id AND g.return_turn IS NULL AND {TO_REPORT}
-                       AND g.id NOT IN (SELECT id FROM paused_groups)
                        AND t.id IN (SELECT value FROM json_each(?5)) AND t.cwd=p.cwd
                        AND NOT p.archived AND NOT p.waits_stopped AND p.harness_instance IS ?4
                        AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=?2 AND state IN ('queued','steering','confirming'))

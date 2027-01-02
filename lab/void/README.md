@@ -48,7 +48,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Nine `drawer-linked-*.png` frames, working and finished turns, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 16 frames of the drawer and Lever Settings, starting choices, CPU and memory overrides, reset, refusal and retry |
-| [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Nine `drawer-group-*.png` frames, Pause, Resume, sibling groups, a restart and an independent thread |
+| [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
 | [Delegates in copies](#review-delegates-in-copies) | `lab/void/desktop_check.py --only delegate-copies` | The `drawer-copies-*.png` frames cover keyboard selection, cancellation, the applied result, a combined check, recovery, removal, a refused copy and Stop |
 | [Visiting an assigned child](#visit-a-childs-workspace) | `lab/void/desktop_check.py --only task-workspace` | Six `drawer-workspace-*.png` frames, two live previews, a workspace visit, a return and **Bring here** |
 | [Comparing versions](#compare-versions) | `lab/void/desktop_check.py --only alternatives` | Twenty-four `drawer-alternatives-*.png` frames, three visits, a revision, restart, correction, a choice of two and a check in the project |
@@ -1364,12 +1364,9 @@ Run `lab/void/desktop_check.py --only group-stop` on its own. The
 [scenario](scenarios/group_stop.py) uses a scripted Codex harness in
 the disposable guest. It needs no account or live Model.
 
-Open `drawer-group-*.png` in order. In 01, find **Pause group** and
-**Stop group** beside the group for the draft. In 01a, check that
-**Resume group** replaces Pause, the running task explains that it
-can’t pause and the other group still offers Pause. In 01b, check that
-both groups offer Pause and the saved answer remains.
-In 02, check the completed answer and the
+Open `drawer-group-*.png` in order. In 01, check that each group has
+its own **Stop group** button. The first group has a saved answer
+and a task still working. In 02, check the completed answer and the
 stopped task. The other group keeps working. In 03, check its one
 return. In 04, compare the same answers after restarting Lever and
 repeating Stop. Check `results.json` for the matching terminal outcomes.
