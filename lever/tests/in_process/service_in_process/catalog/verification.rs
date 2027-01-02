@@ -94,7 +94,6 @@ fn project_budgets_survive_bad_settings_for_new_groups_and_reconcile_when_correc
     let dir = TempDir::new();
     let path = dir.0.join("lever.json");
     let mut settings = LeverSettings {
-        version: 8,
         instances: vec![instance()],
         ..Default::default()
     };

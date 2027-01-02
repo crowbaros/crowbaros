@@ -81,6 +81,7 @@ pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
 /// The file in the person's CrowbarOS settings folder that holds Lever's
 /// harness instances and what a new thread starts with.
 pub const SETTINGS_FILE_NAME: &str = "lever.json";
+pub const SETTINGS_VERSION: u32 = 8;
 
 /// Fixed instance ID for the built-in OpenCode harness.
 pub const OPENCODE_INSTANCE_ID: &str = "opencode";
@@ -971,15 +972,6 @@ impl DelegationSettings {
 
     pub fn is_default(&self) -> bool {
         *self == Self::default()
-    }
-
-    /// Whether all limits are the ones Lever starts with.
-    pub fn default_limits(&self) -> bool {
-        default_levels(&self.levels)
-            && default_active(&self.active)
-            && default_project_limit(&self.per_project)
-            && self.project_limits.is_empty()
-            && self.resources.is_default()
     }
 }
 

@@ -8,7 +8,9 @@ use crowbar_lever::keyring::{Keyring, MemoryKeyring};
 use crowbar_lever::log::Log;
 use crowbar_lever::probe::{InstanceProber, ProbeResult};
 use crowbar_lever::service::{Broadcast, Service, unix_now};
-use crowbar_lever::settings::{ANTIGRAVITY_INSTANCE_ID, LeverSettings, SettingsManager, write_settings_file};
+use crowbar_lever::settings::{
+    ANTIGRAVITY_INSTANCE_ID, LeverSettings, SETTINGS_VERSION, SettingsManager, write_settings_file,
+};
 use crowbar_lever::store::Store;
 use crowbar_protocol::lever::{HarnessInstanceConfig, InstanceState};
 use serde_json::{Value, json};
@@ -197,7 +199,7 @@ fn providers_round_trip_through_the_person_socket_with_their_key_kept_in_the_key
     );
     assert_eq!(keyring.provider_keys_for("openai"), vec!["API_KEY".to_string()]);
     assert!(keyring.holds_value(SENTINEL));
-    assert_eq!(rig.file()["version"], 3);
+    assert_eq!(rig.file()["version"], SETTINGS_VERSION);
     assert_eq!(rig.file()["providers"][0]["api_key_secret"], "API_KEY");
     rig.assert_no_leak(&[&reply, event]);
 
@@ -557,8 +559,8 @@ fn an_edit_while_the_keyring_worker_runs_prevents_the_commit_and_cleans_up_the_n
         &mut rig.log,
     );
     assert!(out.reply.is_none());
-    let edit = br#"{"version":1,"instances":[]}"#;
-    std::fs::write(&rig.settings, edit).unwrap();
+    let edit = serde_json::to_vec(&json!({"version":SETTINGS_VERSION,"instances":[]})).unwrap();
+    std::fs::write(&rig.settings, &edit).unwrap();
     let (reply, _) = rig.finish(out.broadcasts);
     assert_eq!(reply["code"], "refused", "{reply}");
     rig.status();
@@ -698,7 +700,6 @@ fn a_failed_key_deletion_retries_cleanup_if_a_new_file_edit_prevents_rollback() 
     assert!(rig.svc.settings_snapshot().providers.is_empty());
     let mut edited = rig.svc.settings_snapshot().clone();
     edited.capabilities.image_generation = crowbar_protocol::lever::CapabilityTarget::Off;
-    edited.version = 3;
     write_settings_file(&rig.settings, &edited).unwrap();
     let (reply, _) = rig.finish(out.broadcasts);
     assert_eq!(reply["code"], "refused", "{reply}");

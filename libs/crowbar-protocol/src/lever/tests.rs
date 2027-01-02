@@ -3760,7 +3760,7 @@ fn capacity_says_how_deep_a_thread_is_and_what_the_threads_above_it_leave() {
 fn changed_limits_are_kept_and_default_ones_are_left_out() {
     let default: DelegationSettings = serde_json::from_value(json!({})).unwrap();
     assert_eq!((default.levels, default.active), (3, 8));
-    assert!(default.is_default() && default.default_limits());
+    assert!(default.is_default());
     assert_eq!(
         serde_json::to_value(&default).unwrap(),
         json!({"when":"whenever-useful"})
@@ -3773,8 +3773,7 @@ fn changed_limits_are_kept_and_default_ones_are_left_out() {
             active,
             ..DelegationSettings::default()
         };
-        let unchanged = (levels, active) == (3, 8);
-        assert_eq!((limits.is_default(), limits.default_limits()), (unchanged, unchanged));
+        assert_eq!(limits.is_default(), (levels, active) == (3, 8));
         let wire = serde_json::to_value(&limits).unwrap();
         assert_eq!(wire.get("levels").is_some(), levels != 3, "{wire}");
         assert_eq!(wire.get("active").is_some(), active != 8, "{wire}");

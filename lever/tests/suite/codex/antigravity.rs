@@ -91,7 +91,11 @@ fn antigravity_cannot_receive_a_delegate_followup_when_it_replaces_a_verified_in
     let mut replacement = delegate_instance(&dir, "fixture");
     replacement["id"] = json!("fixture");
     let settings = dir.0.join("settings.json");
-    std::fs::write(&settings, json!({"version":1,"instances":[replacement]}).to_string()).unwrap();
+    std::fs::write(
+        &settings,
+        json!({"version":SETTINGS_VERSION,"instances":[replacement]}).to_string(),
+    )
+    .unwrap();
     let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),

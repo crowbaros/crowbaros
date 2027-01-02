@@ -1,6 +1,7 @@
 use super::*;
 use crate::codex::codex_instance;
 use crate::common::my_uid;
+use crowbar_lever::settings::SETTINGS_VERSION;
 
 fn pending(owner: &RunningLever, receiver: &RunningLever) -> (String, Box<ReviewThreadMove>) {
     let pair = pair_machines(owner, receiver);
@@ -42,7 +43,7 @@ fn recover_to(expected: &str, keep: bool) {
         instances.push(codex_instance("fixture", "Fixture", &b.0));
     }
     let file = b.0.join("settings.json");
-    let settings = json!({"version":1,"instances":instances,"new_thread":{"instance":"other"}});
+    let settings = json!({"version":SETTINGS_VERSION,"instances":instances,"new_thread":{"instance":"other"}});
     std::fs::write(&file, settings.to_string()).unwrap();
     let receiver = RunningLever::start_raw(
         &b.0,
@@ -259,7 +260,7 @@ fn a_new_conversation_changes_the_last_pick_without_changing_a_move_already_unde
     let (id, original) = pending(&owner, &receiver);
     receiver.kill_and_wait();
     let file = b.0.join("settings.json");
-    let settings = json!({"version":1,"instances":[
+    let settings = json!({"version":SETTINGS_VERSION,"instances":[
         codex_instance("fixture","Fixture",&b.0),codex_instance("other","Other",&c.0)
     ],"new_thread":{}});
     std::fs::write(&file, settings.to_string()).unwrap();

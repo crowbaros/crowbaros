@@ -1,4 +1,5 @@
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -74,6 +75,22 @@ class ProjectSearch(unittest.TestCase):
                     threads[0]['turns'] = 1
                     with self.assertRaises(AssertionError):
                         search.verify(threads, rows, projects, history=history)
+
+    def test_search_timing_requires_an_idle_lever_with_valid_settings(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(search_timing.subprocess, 'Popen') as spawn, \
+                patch.object(search_timing.subprocess, 'check_output') as ask:
+            root = Path(tmp)
+            (root / 'state').mkdir()
+            surface = root / 'surface/search-fixture'
+            (root / 'state/lever.log').write_text(f'start: process 42, listening: {surface},')
+            child = spawn.return_value.__enter__.return_value
+            child.pid = 42
+            child.poll.return_value = None
+            status = dict(reply='status', harness_started=False, settings_error='Unsupported version')
+            ask.side_effect = [json.dumps(status), AssertionError('opened the store after a settings error')]
+            with self.assertRaisesRegex(RuntimeError, 'Unsupported version'):
+                search_timing.measure('lever', 'shell', 'small', root)
+            self.assertEqual(json.loads((root / 'settings.json').read_text()), {'version': 8, 'instances': []})
 
     def test_measurements_need_both_scopes_and_the_exact_fixture(self):
         values = list(range(1000, 21000, 1000))

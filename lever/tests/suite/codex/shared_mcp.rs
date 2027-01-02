@@ -74,7 +74,8 @@ fn shared_mcp_check_runs_the_configured_server_and_explains_a_missing_program() 
 
 fn ready(dir: &Path, instance: Value, state: &str) -> (RunningLever, UnixStream, Value) {
     let file = dir.join("settings.json");
-    let settings = json!({"version":6,"instances":[instance],"new_thread":{},"mcp_servers":[unavailable(dir)]});
+    let settings =
+        json!({"version":SETTINGS_VERSION,"instances":[instance],"new_thread":{},"mcp_servers":[unavailable(dir)]});
     fs::write(&file, settings.to_string()).unwrap();
     let lever = RunningLever::start_raw(
         dir,
@@ -100,7 +101,7 @@ fn starts(marker: &Path) -> usize {
 fn shared_threads(dir: &Path, idle: &str) -> (RunningLever, UnixStream) {
     let file = dir.join("settings.json");
     let instance = codex_instance("fixture", "Fixture", dir);
-    let settings = json!({"version":1,"instances":[instance],"new_thread":{}});
+    let settings = json!({"version":SETTINGS_VERSION,"instances":[instance],"new_thread":{}});
     fs::write(&file, settings.to_string()).unwrap();
     fs::write(dir.join("call-shared"), "").unwrap();
     let lever = RunningLever::start_raw(
@@ -341,7 +342,7 @@ fn real_secret_service_keeps_values_out_of_a_codex_thread() {
     let calls = json!([{"name":"shared_book","arguments":{}}]);
     let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
     let file = dir.0.join("settings.json");
-    let settings = json!({"version":1,"instances":[instance],"new_thread":{}});
+    let settings = json!({"version":SETTINGS_VERSION,"instances":[instance],"new_thread":{}});
     fs::write(&file, settings.to_string()).unwrap();
     let lever = RunningLever::start_raw(
         &dir.0,

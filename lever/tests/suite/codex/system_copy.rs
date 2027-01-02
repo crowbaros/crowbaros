@@ -16,7 +16,8 @@ fn setup(dir: &Path) {
     fs::write(dir.join("full"), "").unwrap();
     fs::write(dir.join("workspace"), "example").unwrap();
     fs::write(dir.join("limited-tools"), json!(TOOLS).to_string()).unwrap();
-    let settings = json!({"version":1, "instances":[codex_instance("fixture","Fixture",dir)], "new_thread":{}});
+    let settings =
+        json!({"version":SETTINGS_VERSION, "instances":[codex_instance("fixture","Fixture",dir)], "new_thread":{}});
     fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
 }
 

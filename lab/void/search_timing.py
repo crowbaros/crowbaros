@@ -50,6 +50,8 @@ def service(lever, root, env):
             else:
                 raise RuntimeError('Lever did not open the fixture')
             status = request({'op': 'status'})
+            if status.get('settings_error'):
+                raise RuntimeError(f"Lever refused its settings: {status['settings_error']}")
             if status['reply'] != 'status' or status['harness_started']:
                 raise RuntimeError('expected an idle Lever')
             yield request
@@ -64,7 +66,7 @@ def measure(lever, shell, size, root, wait_quiet=0):
     surface = root / 'surface/search-fixture'
     surface.parent.mkdir()
     (root / 'run').mkdir(mode=0o700)
-    (root / 'settings.json').write_text('{"instances":[]}')
+    (root / 'settings.json').write_text('{"version":8,"instances":[]}')
     env = {'HOME': str(root), 'XDG_RUNTIME_DIR': str(root / 'run'), 'XDG_CONFIG_HOME': str(root / 'config'),
            'XDG_DATA_HOME': str(root / 'data'), 'XDG_CACHE_HOME': str(root / 'cache'),
            'XDG_STATE_HOME': str(root / 'user-state'), 'PATH': os.defpath,

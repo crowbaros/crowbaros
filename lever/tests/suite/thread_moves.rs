@@ -7,6 +7,7 @@ use crate::common;
 
 use common::fake_fulcrum::{FakeFulcrum, FakeWindow};
 use common::*;
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -226,7 +227,7 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral() {
     );
 
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OpenCode A", &dir.0.join("oc-a"), &script_a, Some(&log_a), None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, Some(&log_b))
@@ -435,7 +436,7 @@ fn move_between_instances_sharing_continuation_key_resumes_session() {
     );
 
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-1", "OpenCode One", &shared_cfg_dir, &script_a, Some(&log_a), Some(&env_a), json!({ "CROWBAR_TEST_TAG": "inst-one" })),
             opencode_instance("oc-2", "OpenCode Two", &shared_cfg_dir, &script_b, Some(&log_b), Some(&env_b), json!({ "CROWBAR_TEST_TAG": "inst-two" }))
@@ -606,7 +607,7 @@ fn shared_continuation_key_falls_back_to_handoff_when_resume_fails_or_starts_afr
     );
 
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &shared_cfg_dir, &script_a, None, None, json!({})),
             opencode_instance("oc-b", "OC B", &shared_cfg_dir, &script_b_fail, Some(&log_fail), None, json!({})),
@@ -703,7 +704,7 @@ fn move_with_commands(
     let (_, lever) = start_with_settings(
         &dir.0,
         &json!({
-            "version":1,
+            "version":SETTINGS_VERSION,
             "instances":[
                 opencode_instance("one","One",&first,&source,None,None,json!({})),
                 opencode_instance("two","Two",&next,&destination,Some(&log),None,json!({}))
@@ -829,7 +830,7 @@ fn cancel_pending_move_restores_mode_and_effort_and_retarget_commits_single_move
     );
 
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, Some(&log_a), None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, Some(&log_b)),
@@ -945,7 +946,7 @@ fn move_a_to_b_to_a_after_turn_on_b_retires_b_and_starts_fresh_on_a_with_handoff
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, Some(&log_a), None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, Some(&log_b))
@@ -1032,7 +1033,7 @@ fn refused_move_during_working_turn_never_stops_steers_or_queues() {
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, Some(&log_a), None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, None)
@@ -1121,7 +1122,7 @@ fn mode_tightening_never_loosens_and_set_mode_while_pending_does_not_touch_old_s
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, Some(&log_a), None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, None),
@@ -1233,7 +1234,7 @@ fn effort_preservation_clearing_and_background_probe_reconciliation() {
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             opencode_instance("oc-b", "OC B", &dir.0.join("oc-b"), &script_b, None, None, json!({})),
@@ -1345,7 +1346,7 @@ fn failed_and_stopped_first_turn_after_move_preserves_handoff_and_records_failur
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             acp_instance("acp-pre", "ACP Pre", &script_b_pre, None),
@@ -1529,7 +1530,7 @@ fn unloaded_needs_history_threads_shared_vs_non_shared_runnable_vs_off() {
     let mut oc_a_cfg = opencode_instance("oc-a", "OpenCode A", &shared_cfg_dir, &script_a, None, None, json!({}));
     oc_a_cfg["watch_paths"] = json!([watch_file.to_str().unwrap()]);
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             oc_a_cfg,
             opencode_instance("oc-a2", "OpenCode A2", &shared_cfg_dir, &script_a2, Some(&log_a2), None, json!({})),
@@ -1681,7 +1682,7 @@ fn rescue_off_or_removed_instance_and_quiet_waits_and_queued_messages() {
     );
 
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             acp_instance("acp-a", "ACP A", &script_a, None),
             acp_instance("acp-b", "ACP B", &script_b, Some(&log_b)),
@@ -1717,7 +1718,7 @@ fn rescue_off_or_removed_instance_and_quiet_waits_and_queued_messages() {
     assert_eq!(text_of(&turn_events(&mut peer, &tid3, 1)), "From removed C.");
 
     let cfg_off_and_removed = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "acp-a",
@@ -1849,7 +1850,7 @@ fn retired_sessions_not_rediscovered_across_continuation_key_peers_even_after_re
     );
 
     let cfg1 = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-old", "OC Old", &shared_cfg_dir, &script_old, None, None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, None)
@@ -1880,7 +1881,7 @@ fn retired_sessions_not_rediscovered_across_continuation_key_peers_even_after_re
     let mut oc_new_cfg = opencode_instance("oc-new", "OC New", &shared_cfg_dir, &script_new, None, None, json!({}));
     oc_new_cfg["watch_paths"] = json!([watch_file.to_str().unwrap()]);
     let cfg2 = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             oc_new_cfg,
             acp_instance("acp-b", "ACP B", &script_b, None)
@@ -1961,7 +1962,7 @@ fn deleting_moved_thread_cleans_up_all_prior_instances_and_skips_off_or_removed(
     );
 
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             acp_instance("acp-a", "ACP A", &script_a, Some(&log_a)),
             acp_instance("acp-b", "ACP B", &script_b, Some(&log_b)),
@@ -2031,7 +2032,7 @@ fn deleting_moved_thread_cleans_up_all_prior_instances_and_skips_off_or_removed(
     assert_eq!(text_of(&turn_events(&mut peer, &tid2, t3)), "C");
 
     let cfg_no_a = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             acp_instance("acp-b", "ACP B", &script_b, Some(&log_b)),
             acp_instance("acp-c", "ACP C", &script_c, Some(&log_c))
@@ -2093,7 +2094,7 @@ fn mcp_search_of_another_harness_reuses_the_folders_models_and_efforts_after_res
         }),
     );
     let log = dir.0.join("target.jsonl");
-    let settings = json!({"version":1,"instances":[
+    let settings = json!({"version":SETTINGS_VERSION,"instances":[
         acp_instance("caller", "Caller", &caller, None),
         acp_instance("target", "Target", &target, Some(&log))
     ]});
@@ -2197,7 +2198,7 @@ fn mcp_read_thread_and_list_threads_end_to_end() {
 
     let log = dir.0.join("captured.jsonl");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [acp_instance("acp-a", "ACP A", &script, Some(&log))]
     });
     let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
@@ -2338,7 +2339,7 @@ fn queued_messages_stay_quiet_while_off_and_drain_on_rescue_or_reenable() {
     let mut oc_a_off = oc_a_on.clone();
     oc_a_off["enabled"] = json!(false);
     let cfg_on = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             oc_a_on,
             acp_instance("acp-b", "ACP B", &script_b, None)
@@ -2377,7 +2378,7 @@ fn queued_messages_stay_quiet_while_off_and_drain_on_rescue_or_reenable() {
     assert_eq!(read_reply(&mut other)["reply"], "queued");
 
     let cfg_off = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             oc_a_off,
             acp_instance("acp-b", "ACP B", &script_b, None)
@@ -2478,7 +2479,7 @@ fn pending_move_set_model_preserves_explicit_mode_and_effort_and_never_touches_o
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, Some(&log_a), None, json!({})),
             opencode_instance("oc-b", "OC B", &dir.0.join("oc-b"), &script_b, None, None, json!({})),
@@ -2645,7 +2646,7 @@ fn pending_tightened_move_explicit_mode_on_set_model_and_send_clears_mode_change
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             claude_instance("claude-a", "Claude A", &dir.0.join("claude-a"), &claude_script, None),
             opencode_instance("oc-b", "OC B", &dir.0.join("oc-b"), &script_b, None, None, json!({}))
@@ -2763,7 +2764,7 @@ fn refused_send_with_instance_leaves_sqlite_target_and_pending_move_untouched() 
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, None),
@@ -2914,7 +2915,7 @@ fn session_start_mirror_effort_reconciles_uncached_model_before_background_probe
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             opencode_instance("oc-b", "OC B", &dir.0.join("oc-b"), &script_b, Some(&log_b), None, json!({})),
@@ -3008,7 +3009,7 @@ fn zero_turn_thread_cross_instance_set_model_skips_pending_move_and_handoff() {
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, Some(&log_b))
@@ -3128,7 +3129,7 @@ fn unexpected_harness_exit_during_move_records_failed_move_and_recovers() {
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             claude_instance("claude-b", "Claude B", &dir.0.join("claude-b"), &script_claude, Some(&log_claude))
@@ -3217,7 +3218,7 @@ fn send_with_instance_rescues_idle_thread_with_stuck_queued_messages_in_fifo_ord
         }),
     );
     let cfg_both = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, Some(&log_b))
@@ -3250,7 +3251,7 @@ fn send_with_instance_rescues_idle_thread_with_stuck_queued_messages_in_fifo_ord
     let mut oc_a_off = opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({}));
     oc_a_off["enabled"] = json!(false);
     let cfg_a_off = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [oc_a_off, acp_instance("acp-b", "ACP B", &script_b, Some(&log_b))]
     });
     write_atomic(&settings_path, cfg_a_off.to_string().as_bytes());
@@ -3326,7 +3327,7 @@ fn repointing_instance_preserves_persisted_session_continuation_key() {
         }),
     );
     let cfg_initial = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &store_x, &script_a, Some(&log_a), None, json!({})),
             opencode_instance("oc-b", "OC B", &store_x, &script_b, Some(&log_b), None, json!({}))
@@ -3348,7 +3349,7 @@ fn repointing_instance_preserves_persisted_session_continuation_key() {
     assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "Store X turn 1.");
 
     let cfg_repointed = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &store_y, &script_a, Some(&log_a), None, json!({})),
             opencode_instance("oc-b", "OC B", &store_x, &script_b, Some(&log_b), None, json!({}))
@@ -3406,7 +3407,7 @@ fn send_with_invalid_cached_model_refuses_without_retiring_source_and_updates_la
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, None)
@@ -3548,7 +3549,7 @@ fn stop_during_move_session_startup_preserves_old_session_id() {
     std::fs::set_permissions(&slow_wrapper, perms).unwrap();
 
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, Some(&log_a), None, json!({})),
             {
@@ -3662,7 +3663,7 @@ fn pre_commit_move_failure_stays_failed_after_later_successful_move_and_handoff(
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, None),
@@ -3773,7 +3774,7 @@ fn queued_rescue_rejects_once_use_share_atomically_and_cancel_honors_explicit_mo
     acp_b_off["enabled"] = json!(false);
 
     let cfg_on = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [oc_a_on.clone(), acp_b_on.clone()]
     });
     let (settings_path, mut lever) = start_with_settings(&dir.0, &cfg_on, &[]);
@@ -3802,7 +3803,7 @@ fn queued_rescue_rejects_once_use_share_atomically_and_cancel_honors_explicit_mo
     assert_eq!(read_reply(&mut surface)["reply"], "queued");
 
     let cfg_a_off = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [oc_a_off, acp_b_on]
     });
     write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg_a_off).unwrap());
@@ -3854,7 +3855,7 @@ fn queued_rescue_rejects_once_use_share_atomically_and_cancel_honors_explicit_mo
     .unwrap();
 
     let cfg_b_off = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [oc_a_on, acp_b_off]
     });
     write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg_b_off).unwrap());
@@ -3921,7 +3922,7 @@ fn commands_during_pending_move_return_target_instance_commands_and_cancel_resto
         }),
     );
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
             acp_instance("acp-b", "ACP B", &script_b, None)
@@ -4017,7 +4018,7 @@ fn opencode_and_named_acp_sessions_search_across_projects_and_read_in_the_same_t
         } else {
             acp_instance("fixture", "ACP", &script, None)
         };
-        let (_, lever) = start_with_settings(&dir.0, &json!({"version":1,"instances":[instance]}), &[]);
+        let (_, lever) = start_with_settings(&dir.0, &json!({"version":SETTINGS_VERSION,"instances":[instance]}), &[]);
         let mut peer = handshake(&lever.person);
         wait_for_instances(&mut peer, |r| {
             r["instances"].as_array().is_some_and(|rows| {

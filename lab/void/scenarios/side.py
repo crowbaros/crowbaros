@@ -19,7 +19,7 @@ TARGET = dict(instance='fixture', model='fixture', effort='high')
 def settings(folder):
     instance = {'kind': 'codex', 'id': 'fixture', 'name': 'Fixture', 'enabled': True,
                 'program': '/usr/bin/python3', 'args': [folder + '/codex_stub.py'], 'config_dir': folder}
-    return {'version': 1, 'instances': [instance], 'new_thread': {}}
+    return {'version': 8, 'instances': [instance], 'new_thread': {}}
 
 
 @contextmanager

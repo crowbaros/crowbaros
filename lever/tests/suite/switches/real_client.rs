@@ -1,5 +1,6 @@
 use super::{next, offered, say, switch};
 use crate::common::{RunningLever, TempDir, ask_lever, handshake, my_uid, read_until, resume, text_of, wait_within};
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
@@ -58,7 +59,7 @@ pub(crate) fn start(dir: &Path, instance: &Value) -> (RunningLever, UnixStream) 
     let settings = dir.join("lever-settings.json");
     std::fs::write(
         &settings,
-        json!({"version":1,"instances":[instance],"new_thread":{}}).to_string(),
+        json!({"version":SETTINGS_VERSION,"instances":[instance],"new_thread":{}}).to_string(),
     )
     .unwrap();
     let args = ["--settings".into(), settings.display().to_string()];

@@ -451,7 +451,7 @@ def run_guest_check(vm, log):
         log.log(f"Started stub_model.py on 127.0.0.1:{port}")
 
         lever_cfg = json.dumps({
-            "version": 1,
+            "version": 8,
             "instances": [
                 {
                     "id": "claude-code",

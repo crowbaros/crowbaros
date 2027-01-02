@@ -29,6 +29,7 @@ mod windows;
 use crate::common::{
     RunningLever, TempDir, handshake, my_uid, read_until, resume, steer, steer_ends, text_of, turn_events, write_frame,
 };
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -44,7 +45,7 @@ fn start_with_instances(dir: &Path, instances: Vec<Value>) -> RunningLever {
 fn start_in(dir: &Path, home: &Path, mut instances: Vec<Value>) -> RunningLever {
     let file = dir.join("settings.json");
     instances.push(codex_instance("fixture", "Fixture", home));
-    let settings = json!({"version":1,"instances":instances,"new_thread":{}});
+    let settings = json!({"version":SETTINGS_VERSION,"instances":instances,"new_thread":{}});
     std::fs::write(&file, settings.to_string()).unwrap();
     RunningLever::start_raw(
         dir,
@@ -3102,7 +3103,7 @@ fn start_with_manager_env(dir: &Path, socket: &Path, mut instances: Vec<Value>, 
     std::fs::write(dir.join("workspace"), "example").unwrap();
     let file = dir.join("settings.json");
     instances.push(codex_instance("fixture", "Fixture", dir));
-    let settings = json!({"version":1,"instances":instances,"new_thread":{}});
+    let settings = json!({"version":SETTINGS_VERSION,"instances":instances,"new_thread":{}});
     std::fs::write(&file, settings.to_string()).unwrap();
     let lever = RunningLever::start_raw(
         dir,

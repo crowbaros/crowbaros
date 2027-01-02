@@ -15,6 +15,7 @@ mod fleet;
 #[path = "terminal_client/project.rs"]
 mod project;
 
+use crowbar_lever::settings::SETTINGS_VERSION;
 use crowbar_lever::store::database_in;
 use serde_json::{Value, json};
 use std::fs;
@@ -183,7 +184,7 @@ impl Lab {
             let script_path = self.directory.join("script.json");
             fs::write(&script_path, serde_json::to_string(script).unwrap()).expect("write stub script");
             json!({
-                "version": 1,
+                "version": SETTINGS_VERSION,
                 "new_thread": {"mode":mode},
                 "instances": [{
                     "id": self.kind,
@@ -202,7 +203,7 @@ impl Lab {
             })
         } else {
             json!({
-                "version": 1,
+                "version": SETTINGS_VERSION,
                 "instances": []
             })
         };
@@ -7525,7 +7526,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
 
     let settings_path = lab.directory.join("lever-settings.json");
     let settings = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "primary",
@@ -7733,7 +7734,7 @@ fn sign_in_to_work(choice: SignInChoice) {
 
     let settings_path = lab.directory.join("lever-settings.json");
     let settings = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "work",
@@ -7880,7 +7881,7 @@ fn resume_with_harness_and_model_moves_thread_and_shows_divider() {
 
     let settings_path = lab.directory.join("lever.json");
     let settings = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "alpha",
@@ -8037,7 +8038,7 @@ fn terminal_client_queries_capability_status_and_generates_image_without_startin
     let mut lab = Lab::empty();
     let settings_path = lab.directory.join("lever-settings.json");
     let settings = json!({
-        "version": 3,
+        "version": SETTINGS_VERSION,
         "instances": [],
         "providers": [{
             "id": "local-images",
@@ -8185,7 +8186,7 @@ fn terminal_client_cancels_in_flight_image_generation_and_handles_async_locked_p
     let mut lab = Lab::empty();
     let settings_path = lab.directory.join("lever-settings.json");
     let settings = json!({
-        "version": 3,
+        "version": SETTINGS_VERSION,
         "instances": [],
         "providers": [
             {

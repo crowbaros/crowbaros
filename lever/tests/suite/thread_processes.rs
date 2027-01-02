@@ -3,6 +3,7 @@
 use crate::common;
 
 use common::*;
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -631,7 +632,7 @@ fn start_lever_in_cgroup(dir: &Path, cgroup: &DelegatedCgroupGuard, script: &Pat
     std::fs::write(
         &settings_path,
         serde_json::to_vec(&json!({
-            "version": 1,
+            "version": SETTINGS_VERSION,
             "instances": [{
                 "id": "opencode",
                 "kind": "opencode",

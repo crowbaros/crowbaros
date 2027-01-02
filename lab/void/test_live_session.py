@@ -1159,6 +1159,17 @@ class Driving(unittest.TestCase):
         first.terminate.assert_called_once()
         self.assertEqual(spawn.call_args.args[:2], ('app', ['viewer', 'a picture.png']))
 
+    def test_every_harness_uses_the_same_lever_settings_format(self):
+        for name in [live_session.STUB, *live_accounts.HARNESSES]:
+            with (self.subTest(name=name), tempfile.TemporaryDirectory() as root,
+                  patch.object(live_session, 'INSIDE', Path(root))):
+                live_session.Session.write_settings({name: '/tools/test'}, None, None, 'ask-first')
+                settings = json.loads((Path(root) / 'lever/settings.json').read_text())
+                self.assertEqual(settings['version'], 8)
+                instance, = settings['instances']
+                self.assertEqual(settings['new_thread']['instance'], instance['id'])
+                self.assertEqual(settings['new_thread']['mode'], 'ask-first')
+
     def test_settings_lever_refused_stop_the_start(self):
         with self.assertRaisesRegex(RuntimeError, 'no mode bogus'):
             self.session(drawer(settings_error='no mode bogus')).connected()

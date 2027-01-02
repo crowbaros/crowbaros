@@ -1520,7 +1520,6 @@ fn antigravity_uses_the_pinned_gemini_provider_for_an_image_and_its_edit_and_res
         .set_provider_secret(&key, &SecretValue::new("fixture-key"))
         .unwrap();
     let mut settings = default_antigravity_settings();
-    settings.version = 3;
     settings.providers.push(provider);
     write_settings_file(&file, &settings).unwrap();
     let open = |dir| {

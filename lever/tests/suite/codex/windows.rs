@@ -99,7 +99,7 @@ else:
     instances.extend(others);
     fs::write(
         dir.join("settings.json"),
-        json!({"version":1,"instances":instances,"new_thread":{}}).to_string(),
+        json!({"version":SETTINGS_VERSION,"instances":instances,"new_thread":{}}).to_string(),
     )
     .unwrap();
     let lever = open(dir, &fulcrum, options);
