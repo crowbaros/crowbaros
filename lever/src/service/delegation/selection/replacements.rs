@@ -55,7 +55,7 @@ impl AssignmentChoices {
                 self.evidence
                     .keep_narrowest_move(&mut after, &request.replacements, &request.assignments);
                 kept.insert(after.kept?);
-                Some(linked.target.access)
+                Some(after.target.access)
             })
             .reduce(narrower)?;
         Some((access, kept))
@@ -111,6 +111,38 @@ impl AssignmentChoices {
         })
     }
 
+    fn apply_refused_moves(&self, request: &mut DelegateGroup) {
+        let mut refusals = std::mem::take(&mut request.unapproved);
+        for (&index, held) in &mut refusals {
+            let Some(limit) = held else { continue };
+            self.evidence.keep_displaced_reader(limit);
+            for item in &self.evidence.saved {
+                if !item.replaced
+                    && Some(&item.task) != limit.kept.as_ref()
+                    && item.target == limit.target
+                    && let Some(Replacement { index, in_place: false }) = request.replacements.get(&item.task)
+                {
+                    self.evidence
+                        .release_reader(limit, item, request.assignments[*index].replaces_task.as_deref());
+                }
+            }
+            let mut moved = limit.clone();
+            self.evidence
+                .keep_narrowest_move(&mut moved, &request.replacements, &request.assignments);
+            if limit.kept != limit.requested
+                && moved.kept != limit.kept
+                && let Some(task) = &moved.kept
+                && self
+                    .linked_limits(request, index)
+                    .is_some_and(|(_, kept)| kept.contains(task))
+            {
+                continue;
+            }
+            *limit = moved;
+        }
+        request.unapproved = refusals;
+    }
+
     pub(in crate::service::delegation) fn admit_replacements(
         &self,
         request: &mut DelegateGroup,
@@ -139,21 +171,7 @@ impl AssignmentChoices {
         if !self.check_refused_limits(request, reviewed) {
             return false;
         }
-        for limit in request.unapproved.values_mut().flatten() {
-            self.evidence.keep_displaced_reader(limit);
-            for item in &self.evidence.saved {
-                if !item.replaced
-                    && Some(&item.task) != limit.kept.as_ref()
-                    && item.target == limit.target
-                    && let Some(Replacement { index, in_place: false }) = request.replacements.get(&item.task)
-                {
-                    self.evidence
-                        .release_reader(limit, item, request.assignments[*index].replaces_task.as_deref());
-                }
-            }
-            self.evidence
-                .keep_narrowest_move(limit, &request.replacements, &request.assignments);
-        }
+        self.apply_refused_moves(request);
         for (task, limit) in &self.evidence.limits.ordinary {
             if let Some(remaining) = self.evidence.surviving_limit(limit, |id| {
                 request.replacements.get(id).map(|replacement| replacement.in_place)
