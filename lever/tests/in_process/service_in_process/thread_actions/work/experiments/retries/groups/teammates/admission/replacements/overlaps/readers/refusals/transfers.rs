@@ -65,3 +65,41 @@ fn an_open_writer_card_survives_the_transfer_of_an_identical_readers_limit() {
         }
     }
 }
+
+#[test]
+fn refusing_a_sibling_on_the_same_card_does_not_transfer_a_separate_move() {
+    for has_role in [true, false] {
+        let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+        let mut work = failed_group_in(&[reader.clone(), reader], true);
+        std::fs::write(work.pair.project.join("text"), "original").unwrap();
+        copies::repository(&work.pair.project);
+        let other = replacing(&work, 0, 1, named(asking::asks("opencode", "files-only"), "researcher"));
+        let moved = other["replaces_task"].as_str().unwrap().to_owned();
+        let bad = as_reviewer(with("opencode", &json!({"files":["text"]})), has_role);
+        let sibling = replacing(&work, 0, 0, bad);
+        approve_pair(&mut work, "move-and-refuse", [other, sibling], 1);
+        let fresh = refuse_reader(&mut work, has_role, None, false);
+        replace_with_writer(&mut work, has_role, 0, 0);
+        for report in 2..=4 {
+            finish_report(&mut work, report);
+        }
+        check_default(&mut work, has_role, "files-only");
+        check_reader_limit(&work, &fresh, &moved);
+    }
+}
+
+#[test]
+fn a_fresh_refusal_beside_a_writer_cannot_restore_an_already_transferred_limit() {
+    for has_role in [true, false] {
+        let mut work = readers_with_refusal(has_role, 3);
+        move_reader(&mut work, 0);
+        let writer = replacing(&work, 0, 1, as_reviewer(asking::asks("opencode", "parent"), has_role));
+        let bad = as_reviewer(with("opencode", &json!({"files":["text"]})), has_role);
+        approve_pair(&mut work, "writer-and-refusal", [writer, bad], 1);
+        replace_with_writer(&mut work, has_role, 0, 2);
+        for report in 2..=5 {
+            finish_report(&mut work, report);
+        }
+        check_default(&mut work, has_role, "parent");
+    }
+}
