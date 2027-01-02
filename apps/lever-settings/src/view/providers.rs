@@ -10,7 +10,7 @@ use crowbar_protocol::lever::{
 use crowbar_ui::{TextInput, UiPalette};
 use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px, rgb};
 
-pub(super) enum Change {
+pub(crate) enum Change {
     Save(String),
     Remove,
     Choose(gpui::FocusHandle),
@@ -68,7 +68,7 @@ impl Form {
     }
 }
 
-pub(super) fn change_provider(
+pub(crate) fn change_provider(
     view: &mut LeverSettingsView,
     window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
@@ -477,26 +477,4 @@ pub(crate) fn render(
             .child(body)
             .child(actions),
     )
-}
-
-#[cfg(all(test, feature = "gallery"))]
-#[gpui::test]
-fn a_late_provider_reply_cannot_confirm_a_save_during_a_settings_error(cx: &mut gpui::TestAppContext) {
-    let (view, window) = crate::tree_tests::open("providers-configured", cx);
-    window.update(|w, cx| {
-        view.update(cx, |v, cx| {
-            let id = v.providers.selected_id.clone().unwrap();
-            let mut invalid = v.providers.status.clone();
-            let saved = invalid.clone();
-            change_provider(v, w, cx, Change::Save(id), move |_, _| Ok(saved));
-            invalid.settings_error = Some("Invalid settings".into());
-            v.apply_provider_update(invalid, cx);
-        });
-    });
-    window.run_until_parked();
-    view.read_with(window, |v, _| {
-        assert!(!v.providers.saving);
-        assert_eq!(v.providers.error.as_deref(), Some("Invalid settings"));
-        assert!(v.state.notice.is_none(), "{:?}", v.state.notice);
-    });
 }

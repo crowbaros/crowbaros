@@ -3615,6 +3615,29 @@ fn provider_watch_keeps_keyboard_focus_on_the_same_capability_choice(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_late_provider_reply_cannot_confirm_a_save_during_a_settings_error(cx: &mut TestAppContext) {
+    use crate::view::providers::{Change, change_provider};
+
+    let (view, window) = open("providers-configured", cx);
+    window.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let id = v.providers.selected_id.clone().unwrap();
+            let mut invalid = v.providers.status.clone();
+            let saved = invalid.clone();
+            change_provider(v, w, cx, Change::Save(id), move |_, _| Ok(saved));
+            invalid.settings_error = Some("Invalid settings".into());
+            v.apply_provider_update(invalid, cx);
+        });
+    });
+    window.run_until_parked();
+    view.read_with(window, |v, _| {
+        assert!(!v.providers.saving);
+        assert_eq!(v.providers.error.as_deref(), Some("Invalid settings"));
+        assert!(v.state.notice.is_none(), "{:?}", v.state.notice);
+    });
+}
+
+#[gpui::test]
 fn provider_close_names_both_unsaved_drafts(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("unsaved", cx);
