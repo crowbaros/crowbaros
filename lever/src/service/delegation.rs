@@ -670,9 +670,8 @@ impl Service {
         self.give_persons_work(peer, request)
     }
 
-    pub(super) fn give_persons_work(&mut self, peer: u64, mut request: DelegateGroup) -> RequestOutcome {
+    pub(super) fn give_persons_work(&mut self, peer: u64, request: DelegateGroup) -> RequestOutcome {
         let checked = self.admit_group(&request, false).and_then(|parent| {
-            self.add_earlier_turns(&mut request)?;
             let members = self.propose_for_person(&parent, &request)?;
             Ok((parent, members))
         });
@@ -707,22 +706,6 @@ impl Service {
                 prepared: false,
             }),
         )
-    }
-
-    pub(super) fn add_earlier_turns(&mut self, request: &mut DelegateGroup) -> Result<(), RequestOutcome> {
-        if !request.earlier_turns {
-            return Ok(());
-        }
-        let unusable = |message: &str| error_outcome(ErrorCode::InvalidRequest, message);
-        let history = self
-            .recorded()
-            .parent_history(&request.thread, request.turn)
-            .map_err(|_| unusable("Could not read the parent’s earlier turns."))?;
-        if !super::requests::task_scope(self.secret_files(), &request.thread, &history) {
-            return Err(unusable("Choose text without private input instead."));
-        }
-        request.history = Some(crate::format::escape_prompt_json(&history.to_string()));
-        super::decode::validate_group(request)
     }
 
     fn taken_places(&self, thread: &str, request: Option<&DelegateGroup>) -> Result<PlacesTaken, RequestOutcome> {

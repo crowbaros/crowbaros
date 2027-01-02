@@ -842,7 +842,6 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
                 "team":{"type":"string","minLength":1,"maxLength":64,"description":"Team from delegate_targets. Each role once in order with pinned targets. No access or history."},
                 "purpose":purpose,
                 "messages":{"type":"boolean","description":"Exchange messages with delegates. The person sees them. Omit for independent answers. Get questions via task_messages and wait_ms this turn."},
-                "earlier_turns":{"type":"boolean","description":"With messages only. Share recent turns as text, excluding shares, permissions, tool records and reasoning."},
                 "alternatives":{"type":"boolean","description":"Compare 2 or 3 writable copies of the same files. Give each a purpose and fresh task without after or continue_child. Omit workspace for current files. The person chooses in Project copies. Keep copies and original until asked."},
                 "report":{"type":"string","enum":crowbar_protocol::lever::TaskReport::KNOWN,
                     "description":"After your turn, get each result on arrival (default) or one final group report."},
@@ -852,7 +851,7 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
                         "type":"object","properties":{
                             "instance":name,"model":name,"effort":name,"purpose":purpose,
                             "role":{"type":"string","minLength":1,"maxLength":64,"description":"Role from delegate_targets. Adds instructions, grants no access."},
-                            "brief":{"type":"string","minLength":1,"description":"State task and revision. Say if read-only or which shared files may change. 64 KiB total including context and conditions."},
+                            "brief":{"type":"string","minLength":1,"description":"Give a self-contained task and revision. Say if read-only or which shared files may change. 64 KiB total including context and conditions."},
                             "access":{"type":"string","enum":["parent","files-only","commands","commands-with-scratch"],
                                 "description":"Omit to honor the person’s limit. read_only.access offers files only or offline read-only commands with optional scratch. Pass parent to refuse downgrades."},
                             "after":{"type":"array","maxItems":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES - 1,"items":{"type":"integer","minimum":1,"maximum":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES},
@@ -860,7 +859,7 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
                             "replaces_task":{"type":"string","pattern":"^task-[0-9a-f]{24}$","description":"ID of a failed approved local task. Use once with a new key. Changes need approval. Omit for new work."},
                             "continue_child":{"type":"string","minLength":1,"maxLength":128,"description":"Idle child ID. Match instance, Model and effort for history and access. Omit workspace or update its clean Git copy with type copy and only start.revision (full commit ID), keeping ignored output and comparison base. Omit for fresh work."},
                             "workspace":delegate_workspace_schema(),
-                            "context":{"type":"string","minLength":1,"description":"Extra text to share. History stays private by default."},
+                            "context":{"type":"string","minLength":1,"description":"Text chosen for this local assignment. The child gets no earlier parent turns."},
                             "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Relative edit paths for overlap warnings and automatic integration limits. Access stays unchanged."},
                             "done_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
                                 "description":"Observable result, up to 4096 UTF-8 bytes. The parent request may stay open."},
@@ -2697,6 +2696,21 @@ mod tests {
             );
         }
         assert!(crate::thread_read::history_detail("Bash", Some("ls")).is_some());
+    }
+
+    #[test]
+    fn only_individual_assignments_offer_context_even_when_delegates_can_exchange_messages() {
+        for tools in [task_tool_definitions(), limited_tool_definitions(&[TOOL_DELEGATE])] {
+            let delegate = tools.iter().find(|tool| tool["name"] == TOOL_DELEGATE).unwrap();
+            let group = &delegate["inputSchema"]["properties"];
+            let member = &group["assignments"]["items"]["properties"];
+            assert_eq!(group["messages"]["type"], "boolean");
+            assert_eq!(member["context"]["type"], "string");
+            assert!(group.get("context").is_none());
+            for fields in [group, member] {
+                assert!(fields.get("earlier_turns").is_none());
+            }
+        }
     }
 
     #[test]

@@ -4962,7 +4962,6 @@ These belong to the whole request:
 | `team` | A name in `saved.teams`, with one assignment per member in order | No team, even for a single role |
 | `purpose` | A label for the group | The group's ID |
 | `messages` | `true` lets the delegates and the parent [exchange messages](#task-messages) | They work independently |
-| `earlier_turns` | `true` gives them the parent's earlier turns. Only with `messages` | No history |
 | `alternatives` | `true` gives two or three [versions](#versions) separate writable copies with the same starting files | Each assignment can start on its own |
 | `report` | `"group"` wakes the parent once, when all have ended | `"each"`: [each result](#when-results-return) wakes it |
 
@@ -5140,7 +5139,6 @@ refuses the request, says why and names an access to ask for. Nothing is sent.
 when
 
 - a field is unknown, missing or malformed
-- `earlier_turns` comes without `messages`, or with a `context`
 - an assignment names `files` and asks for less access
 - `workspace` names a folder or an existing copy, asks for a copy together with
   less access, or comes with `continue_child` and more than a copy's
@@ -5215,8 +5213,11 @@ to continue.
 
 The new task has its own ID, assigned turn, answer and return.
 
-**Selected context.** Lever quotes `context` as untrusted JSON after the brief.
-Open the child to read the whole message and the answer.
+**Selected context.** Give each child a brief that stands on its own.
+Put any text the child needs from this conversation in that assignment’s
+`context`. Lever quotes it as untrusted JSON after the brief. The same
+checks for private input and [project notes](#project-notes) apply to
+both. Open the child to read the whole message and the answer.
 
 ##### Trying alternatives
 
@@ -6838,22 +6839,16 @@ confirmation, capacity and folder checks apply.
 
 ```json
 {"key":"draft","purpose":"Review the draft","messages":true,"assignments":[
-  {"instance":"work","model":"work/one","effort":"high","purpose":"Draft","brief":"Check the draft.","access":"commands"},
-  {"instance":"other","model":"opencode/example-free","effort":"high","purpose":"Examples","brief":"Count the examples.","access":"files-only"}
+  {"instance":"work","model":"work/one","effort":"high","purpose":"Draft","brief":"Check the reading level of draft.md.","context":"The readers are ten years old.","access":"commands"},
+  {"instance":"other","model":"opencode/example-free","effort":"high","purpose":"Examples","brief":"Count the examples in draft.md.","context":"The appendix also has examples.","access":"files-only"}
 ]}
 ```
 
-Each fresh child gets its own brief and conditions. To include more text,
-give an assignment its own `context`, or pass `"earlier_turns":true` beside
-`messages` for the whole group. Lever refuses both together. Earlier turns
-bring the opening message and the Agent's answer from up to eight
-earlier completed ordinary turns of this parent, within 16 KiB of
-escaped JSON. An opening message from another thread carries the
-sender and the message in place of the person's words. Lever skips a
-message sent using project notes. When only the answer used project
-notes, Lever keeps the opening message and omits the answer. It skips
-turns with requests, steers, shares, attachments or extra context. Tool
-records, reasoning and permissions stay out.
+Each fresh child gets its own brief, conditions and optional `context`.
+The first gets the readers’ age and the second gets the detail about
+the appendix. Enabling messages never copies the parent’s conversation
+into either prompt.
+
 Lever refuses assignments and messages that include the sender's active
 private input filenames or values covered by [credential redaction](../docs/architecture.md#external-credentials).
 Keep credentials out of the text, including short codes.
@@ -12480,7 +12475,15 @@ own version and fingerprint. It makes that one when it is missing or empty. If
 SQLite cannot read it, Lever does not start and leaves the file's contents as
 they are.
 
-**Version 82 starts with an empty database.** It records which task each
+**Version 83 starts with an empty database.** Lever checks a repeated
+assignment against the brief and options the parent sent. The saved
+check for earlier versions included a choice to share the parent’s
+conversation. Earlier threads, projects, schedules, access choices and
+outstanding work stay in the earlier database. Check unresolved sends
+and pending Provider key removals with the earlier build before switching.
+Lever leaves settings, project folders, copies and harness sessions intact.
+
+Version 82 starts with an empty database. It records which task each
 assignment retries or replaces. Earlier threads, projects, schedules,
 access choices and outstanding work stay in the earlier database.
 Lever leaves that file, project folders, copies and harness session files

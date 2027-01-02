@@ -25,7 +25,8 @@ fn only_explicit_collaboration_opens_a_discussion_and_the_retry_cannot_change_it
     let group = delegate(&auth, "pair", &json!({"messages":true}));
     for options in [
         json!({"messages":null}),
-        json!({"messages":true,"earlier_turns":"yes"}),
+        json!({"messages":true,"earlier_turns":true}),
+        json!({"messages":true,"earlier_turns":false}),
         json!({"messages":true,"continue_child":"other"}),
         json!({"messages":true,"context":"chosen"}),
         json!({"messages":true,"history":"unverified"}),
@@ -39,11 +40,7 @@ fn only_explicit_collaboration_opens_a_discussion_and_the_retry_cannot_change_it
     assert_eq!(receipt["reply"], "delegated");
     assert_eq!(receipt["tasks"].as_array().unwrap().len(), 2);
     assert_eq!(ask(&mut svc, &mut log, group), reply);
-    for options in [
-        json!({}),
-        json!({"messages":false}),
-        json!({"messages":true,"earlier_turns":true}),
-    ] {
+    for options in [json!({}), json!({"messages":false})] {
         let changed = ask(&mut svc, &mut log, delegate(&auth, "pair", &options));
         assert_eq!(changed["ok"], false, "{options} {changed}");
         assert!(

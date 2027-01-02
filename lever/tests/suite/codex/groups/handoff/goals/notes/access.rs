@@ -156,42 +156,55 @@ fn goal_handoff_access_a_later_lookup_leaves_the_saved_receipt_and_queued_brief_
     expect_delivery(&store(&project.lever), "delivered");
 }
 
-fn share_earlier_turns(change: Change) {
+fn review_with_context(context: &str) -> Value {
+    let mut request = give("context", &["Inspect the index"]);
+    request["arguments"]["messages"] = json!(true);
+    request["arguments"]["assignments"][0]["context"] = json!(context);
+    request
+}
+
+#[test]
+fn goal_handoff_access_selected_context_cannot_pass_a_note_to_a_read_only_child() {
     let dir = TempDir::new();
     let other = TempDir::new();
     let mut project = Project::new(&dir.0, receiver(&other.0));
-    let atlas = Atlas::keep(&mut project, true);
-    let turn = project.linked("read", "Quote the atlas entry");
-    assert_eq!(text_of(&turn_events(&mut project.peer, &project.parent, turn)), ENTRY);
-    atlas.change(&mut project, change);
-    let mut request = give("context", &["Inspect the index"]);
-    request["arguments"]["messages"] = json!(true);
-    request["arguments"]["earlier_turns"] = json!(true);
-    let (child, _) = completed_child(&mut project, &dir.0, request, Route::Selected);
-    let history = resume(&mut project.peer, &child);
-    let message = history["turns"][0]["message"].as_str().unwrap();
-    let received = fs::read_to_string(dir.0.join("reviews")).unwrap();
-    for prompt in [message, &received] {
-        assert!(
-            prompt.contains("Earlier unrelated message") && prompt.contains("answered"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("Quote the atlas entry") && prompt.contains("Inspect the index"),
-            "{prompt}"
-        );
-        atlas.private(prompt);
+    let atlas = Atlas::keep(&mut project, false);
+    let (_, receipt) = assign(
+        &mut project,
+        &dir.0,
+        review_with_context(ENTRY),
+        Route::SelectedWithLookup,
+    );
+    refused_before_dispatch(&project, &dir.0, &receipt);
+    atlas.private(&receipt.to_string());
+}
+
+#[test]
+fn goal_handoff_access_selected_context_on_a_later_turn_leaves_the_note_with_the_parent() {
+    for change in [Change::Keep, Change::Forget] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let mut project = Project::new(&dir.0, receiver(&other.0));
+        let atlas = Atlas::keep(&mut project, true);
+        let turn = project.linked("read", "Quote the atlas entry");
+        assert_eq!(text_of(&turn_events(&mut project.peer, &project.parent, turn)), ENTRY);
+        atlas.change(&mut project, change);
+        let selected = "Check the page numbers.";
+        let (child, _) = completed_child(&mut project, &dir.0, review_with_context(selected), Route::Selected);
+        let history = resume(&mut project.peer, &child);
+        let message = history["turns"][0]["message"].as_str().unwrap();
+        let received = fs::read_to_string(dir.0.join("reviews")).unwrap();
+        for prompt in [message, &received] {
+            assert!(
+                prompt.contains("Inspect the index") && prompt.contains(selected),
+                "{prompt}"
+            );
+            for excluded in ["Earlier unrelated message", "answered", "Quote the atlas entry"] {
+                assert!(!prompt.contains(excluded), "{prompt}");
+            }
+            atlas.private(prompt);
+        }
+        let original = resume(&mut project.peer, &project.parent);
+        assert_eq!(original["turns"][turn as usize - 1]["answer"], ENTRY);
     }
-    let original = resume(&mut project.peer, &project.parent);
-    assert_eq!(original["turns"][turn as usize - 1]["answer"], ENTRY);
-}
-
-#[test]
-fn goal_handoff_access_earlier_turns_keep_ordinary_messages_without_replaying_a_forgotten_answer() {
-    share_earlier_turns(Change::Forget);
-}
-
-#[test]
-fn goal_handoff_access_earlier_turns_cannot_give_a_read_only_child_a_current_note() {
-    share_earlier_turns(Change::Keep);
 }

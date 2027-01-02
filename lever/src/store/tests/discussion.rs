@@ -1,6 +1,5 @@
 use super::*;
 use crowbar_protocol::lever::{TaskChild, TaskMessage, TaskMessageKind};
-use serde_json::json;
 
 impl Store {
     pub(super) fn discussion(
@@ -429,87 +428,6 @@ fn a_seat_is_the_open_attached_assignment_of_that_very_turn() {
 }
 
 #[test]
-fn inheritance_selects_only_completed_person_and_agent_text() {
-    let store = group();
-    store
-        .conn
-        .execute_batch(
-            "UPDATE turns SET state='done',answer='A',ended_at=10 WHERE thread_id='parent';
-         INSERT INTO thoughts(id,at,thread_id,turn_number,text,seq) VALUES ('thought',0,'parent',1,'private',1);
-         INSERT INTO acts(id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
-            VALUES ('tool','parent',1,'id','read','Read','done','private',2);
-         INSERT INTO turns(thread_id,turn_number,message,state,created_at,images,documents,shares,origin)
-           VALUES ('parent',2,'image','done',11,'[]',NULL,NULL,NULL),
-                  ('parent',3,'document','done',12,NULL,'[]',NULL,NULL),
-                  ('parent',4,'share','done',13,NULL,NULL,'[]',NULL),
-                  ('parent',5,'report','done',14,NULL,NULL,NULL,'review'),
-                  ('parent',7,'interrupted','interrupted',16,NULL,NULL,NULL,NULL),
-                  ('parent',8,'Another turn','done',17,NULL,NULL,NULL,NULL),
-                  ('parent',9,'private input','done',18,NULL,NULL,NULL,NULL),
-                  ('parent',10,'permission','done',19,NULL,NULL,NULL,NULL),
-                  ('parent',11,'redirected','done',20,NULL,NULL,NULL,NULL),
-                  ('parent',12,'<shared-clipboard>draft</shared-clipboard>','done',21,NULL,NULL,NULL,NULL),
-                  ('parent',13,'current','working',22,NULL,NULL,NULL,NULL);
-         INSERT INTO requests(id,thread_id,turn_number,kind,title,answers,state,answer,seq)
-           VALUES ('input','parent',9,'request_secret','Example','[]','answered','provided',1),
-                  ('access','parent',10,'permission','Example','[]','answered','once',1);
-         INSERT INTO steers(thread_id,seq,turn_number,text,at,created_at) VALUES ('parent',1,11,'Follow this',1,21);",
-        )
-        .unwrap();
-    assert_eq!(
-        store.parent_history("parent", 13).unwrap(),
-        json!([
-            {"turn":1,"person":"Read","agent":"A"},{"turn":8,"person":"Another turn","agent":""}
-        ])
-    );
-}
-
-#[test]
-fn inherited_turns_fit_the_prompt_after_json_escaping_and_keep_their_order() {
-    let store = group();
-    for turn in 2..=10 {
-        store.conn.execute(
-            "INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('parent',?1,'Read','done',?1)",
-            [turn],
-        ).unwrap();
-    }
-    let history = || store.parent_history("parent", 11).unwrap();
-    let recent = history();
-    let turns: Vec<_> = recent
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["turn"].as_u64().unwrap())
-        .collect();
-    assert_eq!(turns, (3..=10).collect::<Vec<_>>());
-    for count in 1..=8 {
-        let mut expected = json!(&recent.as_array().unwrap()[8 - count..]);
-        expected[count - 1]["person"] = json!("");
-        let room = 16 * 1024 - expected.to_string().len();
-        for (symbol, width) in [("a", 1), ("é", 2), ("@", 6), ("$", 6), ("<", 6), (">", 6)] {
-            let exact = symbol.repeat(room / width) + &"a".repeat(room % width);
-            expected[count - 1]["person"] = json!(exact);
-            for extra in ["", "a"] {
-                store
-                    .conn
-                    .execute(
-                        "UPDATE turns SET message=?1 WHERE thread_id='parent' AND turn_number=10",
-                        [exact.clone() + extra],
-                    )
-                    .unwrap();
-                let selected = history();
-                let size = crate::format::escape_prompt_json(&selected.to_string()).len();
-                assert!(size <= 16 * 1024, "{count} turns, {symbol}: {size}");
-                if extra.is_empty() {
-                    assert_eq!(size, 16 * 1024);
-                    assert!(selected == expected, "{count} turns, {symbol}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn promotion_keeps_the_read_only_profile_after_parent_deletion_but_removes_membership() {
     let store = group();
     let session = store.limited_session("one", "one").unwrap().unwrap();
@@ -590,23 +508,4 @@ fn assignments_are_held_to_the_exact_folder_they_were_given() {
             assert_eq!(store.task_folder_matches(thread, identity, evidence).unwrap(), same);
         }
     }
-}
-
-#[test]
-fn earlier_turns_name_the_sender_when_an_agent_wrote_the_message() {
-    let store = group();
-    let sender = json!({"thread":"index","title":"Check the book","turn":1});
-    store
-        .conn
-        .execute(
-            "UPDATE turns SET state='done',sender=?1,answer='Ready',ended_at=10 WHERE thread_id='parent'",
-            [sender.to_string()],
-        )
-        .unwrap();
-    assert_eq!(
-        store.parent_history("parent", 2).unwrap(),
-        json!([{
-            "turn":1,"sender":sender,"message":"Read","agent":"Ready"
-        }])
-    );
 }

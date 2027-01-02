@@ -1018,7 +1018,6 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
         key: values.remove("--key").unwrap_or_default(),
         purpose,
         messages: messages.as_deref() == Some("on"),
-        earlier_turns: false,
         alternatives,
         report: if alternatives {
             TaskReport::Group
@@ -2415,7 +2414,6 @@ mod tests {
             key: String::new(),
             purpose: None,
             messages: false,
-            earlier_turns: false,
             alternatives: false,
             report: TaskReport::Each,
             assignments: vec![Assignment {

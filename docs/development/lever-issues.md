@@ -505,9 +505,12 @@ Let collaborators send direct messages across harnesses and join a group
 discussion through Lever’s MCP bridge. Keep both visible to the person and
 parent. Default to independent work. Preserve the sender and request origin
 across relays. Let a child ask its parent for ordinary decisions without
-disturbing the person. Exercise fresh, selected and inherited context
-without sharing private reasoning, credentials or protected grants.
+disturbing the person. Keep private reasoning, credentials and protected
+grants with their owner.
 
+- Give two fresh children different briefs and selected text. Check each
+  prompt with and without group messages. Neither gets the other’s text or
+  the parent’s conversation. A returning child keeps its own conversation.
 - Exchange a message across harnesses and reopen the record as parent and
   person. In a group without messages, block reads and messages between
   members and across groups, including through tools.

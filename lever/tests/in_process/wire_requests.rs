@@ -693,7 +693,6 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             key: "key".into(),
             purpose: None,
             messages: false,
-            earlier_turns: false,
             alternatives: false,
             report: crowbar_protocol::lever::TaskReport::Each,
             assignments: vec![crowbar_protocol::lever::Assignment {

@@ -642,6 +642,7 @@ fn a_verified_offer_is_local_to_one_parent_and_cannot_carry_implicit_context_or_
         ("thread", json!(owner.thread)),
         ("turn", json!(1)),
         ("messages", json!(true)),
+        ("earlier_turns", json!(false)),
         ("earlier_turns", json!(true)),
         ("team", json!("second-look")),
         ("address", json!(address)),

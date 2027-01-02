@@ -436,7 +436,6 @@ impl Service {
                     self.apply_roles(&mut request, roster)?;
                 }
                 let allowed = approval.and_then(|approval| approval.work);
-                self.add_earlier_turns(&mut request)?;
                 let shown = allowed.as_ref().map(|allowed| allowed.shown.members.as_slice());
                 let mut proposal = self.proposal(parent, request, shown)?;
                 let approved = if let Some(allowed) = allowed {

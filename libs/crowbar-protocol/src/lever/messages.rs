@@ -64,9 +64,6 @@ pub struct DelegateRequest {
     /// parent.
     #[serde(default, skip_serializing_if = "is_false")]
     pub messages: bool,
-    /// Whether the delegates get the parent's earlier turns.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub earlier_turns: bool,
     /// Start fresh, writable copies together only after checking that they agree.
     #[serde(default, skip_serializing_if = "is_false")]
     pub alternatives: bool,

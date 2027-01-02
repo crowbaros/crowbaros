@@ -617,16 +617,14 @@ fn a_request_that_cannot_work_is_refused_whole_with_its_reason_before_anything_s
         arguments
     };
     let messages = |assignments: &[Value]| option("messages", json!(true), assignments);
-    let mut both = messages(&[with("codex", &json!({"context":"Only this."}))]);
-    both["earlier_turns"] = json!(true);
     let access = "Give access as parent, files-only, commands or commands-with-scratch.";
     let fields = "Give a key and one to three assignments";
     let cases = [
+        (option("earlier_turns", json!(true), &[good()]), fields),
         (
-            option("earlier_turns", json!(true), &[good()]),
-            "Earlier turns go only to delegates that exchange messages",
+            request("whole", &[with("codex", &json!({"earlier_turns":true}))]),
+            fields,
         ),
-        (both, "Choose selected text or earlier turns for context, not both."),
         (
             request(
                 "whole",
