@@ -7,6 +7,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -184,6 +185,8 @@ fn needs_fresh_scan() -> bool {
 struct ProcessTree {
     incomplete: Cell<bool>,
     reused_children: Cell<bool>,
+    exited: HashSet<(u32, u64)>,
+    live_sessions: HashSet<u32>,
     children: HashMap<u32, Vec<u32>>,
     groups: HashMap<u32, Vec<(u32, u64)>>,
 }
@@ -197,19 +200,23 @@ impl ProcessTree {
     }
 
     fn for_harness(harness: u32, keep: &[u32], workers: &[u32]) -> Self {
+        Self::for_group(harness, harness, keep, workers)
+    }
+
+    fn for_group(group: u32, session: u32, keep: &[u32], workers: &[u32]) -> Self {
         CLEANUP.with_borrow(|pass| {
             let Some(pass) = pass else {
                 return Self::read();
             };
             let snapshot = pass.snapshot.get_or_init(Self::read);
-            let mut seen = excluded_pids(snapshot, Some(harness), keep, workers);
-            let mut roots = vec![harness];
-            roots.extend(snapshot.groups.get(&harness).into_iter().flatten().map(|&(pid, _)| pid));
+            let mut seen = excluded_pids(snapshot, Some(group), keep, workers);
+            let mut roots = vec![group];
+            roots.extend(snapshot.groups.get(&group).into_iter().flatten().map(|&(pid, _)| pid));
             let mut tree = Self::default();
             tree.refresh_branches(snapshot, &mut seen, roots);
             let adopted = own_children()
                 .into_iter()
-                .filter(|pid| !seen.contains(pid) && tree.may_belong_to_harness(*pid, harness))
+                .filter(|pid| !seen.contains(pid) && tree.may_belong_to_group(*pid, group, session))
                 .collect();
             tree.refresh_branches(snapshot, &mut seen, adopted);
             if tree.incomplete.get() {
@@ -235,19 +242,19 @@ impl ProcessTree {
         self.children.get(&pid).cloned().unwrap_or_default()
     }
 
-    fn may_belong_to_harness(&self, pid: u32, harness: u32) -> bool {
+    fn may_belong_to_group(&self, pid: u32, group_id: u32, session_id: u32) -> bool {
         let Some(pid) = single_process(pid).and_then(Pid::from_raw) else {
             return false;
         };
         if rustix::process::getpgid(Some(pid))
             .ok()
-            .is_none_or(|group| group.as_raw_pid() as u32 == harness)
+            .is_none_or(|group| group.as_raw_pid() as u32 == group_id)
         {
             return true;
         }
         rustix::process::getsid(Some(pid)).ok().is_none_or(|session| {
             let session = session.as_raw_pid() as u32;
-            session == harness || self.groups.contains_key(&session)
+            session == session_id || self.groups.contains_key(&session)
         })
     }
 
@@ -285,12 +292,24 @@ impl ProcessTree {
         if let Some(parent) = fields.next().and_then(|p| p.parse::<u32>().ok()) {
             self.children.entry(parent).or_default().push(pid);
         }
-        if live
-            && let Some(group) = fields.next().and_then(|p| p.parse::<u32>().ok())
+        if let Some(group) = fields.next().and_then(|p| p.parse::<u32>().ok())
             && let Some(started) = crowbar_ipc::process::start_time_from(&stat)
         {
-            self.groups.entry(group).or_default().push((pid, started));
+            if live {
+                self.groups.entry(group).or_default().push((pid, started));
+                if let Some(session) = fields.next().and_then(|p| p.parse().ok()) {
+                    self.live_sessions.insert(session);
+                } else {
+                    self.incomplete.set(true);
+                }
+            } else {
+                self.exited.insert((pid, started));
+            }
         }
+    }
+
+    fn exited_without_survivors(&self, member: GroupMember) -> bool {
+        self.exited.contains(&(member.pid, member.started)) && !self.live_sessions.contains(&member.session)
     }
 
     fn descendants(&self, pid: u32) -> Vec<u32> {
@@ -431,17 +450,28 @@ fn no_exit_pending(which: WaitId<'_>) -> bool {
 /// Lever's group is one Lever started, and is left for the code that started
 /// it to wait for, as are the harnesses in `keep` and the worker children.
 pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
+    reap_with_snapshot(keep, |_, _, _, _| ())
+        .into_iter()
+        .map(|(orphan, ())| orphan)
+        .collect()
+}
+
+pub(crate) fn reap_with_snapshot<T>(
+    keep: &[u32],
+    snapshot: impl Fn(u32, Option<GroupMember>, Option<&str>, &[u32]) -> T,
+) -> Vec<(ReapedOrphan, T)> {
     if no_exit_pending(WaitId::All) {
         return Vec::new();
     }
     // Hold WORKER_CHILDREN lock across reaping so newly spawned worker children are not misclassified.
     let workers = worker_children();
+    let protected = [keep, workers.as_slice()].concat();
     let own_group = process_group(std::process::id());
     let mut reaped = Vec::new();
     let me = std::process::id();
     let candidates = task_children(me).unwrap_or_else(|| descendants(me));
     for pid in candidates {
-        if keep.contains(&pid) || workers.contains(&pid) {
+        if protected.contains(&pid) {
             continue;
         }
         if let Some(child) = single_process(pid).and_then(Pid::from_raw)
@@ -462,20 +492,26 @@ pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
         let command = process_command(pid);
         let started = stat.as_deref().and_then(crowbar_ipc::process::start_time_from);
         let proc_cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
+        let session = fields.as_ref().and_then(|f| f.get(3)?.parse().ok());
+        let member = GroupMember::from_parts(pid, pgrp, session, started);
+        let captured = snapshot(pid, member, proc_cgroup.as_deref(), &protected);
 
         let mut status = 0;
         // SAFETY: waiting, without blocking, for a child of Lever's.
         let rc = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
         if rc == pid as libc::pid_t {
-            reaped.push(ReapedOrphan {
-                pid,
-                command,
-                pgrp,
-                session: fields.as_ref().and_then(|f| f.get(3)?.parse().ok()),
-                start_time: started,
-                proc_cgroup,
-                status: decode_wait_status(status),
-            });
+            reaped.push((
+                ReapedOrphan {
+                    pid,
+                    command,
+                    pgrp,
+                    session,
+                    start_time: started,
+                    proc_cgroup,
+                    status: decode_wait_status(status),
+                },
+                captured,
+            ));
         }
     }
     reaped
@@ -568,6 +604,76 @@ fn exit_status_across_reap(
 ) -> Option<ProcessExitStatus> {
     let zombie = read_zombie();
     read_pidfd().or(zombie)
+}
+
+/// The original process group of a harness, identified by its leader’s pidfd.
+pub struct GroupHandle {
+    pub(crate) session: u32,
+    group_probe_supported: bool,
+    leader: PidFd,
+}
+
+impl GroupHandle {
+    pub(crate) fn capture(pid: u32, started: u64) -> Option<Arc<Self>> {
+        let leader = PidFd::open(pid).ok()?;
+        let process = LiveProcess::including_zombie(pid)?;
+        (process.started == started && process.group == pid).then(|| {
+            Arc::new(Self {
+                session: process.session,
+                group_probe_supported: Self::probe(&leader).is_ok(),
+                leader,
+            })
+        })
+    }
+
+    pub(crate) fn current(handle: Option<&Self>, (pid, started): (u32, u64)) -> io::Result<bool> {
+        if let Some(handle) = handle
+            && let Ok(present) = handle.present()
+        {
+            return Ok(present);
+        }
+        if started != 0
+            && let Some(now) = start_time(pid)
+        {
+            return Ok(now == started);
+        }
+        if group_gone(pid) {
+            return Ok(false);
+        }
+        note_unreadable_process(pid);
+        Err(io::Error::other("Could not verify the original process group."))
+    }
+
+    fn probe(leader: &PidFd) -> io::Result<()> {
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                leader.raw_fd(),
+                0,
+                std::ptr::null::<libc::siginfo_t>(),
+                libc::PIDFD_SIGNAL_PROCESS_GROUP,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        #[cfg(test)]
+        if refused(leader.pid, 0) {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn present(&self) -> io::Result<bool> {
+        let Err(error) = Self::probe(&self.leader) else {
+            return Ok(true);
+        };
+        match error.raw_os_error() {
+            Some(libc::ESRCH) => Ok(false),
+            Some(libc::EPERM) if self.group_probe_supported => Ok(true),
+            _ => Err(error),
+        }
+    }
 }
 
 /// Non-blocking Linux `pidfd` handle that becomes `POLLIN`-readable as soon as
@@ -1063,6 +1169,72 @@ fn current_group(leader: u32, started: u64) -> io::Result<bool> {
 }
 
 impl GroupMember {
+    fn from_parts(pid: u32, group: Option<u32>, session: Option<u32>, started: Option<u64>) -> Option<Self> {
+        Some(Self {
+            pid,
+            group: group?,
+            session: session?,
+            started: started?,
+        })
+    }
+
+    pub(crate) fn exited(self) -> Option<LiveProcess> {
+        let (exited, false) = LiveProcess::identity(self.pid)? else {
+            return None;
+        };
+        (exited.started == self.started && exited.group == self.group && exited.session == self.session)
+            .then_some(exited)
+    }
+
+    pub(crate) fn survivors_before_reap(
+        self,
+        protected: &[u32],
+        prior_session: impl Fn(u32) -> bool,
+    ) -> Option<(Vec<LiveProcess>, bool)> {
+        self.exited()?;
+        let pass = cleanup_pass();
+        let mut tree = ProcessTree::for_group(self.group, self.session, &[], &[]);
+        let me = std::process::id();
+        let children = if !pass.process_scan_complete()
+            && ProcessTree::current(|snapshot| snapshot.incomplete.get() || !snapshot.exited_without_survivors(self))
+        {
+            tree = ProcessTree::read();
+            tree.cached_children(me)
+        } else {
+            own_children()
+        };
+        let mut incomplete = tree.incomplete.get();
+        let mut found = Vec::new();
+        for &(pid, birth) in tree.groups.values().flatten() {
+            if pid == self.pid || birth < self.started {
+                continue;
+            }
+            let Some((process, live)) = LiveProcess::identity(pid) else {
+                incomplete |= !pid_is_dead(pid);
+                continue;
+            };
+            if live && process.started == birth && process.session == self.session {
+                found.push(process);
+            }
+        }
+        let own_group = process_group(me);
+        for pid in children {
+            if !protected.contains(&pid)
+                && let Some(process) = LiveProcess::read(pid)
+                && process.parent == me
+                && process.started >= self.started
+                && process.session != self.session
+                && Some(process.group) != own_group
+                && process.verified_session_leader().is_none_or(|leader| {
+                    self.session == self.pid && leader.started <= self.started && prior_session(leader.pid)
+                })
+            {
+                found.push(process);
+            }
+        }
+        Some((found, incomplete))
+    }
+
     fn matches_birth(pid: u32, started: u64, (leader, birth): (u32, u64)) -> bool {
         birth != 0
             && if pid == leader {
@@ -1081,16 +1253,24 @@ impl GroupMember {
 
 impl ReapedOrphan {
     pub(crate) fn member(&self) -> Option<GroupMember> {
-        Some(GroupMember {
-            pid: self.pid,
-            group: self.pgrp?,
-            session: self.session?,
-            started: self.start_time?,
-        })
+        GroupMember::from_parts(self.pid, self.pgrp, self.session, self.start_time)
     }
 }
 
 impl LiveProcess {
+    pub(crate) fn adopted_children(protected: &[u32]) -> Vec<Self> {
+        let me = std::process::id();
+        let own_group = process_group(me);
+        let workers = worker_children();
+        task_children(me)
+            .unwrap_or_else(|| ProcessTree::read().cached_children(me))
+            .into_iter()
+            .filter(|pid| !protected.contains(pid) && !workers.contains(pid))
+            .filter_map(Self::read)
+            .filter(|process| process.parent == me && Some(process.group) != own_group)
+            .collect()
+    }
+
     pub(crate) fn member(self) -> GroupMember {
         GroupMember {
             pid: self.pid,
@@ -1168,20 +1348,36 @@ impl LiveProcess {
     }
 
     pub(crate) fn verified_session_leader(self) -> Option<Self> {
-        let (session, birth) = live_session(self.pid)?;
-        if birth != self.started || session == self.pid {
+        self.session_leader(Self::read)
+    }
+
+    fn session_leader(self, read_child: impl FnOnce(u32) -> Option<Self>) -> Option<Self> {
+        if self.session == self.pid {
             return None;
         }
-        let leader = Self::read(session)?;
-        (leader.started <= birth
-            && live_session(session) == Some((session, leader.started))
-            && Self::read(self.pid) == Some(self))
+        let leader = Self::read(self.session)?;
+        (leader.started <= self.started
+            && live_session(self.session) == Some((self.session, leader.started))
+            && read_child(self.pid) == Some(self))
         .then_some(leader)
     }
 
+    pub(crate) fn command_parent(self, recorded: impl FnOnce((u32, u64)) -> bool) -> Option<Self> {
+        if self.parent == std::process::id() {
+            self.session_leader(Self::including_zombie)
+                .filter(|leader| recorded((leader.pid, leader.started)))
+        } else {
+            self.parent_of_current(Self::including_zombie)
+        }
+    }
+
     pub(crate) fn verified_parent(self) -> Option<Self> {
+        self.parent_of_current(Self::read)
+    }
+
+    fn parent_of_current(self, read_child: impl FnOnce(u32) -> Option<Self>) -> Option<Self> {
         let parent = Self::read(self.parent)?;
-        (parent.started <= self.started && Self::read(self.pid) == Some(self)).then_some(parent)
+        (parent.started <= self.started && read_child(self.pid) == Some(self)).then_some(parent)
     }
 }
 
@@ -1392,10 +1588,12 @@ impl Hold {
 }
 
 pub(crate) struct HeldTree {
+    pub(crate) command: bool,
+    pub(crate) retry: Option<(u32, u64)>,
     pub(crate) root: u32,
     pub(crate) started: u64,
     pub(crate) next: Instant,
-    deadline: Instant,
+    pub(crate) deadline: Instant,
     delay: Duration,
     held: HashMap<(u32, u64), Hold>,
     stopped_before_scan: bool,
@@ -1403,11 +1601,21 @@ pub(crate) struct HeldTree {
 
 impl HeldTree {
     pub(crate) fn begin(root: u32, started: u64, keep: &[u32], eligible: impl Fn(u32) -> bool) -> Option<Self> {
-        let began = cleanup_started()?;
         if !original_group_remains(root, started, keep) {
             return None;
         }
+        Self::start(root, started, keep, false, eligible)
+    }
+
+    pub(crate) fn command(root: u32, started: u64, keep: &[u32], eligible: impl Fn(u32) -> bool) -> Option<Self> {
+        Self::start(root, started, keep, true, eligible)
+    }
+
+    fn start(root: u32, started: u64, keep: &[u32], command: bool, eligible: impl Fn(u32) -> bool) -> Option<Self> {
+        let began = cleanup_started()?;
         let mut tree = Self {
+            command,
+            retry: None,
             root,
             started,
             next: began,
@@ -1492,7 +1700,10 @@ impl HeldTree {
     }
 
     pub(crate) fn held_children(&self) -> impl Iterator<Item = (u32, u64)> {
-        self.held.keys().copied().filter(|&(pid, _)| pid != self.root)
+        self.held
+            .keys()
+            .copied()
+            .filter(|&(pid, _)| self.command || pid != self.root)
     }
 
     pub(crate) fn retry_children(
@@ -1557,9 +1768,16 @@ fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>, claim: impl Fn(u32) ->
 /// and they are found again once each held one has stopped, until no
 /// process is new, so none starts another while the others end.
 pub fn kill_all_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) {
+    kill_captured_harness(harness, started, keep_harnesses, None);
+}
+
+pub(crate) fn kill_captured_harness(harness: u32, started: u64, keep_harnesses: &[u32], handle: Option<&GroupHandle>) {
     hold_and_kill(
         || live_of_harness(harness, started, keep_harnesses),
-        |pid| LiveProcess::read(pid).is_some_and(|process| process.in_harness((harness, started), |_| true)),
+        |pid| {
+            LiveProcess::read(pid).is_some_and(|process| process.in_harness((harness, started), |_| true))
+                && GroupHandle::current(handle, (harness, started)).unwrap_or(false)
+        },
         |_| true,
     );
 }
@@ -1572,7 +1790,10 @@ pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
         pgid,
         started,
         keep_harnesses,
-        |pid| LiveProcess::read(pid).is_some_and(|process| process.in_harness((pgid, started), |_| true)),
+        |pid| {
+            LiveProcess::read(pid).is_some_and(|process| process.in_harness((pgid, started), |_| true))
+                && GroupHandle::current(None, (pgid, started)).unwrap_or(false)
+        },
         |_| true,
     );
 }

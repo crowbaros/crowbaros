@@ -3577,8 +3577,21 @@ Apply these rules at each step of a
   waits until Lever confirms that the old control group is empty.
   With only a POSIX process group, the manager tracks survivors by PID,
   start time and project at the move. A command and its later children
-  count once against the original project. If that evidence is lost,
-  show the project as unknown.
+  count once against the original project. Follow verified parent
+  links to record each child. Keep those identities after the harness
+  exits or the command changes groups. A command that leads its own
+  session also identifies the children Lever adopts from that session.
+  Check the session and record its survivors before reaping the leader.
+  A shared harness session or process group alone cannot identify the
+  command’s children. A late fork can start a separate session before
+  Lever sees its parent exit. A harness may reap its own command.
+  Before forgetting such commands, check the children Lever adopted
+  once for the batch. Leave out Lever’s workers, active harnesses
+  and work with another known owner.
+  Keep a possible survivor with each project it could belong to until
+  its identity is resolved or it exits. Keep the work visible, its copy
+  reserved and its count unknown. That evidence cannot authorize Stop.
+  If the evidence for a project is lost, show the project as unknown.
 - **Keep one generation of each fallback group.** In memory, the control
   group manager records the harness PID and its start time. A newer
   launch with the same PID permanently ends discovery and retries
@@ -3591,10 +3604,16 @@ Apply these rules at each step of a
   and reaped exits, [Lever’s process checks](../lever/src/sys/process.rs)
   require the recorded leader’s exact start time and a member born no
   earlier. Apply the same check when excluding another harness’s
-  processes. A harness starts a private session. For a group in a
-  shared session, record the session ID with the verified leader.
-  Check that a member belongs to that session even after the leader
-  exits. A worker in another verified harness session stays with
+  processes. A harness starts a private session. Record the leader’s
+  session ID and keep a pidfd for that leader. After it exits, check
+  the original group through the pidfd with signal zero. If the check
+  succeeded at registration, a later permission denial means the group
+  still has a member. It grants no permission to signal that member.
+  A new group can reuse both the process group and the session number. If the
+  kernel cannot verify the group and the leader is gone, leave
+  ownership unresolved. Check who owns an exit before reaping the
+  last member and report it only when the wait succeeds.
+  A worker in another verified harness session stays with
   that session even if its process group has the old number. A new
   group leader within that session stays with its workers. A departed
   leader can leave members behind. Check for an empty group even

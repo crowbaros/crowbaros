@@ -83,6 +83,7 @@ pub(crate) struct HarnessProcess {
     /// When the harness started, so what it left behind is told from what
     /// an earlier one did.
     started: u64,
+    pub(crate) group: Option<Arc<sys::GroupHandle>>,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
     write_buf: Vec<u8>,
@@ -174,6 +175,7 @@ impl HarnessProcess {
         let stop_reading = StopReading(Arc::clone(&said));
         let started = sys::start_time(child.id()).unwrap_or(0);
         Ok(Self {
+            group: sys::GroupHandle::capture(child.id(), started),
             child,
             started,
             stdin: Some(stdin),
@@ -356,7 +358,7 @@ impl HarnessProcess {
             keep_said(&self.said, &self.read_buf);
         }
         let pid = self.child.id();
-        sys::kill_all_of_harness(pid, self.started, keep_pids);
+        sys::kill_captured_harness(pid, self.started, keep_pids, self.group.as_deref());
         self.stdin.take();
         if self.exited_at.is_none() {
             let _ = self.child.kill();
@@ -368,10 +370,13 @@ impl HarnessProcess {
             if sys::cleanup_started().is_none() {
                 sys::reap_orphans(keep_pids);
             }
-            if sys::live_of_harness(pid, self.started, keep_pids).is_empty() || Instant::now() >= deadline {
+            if Instant::now() >= deadline
+                || !sys::GroupHandle::current(self.group.as_deref(), (pid, self.started)).unwrap_or(false)
+                || sys::live_of_harness(pid, self.started, keep_pids).is_empty()
+            {
                 break;
             }
-            sys::kill_all_of_harness(pid, self.started, keep_pids);
+            sys::kill_captured_harness(pid, self.started, keep_pids, self.group.as_deref());
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -510,6 +515,34 @@ mod tests {
         assert_eq!(said.bytes, 100_009);
         assert!(said.tail.len() <= crate::harness::SAID_TAIL, "{}", said.tail.len());
         assert!(said.tail.ends_with("the end"), "{}", said.tail);
+    }
+
+    #[test]
+    fn kill_tree_does_not_rescan_an_unverified_group() {
+        use std::os::unix::process::CommandExt;
+
+        if !sys::in_reaper_test() {
+            return;
+        }
+        let child = |group| {
+            Command::new("cat")
+                .process_group(group)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let mut process = HarnessProcess::from_child("test", child(0)).ok().unwrap();
+        let mut worker = child(i32::try_from(process.pid()).unwrap());
+        process.group = None;
+        process.close_stdin();
+        run_out(&mut process);
+        assert!(sys::GroupHandle::current(None, (process.pid(), process.started)).is_err());
+        sys::take_process_scans_for_test();
+        process.kill_tree(&[]);
+        let scans = sys::take_process_scans_for_test();
+        assert!(worker.wait().unwrap().success());
+        assert!(scans <= 1, "{scans} process scans");
     }
 
     #[test]

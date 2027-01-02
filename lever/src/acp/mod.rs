@@ -914,6 +914,10 @@ impl Harness for AcpHarness {
         Some(self.transport.process.started())
     }
 
+    fn group_handle(&self) -> Option<std::sync::Arc<crate::sys::GroupHandle>> {
+        self.transport.process.group.clone()
+    }
+
     fn stdout_fd(&self) -> Option<RawFd> {
         self.worker_fd().or_else(|| Some(self.transport.process.stdout_fd()))
     }

@@ -2,7 +2,8 @@ use super::observation::number;
 use super::{CgroupManager, Directory, GroupState, ProcessOwners, create_cgroup_dir, enable_controllers, ipc_cgroup};
 use crate::sys;
 use crowbar_protocol::lever::{ProjectBudgets, ProjectResources, ResourceBudget, ResourceLimit};
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -78,7 +79,7 @@ pub(super) struct EndingGroup {
 
 type Identity = (u32, u64);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Origin {
     Known(Option<String>),
     Unknown,
@@ -103,9 +104,61 @@ struct Placement {
 struct History {
     earlier: HashMap<Identity, EarlierProcess>,
     observed: Mutex<HashMap<Identity, Origin>>,
+    commands: Mutex<HashMap<Identity, Identity>>,
+    unresolved: Mutex<HashMap<Identity, UnresolvedGroup>>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CommandSource {
+    root: Identity,
+    session: u32,
+    origin: Origin,
+}
+
+#[derive(Clone)]
+struct UnresolvedGroup {
+    observed: sys::GroupMember,
+    members: std::collections::HashSet<Identity>,
+    sources: HashSet<CommandSource>,
+    handle: Option<Arc<sys::GroupHandle>>,
+}
+
+impl UnresolvedGroup {
+    fn includes(&self, group: Identity, member: sys::GroupMember) -> bool {
+        self.members.contains(&(member.pid, member.started))
+            || self.observed.session == member.session
+                && member.belongs_to(group).unwrap_or(false)
+                && sys::GroupHandle::current(self.handle.as_deref(), group).unwrap_or(false)
+    }
+
+    fn remains(&mut self, group: Identity) -> bool {
+        self.members
+            .retain(|&(pid, started)| !sys::identity_ended(pid, started));
+        if !self.members.is_empty() {
+            return true;
+        }
+        if group.1 == 0 && sys::start_time(group.0).is_some_and(|birth| birth > self.observed.started) {
+            return false;
+        }
+        sys::GroupHandle::current(self.handle.as_deref(), group).unwrap_or(true)
+    }
+
+    fn covered(&self, manager: &CgroupManager) -> bool {
+        let registered = |member| matches!(manager.registered_owner(member, None), Ok(Some(_)));
+        if self.members.is_empty() {
+            return registered(self.observed);
+        }
+        self.members.iter().all(|&(pid, started)| {
+            sys::LiveProcess::including_zombie(pid)
+                .is_some_and(|process| process.started == started && registered(process.member()))
+        })
+    }
+}
+
+#[derive(Clone)]
 struct EarlierProcess {
+    group: u32,
+    session: u32,
     origin: Origin,
     role: EarlierRole,
 }
@@ -117,9 +170,64 @@ enum EarlierRole {
     Unverified,
 }
 
+enum CommandBranch {
+    Recorded,
+    EarlierPeer,
+    Unresolved,
+}
+
 impl History {
     fn observed(&self) -> MutexGuard<'_, HashMap<Identity, Origin>> {
         self.observed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn commands(&self) -> MutexGuard<'_, HashMap<Identity, Identity>> {
+        self.commands.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unresolved(&self) -> MutexGuard<'_, HashMap<Identity, UnresolvedGroup>> {
+        self.unresolved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn command_source(&self, root: Identity) -> CommandSource {
+        let process = &self.earlier[&root];
+        CommandSource {
+            root,
+            session: process.session,
+            origin: process.origin.clone(),
+        }
+    }
+
+    fn record_unresolved_descendant(&self, ancestor: Identity, child: Identity) -> bool {
+        let mut found = false;
+        for group in self.unresolved().values_mut() {
+            if group.members.contains(&ancestor) {
+                group.members.insert(child);
+                found = true;
+            }
+        }
+        found
+    }
+
+    fn unresolved_exit(&self, member: sys::GroupMember) -> Vec<CommandSource> {
+        self.unresolved()
+            .iter()
+            .filter(|&(&id, group)| group.includes(id, member))
+            .flat_map(|(_, group)| group.sources.iter().cloned())
+            .collect()
+    }
+
+    fn remaining_groups(&self) -> MutexGuard<'_, HashMap<Identity, UnresolvedGroup>> {
+        let mut groups = self.unresolved();
+        groups.retain(|&id, group| group.remains(id));
+        groups
+    }
+
+    fn unresolved_sources(&self) -> Vec<CommandSource> {
+        self.remaining_groups()
+            .values()
+            .flat_map(|group| group.sources.iter().cloned())
+            .collect()
     }
 
     fn forget_exits(&self) {
@@ -137,9 +245,7 @@ impl History {
     }
 
     fn worker(&self, id: Identity) -> bool {
-        self.earlier
-            .get(&id)
-            .is_some_and(|p| matches!(p.role, EarlierRole::Worker))
+        self.commands().contains_key(&id)
     }
 
     fn inherited(&self, id: Identity, roots: &[Identity], selected: Option<&str>) -> Origin {
@@ -155,6 +261,9 @@ impl History {
             };
             let Some(parent) = parent else { break };
             let key = (parent.pid, parent.started);
+            if let Some(root) = self.commands().get(&key) {
+                return self.earlier[root].origin.clone();
+            }
             if let Some(process) = self.earlier.get(&key) {
                 return match process.role {
                     EarlierRole::Worker => process.origin.clone(),
@@ -199,6 +308,9 @@ impl Placement {
         };
         if let Some(process) = history.earlier.get(&id) {
             return process.origin.clone();
+        }
+        if let Some(root) = history.commands().get(&id) {
+            return history.earlier[root].origin.clone();
         }
         if roots.contains(&id) {
             return Origin::Known(self.project.clone());
@@ -523,7 +635,39 @@ impl CgroupManager {
         ))
     }
 
-    pub(super) fn simulated_owner(&self, pid: u32) -> Option<String> {
+    pub(super) fn pid_cgroup_owner(&self, pid: u32) -> io::Result<Option<String>> {
+        let Some(root) = self.root_dir.as_deref() else {
+            return Ok(None);
+        };
+        if let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root) {
+            let content = fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
+            return self.verified_owner(&content, &subtree);
+        }
+        if let Some(owner) = self.simulated_owner(pid) {
+            return Ok(Some(owner));
+        }
+        let threads_dir = root.join(ipc_cgroup::THREADS_DIR_NAME);
+        let entries = fs::read_dir(&threads_dir)?;
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                continue;
+            }
+            let Some(tid) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !ipc_cgroup::is_valid_thread_cgroup_name(&tid) {
+                continue;
+            }
+            let mut group_pids = Vec::new();
+            super::collect_cgroup_pids(&entry.path(), &mut group_pids);
+            if group_pids.contains(&pid) {
+                return Ok(Some(tid));
+            }
+        }
+        Ok(None)
+    }
+
+    fn simulated_owner(&self, pid: u32) -> Option<String> {
         for (owner, leaf) in &self.groups.threads {
             if leaf.dir.current() {
                 let mut members = Vec::new();
@@ -636,13 +780,15 @@ impl CgroupManager {
             .get(thread)
             .and_then(|placement| placement.history.as_deref());
         let harnesses = self.fallback_groups.get(thread);
+        let mut candidates = Vec::new();
         for pid in pids {
-            let Some(started) = sys::start_time(pid) else {
+            let Some(process) = sys::LiveProcess::including_zombie(pid) else {
                 if sys::pid_is_dead(pid) {
                     continue;
                 }
                 return false;
             };
+            let started = process.started;
             let id = (pid, started);
             let origin = self.process_project(thread, id, None);
             let role = if harnesses.is_some_and(|groups| groups.contains(&id)) {
@@ -660,18 +806,357 @@ impl CgroupManager {
                 if args.matches_terminal(owners.terminal) {
                     EarlierRole::Launcher
                 } else {
+                    candidates.push(process);
                     EarlierRole::Unverified
                 }
             };
-            history.earlier.insert(id, EarlierProcess { origin, role });
+            if matches!(role, EarlierRole::Worker) {
+                history.commands().insert(id, id);
+            }
+            history.earlier.insert(
+                id,
+                EarlierProcess {
+                    group: process.group,
+                    session: process.session,
+                    origin,
+                    role,
+                },
+            );
         }
-        let mut placement = Placement::new(project);
-        placement.history = Some(Arc::new(history));
-        self.groups.assign(thread, placement);
+        if let Some(previous) = previous {
+            history.unresolved = Mutex::new(previous.unresolved().clone());
+        }
+        let check_ancestry = !history.commands().is_empty() || !history.unresolved().is_empty();
+        if check_ancestry
+            && candidates
+                .into_iter()
+                .any(|process| self.record_command_branch(thread, &history, process, None).is_err())
+        {
+            return false;
+        }
+        self.assign_fallback(thread, project, history);
         true
     }
 
-    pub(super) fn fallback_projects(&self) -> impl Iterator<Item = (&str, &str)> {
+    fn assign_fallback(&mut self, thread: &str, project: Option<&str>, mut history: History) {
+        if let Some(previous) = self.command_history(thread) {
+            for (&id, &source) in previous.commands().iter() {
+                if history.commands().contains_key(&id)
+                    || sys::LiveProcess::read(id.0).is_some_and(|process| process.started == id.1)
+                {
+                    continue;
+                }
+                history
+                    .earlier
+                    .entry(source)
+                    .or_insert_with(|| previous.earlier[&source].clone());
+                history.commands().insert(id, source);
+            }
+        }
+        let mut placement = Placement::new(project);
+        if !history.earlier.is_empty() || !history.unresolved().is_empty() {
+            placement.history = Some(Arc::new(history));
+        }
+        self.groups.assign(thread, placement);
+    }
+
+    fn command_history(&self, thread: &str) -> Option<&History> {
+        self.groups.assigned.get(thread)?.history.as_deref()
+    }
+
+    pub(super) fn has_move_history(&self, thread: &str) -> bool {
+        self.command_history(thread).is_some()
+    }
+
+    pub(super) fn has_moved_commands(&self) -> bool {
+        self.groups.assigned.values().any(|placement| {
+            placement
+                .history
+                .as_ref()
+                .is_some_and(|history| !history.commands().is_empty())
+        })
+    }
+
+    pub(super) fn moved_commands(&self, thread: &str) -> Vec<Identity> {
+        let Some(history) = self.command_history(thread) else {
+            return Vec::new();
+        };
+        let commands = history.commands();
+        let mut identities: Vec<_> = commands.keys().copied().collect();
+        identities.sort_unstable_by_key(|&id| (commands[&id] != id, id.1, id.0));
+        identities
+    }
+
+    pub(super) fn command_owner(&self, id: Identity) -> Option<&str> {
+        let mut owners = self
+            .groups
+            .assigned
+            .iter()
+            .filter_map(|(thread, placement)| placement.history.as_ref()?.worker(id).then_some(thread.as_str()));
+        let owner = owners.next()?;
+        owners.next().is_none().then_some(owner)
+    }
+
+    pub(super) fn command_member(&self, thread: &str, root: Identity, pid: u32) -> io::Result<bool> {
+        let Some(history) = self.command_history(thread) else {
+            return Ok(false);
+        };
+        if self.command_owner(root) != Some(thread) {
+            return Ok(false);
+        }
+        let Some(process) = sys::LiveProcess::including_zombie(pid) else {
+            if sys::pid_is_dead(pid) {
+                return Ok(false);
+            }
+            return Err(io::Error::other("Could not identify the command."));
+        };
+        if process.pid == root.0 && process.started != root.1 {
+            return Ok(false);
+        }
+        self.record_command_branch(thread, history, process, Some(root))
+            .map(|branch| matches!(branch, CommandBranch::Recorded))
+    }
+
+    fn record_command_branch(
+        &self,
+        thread: &str,
+        history: &History,
+        mut process: sys::LiveProcess,
+        root: Option<Identity>,
+    ) -> io::Result<CommandBranch> {
+        let id = (process.pid, process.started);
+        let mut branch = CommandBranch::Unresolved;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            if !seen.insert(process.pid)
+                || self
+                    .command_owner((process.pid, process.started))
+                    .is_some_and(|owner| owner != thread)
+                || self.pid_cgroup_owner(process.pid)?.is_some()
+                || self
+                    .registered_owner(process.member(), Some(thread))?
+                    .is_some_and(|owner| owner != thread)
+            {
+                return Ok(branch);
+            }
+            let current = (process.pid, process.started);
+            if root.is_none_or(|root| root == current) {
+                let mut commands = history.commands();
+                if let Some(&source) = commands.get(&current) {
+                    commands.entry(id).or_insert(source);
+                    return Ok(CommandBranch::Recorded);
+                }
+            }
+            if root.is_none() {
+                if history.record_unresolved_descendant(current, id) {
+                    return Ok(CommandBranch::Unresolved);
+                }
+                if history.earlier.get(&current).is_some_and(|peer| {
+                    matches!(peer.origin, Origin::Known(_))
+                        && peer.session == process.session
+                        && peer.group == process.group
+                }) {
+                    branch = CommandBranch::EarlierPeer;
+                }
+            }
+            if process.parent <= 1 || root.is_some_and(|root| process.started < root.1) {
+                return Ok(branch);
+            }
+            let Some(parent) = process.command_parent(|id| history.worker(id)) else {
+                return Ok(branch);
+            };
+            process = parent;
+        }
+    }
+
+    pub(crate) fn check_reaped_commands(&self, protected: &[u32], reaped: impl Iterator<Item = Identity>) {
+        let mut missing = Vec::new();
+        let seen: HashSet<_> = reaped.collect();
+        for (thread, placement) in &self.groups.assigned {
+            let Some(history) = placement.history.as_deref() else {
+                continue;
+            };
+            let commands: Vec<_> = history.commands().iter().map(|(&id, &source)| (id, source)).collect();
+            for (id, source) in commands {
+                if seen.contains(&id) {
+                    history.commands().remove(&id);
+                } else if sys::identity_ended(id.0, id.1) {
+                    missing.push((thread, history, id, source));
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let adopted: Vec<_> = sys::LiveProcess::adopted_children(protected)
+            .into_iter()
+            .map(|process| (process, process.verified_session_leader()))
+            .collect();
+        for (thread, history, id, source) in missing {
+            let source = history.command_source(source);
+            let session = source.session;
+            let survivors = adopted.iter().filter_map(|&(process, leader)| {
+                (process.started >= id.1 && leader.is_none_or(|leader| leader.pid == session && leader.started <= id.1))
+                    .then_some(process)
+            });
+            self.keep_survivors(thread, history, id, &[source], None, (survivors, None));
+            history.commands().remove(&id);
+        }
+    }
+
+    pub(super) fn observe_exiting_command(&self, owner: Option<&str>, member: sys::GroupMember, protected: &[u32]) {
+        let root = (member.pid, member.started);
+        let recorded = self.command_owner(root);
+        for (thread, placement) in &self.groups.assigned {
+            if owner.is_some_and(|owner| owner != thread) {
+                continue;
+            }
+            let Some(history) = placement.history.as_deref() else {
+                continue;
+            };
+            let source = if recorded == Some(thread) {
+                history.commands().get(&root).copied()
+            } else {
+                None
+            };
+            let sources = source.map_or_else(
+                || history.unresolved_exit(member),
+                |source| vec![history.command_source(source)],
+            );
+            if sources.is_empty() {
+                continue;
+            }
+            let private = source.filter(|_| member.session == member.pid);
+            self.observe_survivors(thread, history, member, private, &sources, protected);
+        }
+    }
+
+    fn observe_survivors(
+        &self,
+        thread: &str,
+        history: &History,
+        member: sys::GroupMember,
+        private: Option<Identity>,
+        sources: &[CommandSource],
+        protected: &[u32],
+    ) {
+        let prior_session = |session| sources.iter().any(|source| source.session == session);
+        let Some((survivors, incomplete)) = member.survivors_before_reap(protected, prior_session) else {
+            return;
+        };
+        self.keep_survivors(
+            thread,
+            history,
+            (member.pid, member.started),
+            sources,
+            private.map(|id| (member.session, id)),
+            (survivors, incomplete.then_some(member)),
+        );
+    }
+
+    fn keep_survivors(
+        &self,
+        thread: &str,
+        history: &History,
+        root: Identity,
+        sources: &[CommandSource],
+        private: Option<(u32, Identity)>,
+        (survivors, incomplete): (impl IntoIterator<Item = sys::LiveProcess>, Option<sys::GroupMember>),
+    ) {
+        let mut unresolved = HashMap::new();
+        if let Some(member) = incomplete {
+            unresolved.insert(member.group, vec![member]);
+        }
+        for process in survivors {
+            let id = (process.pid, process.started);
+            if self.command_owner(id).is_some()
+                || matches!(self.pid_cgroup_owner(id.0), Ok(Some(_)))
+                || matches!(
+                    self.registered_owner(process.member(), Some(thread)),
+                    Ok(Some(owner)) if owner != thread
+                )
+            {
+                continue;
+            }
+            if let Some((_, source)) = private.filter(|(session, _)| process.session == *session) {
+                history.commands().entry(id).or_insert(source);
+            } else if !self
+                .record_command_branch(thread, history, process, None)
+                .is_ok_and(|branch| matches!(branch, CommandBranch::Recorded | CommandBranch::EarlierPeer))
+            {
+                unresolved.entry(process.group).or_default().push(process.member());
+            }
+        }
+        for (pid, observed) in unresolved {
+            let id = if root.0 == pid {
+                root
+            } else if let Some((id, _)) = self.registered_groups().find(|&(id, _)| {
+                id.0 == pid
+                    && observed
+                        .iter()
+                        .any(|&process| self.member_of(process, id).unwrap_or(false))
+            }) {
+                id
+            } else {
+                (pid, sys::start_time(pid).unwrap_or_default())
+            };
+            let mut groups = history.unresolved();
+            let group = groups.entry(id).or_insert_with(|| UnresolvedGroup {
+                observed: observed[0],
+                members: Default::default(),
+                sources: Default::default(),
+                handle: self
+                    .group_handles
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| sys::GroupHandle::capture(id.0, id.1)),
+            });
+            let origins = history.observed();
+            for seen in observed {
+                let identity = (seen.pid, seen.started);
+                group.members.insert(identity);
+                if let Some(origin) = origins
+                    .get(&identity)
+                    .or_else(|| history.earlier.get(&identity).map(|process| &process.origin))
+                    .filter(|origin| matches!(origin, Origin::Known(_)))
+                {
+                    group.sources.insert(CommandSource {
+                        root: identity,
+                        session: seen.session,
+                        origin: origin.clone(),
+                    });
+                } else {
+                    group.sources.extend(sources.iter().cloned());
+                }
+            }
+        }
+    }
+
+    pub(super) fn unresolved_commands(&self, thread: &str) -> bool {
+        self.command_history(thread)
+            .is_some_and(|history| history.remaining_groups().values().any(|group| !group.covered(self)))
+    }
+
+    fn surviving_commands(&self, thread: &str) -> impl Iterator<Item = Origin> {
+        let history = self.command_history(thread);
+        let outside = (!self.fallback_groups.contains_key(thread)).then(|| self.moved_commands(thread));
+        let known = outside.into_iter().flatten().filter_map(move |id| {
+            if !self.command_member(thread, id, id.0).unwrap_or(true) {
+                return None;
+            }
+            let history = history?;
+            let source = *history.commands().get(&id)?;
+            Some(history.earlier.get(&source)?.origin.clone())
+        });
+        known.chain(
+            history
+                .into_iter()
+                .flat_map(History::unresolved_sources)
+                .map(|source| source.origin),
+        )
+    }
+
+    pub(super) fn fallback_projects(&self) -> impl Iterator<Item = (&str, Cow<'_, str>)> {
         let active = self.fallback_groups.iter().filter_map(|(thread, groups)| {
             if groups.iter().all(|id| self.ending_groups.contains_key(id)) {
                 return None;
@@ -684,16 +1169,27 @@ impl CgroupManager {
             .map(|owner| (owner.thread.as_str(), &owner.placement));
         active
             .chain(ending)
-            .flat_map(|(thread, placement)| placement.projects().map(move |project| (thread, project)))
+            .flat_map(|(thread, placement)| {
+                placement
+                    .projects()
+                    .map(move |project| (thread, Cow::Borrowed(project)))
+            })
+            .chain(self.groups.assigned.keys().flat_map(|thread| {
+                self.surviving_commands(thread).filter_map(move |origin| match origin {
+                    Origin::Known(Some(project)) => Some((thread.as_str(), Cow::Owned(project))),
+                    _ => None,
+                })
+            }))
             .chain(
                 self.ending_children
                     .values()
-                    .filter_map(|child| Some((child.thread.as_deref()?, child.origin.project()?))),
+                    .filter_map(|child| Some((child.thread.as_deref()?, Cow::Borrowed(child.origin.project()?)))),
             )
     }
 
     pub(super) fn has_fallback_work(&self, thread: &str) -> bool {
         self.fallback_groups.contains_key(thread)
+            || self.surviving_commands(thread).next().is_some()
             || self
                 .ending_groups
                 .iter()
@@ -814,8 +1310,8 @@ impl CgroupManager {
             self.groups.threads.remove(thread);
         }
         if self.placement_disabled {
-            if !self.fallback_groups.contains_key(thread) {
-                self.groups.assign(thread, Placement::new(project));
+            if !self.has_fallback_work(thread) {
+                self.assign_fallback(thread, project, History::default());
             }
             return Ok(None);
         }

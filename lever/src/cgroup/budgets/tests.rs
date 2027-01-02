@@ -2888,3 +2888,789 @@ sys.stdin.read()
     assert_eq!(owners, [Some("current".to_owned()), Some("current".to_owned())]);
     assert_eq!(seen, [true, true]);
 }
+
+#[test]
+fn machine_activity_keeps_adopted_session_children_after_the_harness_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let mut other = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    let (mut groups, mut harness, mut read_pid) = moved_worker(
+        r#"import os
+middle = os.fork()
+if middle == 0:
+    print(os.getpid(), flush=True)
+    input()
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    child = os.fork()
+    if child == 0:
+        os.execvp("sleep", ["sleep", "30"])
+    print(os.getpid(), flush=True)
+    print(child, flush=True)
+    os.execvp("sleep", ["sleep", "30"])
+os.waitpid(middle, 0)
+"#,
+    );
+    let command = read_pid();
+    groups.prepare_work("other", Some("notes"), None).unwrap();
+    groups.record_fallback_process("other", other.id(), sys::start_time(other.id()).unwrap());
+    assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(command)));
+    groups.retire("review", Some(harness.id()));
+    writeln!(harness.stdin.as_mut().unwrap()).unwrap();
+    let pids = [read_pid(), read_pid()];
+    assert!(harness.wait().unwrap().success());
+    assert_eq!(sys::parent_group_session(pids[0]).unwrap().0, std::process::id());
+    let claims = ["other", "review"].map(|thread| pids.map(|pid| groups.pid_belongs_to_thread(thread, pid, None, &[])));
+    groups.prune_fallback_groups("review", &[]);
+    groups.prepare_work("review", Some("trip"), None).unwrap();
+    groups.check_reaped_commands(&[other.id()], std::iter::empty());
+    let mut rows = [row("other", "notes"), row("review", "trip")];
+    rows[1].working = false;
+    Inspection {
+        groups: groups.clone(),
+        owners: HashMap::new(),
+    }
+    .measure(&mut rows);
+    let reserved = groups.copy_in_use("review", None, &[]);
+    let unverified = matches!(groups.retirement("review", None, &[]), EarlierWork::Unverified);
+    groups.kill_thread_group("review", &[]);
+    let alive = pids.map(|pid| {
+        let fd = sys::PidFd::open(pid).unwrap();
+        let live = !fd.has_exited();
+        let _ = fd.terminate(true);
+        live
+    });
+    reap_workers(&pids, &[other.id()]);
+    assert!(other.wait().unwrap().success());
+    groups.forget_reaped_groups();
+    assert_eq!(claims, [[false; 2]; 2]);
+    assert!(
+        rows.iter()
+            .all(|row| row.processes.iter().all(|p| !pids.contains(&p.pid)))
+    );
+    assert!(reserved && unverified && rows[1].retired && rows[1].working);
+    assert_eq!(alive, [true; 2]);
+    assert!(!groups.copy_in_use("review", None, &[]));
+}
+
+#[test]
+fn machine_activity_a_reused_leaderless_group_releases_the_earlier_copy() {
+    use crate::cgroup::tests::group_child;
+    let mut leader = group_child(0);
+    let mut worker = group_child(i32::try_from(leader.id()).unwrap());
+    assert!(leader.wait().unwrap().success());
+    let observed = sys::LiveProcess::read(worker.id()).unwrap().member();
+    let mut group = UnresolvedGroup {
+        observed,
+        members: HashSet::from([(observed.pid, observed.started)]),
+        sources: HashSet::new(),
+        handle: None,
+    };
+    assert!(group.remains((observed.group, 0)));
+    assert!(worker.wait().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while sys::boot_ticks() <= observed.started {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut replacement = group_child(0);
+    assert!(sys::start_time(replacement.id()).unwrap() > observed.started);
+    group.observed.group = replacement.id();
+    let retained = group.remains((replacement.id(), 0));
+    assert!(replacement.wait().unwrap().success());
+    assert!(!retained);
+}
+
+#[test]
+fn machine_activity_an_unverified_fallback_does_not_prevent_verified_control_group_cleanup() {
+    use crate::cgroup::tests::group_child;
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut groups = manager(root.path());
+    let leaf = groups.prepare_work("review", None, None).unwrap().unwrap();
+    groups.placement_disabled = true;
+    let mut placed = group_child(0);
+    fs::write(leaf.join("cgroup.procs"), format!("{}\n", placed.id())).unwrap();
+    fs::write(leaf.join("cgroup.events"), "populated 1\n").unwrap();
+    fs::write(leaf.join("cgroup.kill"), "").unwrap();
+    let mut leader = group_child(0);
+    let group = (leader.id(), sys::start_time(leader.id()).unwrap());
+    let mut worker = group_child(i32::try_from(group.0).unwrap());
+    assert!(leader.wait().unwrap().success());
+    groups.record_fallback_process("review", group.0, group.1);
+    groups.retire("review", Some(placed.id()));
+    assert!(groups.group_current(group).is_err());
+    assert!(matches!(
+        groups.retirement("review", None, &[]),
+        EarlierWork::Unverified
+    ));
+    groups.kill_thread_group("review", &[]);
+    fs::write(leaf.join("cgroup.events"), "populated 0\n").unwrap();
+    let reserved = groups.copy_in_use("review", None, &[]);
+    assert!(worker.wait().unwrap().success());
+    assert!(placed.wait().unwrap().success());
+    assert!(reserved);
+    assert_eq!(fs::read(leaf.join("cgroup.kill")).unwrap(), b"1\n");
+}
+
+#[test]
+fn machine_activity_only_a_foreign_unverified_group_blocks_a_moved_command() {
+    use crate::cgroup::tests::{finish_pending, group_child};
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for conflict in [true, false] {
+        let mut groups = CgroupManager::disabled();
+        groups.prepare_work("review", Some("book"), None).unwrap();
+        let mut leader = group_child(0);
+        let group = (leader.id(), sys::start_time(leader.id()).unwrap());
+        let pgid = i32::try_from(group.0).unwrap();
+        let mut worker = Command::new("sh")
+            .args(["-c", "read line; setsid sh -c 'echo $$; exec cat'; :"])
+            .process_group(pgid)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut peer = group_child(pgid);
+        let pid = worker.id();
+        groups.record_fallback_process("review", group.0, group.1);
+        groups.group_handles.remove(&group);
+        assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(pid)));
+        groups.retire("review", Some(group.0));
+        assert!(leader.wait().unwrap().success());
+        groups.prune_fallback_groups("review", &[]);
+        if conflict {
+            groups.record_fallback_process("other", group.0, group.1);
+        }
+        assert!(groups.group_current(group).is_err());
+        writeln!(worker.stdin.as_mut().unwrap()).unwrap();
+        let mut output = BufReader::new(worker.stdout.take().unwrap()).lines();
+        let child = output.next().unwrap().unwrap().parse::<u32>().unwrap();
+        let owner = groups.identified_thread(pid);
+        let child_owner = groups.identified_thread(child);
+        let visible = inspect_workers(&groups, "trip");
+        let belongs = groups.pid_belongs_to_thread("review", pid, None, &[]);
+        let member = sys::LiveProcess::read(pid).unwrap().member();
+        let expected = (!conflict).then_some("review");
+        assert_eq!(owner.is_err(), conflict);
+        assert_eq!(child_owner.is_err(), conflict);
+        assert_eq!(owner.ok().flatten().as_deref(), expected);
+        assert_eq!(child_owner.ok().flatten().as_deref(), expected);
+        assert_eq!(belongs, !conflict);
+        assert_eq!(visible.len(), if conflict { 0 } else { 2 });
+        for process in visible {
+            assert!([pid, child].contains(&process.pid));
+            assert_eq!(process.project.as_deref(), Some("book"));
+        }
+        if conflict {
+            worker.kill().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !sys::parent_group_session(child).is_some_and(|(parent, _, _)| parent == std::process::id()) {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let exit = groups.owner_at_exit(pid, Some(member), None, &[]);
+            assert!(exit.is_none());
+            assert!(groups.unresolved_commands("review"));
+            assert!(worker.wait().unwrap().signal().is_some());
+            let _ = sys::PidFd::open(child).unwrap().terminate(true);
+            let _ = sys::PidFd::open(peer.id()).unwrap().terminate(true);
+            reap_workers(&[child], &[peer.id()]);
+            let _ = peer.wait();
+            continue;
+        }
+        let exit = groups.owner_at_exit(pid, Some(member), None, &[]);
+        let pending = {
+            let _pass = sys::cleanup_pass();
+            groups.kill_thread_group("review", &[])
+        };
+        finish_pending(&mut groups, pending);
+        let status = worker.wait().unwrap();
+        reap_workers(&[child], &[peer.id()]);
+        assert!(peer.wait().unwrap().success());
+        assert_eq!(exit.as_ref().map(|(owner, _)| owner.as_str()), Some("review"));
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    }
+}
+
+#[test]
+fn project_budgets_keep_a_moved_workers_group_after_the_private_harness_exits() {
+    use std::io::{BufRead, BufReader};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for split in ["same", "before", "after"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut groups = manager(root.path());
+        for (thread, project) in [("editor", "book"), ("planner", "trip")] {
+            fixture(root.path(), project);
+            groups.prepare_work(thread, Some(project), Some(budget())).unwrap();
+        }
+        groups.placement_disabled = true;
+        groups.prepare_work("review", Some("book"), Some(budget())).unwrap();
+        let program = r#"import os, signal, subprocess, sys
+read, write = os.pipe()
+if os.fork() == 0:
+    os.close(read)
+    signal.alarm(30)
+    if sys.argv[1] == "before":
+        os.setpgid(0, 0)
+    print(os.getpid(), flush=True)
+    input()
+    if sys.argv[1] == "after":
+        os.setpgid(0, 0)
+    child = subprocess.Popen(["cat"], stdin=subprocess.PIPE)
+    print(child.pid, flush=True)
+    input()
+    os.close(write)
+    sys.stdin.read()
+    child.communicate()
+    os._exit(0)
+os.close(write)
+os.read(read, 1)
+"#;
+        let mut harness = sys::spawn_harness(
+            "python3",
+            &["-I".into(), "-c".into(), program.into(), split.into()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let leader = harness.id();
+        let birth = sys::start_time(leader).unwrap();
+        groups.record_fallback_process("review", leader, birth);
+        let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+        let mut read_pid = || lines.next().unwrap().unwrap().parse::<u32>().unwrap();
+        let mut input = harness.stdin.take().unwrap();
+        let worker = read_pid();
+        let worker_id = (worker, sys::start_time(worker).unwrap());
+        assert_eq!(sys::live_session(worker), Some((leader, worker_id.1)));
+        assert_eq!(groups.thread_id_for_pid(worker).as_deref(), Some("review"));
+        assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+        writeln!(input).unwrap();
+        let child = read_pid();
+        let child_id = (child, sys::start_time(child).unwrap());
+        let group = if split == "same" { leader } else { worker };
+        for (pid, started) in [worker_id, child_id] {
+            assert_eq!(sys::process_group(pid), Some(group));
+            assert_eq!(sys::live_session(pid), Some((leader, started)));
+        }
+        let observe = |groups: &CgroupManager, tracked: bool| {
+            let scan = Inspection {
+                groups: groups.clone(),
+                owners: if tracked {
+                    HashMap::from([("review".into(), worker_owner(worker))])
+                } else {
+                    HashMap::new()
+                },
+            };
+            let mut rows = [row("review", "trip")];
+            scan.measure(&mut rows);
+            let count = [worker, child].map(|pid| {
+                rows[0]
+                    .processes
+                    .iter()
+                    .filter(|p| p.pid == pid && p.project.as_deref() == Some("book"))
+                    .count()
+            });
+            let command = rows[0]
+                .processes
+                .iter()
+                .any(|p| p.pid == worker && p.role == ProcessRole::Command && p.turn == Some(1));
+            let listed = scan
+                .projects(&rows, None, Vec::new())
+                .iter()
+                .any(|p| p.project == "book");
+            let bytes = groups.resources("book", Some(budget())).memory_bytes;
+            (count, command, listed, bytes)
+        };
+        let before = observe(&groups, true);
+        groups.retire("review", Some(leader));
+        writeln!(input).unwrap();
+        assert!(harness.wait().unwrap().success());
+        let departed = observe(&groups, true);
+        groups.prune_fallback_groups("review", &[]);
+        groups.forget_reaped_groups();
+        let tracked = observe(&groups, true);
+        let retired = observe(&groups, false);
+        for (pid, started) in [worker_id, child_id] {
+            assert_eq!(sys::live_session(pid), Some((leader, started)));
+            assert_eq!(sys::process_group(pid), Some(group));
+        }
+        let original =
+            [worker_id, child_id].map(|id| groups.process_project("review", id, None).project() == Some("book"));
+        let members = [worker, child].map(|pid| groups.thread_id_for_pid(pid));
+        let copy = groups.copy_in_use("review", None, &[]);
+        assert_eq!(before, ([1, 1], true, true, None), "{split}");
+        assert_eq!(original, [true, true], "{split}");
+        assert_eq!(departed, before, "{split}");
+        assert_eq!(tracked, before, "{split}");
+        assert_eq!(retired, ([1, 1], false, true, None), "{split}");
+        assert_eq!(members, [Some("review".into()), Some("review".into())]);
+        assert!(copy);
+        assert!(groups.retired("review"));
+        let work = groups.background("review", None, &[]);
+        assert!(work.present());
+        assert_eq!(work.count(), Some(2));
+        if split == "after" {
+            fs::rename(root.path().join("threads"), root.path().join("unreadable")).unwrap();
+            assert!(groups.copy_in_use("review", None, &[]));
+            assert!(groups.retired("review"));
+            let work = groups.background("review", None, &[]);
+            assert!(!work.present());
+            assert_eq!(work.count(), None);
+            assert!(groups.thread_child_pids("review", None, &[]).is_empty());
+            assert!(groups.needs_new_group("review", Some("notes"), ProcessOwners::default));
+            assert!(groups.kill_thread_group("review", &[]).is_empty());
+            fs::rename(root.path().join("unreadable"), root.path().join("threads")).unwrap();
+            assert_eq!(observe(&groups, true), before);
+            assert!(!groups.needs_new_group("review", Some("notes"), ProcessOwners::default));
+            assert_eq!(groups.placed_project("review"), Some("notes"));
+            assert_eq!(observe(&groups, true), before);
+            let leaf = groups.leaf_dir("planner").unwrap();
+            fs::write(leaf.join("cgroup.procs"), format!("{worker}\n{child}\n")).unwrap();
+            assert!(groups.thread_child_pids("review", None, &[]).is_empty());
+            assert_eq!(groups.thread_id_for_pid(worker).as_deref(), Some("planner"));
+            assert!(!groups.copy_in_use("review", None, &[]));
+            assert!(groups.kill_thread_group("review", &[]).is_empty());
+            for (pid, started) in [worker_id, child_id] {
+                assert_eq!(sys::live_session(pid), Some((leader, started)));
+            }
+        }
+        drop(input);
+        reap_workers(&[worker, child], &[]);
+        groups.prune_fallback_groups("review", &[]);
+        assert_eq!(groups.resources("book", Some(budget())).memory_bytes, Some(1048576));
+        assert!(!groups.retired("review"));
+    }
+}
+
+#[test]
+fn one_cleanup_pass_stops_only_the_verified_family_after_its_project_move() {
+    use crate::cgroup::tests::finish_pending;
+    use std::io::{BufRead, BufReader};
+
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let program = r#"import os, signal, subprocess, sys
+split = sys.argv[1] == "split"
+read, write = os.pipe()
+worker = os.fork()
+if worker == 0:
+    signal.alarm(30)
+    if split:
+        os.setpgid(0, 0)
+    os.write(write, b"1")
+    input()
+    os.write(write, b"2")
+    input()
+    child = subprocess.Popen(["sleep", "30"])
+    print(child.pid, flush=True)
+    if input() == "fork":
+        late = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        print(late.pid, flush=True)
+        input()
+    os._exit(0)
+os.read(read, 1)
+peer = os.fork()
+if peer == 0:
+    os.setpgid(0, worker if split else 0)
+    os.write(write, b"3")
+    os.execlp("sleep", "sleep", "30")
+os.read(read, 1)
+print(worker, peer, flush=True)
+os.read(read, 1)
+"#;
+    for (split, adopted) in [(false, false), (true, false), (true, true)] {
+        let mode = if split { "split" } else { "original" };
+        let mut groups = CgroupManager::disabled();
+        groups.prepare_work("review", Some("book"), None).unwrap();
+        let mut harness = sys::spawn_harness(
+            "python3",
+            &["-I".into(), "-c".into(), program.into(), mode.into()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut output = BufReader::new(harness.stdout.take().unwrap()).lines();
+        let mut input = harness.stdin.take().unwrap();
+        let line = output.next().unwrap().unwrap();
+        let (worker, peer) = line.split_once(' ').unwrap();
+        let worker = worker.parse::<u32>().unwrap();
+        let peer = peer.parse::<u32>().unwrap();
+        let peer_fd = sys::PidFd::open(peer).unwrap();
+        let leader = harness.id();
+        groups.record_fallback_process("review", leader, sys::start_time(leader).unwrap());
+        assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+        let worker_id = (worker, sys::start_time(worker).unwrap());
+        groups.retire("review", Some(leader));
+        writeln!(input).unwrap();
+        assert!(harness.wait().unwrap().success());
+        groups.prune_fallback_groups("review", &[]);
+        writeln!(input).unwrap();
+        let child = output.next().unwrap().unwrap().parse::<u32>().unwrap();
+        let child_fd = sys::PidFd::open(child).unwrap();
+        let worker_fd = sys::PidFd::open(worker).unwrap();
+        let group = if split { worker } else { leader };
+        assert_eq!(sys::process_group(peer), Some(if split { worker } else { peer }));
+        assert_eq!(sys::process_group(child), Some(group));
+        assert_eq!(groups.thread_id_for_pid(child).as_deref(), Some("review"));
+        let snapshot = inspect_workers(&groups, "trip");
+        if adopted {
+            writeln!(input).unwrap();
+            reap_workers(&[worker], &[]);
+        }
+        let stale = (peer, sys::start_time(peer).unwrap() - 1);
+        groups
+            .command_history("review")
+            .unwrap()
+            .commands()
+            .insert(stale, worker_id);
+        assert_eq!(groups.thread_id_for_pid(peer), None);
+        let foreign = groups.pid_belongs_to_thread("review", peer, None, &[]);
+        let visible = inspect_workers(&groups, "trip");
+        let owner = groups.thread_id_for_pid(child);
+        if adopted {
+            sys::disable_child_lists_for_test();
+        } else {
+            sys::REFUSE_SIGNALS_TO.set(Some(worker));
+        }
+        let pending = {
+            let _pass = sys::cleanup_pass();
+            groups.kill_thread_group("review", &[])
+        };
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].root, if adopted { child } else { group });
+        finish_pending(&mut groups, pending);
+        if !adopted {
+            assert!(!worker_fd.has_exited());
+            writeln!(input, "fork").unwrap();
+            let late = output.next().unwrap().unwrap().parse::<u32>().unwrap();
+            let late_fd = sys::PidFd::open(late).unwrap();
+            sys::REFUSE_SIGNALS_TO.set(Some(late));
+            groups.forget_reaped_groups();
+            let next = groups.next_fallback_check().unwrap();
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            let pending = {
+                let _pass = sys::cleanup_pass();
+                groups.retry_fallback_kills(|_| Vec::new())
+            };
+            assert_eq!(pending.len(), 1);
+            finish_pending(&mut groups, pending);
+            sys::REFUSE_SIGNALS_TO.set(None);
+            reap_workers(&[worker, child], &[late, peer]);
+            groups.forget_reaped_groups();
+            let owner = groups.thread_id_for_pid(late);
+            let reserved = groups.copy_in_use("review", None, &[]);
+            let survivor = inspect_workers(&groups, "trip");
+            if let Some(next) = groups.next_fallback_check() {
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !late_fd.has_exited() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let stopped = late_fd.has_exited();
+            let _ = late_fd.terminate(true);
+            reap_workers(&[late], &[peer]);
+            assert_eq!(owner.as_deref(), Some("review"));
+            assert!(reserved && stopped);
+            assert_eq!(survivor.len(), 1, "{survivor:?}");
+            assert_eq!(survivor[0].pid, late);
+            assert_eq!(survivor[0].project.as_deref(), Some("book"));
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (!child_fd.has_exited() || !worker_fd.has_exited()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = [worker_fd.has_exited(), child_fd.has_exited(), peer_fd.has_exited()];
+        drop(input);
+        for fd in [worker_fd, child_fd] {
+            let _ = fd.terminate(true);
+        }
+        reap_workers(&[worker, child], &[peer]);
+        groups.forget_reaped_groups();
+        let released = !groups.copy_in_use("review", None, &[]) && !groups.retired("review");
+        let _ = peer_fd.terminate(true);
+        reap_workers(&[peer], &[]);
+        assert_eq!(stopped, [true, true, false], "adopted={adopted}");
+        assert!(released);
+        assert!(groups.next_fallback_check().is_none());
+        assert_eq!(owner.as_deref(), Some("review"));
+        assert!(!foreign);
+        assert_eq!(snapshot.len(), 2, "{snapshot:?}");
+        assert_eq!(visible.len(), if adopted { 1 } else { 2 }, "{visible:?}");
+        for process in snapshot.iter().chain(&visible) {
+            assert!([worker, child].contains(&process.pid));
+            assert_eq!(process.project.as_deref(), Some("book"));
+        }
+    }
+}
+
+#[test]
+fn project_budgets_keep_a_workers_existing_child_when_both_parents_exit_at_the_move() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut groups, mut harness, mut read_pid) = moved_worker(
+        r#"import os, subprocess
+worker = os.fork()
+if worker == 0:
+    os.setpgid(0, 0)
+    print(os.getpid(), flush=True)
+    child = subprocess.Popen(["sleep", "30"])
+    print(child.pid, flush=True)
+    input()
+    os._exit(0)
+os.waitpid(worker, 0)
+"#,
+    );
+    let worker = read_pid();
+    let child = read_pid();
+    let fd = sys::PidFd::open(child).unwrap();
+    assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+    groups.retire("review", Some(harness.id()));
+    writeln!(harness.stdin.as_mut().unwrap()).unwrap();
+    assert!(harness.wait().unwrap().success());
+    groups.prune_fallback_groups("review", &[]);
+    let owner = groups.thread_id_for_pid(child);
+    let reserved = groups.copy_in_use("review", None, &[]);
+    let visible = inspect_workers(&groups, "trip");
+    let _ = fd.terminate(true);
+    reap_workers(&[child], &[]);
+    groups.forget_reaped_groups();
+    assert_eq!(owner.as_deref(), Some("review"));
+    assert!(reserved);
+    assert_eq!(visible.len(), 1, "{visible:?}");
+    assert_eq!(visible[0].pid, child);
+    assert_eq!(visible[0].project.as_deref(), Some("book"));
+    assert!(!groups.copy_in_use("review", None, &[]));
+}
+
+#[test]
+fn one_cleanup_pass_direct_stop_keeps_a_moved_commands_exits_and_rechecks_its_forks() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for expired in [false, true] {
+        direct_stop_rechecks_a_late_fork(expired);
+    }
+}
+
+fn direct_stop_rechecks_a_late_fork(expired: bool) {
+    let (mut groups, mut harness, mut read_pid) = moved_worker(
+        r#"import os, signal, subprocess
+r, w = os.pipe()
+if os.fork() == 0:
+    signal.alarm(30)
+    os.setpgid(0, 0)
+    print(os.getpid(), flush=True)
+    input()
+    os.close(w)
+    input()
+    short = os.fork()
+    if short == 0:
+        os._exit(17)
+    print(short, flush=True)
+    input()
+    late = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    print(late.pid, flush=True)
+    input()
+    os._exit(0)
+os.close(w)
+os.read(r, 1)
+"#,
+    );
+    let worker = read_pid();
+    let member = sys::LiveProcess::read(worker).unwrap().member();
+    let mut input = harness.stdin.take().unwrap();
+    assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+    groups.retire("review", Some(harness.id()));
+    writeln!(input).unwrap();
+    assert!(harness.wait().unwrap().success());
+    groups.prune_fallback_groups("review", &[]);
+    writeln!(input).unwrap();
+    let short = read_pid();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while sys::process_state(short) != Some('Z') && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(sys::process_state(short), Some('Z'));
+    assert!(!groups.pid_belongs_to_thread("other", short, None, &[]));
+    let belongs = groups.pid_belongs_to_thread("review", short, None, &[]);
+    assert!(!groups.thread_child_pids("review", None, &[]).contains(&short));
+    sys::REFUSE_SIGNALS_TO.set(Some(worker));
+    assert!(groups.kill_thread_group("review", &[]).is_empty());
+    let marked = groups.ending_member("review", member);
+    let scheduled = groups.next_fallback_check().is_some();
+    if expired {
+        expire_stop_retries(&mut groups);
+    }
+    writeln!(input, "fork").unwrap();
+    let late = read_pid();
+    let late_fd = sys::PidFd::open(late).unwrap();
+    let fork = sys::LiveProcess::read(late).unwrap().member();
+    sys::REFUSE_SIGNALS_TO.set(Some(late));
+    assert!(groups.kill_thread_group("review", &[]).is_empty());
+    sys::REFUSE_SIGNALS_TO.set(None);
+    reap_workers(&[worker, short], &[late]);
+    groups.forget_reaped_groups();
+    let retried = groups.ending_member("review", fork);
+    if let Some(next) = groups.next_fallback_check() {
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !late_fd.has_exited() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stopped = late_fd.has_exited();
+    let _ = late_fd.terminate(true);
+    reap_workers(&[late], &[]);
+    groups.forget_reaped_groups();
+    assert!(belongs);
+    assert!(marked && scheduled);
+    assert!(
+        retried && stopped,
+        "expired={expired} retried={retried} stopped={stopped}"
+    );
+    assert!(groups.next_fallback_check().is_none());
+}
+
+fn expire_stop_retries(groups: &mut CgroupManager) {
+    for _ in 0..8 {
+        let Some(next) = groups.next_fallback_check() else {
+            break;
+        };
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
+    }
+    assert!(groups.next_fallback_check().is_none());
+}
+
+#[test]
+fn one_cleanup_pass_direct_stop_rechecks_the_original_group_after_a_moved_worker_forks_and_exits() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut groups, mut harness, mut read_pid) = moved_worker(
+        r#"import os, signal, subprocess
+r, w = os.pipe()
+if os.fork() == 0:
+    signal.alarm(30)
+    print(os.getpid(), flush=True)
+    input()
+    os.close(w)
+    input()
+    late = subprocess.Popen(["sleep", "30"])
+    print(late.pid, flush=True)
+    os._exit(0)
+os.close(w)
+os.read(r, 1)
+"#,
+    );
+    let worker = read_pid();
+    let group = (harness.id(), sys::start_time(harness.id()).unwrap());
+    assert_eq!(sys::process_group(worker), Some(group.0));
+    let mut input = harness.stdin.take().unwrap();
+    assert!(!groups.needs_new_group("review", Some("trip"), || worker_owner(worker)));
+    groups.retire("review", Some(group.0));
+    writeln!(input).unwrap();
+    assert!(harness.wait().unwrap().success());
+    groups.prune_fallback_groups("review", &[]);
+    assert!(groups.group_current(group).unwrap());
+    sys::REFUSE_SIGNALS_TO.set(Some(worker));
+    assert!(groups.kill_thread_group("review", &[]).is_empty());
+    assert!(groups.next_fallback_check().is_some());
+    expire_stop_retries(&mut groups);
+    assert!(groups.tracks_fallback("review", group));
+    assert!(groups.kill_thread_group("review", &[]).is_empty());
+    sys::REFUSE_SIGNALS_TO.set(None);
+    writeln!(input, "fork").unwrap();
+    let late = read_pid();
+    let fd = sys::PidFd::open(late).unwrap();
+    reap_workers(&[worker], &[late]);
+    groups.forget_reaped_groups();
+    let owner = groups.thread_id_for_pid(late);
+    let next = groups.next_fallback_check();
+    if let Some(next) = next {
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        assert!(groups.retry_fallback_kills(|_| Vec::new()).is_empty());
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !fd.has_exited() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stopped = fd.has_exited();
+    let _ = fd.terminate(true);
+    reap_workers(&[late], &[]);
+    groups.forget_reaped_groups();
+    assert_eq!(owner.as_deref(), Some("review"));
+    assert!(next.is_some() && stopped, "retry={next:?} stopped={stopped}");
+    assert!(groups.next_fallback_check().is_none());
+}
+
+#[test]
+fn a_detached_earlier_peer_is_preserved_as_unresolved_work() {
+    use std::io::{BufRead, BufReader};
+
+    let mut child = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            "import os; input(); os.setsid(); print(os.getpid(), flush=True); input()",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let process = sys::LiveProcess::read(child.id()).unwrap();
+    let identity = (process.pid, process.started);
+    let history = History {
+        earlier: HashMap::from([(
+            identity,
+            EarlierProcess {
+                group: process.group,
+                session: process.session,
+                origin: Origin::Known(Some("trip".into())),
+                role: EarlierRole::Unverified,
+            },
+        )]),
+        ..Default::default()
+    };
+    let mut groups = CgroupManager::disabled();
+    groups.groups.assign(
+        "thread",
+        Placement {
+            project: Some("book".into()),
+            history: Some(Arc::new(history)),
+        },
+    );
+    let history = groups.command_history("thread").unwrap();
+    groups.keep_survivors("thread", history, identity, &[], None, ([process], None));
+    assert!(history.unresolved().is_empty());
+    writeln!(child.stdin.as_mut().unwrap()).unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert_eq!(output.next().unwrap().unwrap(), child.id().to_string());
+    let detached = sys::LiveProcess::read(child.id()).unwrap();
+    assert_ne!(detached.session, process.session);
+    groups.keep_survivors("thread", history, identity, &[], None, ([detached], None));
+    let reserved = groups.copy_in_use("thread", None, &[]);
+    let projects: Vec<_> = groups.fallback_projects().map(|(_, id)| id.to_string()).collect();
+    writeln!(child.stdin.as_mut().unwrap()).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(reserved);
+    assert_eq!(projects, ["trip"]);
+    assert!(!groups.copy_in_use("thread", None, &[]));
+}

@@ -1251,6 +1251,10 @@ pub trait Harness {
     fn start_time(&self) -> Option<u64> {
         None
     }
+    /// The process group captured before reaping the child, if available.
+    fn group_handle(&self) -> Option<Arc<crate::sys::GroupHandle>> {
+        None
+    }
     /// Readable file descriptor that tells `poll(2)` when to call `on_readable`.
     fn stdout_fd(&self) -> Option<RawFd>;
     /// Writable file descriptor for `poll(2)` when buffered writes wait to flush.

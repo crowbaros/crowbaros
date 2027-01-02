@@ -2000,9 +2000,13 @@ impl Service {
                 .slots
                 .get(&key)
                 .is_some_and(|slot| self.slot_has_children(&key, slot))
-            || self
-                .cgroups
-                .copy_in_use(thread, self.active_process(thread), &self.active_harness_pids(None))
+            || self.earlier_work_uses_copy(thread)
+    }
+
+    fn earlier_work_uses_copy(&self, thread: &str) -> bool {
+        let _pass = crate::sys::cleanup_pass();
+        self.cgroups
+            .copy_in_use(thread, self.active_process(thread), &self.active_harness_pids(None))
             || !self
                 .cgroups
                 .groups_to_recheck(thread, &self.keep_for_retired_group(thread))
@@ -2652,7 +2656,7 @@ impl Service {
 
         if !in_cgroup && let (Some(tid), Some(pid)) = (thread_id.as_deref(), harness.pid()) {
             self.cgroups
-                .record_fallback_process(tid, pid, harness.start_time().unwrap_or(0));
+                .record_fallback_group(tid, (pid, harness.start_time().unwrap_or(0)), harness.group_handle());
         }
 
         let who = self.harness_label(&key, Some(instance_id), harness.pid());
@@ -2705,8 +2709,11 @@ impl Service {
         if let Some(pid) = slot.harness.pid()
             && (!slot.in_cgroup || !slot.harness.is_in_cgroup())
         {
-            self.cgroups
-                .record_fallback_process(tid, pid, slot.harness.start_time().unwrap_or(0));
+            self.cgroups.record_fallback_group(
+                tid,
+                (pid, slot.harness.start_time().unwrap_or(0)),
+                slot.harness.group_handle(),
+            );
         }
     }
 
@@ -2812,10 +2819,16 @@ impl Service {
         let Some((pid, started)) = harness.pid().zip(harness.start_time()) else {
             return harness.kill_tree(keep);
         };
+        let placed = placed.filter(|_| harness.is_in_cgroup());
         if self.cgroups.superseded((pid, started)) {
             return harness.finish_kill(keep);
         }
-        let placed = placed.filter(|_| harness.is_in_cgroup());
+        if placed.is_none() && started != 0 {
+            self.cgroups.remember_group((pid, started), harness.group_handle());
+            if !self.cgroups.group_current((pid, started)).unwrap_or(false) {
+                return harness.finish_kill(keep);
+            }
+        }
         if let Some(mut tree) = crate::sys::HeldTree::begin(pid, started, keep, |child| match placed {
             Some(thread) => self.cgroups.stop_target(child, Some(thread)),
             None => self.cgroups.claim_fallback(child, (pid, started)),
@@ -2853,8 +2866,20 @@ impl Service {
             }
             let keep = self.keep_for_retired_group(&stop.thread);
             let (pgid, started) = group;
-            if !crate::sys::original_group_remains(pgid, started, &keep) {
+            if self.cgroups.superseded(group) || !crate::sys::original_group_remains(pgid, started, &keep) {
                 continue;
+            }
+            match self.cgroups.group_current(group) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => {
+                    if stop.delay < Duration::from_secs(1) {
+                        stop.next = Some(began + stop.delay);
+                        stop.delay *= 2;
+                        self.harnesses.retired_stops.insert(group, stop);
+                    }
+                    continue;
+                }
             }
             let commands = crate::cgroup::has_commands(|| {
                 let mut children = crate::sys::live_of_harness(pgid, started, &keep);
@@ -2879,8 +2904,10 @@ impl Service {
         self.recheck_retired_stops(began);
         if self.cgroups.next_fallback_check().is_some_and(|at| at <= began) {
             let active = self.active_harness_pids(None);
-            self.cgroups
+            let pending = self
+                .cgroups
                 .retry_fallback_kills(|leader| self.harnesses.keep_for_kill(active.clone(), leader));
+            self.harnesses.held_kills.extend(pending);
         }
         let mut i = 0;
         while i < self.harnesses.held_kills.len() {
@@ -3013,7 +3040,7 @@ impl Service {
             let key = HarnessKey::Thread(thread.into());
             let keep = self.active_harness_pids(Some(&key));
             self.forget_thread_group_if_gone(&key, &keep);
-            if self.thread_harness(thread).is_some() && matches!(self.retired_work(thread), RetiredWork::None) {
+            if self.thread_harness(thread).is_some() && !self.earlier_work_uses_copy(thread) {
                 self.cgroups.clear_unreserved_retirement(thread);
             }
         }

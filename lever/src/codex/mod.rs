@@ -831,6 +831,10 @@ impl Harness for Codex {
     fn start_time(&self) -> Option<u64> {
         Some(self.process.started())
     }
+    fn group_handle(&self) -> Option<std::sync::Arc<crate::sys::GroupHandle>> {
+        self.process.group.clone()
+    }
+
     fn stdout_fd(&self) -> Option<RawFd> {
         Some(self.process.stdout_fd())
     }
