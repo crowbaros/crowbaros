@@ -18,7 +18,7 @@ use crowbar_protocol::lever::{
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MessageSource {
@@ -324,6 +324,30 @@ impl AssignmentEvidence {
         {
             limit.released.insert(tip.task.clone(), ReaderRelease::Transferred);
         }
+    }
+
+    pub(crate) fn linked_limits(
+        &self,
+        request: &DelegateGroup,
+        index: usize,
+    ) -> Option<(DelegateAccess, BTreeSet<String>)> {
+        let task = request.assignments[index].replaces_task.as_ref()?;
+        let mut kept = BTreeSet::new();
+        let access = self
+            .limits
+            .ordinary
+            .iter()
+            .filter_map(|(_, linked)| {
+                if linked.replacement_source() != Some(task) {
+                    return None;
+                }
+                let mut after = linked.clone();
+                self.keep_narrowest_move(&mut after, &request.replacements, &request.assignments);
+                kept.insert(after.kept?);
+                Some(after.target.access)
+            })
+            .reduce(|one, two| if one.exceeds(two) { two } else { one })?;
+        Some((access, kept))
     }
 
     pub(crate) fn keep_narrowest_move(

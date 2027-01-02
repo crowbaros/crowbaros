@@ -1,7 +1,6 @@
-use super::{AssignmentChoices, Proposed, narrower};
+use super::{AssignmentChoices, Proposed};
 use crate::service::proposed::Place;
 use crate::store::{DelegateGroup, DelegatePlan, RefusedLimit, Replacement, StandingChoice};
-use crowbar_protocol::lever::DelegateAccess;
 use std::collections::BTreeSet;
 
 pub(super) fn bind(
@@ -39,28 +38,6 @@ impl AssignmentChoices {
         }
     }
 
-    fn linked_limits(&self, request: &DelegateGroup, index: usize) -> Option<(DelegateAccess, BTreeSet<String>)> {
-        let task = request.assignments[index].replaces_task.as_ref()?;
-        let mut kept = BTreeSet::new();
-        let access = self
-            .evidence
-            .limits
-            .ordinary
-            .iter()
-            .filter_map(|(_, linked)| {
-                if linked.replacement_source() != Some(task) {
-                    return None;
-                }
-                let mut after = linked.clone();
-                self.evidence
-                    .keep_narrowest_move(&mut after, &request.replacements, &request.assignments);
-                kept.insert(after.kept?);
-                Some(after.target.access)
-            })
-            .reduce(narrower)?;
-        Some((access, kept))
-    }
-
     fn covered_by_retry(&self, request: &DelegateGroup, item: &StandingChoice, kept: &BTreeSet<String>) -> bool {
         kept.contains(&item.task)
             || item.retry.is_some() && (request.replacements.contains_key(&item.task) || self.was_replaced(&item.task))
@@ -73,10 +50,13 @@ impl AssignmentChoices {
         current: &AssignmentChoices,
     ) -> Option<RefusedLimit> {
         let choice = &request.assignments[index];
-        let moved = current.linked_limits(request, index).and_then(|(_, mut kept)| {
-            kept.remove(choice.replaces_task.as_ref()?);
-            (!kept.is_empty()).then_some(kept)
-        });
+        let moved = current
+            .evidence
+            .linked_limits(request, index)
+            .and_then(|(_, mut kept)| {
+                kept.remove(choice.replaces_task.as_ref()?);
+                (!kept.is_empty()).then_some(kept)
+            });
         let limits = self.evidence.saved.iter().filter(|item| {
             item.same_role(choice)
                 && moved
@@ -97,7 +77,7 @@ impl AssignmentChoices {
 
     fn late_limit(&self, request: &DelegateGroup, index: usize, review: &AssignmentChoices) -> Option<RefusedLimit> {
         let choice = &request.assignments[index];
-        let Some((access, kept)) = self.linked_limits(request, index) else {
+        let Some((access, kept)) = self.evidence.linked_limits(request, index) else {
             return review.refused_limit(request, index, self);
         };
         let other_limits = self.evidence.saved.iter().filter(|item| {
@@ -116,7 +96,7 @@ impl AssignmentChoices {
         for (&index, held) in &mut refusals {
             let Some(limit) = held else { continue };
             if limit.kept != limit.requested
-                && let Some((_, kept)) = self.linked_limits(request, index)
+                && let Some((_, kept)) = self.evidence.linked_limits(request, index)
             {
                 limit.exclude_linked_retries(kept);
             }

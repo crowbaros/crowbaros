@@ -762,3 +762,25 @@ fn a_standalone_retry_can_narrow_a_team_readers_limit_only_in_the_same_role() {
         }
     }
 }
+
+#[test]
+fn a_second_narrowing_on_the_same_card_accounts_for_both_moved_retries() {
+    let (mut evidence, mut request) = moving_retries();
+    let mut named = evidence.saved[0].clone();
+    named.task = "named".into();
+    named.retry = None;
+    let mut limit = RefusedLimit::narrowest(std::iter::once(&named), Some(&named.task), |_| ()).unwrap();
+    let first = evidence.saved[0].task.clone();
+    let earlier = BTreeMap::from([(first.clone(), request.replacements.remove(&first).unwrap())]);
+    evidence.keep_narrowest_move(&mut limit, &earlier, &request.assignments);
+    assert_eq!(limit.kept.as_deref(), Some("retry-0"));
+    evidence.limits.ordinary.push(("refusal".into(), limit));
+    request.assignments[0].replaces_task = Some(named.task.clone());
+    evidence.saved.push(named);
+    let (access, kept) = evidence.linked_limits(&request, 0).unwrap();
+    assert_eq!(access, DelegateAccess::FilesOnly);
+    assert!(kept.contains("retry-1"));
+    assert!(kept.contains("retry-0"));
+    request.assignments[0].model = "other".into();
+    assert!(evidence.linked_limits(&request, 0).is_none());
+}
