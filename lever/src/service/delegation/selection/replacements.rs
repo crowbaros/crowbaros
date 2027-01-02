@@ -33,6 +33,25 @@ pub(super) fn bind(
 }
 
 impl AssignmentChoices {
+    fn linked_limit(&self, request: &DelegateGroup, index: usize) -> Option<(&RefusedLimit, String)> {
+        let task = request.assignments[index].replaces_task.as_ref()?;
+        let (_, linked) = self
+            .evidence
+            .limits
+            .ordinary
+            .iter()
+            .find(|(_, limit)| limit.replacement_source() == Some(task))?;
+        let mut after = linked.clone();
+        self.evidence
+            .keep_narrowest_move(&mut after, &request.replacements, &request.assignments);
+        Some((linked, after.kept?))
+    }
+
+    fn covered_by_retry(&self, request: &DelegateGroup, item: &StandingChoice, kept: &str) -> bool {
+        item.task == kept
+            || item.retry.is_some() && (request.replacements.contains_key(&item.task) || self.was_replaced(&item.task))
+    }
+
     fn refused_limit(
         &self,
         request: &DelegateGroup,
@@ -40,8 +59,15 @@ impl AssignmentChoices {
         current: &AssignmentChoices,
     ) -> Option<RefusedLimit> {
         let choice = &request.assignments[index];
+        let moved = current
+            .linked_limit(request, index)
+            .map(|(_, kept)| kept)
+            .filter(|kept| Some(kept) != choice.replaces_task.as_ref());
         let limits = self.evidence.saved.iter().filter(|item| {
             item.same_role(choice)
+                && moved
+                    .as_ref()
+                    .is_none_or(|kept| !current.covered_by_retry(request, item, kept))
                 && request
                     .replacements
                     .get(&item.task)
@@ -57,19 +83,11 @@ impl AssignmentChoices {
 
     fn late_limit(&self, request: &DelegateGroup, index: usize, review: &AssignmentChoices) -> Option<RefusedLimit> {
         let choice = &request.assignments[index];
-        let linked = choice.replaces_task.as_ref().and_then(|task| {
-            self.evidence
-                .limits
-                .ordinary
-                .iter()
-                .find(|(_, limit)| limit.replacement_source() == Some(task))
-        });
-        let Some((_, linked)) = linked else {
+        let Some((linked, kept)) = self.linked_limit(request, index) else {
             return review.refused_limit(request, index, self);
         };
         let other_limits = self.evidence.saved.iter().filter(|item| {
-            linked.kept.as_ref() != Some(&item.task)
-                && (!item.replaced || item.retry.is_none())
+            !self.covered_by_retry(request, item, &kept)
                 && (item.replaced
                     || request.replaces.contains(&item.task)
                     || linked.target.access.exceeds(item.target.access))
