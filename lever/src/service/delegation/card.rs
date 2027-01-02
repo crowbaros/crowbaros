@@ -266,7 +266,7 @@ impl Service {
                     source.parent_turn,
                     source.task
                 );
-            } else if !selection.evidence.saved.is_empty() {
+            } else if request.assignments.iter().any(|item| item.replaces_task.is_some()) {
                 text.push_str("New work\n");
             }
             if let Some(role) = request.role(choice) {
