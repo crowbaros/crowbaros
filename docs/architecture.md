@@ -3788,8 +3788,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   still stands, keep the released task IDs with it so replacing the
   next reader cannot restore a cleared limit. Record which readers
   transferred their limit. A reader passed over when choosing a
-  new source can still limit a later refusal. A refusal for its own
-  named task transfers no other reader’s limit. Retrying with the
+  new source can still limit a later refusal. A move approved beside
+  a refusal transfers its limit to the identical reader that stays.
+  A separate move leaves the two limits independent. Retrying with the
   same access, even as one member of a team, does not restore it.
   A retry whose access narrowed after the refusal keeps that grant
   when it moves. Send again can reopen that retry without breaking

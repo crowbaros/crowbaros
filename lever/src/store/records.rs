@@ -310,7 +310,7 @@ impl AssignmentEvidence {
         let Some(kept) = limit.kept.as_deref().and_then(|task| self.limit_source(task)) else {
             return;
         };
-        if kept.replaced {
+        if kept.replaced || limit.kept == limit.requested {
             return;
         }
         let transferred = |task: &String| {

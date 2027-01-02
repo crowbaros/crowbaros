@@ -100,9 +100,6 @@ impl AssignmentChoices {
             return false;
         }
         for limit in request.unapproved.values_mut().flatten() {
-            if limit.kept == limit.requested {
-                continue;
-            }
             self.evidence.keep_displaced_reader(limit);
             for item in &self.evidence.saved {
                 if !item.replaced
