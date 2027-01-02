@@ -219,3 +219,38 @@ fn a_saved_refusal_keeps_the_narrowed_retry_of_its_reader() {
         check_reader_limit(&work, &held, task["task"].as_str().unwrap());
     }
 }
+
+#[test]
+fn recalculating_a_saved_limit_prefers_the_reader_still_in_place_after_approval() {
+    for has_role in [true, false] {
+        for moved in [1, 2] {
+            let mut work = failed_readers(
+                has_role,
+                ["files-only", "commands-with-scratch", "commands-with-scratch"],
+            );
+            let held = refuse_reader(&mut work, has_role, None, false);
+            let writer = replacing(&work, 0, 0, as_reviewer(asking::asks("opencode", "parent"), has_role));
+            let other = replacing(
+                &work,
+                0,
+                moved,
+                named(asking::asks("opencode", "files-only"), "researcher"),
+            );
+            approve_choices(&mut work, "move-one", &[writer, other], None);
+            let last = 3 - moved;
+            let expected = replacing(&work, 0, last, asking::assign("opencode"));
+            let source = work.text(
+                "SELECT value->>'$.kept' FROM meta WHERE key='message_member:'||?1",
+                &held,
+            );
+            replace_with_writer(&mut work, has_role, 0, last);
+            finish_report(&mut work, 2);
+            check_default(&mut work, has_role, "parent");
+            assert_eq!(source, expected["replaces_task"]);
+            assert_eq!(
+                work.text("SELECT CAST(replaced_turn AS TEXT) FROM tasks WHERE id=?1", &held),
+                "2"
+            );
+        }
+    }
+}

@@ -223,13 +223,19 @@ impl RefusedLimit {
     pub(crate) fn narrowest<'a>(
         choices: impl Iterator<Item = &'a StandingChoice>,
         requested: Option<&String>,
+        replacing: impl Fn(&String) -> bool,
     ) -> Option<Self> {
         let source = choices
             .filter(|item| {
                 !item.system_copy && item.remote.is_none() && !item.replaced_in_place() && item.target.access.limited()
             })
             .reduce(|best, item| {
-                let prefer = |choice: &StandingChoice| (choice.replaced, Some(&choice.task) != requested);
+                let prefer = |choice: &StandingChoice| {
+                    (
+                        choice.replaced || replacing(&choice.task),
+                        Some(&choice.task) != requested,
+                    )
+                };
                 if best.target.access.exceeds(item.target.access)
                     || best.target.access == item.target.access && prefer(item) < prefer(best)
                 {
@@ -266,20 +272,22 @@ impl AssignmentEvidence {
     pub(crate) fn surviving_limit(
         &self,
         limit: &RefusedLimit,
-        in_place: impl Fn(&String) -> bool,
+        replacement_in_place: impl Fn(&String) -> Option<bool>,
     ) -> Option<RefusedLimit> {
         let kept = self.saved.iter().find(|item| Some(&item.task) == limit.kept.as_ref())?;
-        if !in_place(&kept.task) || limit.kept == limit.requested {
+        if replacement_in_place(&kept.task) != Some(true) || limit.kept == limit.requested {
             return None;
         }
         let displaced = limit.requested.as_ref().and_then(|id| self.limits.displaced.get(id));
         let remaining = self.saved.iter().chain(displaced).filter(|item| {
-            !in_place(&item.task)
+            replacement_in_place(&item.task) != Some(true)
                 && item.same_target(kept)
                 && item.role() == kept.role()
                 && (!item.replaced || item.retry.is_none() && item.target != kept.target)
         });
-        RefusedLimit::narrowest(remaining, limit.requested.as_ref())
+        RefusedLimit::narrowest(remaining, limit.requested.as_ref(), |id| {
+            replacement_in_place(id).is_some()
+        })
     }
 
     pub(crate) fn retry_chain(&self, task: &str) -> Vec<&StandingChoice> {

@@ -53,9 +53,7 @@ impl DelegateGroup {
                 if let Some(kept) = &limit.kept
                     && let Some(&(index, true)) = replaced.get(kept)
                 {
-                    if let Some(remaining) =
-                        facts.surviving_limit(limit, |id| replaced.get(id).is_some_and(|entry| entry.1))
-                    {
+                    if let Some(remaining) = facts.surviving_limit(limit, |id| replaced.get(id).map(|entry| entry.1)) {
                         if !self
                             .reassigned_limits
                             .iter()

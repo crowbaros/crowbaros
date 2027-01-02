@@ -37,7 +37,9 @@ impl AssignmentChoices {
                     .get(&item.task)
                     .is_none_or(|next| !item.same_role(&request.assignments[next.index]))
         });
-        RefusedLimit::narrowest(limits, choice.replaces_task.as_ref())
+        RefusedLimit::narrowest(limits, choice.replaces_task.as_ref(), |id| {
+            request.replacements.contains_key(id)
+        })
     }
 
     fn late_limit(&self, request: &DelegateGroup, index: usize, review: &AssignmentChoices) -> Option<RefusedLimit> {
@@ -57,7 +59,9 @@ impl AssignmentChoices {
                 && item.same_role(choice)
                 && request.replacements.get(&item.task).is_none_or(|next| !next.in_place)
         });
-        RefusedLimit::narrowest(displaced, choice.replaces_task.as_ref())
+        RefusedLimit::narrowest(displaced, choice.replaces_task.as_ref(), |id| {
+            request.replacements.contains_key(id)
+        })
     }
 
     pub(in crate::service::delegation) fn admit_replacements(
@@ -84,10 +88,7 @@ impl AssignmentChoices {
         }
         for (task, limit) in &self.evidence.limits.ordinary {
             if let Some(remaining) = self.evidence.surviving_limit(limit, |id| {
-                request
-                    .replacements
-                    .get(id)
-                    .is_some_and(|replacement| replacement.in_place)
+                request.replacements.get(id).map(|replacement| replacement.in_place)
             }) {
                 request.replaces.retain(|id| id != task);
                 request.replacements.remove(task);

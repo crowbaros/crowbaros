@@ -80,14 +80,15 @@ impl AssignmentChoices {
         if seen == current {
             return true;
         }
-        let retired = |task: &String| {
+        let replacement_in_place = |task: &String| {
             self.evidence
                 .saved
                 .iter()
-                .any(|item| &item.task == task && item.replaced_in_place())
+                .find(|item| &item.task == task && item.replaced)
+                .map(StandingChoice::replaced_in_place)
         };
         seen.kept.as_ref().is_some_and(|task| self.same_grant(review, task))
-            && review.evidence.surviving_limit(seen, retired).as_ref() == Some(current)
+            && review.evidence.surviving_limit(seen, replacement_in_place).as_ref() == Some(current)
     }
 
     fn kept_choice(&self, limit: &RefusedLimit, replaces: &[String]) -> Option<&StandingChoice> {
