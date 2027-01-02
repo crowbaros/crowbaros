@@ -115,6 +115,7 @@ fn a_fresh_refusal_beside_a_writer_cannot_restore_an_already_transferred_limit()
 #[derive(Clone, Copy)]
 enum OtherReader {
     Replaced,
+    StricterReplaced,
     Moved,
     Standing,
     Absent,
@@ -126,6 +127,11 @@ enum OtherReader {
 #[test]
 fn a_moved_retry_narrowed_after_a_fresh_refusal_keeps_its_limit_across_reports() {
     check_narrowed_retry(OtherReader::Replaced);
+}
+
+#[test]
+fn a_wider_readers_narrowed_retry_still_limits_work_after_a_stricter_reader_is_replaced() {
+    check_narrowed_retry(OtherReader::StricterReplaced);
 }
 
 #[test]
@@ -161,18 +167,19 @@ fn check_narrowed_retry(other_reader: OtherReader) {
         OtherReader::Absent => &[(0, true)],
         OtherReader::Standing => &[(0, true), (1, true)],
         NamedWriterFirst => &[(0, false), (1, false)],
-        NamedWriterLast | NamedMoved | OtherReader::Moved | OtherReader::Replaced => {
+        NamedWriterLast | NamedMoved | OtherReader::Moved | OtherReader::Replaced | OtherReader::StricterReplaced => {
             &[(0, false), (0, true), (1, true), (1, false)]
         }
     };
     for has_role in [true, false] {
         for &(source, between) in cases {
-            let other_access = if matches!(other_reader, OtherReader::Absent) {
-                "parent"
-            } else {
-                "commands-with-scratch"
+            let mut grants = ["commands-with-scratch", "commands-with-scratch", "parent"];
+            grants[1 - source] = match other_reader {
+                OtherReader::Absent => "parent",
+                OtherReader::StricterReplaced => "commands",
+                _ => "commands-with-scratch",
             };
-            let mut work = failed_readers(has_role, ["commands-with-scratch", other_access, "parent"]);
+            let mut work = failed_readers(has_role, grants);
             let original =
                 matches!(other_reader, NamedMoved | NamedWriterFirst | NamedWriterLast).then_some(1 - source);
             let held = refuse_reader(&mut work, has_role, original, false);
@@ -213,7 +220,9 @@ fn check_narrowed_retry(other_reader: OtherReader) {
                 finish_report(&mut work, turn);
             }
             match other_reader {
-                OtherReader::Replaced | NamedWriterLast => give_writer(&mut work, "last-writer", second),
+                OtherReader::Replaced | OtherReader::StricterReplaced | NamedWriterLast => {
+                    give_writer(&mut work, "last-writer", second)
+                }
                 OtherReader::Moved | NamedMoved => {
                     let mut moved = named(asking::assign("fake"), "researcher");
                     moved["replaces_task"] = second;
