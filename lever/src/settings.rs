@@ -1851,7 +1851,7 @@ mod tests {
             ),
             (
                 original.replace(r#""maximum":"#, r#""maximum":100, "maximum":"#),
-                "invalid",
+                r#"only one field, found an extra "maximum""#,
             ),
             (format!("{original}{{}}"), "JSON"),
         ] {
@@ -1953,19 +1953,28 @@ mod tests {
     }
 
     #[test]
-    fn a_non_text_tag_names_the_setting_to_repair() {
+    fn a_bad_mode_or_transport_names_the_setting_and_its_line() {
         use serde_json::json;
 
         let mut server = serde_json::to_value(shared_server()).unwrap();
         server["setup"]["target"]["transport"] = json!(null);
+        let mut misspelled = server.clone();
+        misspelled["setup"]["target"]["transport"] = json!("htp");
         for (key, value, expected) in [
             ("capabilities", json!({"image_generation":{"mode":0}}), "mode"),
+            ("capabilities", json!({"image_generation":{"mode":"automatic"}}), "mode"),
             (
                 "project_capabilities",
                 json!([{"folder":"/work","image_generation":{"mode":false}}]),
                 "mode",
             ),
+            (
+                "project_capabilities",
+                json!([{"folder":"/work","image_generation":{"mode":"of"}}]),
+                "mode",
+            ),
             ("mcp_servers", json!([server]), "transport"),
+            ("mcp_servers", json!([misspelled]), "transport"),
         ] {
             let mut file = json!({"version": SETTINGS_VERSION});
             file[key] = value;

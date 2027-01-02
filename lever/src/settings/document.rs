@@ -120,8 +120,15 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Choice<V> {
         self.0.visit_enum(value.into_deserializer())
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {
-        self.0.visit_enum(MapAccessDeserializer::new(map))
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<V::Value, A::Error> {
+        let choice = self.0.visit_enum(MapAccessDeserializer::new(&mut map))?;
+        if let Some(extra) = map.next_key::<String>()? {
+            return Err(A::Error::custom(format_args!(
+                "expected only one field, found an extra {:?}",
+                short_key(&extra)
+            )));
+        }
+        Ok(choice)
     }
 }
 
@@ -186,11 +193,31 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for Fields<A> {
         let Some(tag) = tag.take() else {
             return self.map.next_value_seed(seed);
         };
-        let value = self
-            .map
-            .next_value::<String>()
-            .map_err(|error| A::Error::custom(format_args!("In {tag}, {error}")))?;
-        seed.deserialize(value.into_deserializer())
+        self.map
+            .next_value_seed(Tag(seed))
+            .map_err(|error| A::Error::custom(format_args!("In {tag}, {error}")))
+    }
+}
+
+struct Tag<T>(T);
+
+impl<'de, T: DeserializeSeed<'de>> DeserializeSeed<'de> for Tag<T> {
+    type Value = T::Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'de, T: DeserializeSeed<'de>> Visitor<'de> for Tag<T> {
+    type Value = T::Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<T::Value, E> {
+        self.0.deserialize(value.into_deserializer())
     }
 }
 
