@@ -107,13 +107,12 @@ impl AssignmentChoices {
                     && item.target == limit.target
                     && let Some(Replacement { index, in_place: false }) = request.replacements.get(&item.task)
                 {
-                    self.evidence.transfer_reader_limit(
-                        limit,
-                        item,
-                        request.assignments[*index].replaces_task.as_deref(),
-                    );
+                    self.evidence
+                        .release_reader(limit, item, request.assignments[*index].replaces_task.as_deref());
                 }
             }
+            self.evidence
+                .keep_narrowest_move(limit, &request.replacements, &request.assignments);
         }
         for (task, limit) in &self.evidence.limits.ordinary {
             if let Some(remaining) = self.evidence.surviving_limit(limit, |id| {
@@ -122,22 +121,25 @@ impl AssignmentChoices {
                 request.replaces.retain(|id| id != task);
                 request.replacements.remove(task);
                 request.reassigned_limits.push((task.clone(), remaining));
-            } else if let Some(source) = self.kept_choice(limit, &request.replaces)
+                continue;
+            }
+            if request.replacements.contains_key(task) {
+                continue;
+            }
+            let mut moved = limit.clone();
+            if let Some(source) = self.kept_choice(limit, &request.replaces)
                 && !source.replaced
                 && let Some(Replacement { index, in_place: false }) = request.replacements.get(&source.task)
+                && let Some(reader) = self.remaining_reader(source, &request.replaces)
             {
-                let mut moved = limit.clone();
-                if let Some(reader) = self.remaining_reader(source, &request.replaces) {
-                    moved.kept = Some(reader.task.clone());
-                }
-                self.evidence.transfer_reader_limit(
-                    &mut moved,
-                    source,
-                    request.assignments[*index].replaces_task.as_deref(),
-                );
-                if moved.kept != limit.kept {
-                    request.reassigned_limits.push((task.clone(), moved));
-                }
+                moved.kept = Some(reader.task.clone());
+                self.evidence
+                    .release_reader(&mut moved, source, request.assignments[*index].replaces_task.as_deref());
+            }
+            self.evidence
+                .keep_narrowest_move(&mut moved, &request.replacements, &request.assignments);
+            if moved.kept != limit.kept {
+                request.reassigned_limits.push((task.clone(), moved));
             }
         }
         request

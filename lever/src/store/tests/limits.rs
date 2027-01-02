@@ -625,3 +625,35 @@ fn a_refused_limit_requires_the_original_grant_of_its_source() {
         }
     }
 }
+
+#[test]
+fn moving_two_retries_keeps_the_narrower_grant_in_either_order() {
+    let store = store_in_temp("narrow-moves");
+    let ids = failed_members(&store);
+    let mut evidence = store.assignment_evidence("parent", 1, 1).unwrap();
+    let mut request = retry_members(&store, &ids);
+    for (index, access) in [DelegateAccess::Commands, DelegateAccess::FilesOnly]
+        .into_iter()
+        .enumerate()
+    {
+        let source = &mut evidence.saved[index];
+        source.target.access = DelegateAccess::CommandsWithScratch;
+        let mut retry = source.clone();
+        retry.target.access = access;
+        retry.task = format!("retry-{index}");
+        source.retry = Some(retry.task.clone());
+        request.assignments[index].replaces_task = Some(retry.task.clone());
+        request
+            .replacements
+            .insert(source.task.clone(), Replacement { index, in_place: false });
+        evidence.saved.push(retry);
+    }
+    for _ in 0..2 {
+        let mut limit = RefusedLimit::narrowest(evidence.saved[..2].iter(), None, |_| (false, false)).unwrap();
+        evidence.keep_narrowest_move(&mut limit, &request.replacements, &request.assignments);
+        assert_eq!(limit.target.access, DelegateAccess::FilesOnly);
+        assert_eq!(limit.kept.as_deref(), Some("retry-1"));
+        evidence.saved.swap(0, 1);
+    }
+    discard(store);
+}

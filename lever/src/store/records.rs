@@ -296,24 +296,43 @@ impl AssignmentEvidence {
         })
     }
 
-    pub(crate) fn transfer_reader_limit(
+    pub(crate) fn release_reader(&self, limit: &mut RefusedLimit, source: &StandingChoice, latest: Option<&str>) {
+        limit.released.insert(source.task.clone(), ReaderRelease::Transferred);
+        if let Some(tip) = latest.and_then(|task| self.limit_source(task))
+            && tip.target.access == source.target.access
+            && tip.same_target(source)
+        {
+            limit.released.insert(tip.task.clone(), ReaderRelease::Transferred);
+        }
+    }
+
+    pub(crate) fn keep_narrowest_move(
         &self,
         limit: &mut RefusedLimit,
-        source: &StandingChoice,
-        latest: Option<&str>,
+        replacements: &BTreeMap<String, Replacement>,
+        assignments: &[Assignment],
     ) {
-        limit.released.insert(source.task.clone(), ReaderRelease::Transferred);
-        let Some(tip) = latest
-            .and_then(|task| self.limit_source(task))
-            .filter(|tip| tip.same_target(source))
-        else {
-            return;
-        };
-        if tip.target.access == source.target.access {
-            limit.released.insert(tip.task.clone(), ReaderRelease::Transferred);
-        } else if source.target.access.exceeds(tip.target.access) {
-            limit.kept = Some(tip.task.clone());
-            limit.target.clone_from(&tip.target);
+        let moved = self
+            .saved
+            .iter()
+            .filter(|item| !item.replaced && item.target == limit.target);
+        let retries = moved.filter_map(|source| {
+            let next = replacements.get(&source.task)?;
+            if next.in_place {
+                return None;
+            }
+            let tip = self.limit_source(assignments[next.index].replaces_task.as_deref()?)?;
+            (tip.same_target(source) && source.target.access.exceeds(tip.target.access)).then_some(tip)
+        });
+        if let Some(narrowest) = retries.reduce(|one, two| {
+            if one.target.access.exceeds(two.target.access) {
+                two
+            } else {
+                one
+            }
+        }) {
+            limit.kept = Some(narrowest.task.clone());
+            limit.target.clone_from(&narrowest.target);
         }
     }
 
