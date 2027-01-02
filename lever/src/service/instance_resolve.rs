@@ -153,7 +153,6 @@ impl Service {
             titles: settings.titles.clone(),
             delegation: settings.delegation.clone(),
             project_delegation: settings.project_delegation.clone(),
-            copy_retention: self.copy_retention(),
             settings_path: self.instances.settings_path(),
             settings_error: self.instances.settings_error().map(str::to_string),
         }
@@ -183,13 +182,6 @@ impl Service {
 
     pub(super) fn project_budgets(&self) -> Option<&crowbar_protocol::lever::ProjectBudgets> {
         self.instances.project_budgets()
-    }
-
-    pub(super) fn copy_retention(&self) -> crowbar_protocol::lever::CopyRetention {
-        if self.instances.settings_error().is_some() {
-            return crowbar_protocol::lever::CopyRetention::Forever;
-        }
-        self.instances.settings().copy_retention
     }
 
     pub(super) fn delegation_settings(&self) -> Option<&DelegationSettings> {

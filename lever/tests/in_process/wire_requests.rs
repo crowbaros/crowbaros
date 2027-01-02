@@ -139,7 +139,6 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::CopyStorage
-        | ClientRequest::SetCopyRetention(_)
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::McpServers
@@ -817,10 +816,6 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             projects: vec![],
         },
         ClientRequest::CopyStorage,
-        ClientRequest::SetCopyRetention(crowbar_protocol::lever::SetCopyRetention {
-            expected: Default::default(),
-            retention: crowbar_protocol::lever::CopyRetention::SevenDays,
-        }),
         ClientRequest::SetDelegation {
             expected: Default::default(),
             delegation: Default::default(),
@@ -982,7 +977,6 @@ fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_manage_the_agents
     let (_dir, mut service, mut log) = fixture();
     for request in [
         json!({"op":"copy-storage"}),
-        json!({"op":"set-copy-retention","expected":"forever","retention":"one-day"}),
         json!({"op":"fleet","action":"list"}),
         json!({"op":"linked-project","action":"links"}),
         json!({"op":"fleet","action":"offer","name":"Other","listen":"127.0.0.1:0"}),
