@@ -3,6 +3,7 @@ use super::{
     instance_unavailable, store_failed,
 };
 use crate::harness::PromptAttachments;
+use crate::service::record::InputSource;
 use crate::service::secrets::PendingInput;
 use crate::service::thread_access;
 use crowbar_protocol::lever::SecretRequest;
@@ -130,7 +131,11 @@ impl Service {
                 StartFolder::Ready(folder) => folder,
             };
             if steering {
-                self.steer_private_input(&input, log);
+                match self.recorded().input_source(thread, input.origin.turn) {
+                    Ok(InputSource::Assigned(_) | InputSource::Personal) => self.steer_private_input(&input, log),
+                    Ok(InputSource::Withdrawn) => events.extend(self.undelivered_input(&input, log)),
+                    Err(error) => store_failed(log, &error),
+                }
                 continue;
             }
             let message = format!("Private input provided for turn {}.", input.origin.turn);

@@ -211,7 +211,7 @@ fn private_follow_up(delivery: PrivateDelivery) {
     }
     open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
     if matches!(delivery, PrivateDelivery::PromotedDuringCheck) {
-        promote_during_folder_check(&mut plan);
+        promote_during_folder_check(&mut plan, &middle);
     }
     let sent = plan.working.prompt_in(&middle, 2).is_some();
     assert_eq!(
@@ -294,6 +294,37 @@ fn an_earlier_private_card_survives_a_later_crash() {
             .count(),
         1
     );
+}
+
+#[test]
+fn a_submitted_input_cannot_steer_an_assignment_after_its_parent_leaves_the_project() {
+    for revoke in [false, true] {
+        let mut plan = limited(&[assign("fake")]);
+        let child = plan.child(0).unwrap();
+        plan.working.opens(&child, 1, MODEL);
+        let card = deferred_input(&mut plan, &child);
+        let _runtime = submit_input(&mut plan.working.pair, &child, &card);
+        if revoke {
+            clear_project(&plan);
+            plan.until("the withdrawn assignment cannot receive the input", |p| {
+                p.working.pair.count("requests WHERE answer='undelivered'") == 1
+            });
+        }
+        plan.rest();
+        assert_eq!(plan.working.turn_state(&child, 1), "working");
+        assert_eq!(
+            plan.working
+                .pair
+                .harness
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, RecordedCall::Steer { thread_id, .. } if thread_id == &child))
+                .count(),
+            usize::from(!revoke),
+            "revoke={revoke}"
+        );
+        assert_eq!(follow_up_prompts(&plan, &child), 0);
+    }
 }
 
 #[test]
