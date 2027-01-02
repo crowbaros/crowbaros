@@ -24,7 +24,6 @@ pub(super) struct Comparison {
     choices: Option<String>,
     files: Vec<File>,
     record_edits: bool,
-    revisions: BTreeMap<String, String>,
     incomplete: BTreeSet<String>,
     destination_head: String,
     heads: Vec<String>,
@@ -74,7 +73,6 @@ pub(super) struct Selection {
     pub(super) preview: IntegrationPreview,
     pub(super) selected: Vec<CopyChange>,
     pub(super) copy_edits: BTreeMap<String, CopyEdits>,
-    pub(super) revisions: BTreeMap<String, String>,
     pub(super) wanted: Vec<Wanted>,
     pub(super) expected: BTreeMap<String, Version>,
     reads: Vec<(usize, String, Version)>,
@@ -92,7 +90,7 @@ fn source_incomplete(current: &history::Snapshot, missing: &BTreeSet<PathBuf>, p
         || partial
 }
 
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct CopyEdits {
     pub(super) contributed: BTreeSet<String>,
     pub(super) remaining: BTreeSet<String>,
@@ -118,48 +116,6 @@ fn entries(current: &history::Snapshot) -> BTreeMap<String, Entry> {
             ))
         })
         .collect()
-}
-
-fn complete_revision(
-    copy: &ProjectCopy,
-    start: &str,
-    branch: &str,
-    current: &history::Snapshot,
-    now: &BTreeMap<String, Entry>,
-) -> Option<String> {
-    (current.covers_project() && current.files.len() == now.len())
-        .then(|| fingerprint((copy, start, branch, now, &current.groups, &current.folders)))
-}
-
-pub(super) fn matches_start(book: &Book, copy: &ProjectCopy, start: &str) -> Result<bool> {
-    let Some(saved) = book.point(&start_id(copy))? else {
-        return Ok(false);
-    };
-    Ok(saved.scope == scope(&copy.working)
-        && saved.at == copy.created_at
-        && saved.parent.is_none()
-        && !saved.ended
-        && !saved.staged
-        && !saved.partial
-        && !saved.stopped
-        && saved.missing.is_empty()
-        && fingerprint((&saved.id, book.starting(&saved.id)?)) == start)
-}
-
-pub(super) fn matches_application(
-    copy: &ProjectCopy,
-    registered: &[String],
-    start: &str,
-    revision: &str,
-) -> Result<bool> {
-    let working = scope(&copy.working);
-    copies::verify_launch(copy)?;
-    let branch = head(&copy.working)?;
-    let current = history::capture(&working, registered, LOOK_LIMITS);
-    Ok(
-        complete_revision(copy, start, &branch, &current, &entries(&current)).as_deref() == Some(revision)
-            && head(&copy.working)? == branch,
-    )
 }
 
 pub(super) fn head(folder: &CopyFolder) -> Result<String> {
@@ -323,8 +279,7 @@ impl Comparison {
                 other_acts: 0,
             },
             heads: Vec::new(),
-            record_edits: matches!(job.action, IntegrationAction::Apply { .. }),
-            revisions: BTreeMap::new(),
+            record_edits: plan.goal.is_some() && matches!(job.action, IntegrationAction::Apply { .. }),
             incomplete: BTreeSet::new(),
             destination_head: head(destination)?,
             files: Vec::new(),
@@ -376,15 +331,6 @@ impl Comparison {
         let earlier = book.starting(&saved.id)?;
         let now = entries(&current);
         let start = fingerprint((&saved.id, &earlier));
-        if self.record_edits
-            && basis.is_none()
-            && saved.missing.is_empty()
-            && !saved.partial
-            && !saved.stopped
-            && let Some(revision) = complete_revision(copy, &start, &branch, &current, &now)
-        {
-            self.revisions.insert(copy.id.clone(), revision);
-        }
         let revision = fingerprint((
             &start,
             &branch,
@@ -725,7 +671,6 @@ impl Comparison {
             preview: shown,
             selected,
             copy_edits,
-            revisions: self.revisions,
             wanted,
             expected: stamps.into_iter().map(|(path, now, _)| (path.clone(), now)).collect(),
             reads,
