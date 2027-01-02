@@ -661,12 +661,12 @@ impl Service {
     }
 
     pub(super) fn admit_assignment(
-        &self,
+        &mut self,
         request: &DelegateGroup,
         arguments: &serde_json::Value,
     ) -> Result<ThreadMeta, RequestOutcome> {
         let parent = self.admit_group(request, false)?;
-        if !super::requests::task_scope(self.turns.secrets(), &request.thread, arguments) {
+        if !super::requests::task_scope(self.secret_files(), &request.thread, arguments) {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
                 "Keep private input and shares out of assignments.",
