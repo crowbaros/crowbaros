@@ -746,6 +746,12 @@ fn a_later_parent_stop_withdraws_only_the_unsent_member_of_an_older_pair() {
     assert_eq!(withdrawn.contact, 0);
     assert_eq!(withdrawn.summary.status(), Some(State::Stopped));
     assert!(withdrawn.stopped && withdrawn.ended);
+    let activity = store.activity_paired().unwrap();
+    assert_eq!(activity.len(), 1);
+    let (parent, member) = &activity[0];
+    assert_eq!(parent, "parent");
+    assert_eq!(member.task, running.id.task);
+    assert!(member.contacted && !member.stopping);
     let group = &running.id.group;
     let stop = store.group_to_stop("parent", group, true).unwrap().unwrap();
     store.stop_group(&stop, 14).unwrap();
@@ -781,6 +787,7 @@ fn a_suppressed_paired_group_loses_stop_when_only_independent_work_remains() {
                 .unwrap()
                 .unwrap();
             let attached = index + 1 < peers.len();
+            assert_eq!(store.activity_paired().unwrap().len(), peers.len() - index - 1);
             for by_person in [true, false] {
                 assert_eq!(
                     store.group_to_stop("parent", &group, by_person).unwrap().is_some(),

@@ -1276,7 +1276,7 @@ fn a_protected_question_stays_on_the_destination_and_the_parent_can_still_stop_w
     assert_eq!(owner.tasks()[0]["state"], "stopped");
 }
 
-fn activity(machine: &mut Machine, query: Value) -> Value {
+pub(super) fn activity(machine: &mut Machine, query: Value) -> Value {
     let reply = call(
         &mut machine.person,
         json!({"op":"inspect-activity","request":7,"query":query}),

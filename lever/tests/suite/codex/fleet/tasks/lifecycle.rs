@@ -737,6 +737,12 @@ fn a_suppressed_paired_group_refreshes_every_row_after_the_last_worker_becomes_i
     assert_eq!(call(&mut origin.person, stop)["reply"], "ok");
     let before = origin.tasks();
     assert!(before.iter().all(|row| row["group_work_pending"] == true), "{before:?}");
+    let preview = json!({"action":"preview","thread":origin.thread});
+    let report = handoffs::activity(&mut origin, preview);
+    let paired = &report["targets"][0]["paired"];
+    assert_eq!(paired.as_array().map(Vec::len), Some(1), "{report}");
+    assert_eq!(paired[0]["task"], tasks[0]);
+    assert_eq!(paired[0]["contacted"], true);
     let mut watcher = handshake(&origin.lever.person);
     watcher.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
     resume(&mut watcher, &origin.thread);
@@ -747,6 +753,8 @@ fn a_suppressed_paired_group_refreshes_every_row_after_the_last_worker_becomes_i
     let after = origin.tasks();
     assert_eq!(after.len(), tasks.len());
     assert!(after.iter().all(|row| row["group_work_pending"] != true), "{after:?}");
+    let stale = json!({"action":"stop","thread":origin.thread,"preview":report["preview"]});
+    assert_eq!(handoffs::activity(&mut origin, stale)["view"], "unavailable");
     let mut pending = after;
     read_until(&mut watcher, |event| {
         if event["event"] == "task" {
