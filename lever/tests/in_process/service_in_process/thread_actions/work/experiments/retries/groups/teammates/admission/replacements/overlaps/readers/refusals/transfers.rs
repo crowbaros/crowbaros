@@ -118,6 +118,9 @@ enum OtherReader {
     Moved,
     Standing,
     Absent,
+    NamedWriterFirst,
+    NamedWriterLast,
+    NamedMoved,
 }
 
 #[test]
@@ -140,11 +143,27 @@ fn a_narrowed_retry_still_limits_work_without_a_twin() {
     check_narrowed_retry(OtherReader::Absent);
 }
 
+#[test]
+fn replacing_a_named_reader_ends_its_refusal_before_or_after_a_narrower_retry_moves() {
+    check_narrowed_retry(OtherReader::NamedWriterFirst);
+    check_narrowed_retry(OtherReader::NamedWriterLast);
+}
+
+#[test]
+fn moving_a_named_reader_keeps_its_refusals_narrower_grant() {
+    check_narrowed_retry(OtherReader::NamedMoved);
+}
+
 fn check_narrowed_retry(other_reader: OtherReader) {
+    use OtherReader::{NamedMoved, NamedWriterFirst, NamedWriterLast};
+
     let cases: &[(usize, bool)] = match other_reader {
         OtherReader::Absent => &[(0, true)],
         OtherReader::Standing => &[(0, true), (1, true)],
-        OtherReader::Moved | OtherReader::Replaced => &[(0, false), (0, true), (1, true), (1, false)],
+        NamedWriterFirst => &[(0, false), (1, false)],
+        NamedWriterLast | NamedMoved | OtherReader::Moved | OtherReader::Replaced => {
+            &[(0, false), (0, true), (1, true), (1, false)]
+        }
     };
     for has_role in [true, false] {
         for &(source, between) in cases {
@@ -154,7 +173,9 @@ fn check_narrowed_retry(other_reader: OtherReader) {
                 "commands-with-scratch"
             };
             let mut work = failed_readers(has_role, ["commands-with-scratch", other_access, "parent"]);
-            let held = refuse_reader(&mut work, has_role, None, false);
+            let original =
+                matches!(other_reader, NamedMoved | NamedWriterFirst | NamedWriterLast).then_some(1 - source);
+            let held = refuse_reader(&mut work, has_role, original, false);
             let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
             let give_writer = |work: &mut Working, key: &str, task: Value| {
                 let mut choice = writer.clone();
@@ -180,6 +201,9 @@ fn check_narrowed_retry(other_reader: OtherReader) {
             let tip = &given["tasks"][0];
             assert_eq!(tip["access"], "files-only", "{given}");
             fail(&mut work, tip, choice["model"].as_str().unwrap());
+            if matches!(other_reader, NamedWriterFirst) {
+                give_writer(&mut work, "first-writer", second.clone());
+            }
             let mut other = named(asking::assign("fake"), "researcher");
             other["replaces_task"] = tip["task"].clone();
             approve_choices(&mut work, "move", &[other], None);
@@ -189,13 +213,13 @@ fn check_narrowed_retry(other_reader: OtherReader) {
                 finish_report(&mut work, turn);
             }
             match other_reader {
-                OtherReader::Replaced => give_writer(&mut work, "last-writer", second),
-                OtherReader::Moved => {
+                OtherReader::Replaced | NamedWriterLast => give_writer(&mut work, "last-writer", second),
+                OtherReader::Moved | NamedMoved => {
                     let mut moved = named(asking::assign("fake"), "researcher");
                     moved["replaces_task"] = second;
                     approve_choices(&mut work, "move-other", &[moved], None);
                 }
-                OtherReader::Standing | OtherReader::Absent => {}
+                OtherReader::Standing | OtherReader::Absent | NamedWriterFirst => {}
             }
             let end = if matches!(other_reader, OtherReader::Standing | OtherReader::Absent) {
                 7
@@ -204,6 +228,17 @@ fn check_narrowed_retry(other_reader: OtherReader) {
             };
             for turn in last..=end {
                 finish_report(&mut work, turn);
+            }
+            if matches!(other_reader, NamedWriterFirst | NamedWriterLast) {
+                check_default(&mut work, has_role, "parent");
+                assert_eq!(
+                    work.text(
+                        "SELECT CAST(replaced_turn IS NOT NULL AS TEXT) FROM tasks WHERE id=?1",
+                        &held
+                    ),
+                    "1"
+                );
+                continue;
             }
             if matches!(other_reader, OtherReader::Standing | OtherReader::Absent) {
                 let default = as_reviewer(asking::assign("opencode"), has_role);
