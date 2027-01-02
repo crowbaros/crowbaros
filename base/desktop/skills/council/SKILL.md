@@ -96,8 +96,8 @@ Keep secrets, unrelated context and other reviewers' answers out.
 Use the `delegate` schema to submit all three assignments together in
 the chosen order, with `"report":"group"` so they return as one report.
 Give the group and each assignment a short, public
-purpose. Respect any confirmation. For a retry in the same turn send
-the identical request, including the key and order.
+purpose. Respect any confirmation. If the reply is lost, repeat the
+identical request in the same turn, including the key and order.
 
 If Lever refuses the whole request, explain why and stop. Otherwise
 keep the group ID and match the receipt's `tasks` to the reviewers in
@@ -125,6 +125,10 @@ Do not poll or submit the group again.
   If the person made the child independent, only
   they can stop that branch. Stopping the parent can suppress the return.
   After a restart, inspect the recorded results before considering a retry.
+- To retry or replace a failed reviewer the person chose through Lever,
+  use a new key and put that reviewer’s `task` ID in `replaces_task` on
+  its assignment. A review of the fixes after a completed review is new
+  work. Omit `replaces_task` for it.
 
 ## Check the fixes
 

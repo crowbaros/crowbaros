@@ -221,9 +221,20 @@ pub(crate) struct RefusedLimit {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AssignmentEvidence {
     pub source: u64,
+    pub parent_mode: (String, bool),
     pub current: Option<(u64, Box<TurnDelegate>)>,
     pub saved: Vec<StandingChoice>,
     pub limits: AssignmentLimits,
+}
+
+impl AssignmentEvidence {
+    pub(crate) fn retry_chain(&self, task: &str) -> Vec<&StandingChoice> {
+        let tip = self
+            .saved
+            .iter()
+            .find(|item| item.task == task && item.retry_available());
+        std::iter::successors(tip, |next| self.saved.iter().find(|item| item.retried_by(next))).collect()
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -235,6 +246,7 @@ pub(crate) struct AssignmentLimits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
+    pub position: u16,
     pub parent_turn: u64,
     pub child: Option<TaskChild>,
     pub replaced: bool,
@@ -270,6 +282,7 @@ impl StandingChoice {
 
     pub(crate) fn same_authority(&self, other: &Self) -> bool {
         self.task == other.task
+            && self.position == other.position
             && self.parent_turn == other.parent_turn
             && self.child == other.child
             && self.message_member == other.message_member
@@ -300,6 +313,23 @@ impl StandingChoice {
 
     pub(crate) fn retry_available(&self) -> bool {
         !self.replaced && self.retry.is_none()
+    }
+
+    pub(crate) fn available_for(&self, choice: &Assignment) -> bool {
+        choice.replaces_task.as_ref() == Some(&self.task)
+            && self.remote.is_none()
+            && self.retry_available()
+            && choice
+                .continue_child
+                .as_ref()
+                .is_none_or(|child| self.child.as_ref().is_some_and(|source| &source.thread == child))
+    }
+
+    pub(crate) fn same_role(&self, choice: &Assignment) -> bool {
+        self.role() == choice.role.as_deref()
+            && self
+                .target
+                .matches_assignment(&choice.instance, &choice.model, &choice.effort)
     }
 
     pub(crate) fn retried_by(&self, other: &Self) -> bool {
@@ -494,6 +524,7 @@ impl DelegateGroup {
         fleet: FleetGroup,
     ) -> Self {
         let choice = |work: &FleetWork| Assignment {
+            replaces_task: None,
             role: None,
             instance: work.instance.clone(),
             model: work.model.clone(),

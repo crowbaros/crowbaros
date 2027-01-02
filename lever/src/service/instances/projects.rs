@@ -1411,12 +1411,6 @@ impl Service {
         request: &'a DelegateGroup,
     ) -> impl Iterator<Item = &'a String> {
         self.checking_assignments()
-            .filter(move |check| {
-                request.retries.is_empty()
-                    || check.request.replaces.is_empty()
-                    || check.prepared
-                    || check.targets.is_some()
-            })
             .map(|check| check.request.as_ref())
             .chain(self.preparing_groups())
             .filter(move |pending| {

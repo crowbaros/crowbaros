@@ -23,6 +23,7 @@ fn a_failed_reader_cannot_change_a_refused_teammates_access() {
 
 fn confirm_change(mut work: Working, expected: i64) {
     let changed = with("opencode", &json!({"role":"reviewer","access":"files-only"}));
+    let changed = replacing(&work, 0, 1, changed);
     let card = replacement(&mut work, changed);
     let detail = card["detail"].as_str().unwrap();
     assert!(
@@ -40,7 +41,7 @@ fn a_failed_reader_leaves_the_refused_teammates_original_retry_available() {
     for retry_reader in [false, true] {
         let mut work = failed_reader_with_refused_experiment();
         if retry_reader {
-            let reader = asking::asks("opencode", "files-only");
+            let reader = replacing(&work, 0, 0, asking::asks("opencode", "files-only"));
             let mut request = asking::request("read", std::slice::from_ref(&reader));
             request["report"] = json!("group");
             let given = asking::receipt(&asking::reply(&mut work.pair, request));
@@ -56,9 +57,17 @@ fn a_failed_reader_leaves_the_refused_teammates_original_retry_available() {
 
 fn retry_reviewer(mut work: Working, expected: i64) {
     let reviewer = with("opencode", &json!({"role":"reviewer","access":"parent"}));
-    let retry = asking::request("same", std::slice::from_ref(&reviewer));
+    let source = replacing(&work, 0, 1, reviewer.clone());
+    let retry = asking::request("same", std::slice::from_ref(&source));
     let call = tool(&work.pair, "main", "delegate", retry);
     let given = asking::receipt(&work.pair.response(&call));
+    assert_eq!(
+        work.text(
+            "SELECT value FROM meta WHERE key='task_retry:'||?1",
+            source["replaces_task"].as_str().unwrap()
+        ),
+        given["tasks"][0]["task"]
+    );
     assert_eq!(given["tasks"][0]["access"], "parent", "{given}");
     assert_eq!(given["tasks"][0]["mode"], FULL, "{given}");
     let card = replacement(&mut work, reviewer);
@@ -238,7 +247,13 @@ fn another_role_on_the_same_target(refuse_other: bool) {
         let parent = work.parent.clone();
         work.finishes(&parent, 2);
         work.prompt_in(&parent, 3).unwrap();
-        check_remaining_member(&mut work, "Team second-look ·", held, "files-only");
+        check_remaining_member(
+            &mut work,
+            "Team second-look ·",
+            held,
+            "files-only",
+            (usize::from(!reverse), 0),
+        );
     }
 }
 
@@ -289,8 +304,11 @@ fn refused_trials() -> [Value; 2] {
 fn another_failed_reader_on_the_report(trial: Value) -> Working {
     let mut work = second_look("parent");
     let reader = asking::asks("opencode", "files-only");
-    let assignments = [reader, trial];
+    let mut assignments = [reader, trial];
     for turn in [2, 3] {
+        if turn == 3 {
+            assignments[1] = replacing(&work, 0, 1, assignments[1].clone());
+        }
         let card = group_card(&mut work, &format!("try-{turn}"), &assignments);
         assert!(card["detail"].as_str().unwrap().contains("Won’t start"), "{card}");
         let given = allow_group(&mut work, &card);
@@ -338,6 +356,7 @@ fn another_refusal_on_the_report(sibling: Value) {
     let trial = named(experiment(), "reviewer");
     approve_choices(&mut work, "first", &[researcher, trial.clone()], Some(1));
     finish_report(&mut work, 2);
+    let sibling = replacing(&work, 0, 1, sibling);
     approve_choices(&mut work, "second", &[sibling, trial], Some(1));
     finish_report(&mut work, 3);
     ask_for_more(&mut work);
@@ -402,7 +421,11 @@ fn a_refused_reviewer_keeps_the_limit_with_either_order_of_the_two_placements() 
     for experiment_first in [false, true] {
         for sibling in [asking::asks("opencode", "files-only"), asking::assign("fake")] {
             let mut work = failed_reviewers(experiment_first);
-            let assignments = [sibling, refused_trials()[1].clone()];
+            let reader = usize::from(experiment_first);
+            let assignments = [
+                replacing(&work, 0, 1 - reader, sibling),
+                replacing(&work, 0, reader, refused_trials()[1].clone()),
+            ];
             let card = group_card(&mut work, "partial", &assignments);
             let given = allow_group(&mut work, &card);
             assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
@@ -418,9 +441,11 @@ fn approving_another_target_does_not_clear_a_refused_reviewers_files_only_limit(
     for experiment_first in [false, true] {
         let mut work = failed_reviewers(experiment_first);
         let reader = asking::asks("opencode", "files-only");
-        approve_choices(&mut work, "partial", &[reader, refused_trials()[1].clone()], Some(1));
+        let refused = replacing(&work, 0, usize::from(experiment_first), refused_trials()[1].clone());
+        approve_choices(&mut work, "partial", &[reader, refused], Some(1));
         finish_report(&mut work, 2);
-        approve_choices(&mut work, "other", &[asking::assign("fake")], None);
+        let other = replacing(&work, 0, usize::from(!experiment_first), asking::assign("fake"));
+        approve_choices(&mut work, "other", &[other], None);
         finish_report(&mut work, 3);
         check_reviewer_limit(&mut work);
     }
@@ -468,7 +493,8 @@ fn retries_record_the_original_reviewers_task_for_each_placement() {
                     asking::asks("opencode", "files-only")
                 };
                 let key = if copy { "experiment" } else { "reader" };
-                let retry = asking::request(key, &[named(choice, "reviewer")]);
+                let original = usize::from(copy != experiment_first);
+                let retry = asking::request(key, &[replacing(&work, 0, original, named(choice, "reviewer"))]);
                 let given = asking::receipt(&asking::reply(&mut work.pair, retry));
                 let task = &given["tasks"][0];
                 assert_eq!(task.get("system_copy").is_some(), copy, "{given}");

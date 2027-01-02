@@ -66,17 +66,21 @@ fn replacement(work: &mut Working, choice: Value) -> Value {
 fn a_failed_experiment_can_retry_once_in_a_fresh_system_copy() {
     for as_reviewer in [false, true] {
         let (mut work, choice) = failed_experiment(as_reviewer);
+        let retry = replacing(&work, 0, 0, choice.clone());
         let call = tool(
             &work.pair,
             "main",
             "delegate",
-            asking::request("retry", std::slice::from_ref(&choice)),
+            asking::request("retry", std::slice::from_ref(&retry)),
         );
         let given = asking::receipt(&work.pair.response(&call));
         let task = &given["tasks"][0];
         assert_eq!(task["access"], "files-only", "{task}");
         assert_ne!(task["child"], work.child);
         assert_eq!(task["system_copy"]["owner"], task["child"], "{task}");
+        let consumed = asking::reply(&mut work.pair, asking::request("used", &[retry]));
+        assert_eq!(consumed["ok"], false, "{consumed}");
+        assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 1);
         let card = replacement(&mut work, choice);
         assert!(card["detail"].as_str().unwrap().contains("Requested:"), "{card}");
         assert_eq!(asking::tasks(&work.pair), 2);
@@ -86,6 +90,7 @@ fn a_failed_experiment_can_retry_once_in_a_fresh_system_copy() {
 #[test]
 fn a_skipped_member_link_leaves_the_original_experiment_available_to_retry() {
     let (mut work, choice) = failed_experiment(true);
+    let choice = replacing(&work, 0, 0, choice);
     let pair = &mut work.pair;
     pair.db
         .execute_batch(
@@ -131,11 +136,13 @@ fn a_refused_experiment_in_a_partial_group_keeps_its_placement_for_a_retry() {
     assert!(given["tasks"][0]["refusal"].is_string(), "{given}");
     assert!(given["tasks"][1]["refusal"].is_string(), "{given}");
     assert!(given["tasks"][2]["child"].is_string(), "{given}");
-    let card = replacement(&mut work, asking::assign("opencode"));
+    let ordinary = replacing(&work, 0, 1, asking::assign("opencode"));
+    let card = replacement(&mut work, ordinary);
     assert!(card["detail"].as_str().unwrap().contains(" · System copy"), "{card}");
     assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
     refused(&work.pair.next(), "declined");
     experiment.as_object_mut().unwrap().remove("after");
+    experiment["replaces_task"] = given["tasks"][1]["task"].clone();
     let call = tool(&work.pair, "main", "delegate", asking::request("retry", &[experiment]));
     let again = asking::receipt(&work.pair.response(&call));
     assert_eq!(again["tasks"][0]["system_copy"]["state"], "preparing", "{again}");
@@ -171,7 +178,7 @@ fn a_refused_experiment_in_a_partial_group_cannot_raise_a_chosen_limit() {
         "files-only"
     );
     groups::report_failure(&mut work, &given["tasks"][1], MODEL);
-    let ordinary = asking::asks("opencode", "files-only");
+    let ordinary = replacing(&work, 0, 0, asking::asks("opencode", "files-only"));
     let again = asking::receipt(&asking::reply(&mut work.pair, asking::request("retry", &[ordinary])));
     assert_eq!(again["tasks"][0]["access"], "files-only", "{again}");
     assert!(again["tasks"][0].get("system_copy").is_none(), "{again}");
@@ -186,6 +193,7 @@ fn a_failed_experiment_needs_confirmation_to_move_into_the_project() {
         if as_reviewer {
             fields.remove("access");
         }
+        let choice = replacing(&work, 0, 0, choice);
         let card = replacement(&mut work, choice);
         let detail = card["detail"].as_str().unwrap();
         assert!(detail.lines().next().unwrap().ends_with(" · System copy"), "{detail}");
@@ -235,6 +243,7 @@ fn moving_an_ordinary_retry_into_a_system_copy_needs_consent_and_a_writable_choi
             "opencode",
             &json!({"access":"parent","workspace":{"type":"system_copy"}}),
         );
+        let experiment = replacing(&work, 0, 0, experiment);
         if access == "parent" {
             let card = replacement(&mut work, experiment);
             let detail = card["detail"].as_str().unwrap();
@@ -245,7 +254,8 @@ fn moving_an_ordinary_retry_into_a_system_copy_needs_consent_and_a_writable_choi
         } else {
             let call = tool(&work.pair, "main", "delegate", asking::request("retry", &[experiment]));
             refused(&work.pair.response(&call), "permission to edit");
-            let card = replacement(&mut work, asking::asks("opencode", "parent"));
+            let writer = replacing(&work, 0, 0, asking::asks("opencode", "parent"));
+            let card = replacement(&mut work, writer);
             assert!(!card.to_string().contains("in-system-copy"), "{card}");
             assert!(
                 card["detail"]

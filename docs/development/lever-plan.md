@@ -103,7 +103,10 @@ can pass one check without passing the other. The person can also
   to three assignments. Each starts a fresh child, or continues an idle one
   of this parent with a new brief and any text chosen for it. The folder
   needs no project. [Results][L45] inform the remaining work under the
-  person's latest instructions.
+  person's latest instructions. To [retry or replace a choice the person
+  made](../../lever/README.md#what-a-report-holds), the parent identifies
+  the assignment by its task ID. Each member keeps its own retry and
+  access limits, even when two reviewers share a role and Model.
 - **[Choose a role or team](../../lever/README.md#named-teams).** Save
   instructions for one assignment or a named set of roles in Lever
   Settings. Ask the Agent to use them, or type `@` in the drawer and

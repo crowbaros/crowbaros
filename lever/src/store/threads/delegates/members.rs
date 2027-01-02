@@ -6,6 +6,67 @@ use crowbar_protocol::lever::{
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
+impl DelegateGroup {
+    pub(super) fn matching_sources(&self, plans: &[DelegatePlan], by_person: bool) -> bool {
+        let mut named = BTreeSet::new();
+        let mut retries = 0;
+        let mut replaced = BTreeMap::new();
+        for (index, (choice, plan)) in self.assignments.iter().zip(plans).enumerate() {
+            let Some(task) = &choice.replaces_task else { continue };
+            let Some(facts) = &self.evidence else { return false };
+            let chain = facts.retry_chain(task);
+            let Some(source) = chain.first() else { return false };
+            if by_person || self.fleet.is_some() || !source.available_for(choice) || !named.insert(task) {
+                return false;
+            }
+            let refused = matches!(plan, DelegatePlan::Refused { .. });
+            if self.unapproved.contains_key(&index) != refused {
+                return false;
+            }
+            if refused {
+                continue;
+            }
+            let copy = plan.tools() == DelegateTools::SystemCopy;
+            let same = source.same_role(choice);
+            if let Some(prior) = self.retries.get(&index) {
+                if prior != task
+                    || !same
+                    || source.system_copy != copy
+                    || plan.access().exceeds(source.effective(&facts.saved).target.access)
+                {
+                    return false;
+                }
+                retries += 1;
+            } else {
+                if self.reviewed_target != Some(true) {
+                    return false;
+                }
+                let in_place = same && !source.system_copy && !copy;
+                for link in chain {
+                    replaced.insert(&link.task, (index, in_place));
+                }
+            }
+        }
+        if let Some(facts) = &self.evidence {
+            for (task, limit) in &facts.limits.ordinary {
+                if let Some(kept) = &limit.kept
+                    && let Some(&(index, true)) = replaced.get(kept)
+                {
+                    replaced.insert(task, (index, false));
+                }
+            }
+        }
+        retries == self.retries.len()
+            && replaced.len() == self.replaces.len()
+            && replaced.len() == self.replacements.len()
+            && self.replaces.iter().all(|task| {
+                self.replacements
+                    .get(task)
+                    .is_some_and(|replacement| replaced.remove(task) == Some((replacement.index, replacement.in_place)))
+            })
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct AssignedRole {
     #[serde(flatten)]

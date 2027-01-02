@@ -7,7 +7,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 81;
+pub(super) const SCHEMA_VERSION: u32 = 82;
 
 /// How a subagent that worked when Lever ended is recorded: as stopped where
 /// the person had asked for a Stop, and as interrupted otherwise.
@@ -1518,6 +1518,7 @@ CREATE TABLE tasks (
     goal_sent_turn INTEGER CHECK(goal_sent_turn>0),
     goal_attempt_turn INTEGER CHECK(goal_attempt_turn>0),
     goal_copy_id TEXT,
+    replaces_task TEXT,
     replaced_turn INTEGER,
     return_turn INTEGER,
     read_turn INTEGER,
@@ -1531,6 +1532,7 @@ CREATE TABLE tasks (
     CHECK (state <> 'refused' OR child_thread IS NULL),
     CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
 );
+CREATE UNIQUE INDEX assignment_source ON tasks(group_id,replaces_task) WHERE replaces_task IS NOT NULL;
 CREATE INDEX active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
 CREATE INDEX task_child_history ON tasks(child_thread);
 CREATE INDEX tasks_with_parent_access ON tasks(group_id) WHERE limited_to='parent';

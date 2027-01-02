@@ -973,13 +973,11 @@ impl Service {
                 let Card {
                     title,
                     detail,
-                    replaces,
                     elsewhere,
                     system_copy,
                 } = card.unwrap_or_else(|| Card {
                     title: tool.to_owned(),
                     detail: arguments.to_string(),
-                    replaces: Vec::new(),
                     elsewhere: None,
                     system_copy: None,
                 });
@@ -999,7 +997,7 @@ impl Service {
                     );
                 }
                 let work = proposal.map(|proposal| {
-                    let offer = |members| self.offered_placement(proposal, members, &replaces);
+                    let offer = |members| self.offered_placement(proposal, members);
                     AllowedWork {
                         choices: proposal.review(),
                         goal: proposal.request.goal.clone(),

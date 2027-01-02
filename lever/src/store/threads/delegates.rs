@@ -62,7 +62,7 @@ const REPLACEMENT_GROUP: &str = "(SELECT other.seq FROM meta r JOIN tasks next O
 
 fn choice_columns() -> String {
     format!(
-        "t.id,t.instance,t.model,t.effort,g.parent_turn,
+        "t.id,t.instance,t.model,t.effort,g.parent_turn,t.position,
          m.key IS NOT NULL AS from_message,m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
          coalesce(m.value->>'$.access',t.limited_to) AS limited_to,
          t.system_copy IS NOT NULL AS in_system_copy,
@@ -79,6 +79,7 @@ fn choice_columns() -> String {
 fn standing_choice(row: &rusqlite::Row<'_>) -> rusqlite::Result<StandingChoice> {
     Ok(StandingChoice {
         task: row.get(0)?,
+        position: row.get("position")?,
         parent_turn: row.get::<_, i64>("parent_turn")? as u64,
         child: match row.get::<_, Option<String>>("child_thread")? {
             Some(thread) => Some(TaskChild {
@@ -643,8 +644,25 @@ impl Store {
         else {
             return Ok(None);
         };
+        let same = hash == request.digest()?;
+        if same {
+            let mut query = self
+                .conn
+                .prepare_cached("SELECT replaces_task FROM tasks WHERE group_id=?1 ORDER BY position")
+                .map_err(|e| format!("could not check the assignment sources: {e}"))?;
+            let sources = query
+                .query_map([&group], |row| row.get::<_, Option<String>>(0))
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(|e| format!("could not read the assignment sources: {e}"))?;
+            if sources
+                .iter()
+                .ne(request.assignments.iter().map(|choice| &choice.replaces_task))
+            {
+                return Err("The saved assignment does not match the request.".into());
+            }
+        }
         let tasks = self.group_tasks(&request.thread, &group)?;
-        Ok(Some((self.receipt(request, group, &tasks)?, hash == request.digest()?)))
+        Ok(Some((self.receipt(request, group, &tasks)?, same)))
     }
 
     pub(crate) fn turn_has_other_group(&self, thread: &str, first: u64, turn: u64, key: &str) -> Result<bool, String> {
@@ -690,8 +708,13 @@ impl Store {
                 self.assignment_limits(thread, turn)?,
             )
         };
+        let parent_mode = self
+            .conn
+            .query_row("SELECT mode FROM threads WHERE id=?1", [thread], |row| row.get(0))
+            .map_err(|e| format!("could not check the parent’s access: {e}"))?;
         Ok(AssignmentEvidence {
             source,
+            parent_mode: (parent_mode, self.planning(thread)?),
             current,
             saved,
             limits,
@@ -1250,6 +1273,7 @@ impl Store {
             if count == 0
                 || plans.len() != request.assignments.len()
                 || !request.matching_alternatives(plans)
+                || !request.matching_sources(plans, by_person)
                 || !limits.room(taken).is_ok_and(|room| count <= room)
                 || within.as_ref().is_some_and(|task| task.stopped)
             {
@@ -1381,9 +1405,9 @@ impl Store {
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
                                         child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose,limited_to,
-                                        why,can_delegate,system_copy)
+                                        why,can_delegate,system_copy,replaces_task)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,COALESCE((
-                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21),?22)",
+                         SELECT can_delegate FROM tasks WHERE child_thread=?11 ORDER BY child_turn DESC LIMIT 1),?21),?22,?23)",
                         params![
                             id,
                             group,
@@ -1407,6 +1431,7 @@ impl Store {
                             plan.why(),
                             request.fleet.is_none() && below_last_level && plan.tools() == crate::store::DelegateTools::Tasks,
                             system_copy_start(plan,child.as_deref())?,
+                            choice.replaces_task,
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;

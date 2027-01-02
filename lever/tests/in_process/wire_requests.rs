@@ -704,6 +704,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
                 purpose: None,
                 brief: "Fix the count.".into(),
                 access: Some(crowbar_protocol::lever::DelegateAccess::Parent),
+                replaces_task: None,
                 continue_child: None,
                 context: None,
                 files: vec!["src/a.rs".into()],

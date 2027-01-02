@@ -229,8 +229,8 @@ after it starts only then.
 
 Lever may show the person the work before it starts. Wait for their decision
 and keep the briefs short enough to read there. Keep private details out of
-public purpose labels. Reuse a key only for an identical retry in the same
-turn.
+public purpose labels. If the reply is lost, repeat the identical request
+with the same key in the same turn to get its receipt.
 
 Match the receipt's `tasks` to the assignments in order and keep each task
 ID. An entry has a child and its access, a wait or a refusal. `after` names
@@ -340,6 +340,13 @@ Never infer which tool failed from the outcome alone.
 `person_chose_target` says whether the person chose the instance, Model and
 effort through Lever. They can also have chosen in their own words. Keep
 that choice for the next attempt and ask before using another.
+
+To retry or replace a failed local choice the person approved, use a new
+key and give its `task` ID from the receipt in that assignment’s
+`replaces_task`. If the retry fails, use its own ID next time. Omit the
+field for new work, including a follow-up to a completed task.
+`continue_child` asks to keep the child’s conversation. If you give both
+IDs, they must refer to the same assignment.
 
 Use `task_result` with the task ID for a specific assignment, even after
 a follow-up. If a finding needs evidence beyond the excerpt, follow

@@ -34,6 +34,21 @@ struct Working {
     child: String,
 }
 
+fn replacing(work: &Working, group: usize, position: usize, mut assignment: Value) -> Value {
+    let task: String = work
+        .pair
+        .db
+        .query_row(
+            "SELECT id FROM tasks WHERE position=?1 AND group_id=(
+                SELECT id FROM task_groups WHERE parent_thread=?2 ORDER BY seq LIMIT 1 OFFSET ?3)",
+            (position as i64, &work.parent, group as i64),
+            |row| row.get(0),
+        )
+        .unwrap();
+    assignment["replaces_task"] = json!(task);
+    assignment
+}
+
 struct Keyed(std::sync::Arc<crowbar_lever::keyring::MemoryKeyring>);
 
 impl crowbar_lever::probe::InstanceProber for Keyed {
@@ -1236,7 +1251,9 @@ fn replacing_a_chosen_work_target_that_failed_asks_the_person_first() {
     working.end(&parent, 1);
     assert!(working.prompt_in(&parent, 2).is_some());
     let mut other = give(&working.pair, "other", None);
-    other["arguments"]["assignments"][0]["effort"] = json!("low");
+    let assignment = &mut other["arguments"]["assignments"][0];
+    assignment["effort"] = json!("low");
+    assignment["replaces_task"] = json!(working.task_id(&child));
     let card = asked(&mut working.pair, &other);
     assert_eq!(card["title"], "Give this work to another thread?", "{card}");
     let detail = card["detail"].as_str().unwrap();

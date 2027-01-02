@@ -18,6 +18,9 @@ pub struct Assignment {
     /// Less access than the parent, or `parent` when nothing less will do.
     #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
     pub access: Option<DelegateAccess>,
+    /// The local task this assignment retries or replaces. Omit for new work.
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub replaces_task: Option<String>,
     /// An earlier child of this parent that takes the work.
     #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
     pub continue_child: Option<String>,

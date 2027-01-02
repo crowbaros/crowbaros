@@ -4946,6 +4946,7 @@ belongs to one assignment:
 | `role` | A role name from `saved.roles[instance]` in the target list | The brief needs no saved instructions |
 | `access` | `files-only`, `commands` or `commands-with-scratch` for [less access](#access-of-a-delegate), or `parent` when nothing less will do | The parent's access, or read-only with a reason where Lever can't match the two harnesses |
 | `continue_child` | The next step in an idle child of this parent | A fresh child |
+| `replaces_task` | For the Agent’s local tool only, the [task to retry or replace](#what-a-report-holds) | New work, even with the same role and Model |
 | `context` | Text to go with the brief | The brief alone |
 | `workspace` | `root` for the parent's folder or `copy` for [a copy of its own](#where-a-delegate-works) | The parent's folder, unless Lever chooses a copy |
 | `files` | Up to 32 files or folders the child is expected to change, relative to the parent's folder, also when it gets a copy | None named |
@@ -6116,8 +6117,7 @@ gets these fields, in reports, handoffs and `task_result`:
   leaves any it can't confirm to the person.
 - `person_chose_target` is true for a direct request, for work given on a
   message with a [delegation target](#send) and for what the person approved
-  in place of either. It stays true when the parent gives the same target
-  again after a failure.
+  in place of either. It stays true when the parent retries that assignment.
 - `note` in a `task_result` says when the answer to this task, or the reader's own
   answer, waits for the person because work below it was interrupted.
 - `partial` on a task that failed after its prompt was sent has up to 4,096
@@ -6148,11 +6148,21 @@ report. Once it has ended, reading a result again doesn't bring it back. All
 of this holds too if Lever has no record of who chose. If Lever can't check, it
 asks.
 
-The person can approve another target on a card that names the one they chose.
-Once Lever has recorded the approved work, the choice no longer stands in the
-turns after that, unless its group still has something to report. If that work
-is refused or can't be saved, the choice stands as before. Approving any other
-card doesn't end it.
+To retry or replace a local choice that still stands, the Agent gives the
+task ID from the receipt in `replaces_task` on that assignment, with a new
+request key. Each task can be used once. If the retry fails, its own ID
+identifies the next attempt. Two reviewers with the same role and Model
+can retry in either order. Lever refuses the whole group if an ID appears
+twice, belongs to another parent or no longer names an available choice.
+
+An exact retry keeps the approved choice. A changed choice needs the
+person’s approval. When Lever records that change, it replaces only
+the named assignment and its earlier attempts. Their access limits can
+still apply while the group has something to report. If the assignment
+is refused or the group can't be saved, the choice stands as before.
+Omitting `replaces_task` asks for new work. It leaves every earlier
+choice in place and keeps the narrowest applicable access limit.
+The person never needs to supply an ID.
 
 A message that names its own [delegation target](#send) decides for its turn,
 and an approval in that turn settles no earlier choice.
@@ -6667,12 +6677,19 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    ]}
    ```
 
+   To [retry a choice the person made](#what-a-report-holds), give the
+   failed task’s ID in `replaces_task` on its assignment. Use a new key.
+   `continue_child` separately asks to use the same child’s conversation.
+   If you give both, the child must belong to that task. For a lost reply,
+   repeat the identical request on the same turn with the original key
+   to get its receipt.
+
    For a handoff, give the exact offer in `paired` and one read-only
    assignment. Copy the instance, Model, effort and access from the same
    target. The brief may include a purpose, `done_when` and `stop_when`.
-   Leave out messages, context, files, workspaces, continuations,
-   deadlines and dependencies. Group purpose and any project goal stay
-   local.
+   Leave out `replaces_task`, messages, context, files, workspaces,
+   continuations, deadlines and dependencies. Group purpose and any
+   project goal stay local.
 
    ```json
    {"key":"citations","paired":"offer-from-delegate-targets","assignments":[
@@ -10345,11 +10362,12 @@ Request:
   fails, its result turn keeps the requested role and the choice to
   start fresh or return to a particular child. A failed team member can
   retry alone without repeating the team. When several assignments
-  fail, each can retry separately, with or without roles. A retry uses
-  the original choice once, even if another member reports while the
-  retry is running. A refusal in a partial group leaves one chance to
-  retry that assignment. If the card says an assignment won’t start,
-  it keeps the placement the person chose. Retrying a system
+  fail, each can retry separately, with or without roles. The Agent
+  names [which task to retry](#what-a-report-holds) in `replaces_task`.
+  A retry uses the original choice once, even if another member reports
+  while the retry is running. A refusal in a partial group leaves one
+  chance to retry that assignment. If the card says an assignment won’t
+  start, it keeps the placement the person chose. Retrying a system
   experiment starts a fresh system copy, even when a read-only sibling
   uses the same harness, Model and effort. The read-only limit outside
   that copy applies to the child’s session. Moving the retry into the
@@ -12458,7 +12476,14 @@ own version and fingerprint. It makes that one when it is missing or empty. If
 SQLite cannot read it, Lever does not start and leaves the file's contents as
 they are.
 
-**Version 81 starts with an empty database.** Earlier builds could hold
+**Version 82 starts with an empty database.** It records which task each
+assignment retries or replaces. Earlier threads, projects, schedules,
+access choices and outstanding work stay in the earlier database.
+Lever leaves that file, project folders, copies and harness session files
+untouched. Check unresolved sends and pending Provider key removals
+with the earlier build before switching.
+
+Version 81 starts with an empty database. Earlier builds could hold
 a group at the person's request. Opening that queue could start work the
 person had put on hold. Threads, projects, schedules, access choices
 and outstanding work stay in the earlier database. Lever leaves it

@@ -3736,33 +3736,31 @@ from what [Lever supports today](../lever/README.md#delegate).
 - **A retry belongs to one member in one placement.** For a choice on a
   message, keep the source turn and member position in `message_member:`.
   For a task, keep its ID, target, access, role and definition revision
-  when named, and whether it uses a system copy. A retry links the old
-  task to the new one in `task_retry:`. An ordinary assignment and
-  a system copy have separate retries, even for the same role and Model.
-  A system experiment always needs a fresh copy. A request to return
-  to its child cannot reserve that retry.
-  Treat the original and its retries as one chain when matching a
-  replacement. Reserve the chain of an explicit return before calculating
-  access or assigning retries to fresh starts, in either order on the
-  card. Use the same child, role, target and placement to match a
-  replacement, even if a sibling has narrowed the child’s access.
-  Keep the chain available if the child is busy. An unnamed continuation
-  can only use the retry for that child. When a named member was chosen
-  to start fresh, returning to its child still needs approval.
-  A refused return has no active mode. Check the saved mode when a named
-  member retries in the ordinary folder. For a system copy, check
-  the approved placement and the read-only session outside it.
-  A fresh start can still use a sibling’s retry.
-  Match other starts before refusals. Prefer an exact retry,
-  then the same role and placement, the same role, and finally the same
-  target. Leave a closer match for a refusal when a spare chain can
-  cover the start. A member already refused on the card takes no retry.
+  when named, and whether it uses a system copy. To retry or replace
+  that choice, the parent names the original task in `replaces_task` on
+  the assignment. Omission means new work. Never infer the original
+  from the role, target, placement or order of assignments.
+  Check that each ID names a distinct local choice that still stands
+  for this parent and has no retry or replacement. A return to a child
+  must agree with the named task. Check the approved member, mode,
+  placement and current access before treating it as an exact retry.
+  An ordinary assignment and a system copy have separate retries.
+  A system experiment always needs a fresh copy and a read-only
+  session outside it. Returning to its child cannot take its retry.
+  When a named member was chosen to start fresh, returning to its
+  child still needs approval.
+  Save the requested ID in `tasks.replaces_task`, even on a refusal.
+  A refusal leaves the choice available. For an exact retry, link the old
+  task to the new one in `task_retry:`, even if another assignment
+  needed approval. If the retry fails, its own ID identifies the next
+  attempt. A changed choice needs approval and replaces only the
+  named task and its chain of earlier attempts. Keep the request key
+  separate. Replaying an identical request on the same turn returns
+  its receipt without using another retry.
 - **Keep an access limit independent of a retry.** The
   [selection](../lever/src/service/delegation/selection.rs) uses the
   saved grants to calculate access for the proposal, confirmation and
-  admission. Each proposed start reserves the grant used to calculate
-  its access, even when a change of mode requires confirmation.
-  A second start cannot use the same grant. An eligible system-copy
+  admission. The task ID grants no access. An eligible system-copy
   retry can set aside an ordinary limit for that copy alone.
   Message and report limits still apply.
   If another member takes a refused reader’s place, link the limit to

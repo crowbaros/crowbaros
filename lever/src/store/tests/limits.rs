@@ -201,19 +201,21 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
 }
 
 #[test]
-fn a_database_without_replacement_links_keeps_its_assignments_separate() {
-    let dir = tempfile::tempdir().unwrap();
-    let earlier = dir.path().join(schema::file_name(79, schema::SCHEMA));
-    let store = Store::open(&earlier, 1).unwrap();
-    begin_thread(&store, "parent", "Check");
-    launch(&store, &task(), "reader");
-    store.close().unwrap();
-    let saved = std::fs::read(&earlier).unwrap();
+fn databases_without_assignment_sources_keep_their_work_separate() {
+    for version in [79, 81] {
+        let dir = tempfile::tempdir().unwrap();
+        let earlier = dir.path().join(schema::file_name(version, schema::SCHEMA));
+        let store = Store::open(&earlier, 1).unwrap();
+        begin_thread(&store, "parent", "Check");
+        launch(&store, &task(), "reader");
+        store.close().unwrap();
+        let saved = std::fs::read(&earlier).unwrap();
 
-    let current = Store::open(&database_in(dir.path()), 14).unwrap();
-    assert!(current.list_threads().unwrap().is_empty());
-    current.close().unwrap();
-    assert!(std::fs::read(earlier).unwrap() == saved);
+        let current = Store::open(&database_in(dir.path()), 14).unwrap();
+        assert!(current.list_threads().unwrap().is_empty());
+        current.close().unwrap();
+        assert!(std::fs::read(earlier).unwrap() == saved);
+    }
 }
 
 #[test]
@@ -229,10 +231,20 @@ fn a_selection_changed_before_the_transaction_cannot_overwrite_a_retry_or_replac
         let evidence = store.assignment_evidence("parent", 1, 1).unwrap();
         assert_eq!(evidence.saved[0].task, prior);
         request.evidence = Some(Box::new(evidence));
+        request.assignments[0].replaces_task = Some(prior.clone());
         if retry {
             request.retries.insert(0, prior.clone());
         } else {
+            request.assignments[0].model = "replacement".into();
+            request.reviewed_target = Some(true);
             request.replaces.push(prior.clone());
+            request.replacements.insert(
+                prior.clone(),
+                Replacement {
+                    index: 0,
+                    in_place: false,
+                },
+            );
         }
         assert_eq!(
             store
@@ -251,7 +263,194 @@ fn a_selection_changed_before_the_transaction_cannot_overwrite_a_retry_or_replac
         assert_eq!(choices.len(), 1);
         assert!(choices[0].retry_available());
         assert!(store.prior_group(&request).unwrap().is_none());
+        store
+            .conn
+            .execute("UPDATE tasks SET limited_to='commands' WHERE id=?1", [&prior])
+            .unwrap();
+        store
+            .begin_group(
+                &request,
+                &folder(),
+                &[limited("next", DelegateAccess::Commands)],
+                admission(false, 15),
+            )
+            .unwrap();
     }
+}
+
+fn failed_members(store: &Store) -> [String; 2] {
+    begin_thread(store, "parent", "Check");
+    let mut first = task();
+    first.assignments.extend(task().assignments);
+    let plans = ["one", "two"].map(|child| limited(child, DelegateAccess::Commands));
+    let (_, tasks) = store
+        .begin_group(&first, &folder(), &plans, admission(true, 12))
+        .unwrap();
+    for child in ["one", "two"] {
+        store.finish_turn(child, 1, &TurnState::Failed, None, 13).unwrap();
+        store.finish_task(child, 1, 13).unwrap();
+    }
+    [tasks[0].id.clone(), tasks[1].id.clone()]
+}
+
+fn retry_members(store: &Store, ids: &[String]) -> DelegateGroup {
+    let mut request = task();
+    request.key = "again".into();
+    request.assignments = ids
+        .iter()
+        .map(|id| {
+            let mut assignment = task().assignments.pop().unwrap();
+            assignment.replaces_task = Some(id.clone());
+            assignment
+        })
+        .collect();
+    request.retries = ids.iter().cloned().enumerate().collect();
+    request.evidence = Some(Box::new(store.assignment_evidence("parent", 1, 1).unwrap()));
+    request
+}
+
+#[test]
+fn transport_replay_keeps_each_members_source_and_one_retry_across_restart() {
+    for reversed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = database_in(dir.path());
+        let store = Store::open(&path, 1).unwrap();
+        let mut sources = failed_members(&store);
+        if reversed {
+            sources.reverse();
+        }
+        let mut request = retry_members(&store, &sources);
+        let plans = ["first", "second"].map(|child| limited(child, DelegateAccess::Commands));
+        let (receipt, _) = store
+            .begin_group(&request, &folder(), &plans, admission(false, 14))
+            .unwrap();
+        store.close().unwrap();
+        let store = Store::open(&path, 15).unwrap();
+        assert_eq!(store.prior_group(&request).unwrap().unwrap(), (receipt.clone(), true));
+        request.assignments.swap(0, 1);
+        assert!(!store.prior_group(&request).unwrap().unwrap().1);
+        request.assignments.swap(0, 1);
+        for (source, member) in sources.iter().zip(&receipt.tasks) {
+            let link: String = store
+                .conn
+                .query_row(
+                    "SELECT value FROM meta JOIN tasks ON tasks.id=value
+                 WHERE key='task_retry:'||?1 AND tasks.replaces_task=?1",
+                    [source],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(link, member.task);
+        }
+        request.key = "another".into();
+        request.evidence = Some(Box::new(store.assignment_evidence("parent", 1, 1).unwrap()));
+        let plans = ["third", "fourth"].map(|child| limited(child, DelegateAccess::Commands));
+        assert!(
+            store
+                .begin_group(&request, &folder(), &plans, admission(false, 16))
+                .is_err()
+        );
+        assert!(store.prior_group(&request).unwrap().is_none());
+        let retries: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM meta WHERE key GLOB 'task_retry:*'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(retries, 2);
+        request.key = "again".into();
+        store
+            .conn
+            .execute(
+                "UPDATE tasks SET replaces_task=NULL WHERE id=?1",
+                [&receipt.tasks[0].task],
+            )
+            .unwrap();
+        assert!(store.prior_group(&request).is_err());
+    }
+}
+
+#[test]
+fn approving_a_replacement_preserves_a_refused_siblings_source_without_spending_its_retry() {
+    let store = store_in_temp("replace-and-refuse");
+    let sources = failed_members(&store);
+    let mut request = retry_members(&store, &sources);
+    request.retries.clear();
+    request.assignments[0].access = Some(DelegateAccess::FilesOnly);
+    request.replaces.push(sources[0].clone());
+    request.replacements.insert(
+        sources[0].clone(),
+        Replacement {
+            index: 0,
+            in_place: true,
+        },
+    );
+    request.unapproved.insert(1, None);
+    let plans = [
+        limited("replacement", DelegateAccess::FilesOnly),
+        DelegatePlan::Refused {
+            access: DelegateAccess::Commands,
+            system_copy: false,
+            chosen_mode: None,
+            reason: "Unavailable".into(),
+        },
+    ];
+    assert!(
+        store
+            .begin_group(&request, &folder(), &plans, admission(false, 14))
+            .is_err()
+    );
+    request.reviewed_target = Some(true);
+    let (receipt, _) = store
+        .begin_group(&request, &folder(), &plans, admission(false, 15))
+        .unwrap();
+    assert_eq!(store.prior_group(&request).unwrap().unwrap(), (receipt.clone(), true));
+    let choices = store.standing_choices("parent", 1).unwrap();
+    assert_eq!(choices.len(), 2);
+    assert!(choices[0].replaced_in_place());
+    assert!(choices[1].retry_available());
+    let successor: String = store
+        .conn
+        .query_row(
+            "SELECT value FROM meta WHERE key='task_replaced_by:'||?1",
+            [&sources[0]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(successor, receipt.tasks[0].task);
+    discard(store);
+}
+
+#[test]
+fn the_store_rejects_substitution_and_downgrades_without_committing_a_sibling() {
+    let store = store_in_temp("member-check");
+    let sources = failed_members(&store);
+    let mut request = retry_members(&store, &sources);
+    let plans = ["first", "second"].map(|child| limited(child, DelegateAccess::Commands));
+    let rejected = |request: &DelegateGroup| {
+        assert!(
+            store
+                .begin_group(request, &folder(), &plans, admission(false, 14))
+                .is_err()
+        );
+        assert!(store.prior_group(request).unwrap().is_none());
+        let chosen = store.standing_choices("parent", 1).unwrap();
+        assert_eq!(chosen.len(), 2);
+        assert!(chosen.iter().all(StandingChoice::retry_available));
+    };
+    request.assignments.swap(0, 1);
+    rejected(&request);
+    request.assignments.swap(0, 1);
+    request.assignments[1].replaces_task = None;
+    rejected(&request);
+    request.assignments[1].replaces_task = Some(sources[0].clone());
+    rejected(&request);
+    request.assignments[1].replaces_task = Some(sources[1].clone());
+    store.set_thread_mode("parent", "full-access", 15).unwrap();
+    request.evidence = Some(Box::new(store.assignment_evidence("parent", 1, 1).unwrap()));
+    store.set_thread_mode("parent", "read-only+never", 16).unwrap();
+    rejected(&request);
+    discard(store);
 }
 
 #[test]
@@ -311,7 +510,7 @@ fn a_key_repeats_a_request_only_when_every_option_is_the_same() {
         Some("changed".into())
     }
     type Change = fn(&mut DelegateGroup);
-    let changes: [(&str, Change); 17] = [
+    let changes: [(&str, Change); 18] = [
         ("purpose", |group| group.purpose = some()),
         ("messages", |group| group.messages = true),
         ("earlier turns", |group| group.earlier_turns = true),
@@ -329,6 +528,7 @@ fn a_key_repeats_a_request_only_when_every_option_is_the_same() {
         }),
         ("no access", |group| group.assignments[1].access = None),
         ("child", |group| group.assignments[1].continue_child = some()),
+        ("source", |group| group.assignments[1].replaces_task = some()),
         ("context", |group| group.assignments[1].context = some()),
         ("files", |group| group.assignments[1].files = vec!["changed".into()]),
         ("done when", |group| group.assignments[1].done_when = some()),

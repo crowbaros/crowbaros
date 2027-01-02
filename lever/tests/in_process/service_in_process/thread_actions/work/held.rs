@@ -424,7 +424,9 @@ fn a_failure_after_the_person_resumes_an_interrupted_task_has_its_own_retry() {
     assert_eq!(sent["reply"], "sent", "{sent}");
     groups::open_on(&mut work, &parent, "main", FULL, MODEL);
     work.prompt_in(&parent, 2).unwrap();
-    let retry = receipt(&work.passes_on(&parent, "retry", &assignment));
+    let mut replacement = assignment.clone();
+    replacement["replaces_task"] = first["tasks"][0]["task"].clone();
+    let retry = receipt(&work.passes_on(&parent, "retry", &replacement));
     assert_eq!(retry["tasks"][0]["access"], "files-only", "{retry}");
     work.sends_again(&parent, child);
     work.opens(child, 2, model);
@@ -436,7 +438,7 @@ fn a_failure_after_the_person_resumes_an_interrupted_task_has_its_own_retry() {
     work.rows_until(|work| work.task_of(child) == "failed");
     work.finishes(&parent, 2);
     work.prompt_in(&parent, 3).unwrap();
-    let mut call = tool(&work.pair, "main", "delegate", request("after-resume", &[assignment]));
+    let call = tool(&work.pair, "main", "delegate", request("after-resume", &[replacement]));
     let attempt =
         work.pair
             .service
@@ -447,8 +449,8 @@ fn a_failure_after_the_person_resumes_an_interrupted_task_has_its_own_retry() {
     );
     let retried = receipt(&attempt.reply.unwrap_or_else(|| work.pair.next()));
     assert_eq!(retried["tasks"][0]["access"], "files-only", "{retried}");
-    call["arguments"]["key"] = json!("extra");
-    let card = asked(&mut work.pair, &call);
+    let extra = tool(&work.pair, "main", "delegate", request("extra", &[assignment]));
+    let card = asked(&mut work.pair, &extra);
     assert!(card["detail"].as_str().unwrap().contains("Requested:"), "{card}");
     assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
     refused(&work.pair.next(), "declined");

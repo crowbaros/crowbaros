@@ -31,12 +31,18 @@ impl Proposal {
         approved: Option<(OfferedPlacement, Box<AssignmentChoices>)>,
     ) -> bool {
         let retries = if let Some((placement, review)) = approved {
-            if !self.selection.covers_card(&review, &self.request, &placement.replaces)
-                || self.selection.pending_retry(&placement.retries)
-                || placement
-                    .retries
-                    .values()
-                    .any(|task| !self.selection.same_grant(&review, task))
+            let sources = self
+                .request
+                .assignments
+                .iter()
+                .map(|choice| choice.replaces_task.clone())
+                .collect::<Vec<_>>();
+            if placement.sources != sources
+                || !self.selection.covers_card(
+                    &review,
+                    &self.request,
+                    &sources.into_iter().flatten().collect::<Vec<_>>(),
+                )
             {
                 return false;
             }
@@ -57,8 +63,6 @@ impl Proposal {
             }
             self.request.reviewed_target = Some(review.evidence.current.is_some() || !review.evidence.saved.is_empty());
             self.reviewed = Some(review);
-            self.request.replaces = placement.replaces;
-            self.request.retries.clone_from(&placement.retries);
             Some(placement.retries)
         } else {
             None
@@ -84,7 +88,6 @@ impl Proposal {
 pub(in crate::service) struct Card {
     pub(in crate::service) title: String,
     pub(in crate::service) detail: String,
-    pub(in crate::service) replaces: Vec<String>,
     pub(in crate::service) elsewhere: Option<Elsewhere>,
     pub(in crate::service) system_copy: Option<Vec<Proposed>>,
 }
@@ -92,7 +95,6 @@ pub(in crate::service) struct Card {
 struct Replaced {
     requested: String,
     proposed: String,
-    tasks: Vec<String>,
 }
 
 fn target_names(assignments: &[Assignment]) -> String {
@@ -166,7 +168,7 @@ impl Service {
             selection.targets(),
         )?;
         let unreviewed = self.needs_unreviewed_consent(&request.thread, &parent, &members)?;
-        let mut work = self.describe_work(&parent, &request, &members);
+        let mut work = self.describe_work(&parent, &request, &members, &selection);
         if unreviewed {
             work.insert_str(0, "Nothing will review the work of delegates with Full access. Allow this for harnesses without Auto while this thread stays in Auto?\n\n");
         }
@@ -212,7 +214,13 @@ impl Service {
             || matches!(self.recorded().read_only_thread(thread), Ok(Some(_)))
     }
 
-    fn describe_work(&self, parent: &ThreadMeta, request: &DelegateGroup, members: &[Proposed]) -> String {
+    fn describe_work(
+        &self,
+        parent: &ThreadMeta,
+        request: &DelegateGroup,
+        members: &[Proposed],
+        selection: &AssignmentChoices,
+    ) -> String {
         let mut text = String::new();
         if let Some(team) = &request.team_offer {
             let _ = writeln!(text, "Team {} · {}\n", team.name, team.source_label());
@@ -245,6 +253,22 @@ impl Service {
                 .instance_config(&choice.instance)
                 .map_or(choice.instance.as_str(), |instance| instance.name.as_str());
             let _ = writeln!(text, "{name} · {} · {}", choice.model, choice.effort);
+            if let Some(source) = selection
+                .evidence
+                .saved
+                .iter()
+                .find(|item| choice.replaces_task.as_ref() == Some(&item.task))
+            {
+                let _ = writeln!(
+                    text,
+                    "For assignment {} on turn {} · {}",
+                    source.position + 1,
+                    source.parent_turn,
+                    source.task
+                );
+            } else if !selection.evidence.saved.is_empty() {
+                text.push_str("New work\n");
+            }
             if let Some(role) = request.role(choice) {
                 let _ = write!(text, "Role {} · {}", role.offer.name, role.offer.source_label());
                 let _ = writeln!(text, "\n{}\n", role.text);
@@ -310,20 +334,16 @@ impl Service {
         &self,
         proposal: &Proposal,
         members: Vec<Proposed>,
-        replacements_shown: &[String],
     ) -> OfferedPlacement {
         let request = &proposal.request;
-        let mut retries = proposal.selection.retries(request, &members);
-        let replaces = if proposal.selection.can_retry(&retries) {
-            Vec::new()
-        } else {
-            retries.clear();
-            replacements_shown.to_vec()
-        };
         OfferedPlacement {
+            retries: proposal.selection.retries(request, &members),
+            sources: request
+                .assignments
+                .iter()
+                .map(|choice| choice.replaces_task.clone())
+                .collect(),
             members,
-            retries,
-            replaces,
         }
     }
 
@@ -345,21 +365,17 @@ impl Service {
             .iter()
             .filter(|member| matches!(member, Proposed::Start { .. }))
             .count();
-        let (mut detail, replaces) = match replaced {
-            Some(choice) => (
-                format!(
-                    "Requested: {}\nProposed: {}\n\n{}",
-                    choice.requested, choice.proposed, proposal.work
-                ),
-                choice.tasks,
+        let mut detail = match replaced {
+            Some(choice) => format!(
+                "Requested: {}\nProposed: {}\n\n{}",
+                choice.requested, choice.proposed, proposal.work
             ),
-            None => (proposal.work.clone(), Vec::new()),
+            None => proposal.work.clone(),
         };
         if request.is_outgoing() {
             return Some(Card {
                 title: HANDOFF_TITLE.into(),
                 detail,
-                replaces,
                 elsewhere: None,
                 system_copy: None,
             });
@@ -383,18 +399,12 @@ impl Service {
                 detail.push_str(" Lever makes a waiting task’s copy when it starts.");
             }
         }
-        let system_copy = self
-            .system_copy_instead(
-                &proposal.parent,
-                request,
-                &proposal.members,
-                proposal.selection.targets(),
-            )
-            .filter(|members| {
-                !proposal
-                    .selection
-                    .pending_retry(&proposal.selection.retries(request, members))
-            });
+        let system_copy = self.system_copy_instead(
+            &proposal.parent,
+            request,
+            &proposal.members,
+            proposal.selection.targets(),
+        );
         if system_copy.is_some() {
             detail.push_str("\n\n");
             detail.push_str(crowbar_protocol::lever::TaskSystemCopy::PLACEMENT);
@@ -402,7 +412,6 @@ impl Service {
         Some(Card {
             title: crowbar_protocol::lever::give_work_title(starting),
             detail,
-            replaces,
             elsewhere: self.elsewhere(&proposal.parent, request, &proposal.members),
             system_copy,
         })
@@ -434,15 +443,13 @@ impl Service {
             return Some(Replaced {
                 requested: requested_label(requested),
                 proposed,
-                tasks: Vec::new(),
             });
         }
         let chosen = &choices.effective;
-        if chosen.is_empty() || choices.can_retry(&request.retries) {
+        if chosen.is_empty() || choices.only_retries(request, members) {
             return None;
         }
         let mut requested = Vec::new();
-        let mut tasks = Vec::new();
         for choice in chosen {
             let mut target = choice.target.clone();
             if let Some(remote) = &choice.remote {
@@ -457,12 +464,10 @@ impl Service {
             if !requested.contains(&label) {
                 requested.push(label);
             }
-            tasks.push(choice.task.clone());
         }
         Some(Replaced {
             requested: requested.join(", "),
             proposed: target_names(&request.assignments),
-            tasks,
         })
     }
 }
