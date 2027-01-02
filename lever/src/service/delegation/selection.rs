@@ -363,7 +363,7 @@ impl AssignmentChoices {
         }
         request.retries = self.retries(request, members);
         if let Some(review) = reviewed {
-            replacements::bind(request, members, review);
+            replacements::bind(request, members, review, self);
             self.reconcile_limits(request);
         }
     }

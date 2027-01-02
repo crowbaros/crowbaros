@@ -364,3 +364,64 @@ fn a_second_copy_refusal_keeps_a_new_reader_with_narrower_access() {
         check_reader_limit(&work, &second, narrow["task"].as_str().unwrap());
     }
 }
+
+#[test]
+fn an_early_refusal_preserves_the_approved_move_of_an_identical_reader() {
+    check_overlapping_moves(false);
+}
+
+#[test]
+fn a_failed_copy_preserves_the_approved_move_of_an_identical_reader() {
+    check_overlapping_moves(true);
+}
+
+fn check_overlapping_moves(late: bool) {
+    for has_role in [true, false] {
+        for moved in [0, 1] {
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let mut work = failed_group_in(&vec![reader; if late { 3 } else { 2 }], true);
+            std::fs::write(work.pair.project.join("text"), "original").unwrap();
+            copies::repository(&work.pair.project);
+            install_copy_tools(&mut work.pair);
+            let held = late.then(|| refuse_reader(&mut work, has_role, Some(2), false));
+            let last = if late {
+                replacing(&work, 0, 2, invalid_copy(has_role))
+            } else {
+                as_reviewer(with("opencode", &json!({"files":["text"]})), has_role)
+            };
+            let [one, two] = [moved, 1 - moved].map(|at| {
+                replacing(
+                    &work,
+                    0,
+                    at,
+                    named(asking::asks("opencode", "files-only"), "researcher"),
+                )
+            });
+            let first = group_card(&mut work, "move-with-refusal", &[one.clone(), last.clone()]);
+            let second = teammate_card(&mut work.pair, &[two]);
+            let mut receipts = Vec::new();
+            for (peer, card) in [(TOOL + 1, second), (TOOL, first)] {
+                assert_eq!(work.pair.answer(&card, "once")["reply"], "ok");
+                let reply = project_reply(&mut work.pair.service, &mut work.pair.log, peer);
+                let given = asking::receipt(&reply);
+                let child = given["tasks"][0]["child"].as_str().unwrap();
+                work.opens(child, 1, one["model"].as_str().unwrap());
+                work.finishes(child, 1);
+                receipts.push(given);
+            }
+            let failed = &receipts[1]["tasks"][1];
+            assert!(failed["refusal"].is_string(), "{failed}");
+            let task = failed["task"].as_str().unwrap();
+            if let Some(held) = held {
+                let source = last["replaces_task"].as_str().unwrap();
+                check_reader_limit(&work, &held, source);
+                check_reader_limit(&work, task, source);
+                replace_with_writer(&mut work, has_role, 0, 2);
+            } else {
+                check_reader_limit(&work, task, one["replaces_task"].as_str().unwrap());
+            }
+            finish_report(&mut work, 2);
+            check_default(&mut work, has_role, if late { "parent" } else { "files-only" });
+        }
+    }
+}

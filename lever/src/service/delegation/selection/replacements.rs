@@ -2,7 +2,12 @@ use super::{AssignmentChoices, Proposed};
 use crate::service::proposed::Place;
 use crate::store::{DelegateGroup, DelegatePlan, RefusedLimit, Replacement, StandingChoice};
 
-pub(super) fn bind(request: &mut DelegateGroup, members: &[Proposed], review: &AssignmentChoices) {
+pub(super) fn bind(
+    request: &mut DelegateGroup,
+    members: &[Proposed],
+    review: &AssignmentChoices,
+    current: &AssignmentChoices,
+) {
     for (index, member) in members.iter().enumerate() {
         let choice = &request.assignments[index];
         let Some(task) = &choice.replaces_task else { continue };
@@ -22,13 +27,18 @@ pub(super) fn bind(request: &mut DelegateGroup, members: &[Proposed], review: &A
         }
     }
     for index in request.unapproved.keys().copied().collect::<Vec<_>>() {
-        let limit = review.refused_limit(request, index);
+        let limit = review.refused_limit(request, index, current);
         request.unapproved.insert(index, limit);
     }
 }
 
 impl AssignmentChoices {
-    fn refused_limit(&self, request: &DelegateGroup, index: usize) -> Option<RefusedLimit> {
+    fn refused_limit(
+        &self,
+        request: &DelegateGroup,
+        index: usize,
+        current: &AssignmentChoices,
+    ) -> Option<RefusedLimit> {
         let choice = &request.assignments[index];
         let limits = self.evidence.saved.iter().filter(|item| {
             item.same_role(choice)
@@ -37,8 +47,11 @@ impl AssignmentChoices {
                     .get(&item.task)
                     .is_none_or(|next| !item.same_role(&request.assignments[next.index]))
         });
-        RefusedLimit::narrowest(limits, choice.replaces_task.as_ref(), |id| {
-            request.replacements.contains_key(id)
+        RefusedLimit::narrowest(limits, choice.replaces_task.as_ref(), |item| {
+            (
+                item.replaced || current.was_replaced(&item.task),
+                request.replacements.contains_key(&item.task),
+            )
         })
     }
 
@@ -52,15 +65,15 @@ impl AssignmentChoices {
                 .find(|(_, limit)| limit.kept.as_ref() == Some(task))
         });
         let Some((_, linked)) = linked else {
-            return review.refused_limit(request, index);
+            return review.refused_limit(request, index, self);
         };
         let other_limits = self.evidence.saved.iter().filter(|item| {
             (item.replaced || request.replaces.contains(&item.task) || linked.target.access.exceeds(item.target.access))
                 && item.same_role(choice)
                 && request.replacements.get(&item.task).is_none_or(|next| !next.in_place)
         });
-        RefusedLimit::narrowest(other_limits, choice.replaces_task.as_ref(), |id| {
-            request.replacements.contains_key(id)
+        RefusedLimit::narrowest(other_limits, choice.replaces_task.as_ref(), |item| {
+            (item.replaced, request.replacements.contains_key(&item.task))
         })
     }
 
@@ -174,7 +187,7 @@ impl AssignmentChoices {
             }
         }
         for index in retired {
-            let current = self.refused_limit(request, index);
+            let current = self.refused_limit(request, index, self);
             request.unapproved.insert(index, current);
         }
         true
