@@ -324,17 +324,27 @@ impl AssignmentEvidence {
         replacements: &BTreeMap<String, Replacement>,
         assignments: &[Assignment],
     ) {
-        let moved = self
-            .saved
-            .iter()
-            .filter(|item| !item.replaced && item.target == limit.target);
+        let target = &limit.target;
+        let role = target.saved.as_ref().map(|saved| saved.members[0].role.as_str());
+        let moved = self.saved.iter().filter(|item| {
+            !item.replaced
+                && !item.system_copy
+                && item.remote.is_none()
+                && item.role() == role
+                && item
+                    .target
+                    .matches_assignment(&target.instance, &target.model, &target.effort)
+        });
         let retries = moved.filter_map(|source| {
             let next = replacements.get(&source.task)?;
             if next.in_place {
                 return None;
             }
             let tip = self.limit_source(assignments[next.index].replaces_task.as_deref()?)?;
-            (tip.same_target(source) && source.target.access.exceeds(tip.target.access)).then_some(tip)
+            (tip.same_target(source)
+                && source.target.access.exceeds(tip.target.access)
+                && target.access.exceeds(tip.target.access))
+            .then_some(tip)
         });
         if let Some(narrowest) = retries.reduce(|one, two| {
             if one.target.access.exceeds(two.target.access) {
