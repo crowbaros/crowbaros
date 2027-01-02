@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::LeverSettings;
+use super::{LeverSettings, SETTINGS_VERSION, unsupported_version};
+use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, Error, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 use std::collections::HashSet;
 use std::fmt;
@@ -10,6 +11,21 @@ pub(super) fn parse(raw: &[u8]) -> serde_json::Result<LeverSettings> {
     let settings = LeverSettings::deserialize(Document(&mut json))?;
     json.end()?;
     Ok(settings)
+}
+
+pub(super) fn problem(raw: &[u8], error: &serde_json::Error) -> String {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        version: u32,
+    }
+
+    match serde_json::from_slice::<Header>(raw) {
+        Ok(Header { version }) if version != SETTINGS_VERSION && raw.trim_ascii_start().starts_with(b"{") => {
+            format!("is invalid: {} {error}", unsupported_version(version))
+        }
+        Err(syntax) if !syntax.is_data() => format!("is not valid JSON: {syntax}"),
+        _ => format!("is invalid: {error}"),
+    }
 }
 
 struct Document<T>(T);
@@ -33,11 +49,17 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Document<D> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, D::Error> {
-        self.0.deserialize_map(Object { visitor, fields })
+        self.0.deserialize_map(Object {
+            visitor,
+            keys: Keys::Named(fields),
+        })
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.0.deserialize_map(Object { visitor, fields: &[] })
+        self.0.deserialize_map(Object {
+            visitor,
+            keys: Keys::Map(HashSet::new()),
+        })
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
@@ -46,15 +68,15 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Document<D> {
 
     fn deserialize_enum<V: Visitor<'de>>(
         self,
-        name: &'static str,
-        variants: &'static [&'static str],
+        _: &'static str,
+        _: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, D::Error> {
-        self.0.deserialize_enum(name, variants, visitor)
+        self.0.deserialize_any(Choice(visitor))
     }
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.0.deserialize_map(visitor)
+        self.0.deserialize_map(Document(visitor))
     }
 
     forward_scalars!(
@@ -85,9 +107,33 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Document<D> {
     serde::forward_to_deserialize_any! { unit_struct newtype_struct tuple tuple_struct }
 }
 
+struct Choice<V>(V);
+
+impl<'de, V: Visitor<'de>> Visitor<'de> for Choice<V> {
+    type Value = V::Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.expecting(f)
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<V::Value, E> {
+        self.0.visit_enum(value.into_deserializer())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {
+        self.0.visit_enum(MapAccessDeserializer::new(map))
+    }
+}
+
+enum Keys {
+    Named(&'static [&'static str]),
+    Map(HashSet<String>),
+    Tagged(Option<String>),
+}
+
 struct Object<V> {
     visitor: V,
-    fields: &'static [&'static str],
+    keys: Keys,
 }
 
 impl<'de, V: Visitor<'de>> Visitor<'de> for Object<V> {
@@ -98,11 +144,7 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Object<V> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {
-        self.visitor.visit_map(Fields {
-            map,
-            allowed: self.fields,
-            seen: HashSet::new(),
-        })
+        self.visitor.visit_map(Fields { map, keys: self.keys })
     }
 }
 
@@ -112,8 +154,7 @@ fn short_key(key: &str) -> &str {
 
 struct Fields<A> {
     map: A,
-    allowed: &'static [&'static str],
-    seen: HashSet<String>,
+    keys: Keys,
 }
 
 impl<'de, A: MapAccess<'de>> MapAccess<'de> for Fields<A> {
@@ -123,17 +164,33 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for Fields<A> {
         let Some(key) = self.map.next_key::<String>()? else {
             return Ok(None);
         };
-        if !self.allowed.is_empty() && !self.allowed.contains(&key.as_str()) {
-            return Err(A::Error::custom(format_args!("unknown field {:?}", short_key(&key))));
-        }
-        if self.allowed.is_empty() && !self.seen.insert(key.clone()) {
-            return Err(A::Error::custom(format_args!("duplicate key {:?}", short_key(&key))));
+        match &mut self.keys {
+            Keys::Named(allowed) if !allowed.contains(&key.as_str()) => {
+                return Err(A::Error::custom(format_args!("unknown field {:?}", short_key(&key))));
+            }
+            Keys::Map(seen) => {
+                if !seen.insert(key.clone()) {
+                    return Err(A::Error::custom(format_args!("duplicate key {:?}", short_key(&key))));
+                }
+            }
+            Keys::Tagged(tag) if matches!(key.as_str(), "mode" | "transport") => *tag = Some(key.clone()),
+            _ => {}
         }
         seed.deserialize(key.into_deserializer()).map(Some)
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
-        self.map.next_value_seed(Document(seed))
+        let Keys::Tagged(tag) = &mut self.keys else {
+            return self.map.next_value_seed(Document(seed));
+        };
+        let Some(tag) = tag.take() else {
+            return self.map.next_value_seed(seed);
+        };
+        let value = self
+            .map
+            .next_value::<String>()
+            .map_err(|_| A::Error::custom(format_args!("{tag} must be text")))?;
+        seed.deserialize(value.into_deserializer())
     }
 }
 
@@ -142,6 +199,13 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Document<V> {
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.expecting(f)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {
+        self.0.visit_map(Fields {
+            map,
+            keys: Keys::Tagged(None),
+        })
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<V::Value, A::Error> {

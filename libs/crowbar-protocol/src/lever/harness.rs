@@ -860,7 +860,10 @@ impl TitleModel {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(
+    rename_all = "kebab-case",
+    expecting = r#"a when setting of "whenever-useful", "ask-before-delegating" or "only-when-i-ask""#
+)]
 pub enum DelegationWhen {
     #[default]
     WheneverUseful,

@@ -2,7 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    rename_all = "kebab-case",
+    deny_unknown_fields,
+    expecting = r#"a resource limit such as "unlimited" or {"maximum": 4096}"#
+)]
 pub enum ResourceLimit {
     #[default]
     Unlimited,

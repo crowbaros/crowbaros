@@ -603,13 +603,14 @@ pub fn validate_capabilities(
     Ok(())
 }
 
+fn unsupported_version(version: u32) -> String {
+    format!("Unsupported settings file version {version}. Lever reads version {SETTINGS_VERSION}.")
+}
+
 /// Validates a complete `LeverSettings` document.
 pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     if settings.version != SETTINGS_VERSION {
-        return Err(format!(
-            "Unsupported settings file version {}. Lever reads version {SETTINGS_VERSION}.",
-            settings.version
-        ));
+        return Err(unsupported_version(settings.version));
     }
     let mut ids = HashSet::new();
     let mut builtins = HashSet::new();
@@ -745,11 +746,9 @@ pub fn read_settings_file(path: &Path) -> ReadSettings {
     };
     let mut settings = match document::parse(&raw) {
         Ok(s) => s,
-        Err(e) if e.is_data() => {
-            return ReadSettings::Error(format!("Settings file {} is invalid: {e}", path.display()));
-        }
         Err(e) => {
-            return ReadSettings::Error(format!("Settings file {} is not valid JSON: {e}", path.display()));
+            let problem = document::problem(&raw, &e);
+            return ReadSettings::Error(format!("Settings file {} {problem}", path.display()));
         }
     };
     settings.instances = settings.instances.into_iter().map(normalize_instance).collect();
@@ -1850,6 +1849,10 @@ mod tests {
                 original.replace(r#""resources":"#, r#""project_limits": {"p":1,"p":16}, "resources":"#),
                 "duplicate",
             ),
+            (
+                original.replace(r#""maximum":"#, r#""maximum":100, "maximum":"#),
+                "invalid",
+            ),
             (format!("{original}{{}}"), "JSON"),
         ] {
             std::fs::write(&path, &raw).unwrap();
@@ -1892,6 +1895,83 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    fn file_error(value: serde_json::Value) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let raw = serde_json::to_vec(&value).unwrap();
+        std::fs::write(&path, &raw).unwrap();
+        let ReadSettings::Error(reason) = read_settings_file(&path) else {
+            panic!("accepted {value}");
+        };
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        reason
+    }
+
+    #[test]
+    fn a_newer_format_is_identified_before_an_unrecognized_setting() {
+        use serde_json::json;
+
+        let newer = SETTINGS_VERSION + 1;
+        let error = file_error(json!({"version": newer, "new_setting": 1}));
+        let reason = format!("Unsupported settings file version {newer}. Lever reads version {SETTINGS_VERSION}.");
+        assert!(error.contains(&reason), "{error}");
+        let error = file_error(json!({"version": 7, "copy_retention": "one-day"}));
+        assert!(error.contains("Unsupported settings file version 7"), "{error}");
+        assert!(error.contains("copy_retention"), "{error}");
+    }
+
+    #[test]
+    fn wrong_choices_in_valid_json_explain_the_accepted_values() {
+        use serde_json::json;
+
+        for (delegation, expected) in [
+            (json!({"resources":{"memory_mib":{"default":4096}}}), "maximum"),
+            (json!({"resources":{"cpu_percent":{"projects":{"p":50}}}}), "maximum"),
+            (json!({"when": 1}), "only-when-i-ask"),
+            (json!({"when": []}), "only-when-i-ask"),
+        ] {
+            let error = file_error(json!({"version": SETTINGS_VERSION,"delegation": delegation}));
+            assert!(!error.contains("not valid JSON"), "{error}");
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_truncated_choice_reports_a_json_error_and_keeps_the_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let raw = format!(r#"{{"version":{SETTINGS_VERSION},"capabilities":{{"image_generation":{{"mode":"#);
+        std::fs::write(&path, &raw).unwrap();
+        let ReadSettings::Error(reason) = read_settings_file(&path) else {
+            panic!("accepted incomplete settings");
+        };
+        assert!(reason.contains("not valid JSON"), "{reason}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
+
+    #[test]
+    fn a_non_text_tag_names_the_setting_to_repair() {
+        use serde_json::json;
+
+        let mut server = serde_json::to_value(shared_server()).unwrap();
+        server["setup"]["target"]["transport"] = json!(null);
+        for (key, value, expected) in [
+            ("capabilities", json!({"image_generation":{"mode":0}}), "mode"),
+            (
+                "project_capabilities",
+                json!([{"folder":"/work","image_generation":{"mode":false}}]),
+                "mode",
+            ),
+            ("mcp_servers", json!([server]), "transport"),
+        ] {
+            let mut file = json!({"version": SETTINGS_VERSION});
+            file[key] = value;
+            let error = file_error(file);
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("variant identifier"), "{error}");
         }
     }
 
