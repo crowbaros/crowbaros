@@ -367,21 +367,30 @@ fn an_open_thread_shows_the_sign_in_check_on_send_without_suggesting_setup(cx: &
 
 #[gpui::test]
 fn repairing_the_settings_file_keeps_the_draft_and_clears_the_notice(cx: &mut TestAppContext) {
-    let mut drawer = Drawer::open(cx, 320.);
-    drawer.hear(&json!({"event":"instances","instances":[],"settings_error":"Invalid field"}));
-    drawer.model.update(drawer.win, |m, _| {
-        let _ = m
-            .agent
-            .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
-    });
-    drawer.type_draft("Keep this");
-    let title = "Lever couldn’t read its settings file";
-    assert!(drawer.shows(title), "{:?}", drawer.labels());
-    assert!(!drawer.shows("No harness is on"));
-    assert!(drawer.offers("Open Lever Settings"));
-    drawer.hear(&instances(&[("work", "codex", "Codex", "signed-in")]));
-    assert!(!drawer.shows(title));
-    assert_eq!(drawer.draft(), "Keep this");
+    use crate::agent::ThreadAction;
+
+    for action in [ThreadAction::New, ThreadAction::NewInProject("one".into())] {
+        let mut drawer = Drawer::open(cx, 320.);
+        drawer.hear(&json!({"event":"projects","projects":[
+            {"id":"one","name":"Books","primary":"/work/Books","folders":[]}
+        ]}));
+        drawer.model.update(drawer.win, |m, _| {
+            let _ = m.agent.handle_intent(AgentIntent::Action(action));
+        });
+        drawer.hear(&json!({"event":"instances","instances":[],"settings_error":"Invalid field"}));
+        drawer.type_draft("Keep this");
+        let title = "Lever couldn’t read its settings file";
+        assert!(drawer.shows(title), "{:?}", drawer.labels());
+        assert!(!drawer.shows("No harness is on"));
+        assert!(drawer.offers("Open Lever Settings"));
+        drawer.win.simulate_keystrokes("enter");
+        assert_eq!(drawer.draft(), "Keep this");
+        assert!(drawer.retries().is_empty());
+        drawer.hear(&instances(&[("work", "codex", "Codex", "signed-in")]));
+        let labels = drawer.labels();
+        assert!(!labels.iter().any(|label| label.contains(title)), "{labels:?}");
+        assert_eq!(drawer.draft(), "Keep this");
+    }
 }
 
 #[gpui::test]

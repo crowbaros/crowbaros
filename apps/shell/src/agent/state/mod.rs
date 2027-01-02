@@ -1562,6 +1562,24 @@ impl AgentState {
         };
     }
 
+    fn no_harness_refusal(&self) -> String {
+        match self.harness_settings_error() {
+            Some(problem) => format!("{problem}. Open Lever Settings for details."),
+            None => "Draft not sent. Turn on a harness in Lever Settings.".into(),
+        }
+    }
+
+    fn update_harness_availability(&mut self, no_harness: bool, settings_error: Option<String>) {
+        if self.no_harness
+            && (!no_harness || self.settings_error.is_some() != settings_error.is_some())
+            && self.error == Some(self.no_harness_refusal())
+        {
+            self.error = self.draft_folder_error().map(str::to_owned);
+        }
+        self.no_harness = no_harness;
+        self.settings_error = settings_error;
+    }
+
     /// Takes Lever's status: its version, whether a harness has started, the
     /// enabled harness instances, the free hosted Models, whether Models were
     /// chosen, the new-thread defaults, the default mode, and any settings
@@ -1591,8 +1609,7 @@ impl AgentState {
         self.enabled_instance_ids = status.harness_ids;
         changed |= self.instances.update_sign_in(status.sign_in);
         self.models_chosen = status.models_chosen;
-        self.no_harness = no_harness;
-        self.settings_error = status.settings_error;
+        self.update_harness_availability(no_harness, status.settings_error);
         changed |= self.apply_new_thread_defaults(&status.new_thread, &status.last_pick, status.default_mode);
         self.reset_catalog_for_instance_switch(prev_active);
         if free_changed || harness_came_up {
@@ -1886,11 +1903,8 @@ impl AgentState {
             ) {
                 return Some(reason.placeholder(false));
             }
-            if let Some(problem) = self.harness_settings_error() {
-                return Some(format!("{problem}. Open Lever Settings for details."));
-            }
-            if reason == InstanceUnusable::NoInstanceOn {
-                return Some("Draft not sent. Turn on a harness in Lever Settings.".into());
+            if self.no_harness {
+                return Some(self.no_harness_refusal());
             }
             return Some(format!(
                 "{}. Choose another harness or check Project settings.",

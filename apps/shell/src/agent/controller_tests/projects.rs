@@ -2514,4 +2514,34 @@ fn a_project_waiting_for_access_still_reports_when_all_harnesses_are_off() {
         Some("Draft not sent. Turn on a harness in Lever Settings.")
     );
     assert_eq!(ctrl.current_draft(), "Review this");
+    no_start(&ctrl.handle_event(AgentEvent::Status(status(true, true))));
+    assert_eq!(ctrl.state().error(), None);
+    assert_eq!(ctrl.current_draft(), "Review this");
+}
+
+#[test]
+fn a_project_draft_survives_a_refused_send_and_settings_repair() {
+    use crowbar_protocol::lever::InstancesSnapshot;
+
+    for repaired in [
+        AgentEvent::Status(status(true, true)),
+        AgentEvent::Instances(codex_settings(None)),
+    ] {
+        let mut ctrl = project_controller();
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+            settings_error: Some("Invalid field".into()),
+            ..Default::default()
+        }));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Review this".into()));
+        no_start(&ctrl.handle_intent(AgentIntent::Enter));
+        assert_eq!(
+            ctrl.state().error(),
+            Some("Lever couldn’t read its settings file. Open Lever Settings for details.")
+        );
+        no_start(&ctrl.handle_event(repaired));
+        assert!(!ctrl.state().no_harness());
+        assert_eq!(ctrl.state().error(), None);
+        assert_eq!(ctrl.current_draft(), "Review this");
+    }
 }

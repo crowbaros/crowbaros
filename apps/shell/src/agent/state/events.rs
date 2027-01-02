@@ -1827,13 +1827,12 @@ impl AgentState {
                     changed = true;
                 }
                 self.instance_offers.retain(|id, _| enabled_ids.iter().any(|e| e == id));
-                self.no_harness = no_harness;
+                self.update_harness_availability(no_harness, snapshot.settings_error);
                 let next_models_chosen = keep_choice || self.compute_models_chosen_from_instances();
                 if self.models_chosen != next_models_chosen {
                     self.models_chosen = next_models_chosen;
                     changed = true;
                 }
-                self.settings_error = snapshot.settings_error;
                 changed |= self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick, None);
                 if let Some(inst) = self.active_free_models_instance()
                     && self.free_hosted_models != inst.config.free_hosted_models
