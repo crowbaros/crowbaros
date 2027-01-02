@@ -101,6 +101,13 @@ impl AssignmentChoices {
         }
         for limit in request.unapproved.values_mut().flatten() {
             self.evidence.keep_displaced_reader(limit);
+            let moving = self.evidence.saved.iter().filter(|item| {
+                !item.replaced
+                    && Some(&item.task) != limit.kept.as_ref()
+                    && item.target == limit.target
+                    && request.replacements.get(&item.task).is_some_and(|next| !next.in_place)
+            });
+            limit.released.extend(moving.map(|item| item.task.clone()));
         }
         for (task, limit) in &self.evidence.limits.ordinary {
             if let Some(remaining) = self.evidence.surviving_limit(limit, |id| {
@@ -116,6 +123,7 @@ impl AssignmentChoices {
             {
                 let mut moved = limit.clone();
                 moved.kept = Some(reader.task.clone());
+                moved.released.insert(source.task.clone());
                 request.reassigned_limits.push((task.clone(), moved));
             }
         }

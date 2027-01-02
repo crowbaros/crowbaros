@@ -218,10 +218,17 @@ pub(crate) struct RefusedLimit {
     pub kept: Option<String>,
     pub requested: Option<String>,
     pub(super) prior: Option<String>,
-    pub(super) released: BTreeSet<String>,
+    pub(crate) released: BTreeSet<String>,
 }
 
 impl RefusedLimit {
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.kept == other.kept
+            && self.requested == other.requested
+            && self.prior == other.prior
+    }
+
     pub(crate) fn narrowest<'a>(
         choices: impl Iterator<Item = &'a StandingChoice>,
         requested: Option<&String>,
@@ -278,17 +285,18 @@ impl AssignmentEvidence {
         if kept.replaced || limit.kept == limit.requested {
             return;
         }
-        let transferred = self
-            .limits
-            .ordinary
-            .iter()
-            .any(|(_, earlier)| earlier.kept == limit.kept);
+        let transferred = |task: &String| {
+            self.limits
+                .ordinary
+                .iter()
+                .any(|(_, earlier)| earlier.kept == limit.kept && earlier.released.contains(task))
+        };
         let moved = self.saved.iter().filter(|item| {
             item.replaced
                 && item.retry.is_none()
                 && item.same_target(kept)
                 && item.role() == kept.role()
-                && (!transferred || item.target.access != kept.target.access)
+                && !transferred(&item.task)
         });
         limit.prior =
             RefusedLimit::narrowest(moved, limit.requested.as_ref(), |_| (true, false)).and_then(|item| item.kept);
