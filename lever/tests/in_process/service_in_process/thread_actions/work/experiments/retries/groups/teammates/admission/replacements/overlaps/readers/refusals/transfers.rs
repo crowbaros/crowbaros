@@ -513,3 +513,75 @@ fn another_refusal_of_the_same_reader_cannot_make_access_depend_on_the_request_k
         }
     }
 }
+
+#[test]
+fn a_late_refusal_beside_a_moving_retry_compares_readers_with_the_resulting_grant() {
+    for has_role in [true, false] {
+        check_standing_reader_on_move(has_role, true, true);
+    }
+}
+
+#[test]
+fn a_late_refusal_beside_a_moving_retry_does_not_take_a_wider_grant() {
+    for has_role in [true, false] {
+        check_standing_reader_on_move(has_role, true, false);
+    }
+}
+
+#[test]
+fn an_early_refusal_beside_a_moving_retry_keeps_an_independent_readers_grant() {
+    for has_role in [true, false] {
+        check_standing_reader_on_move(has_role, false, false);
+    }
+}
+
+fn check_standing_reader_on_move(has_role: bool, late: bool, equal: bool) {
+    let mut work = failed_readers(has_role, ["commands-with-scratch", "commands-with-scratch", "parent"]);
+    refuse_reader(&mut work, has_role, Some(1), false);
+    let (second, strict, tip) = prepare_retry_move(&mut work, has_role, 0);
+    let other = if equal {
+        strict
+    } else {
+        give_writer(&mut work, has_role, "strict-writer", strict);
+        let choices = [
+            as_reviewer(asking::asks("opencode", "commands"), has_role),
+            asking::assign("fake"),
+        ];
+        let given = by_person(
+            &mut work.pair,
+            &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"other","report":"group","assignments":choices}),
+        );
+        assert!(given["tasks"][0]["refusal"].is_string(), "{given}");
+        let child = given["tasks"][1]["child"].as_str().unwrap();
+        work.opens(child, 1, choices[1]["model"].as_str().unwrap());
+        work.finishes(child, 1);
+        given["tasks"][0]["task"].clone()
+    };
+    let mut moved = named(asking::assign("fake"), "researcher");
+    moved["replaces_task"] = tip;
+    let mut bad = if late {
+        invalid_copy(has_role)
+    } else {
+        as_reviewer(with("opencode", &json!({"files":["text"]})), has_role)
+    };
+    bad["replaces_task"] = second.clone();
+    let held = approve_pair(&mut work, "move-and-refuse", [moved, bad], 1);
+    if equal {
+        let mut moved = named(asking::assign("fake"), "researcher");
+        moved["replaces_task"] = other;
+        approve_choices(&mut work, "move-standing", &[moved], None);
+    } else {
+        if !late {
+            assert_eq!(
+                work.text("SELECT value->>'$.kept' FROM meta WHERE key='message_member:'||?1 AND value->>'$.access'='commands'", &held),
+                other
+            );
+        }
+        give_writer(&mut work, has_role, "other-writer", other);
+    }
+    give_writer(&mut work, has_role, "last-writer", second);
+    for turn in 2..=if equal { 8 } else { 10 } {
+        finish_report(&mut work, turn);
+    }
+    check_default(&mut work, has_role, "parent");
+}
