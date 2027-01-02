@@ -996,7 +996,12 @@ impl Service {
                 ErrorCode::Unauthorized,
                 "Only the person can give a task from the terminal.",
             ),
-            ClientRequest::Delegate(request) => self.handle_delegate(peer_id, request.into()),
+            ClientRequest::Delegate(request) => {
+                if let Err(outcome) = self.check_assignment_text(&request.thread, value) {
+                    return outcome;
+                }
+                self.handle_delegate(peer_id, request.into())
+            }
             ClientRequest::DelegateTargets {
                 thread,
                 project,

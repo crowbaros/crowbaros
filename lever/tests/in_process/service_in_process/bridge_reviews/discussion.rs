@@ -177,6 +177,22 @@ fn private_input_and_its_file_stay_out_of_briefs_context_and_messages() {
     assert_eq!(supplied.reply.unwrap()["reply"], "ok");
     let delivery = payload(svc.take_peer_replies().pop().unwrap().message);
     let file = delivery["file"].as_str().unwrap();
+    for private in [sample, file] {
+        for field in ["context", "brief"] {
+            let mut request = delegate(&auth, "direct", &json!({}))["arguments"].take();
+            request["op"] = json!("delegate");
+            request["thread"] = json!(parent);
+            request["turn"] = json!(1);
+            request["assignments"][1][field] = json!(private);
+            let rejected = svc
+                .handle_request(1, true, false, &request, &mut log)
+                .reply
+                .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+            assert_eq!(rejected["reply"], "error");
+            assert!(rejected["message"].as_str().unwrap().contains("private input"));
+            assert!(!rejected.to_string().contains(private));
+        }
+    }
     let accepted = payload(ask(
         &mut svc,
         &mut log,

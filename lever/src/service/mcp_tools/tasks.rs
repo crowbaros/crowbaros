@@ -413,9 +413,7 @@ impl Service {
                 request.goal = goal;
                 super::super::decode::validate_group(&request)?;
                 let parent = self.admit_group(&request, false)?;
-                if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
-                    return Err(bad_request("Keep private input and shares out of assignments."));
-                }
+                self.check_assignment_text(thread, call.arguments)?;
                 if request.assignments.iter().any(|choice| choice.role.is_some()) {
                     if self.restricted_bridge(thread) {
                         return Err(bad_request("A read-only assignment cannot give out personal roles."));

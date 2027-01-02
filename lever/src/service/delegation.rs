@@ -660,6 +660,16 @@ impl Service {
         })
     }
 
+    pub(super) fn check_assignment_text(&self, thread: &str, fields: &serde_json::Value) -> Result<(), RequestOutcome> {
+        if !super::requests::task_scope(self.secret_files(), thread, fields) {
+            return Err(error_outcome(
+                ErrorCode::InvalidRequest,
+                "Keep private input and shares out of assignments.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn handle_delegate(&mut self, peer: u64, request: DelegateGroup) -> RequestOutcome {
         if request.assignments.iter().any(|choice| choice.role.is_some()) {
             if let Err(outcome) = self.admit_group(&request, false) {

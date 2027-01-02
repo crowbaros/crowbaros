@@ -6849,8 +6849,10 @@ The first gets the readers’ age and the second gets the detail about
 the appendix. Enabling messages never copies the parent’s conversation
 into either prompt.
 
-Lever refuses assignments and messages that include the sender's active
-private input filenames or values covered by [credential redaction](../docs/architecture.md#external-credentials).
+For both the terminal and the Agent, Lever refuses the whole assignment
+request if a brief, selected text or another field includes a private input
+filename active in the parent or a value covered by [credential redaction](../docs/architecture.md#external-credentials).
+The same check applies to task messages in the sending thread.
 Keep credentials out of the text, including short codes.
 For a follow-up, use [`continue_child`](#delegate). A read-only child keeps the
 `messages` setting it started with. The child keeps its own conversation and
