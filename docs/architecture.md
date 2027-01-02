@@ -2410,6 +2410,14 @@ state kept inside its part.
   A mirror contributes no frame callbacks or pacing deadlines. Its first
   locked flip counts toward the same bounded wait before suspend as the
   main display.
+- **Lever's settings.** Lever owns
+  [`lever.json`](../lever/README.md#settings-file-versions). One format
+  covers every combination of settings. Lever Settings sends edits over
+  the person socket. Lever validates the whole file before saving or using
+  it. Only a missing file at startup calls for fresh defaults. An invalid
+  file keeps harnesses off at startup or leaves the last valid settings in
+  force on reload. Lever reports the error and refuses to overwrite the
+  file until the person repairs it.
 - **Lever's harness adapters.** `Harness`,
   `HarnessFactory`, and `HarnessKindSpec` in
   [`harness.rs`](../lever/src/harness.rs) are the one interface. Each adapter
