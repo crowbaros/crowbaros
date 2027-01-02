@@ -269,6 +269,11 @@ fn matches_unnamed(request: &DelegateGroup, target: &TurnDelegate, choice: &Assi
 fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize, proposed: Option<&Proposed>) -> bool {
     let target = &source.target;
     let choice = &request.assignments[index];
+    if let Some(Proposed::Start { given, place, .. }) = proposed
+        && given.chosen_access(place) != target.access
+    {
+        return false;
+    }
     match &target.saved {
         Some(saved) => {
             let start = match proposed {
@@ -289,11 +294,7 @@ fn matches_retry(request: &DelegateGroup, source: &StandingChoice, index: usize,
             matches_unnamed(request, target, choice)
                 && (!source.system_copy || choice.continue_child.is_none())
                 && choice.access.is_none_or(|access| access == target.access)
-                && match proposed {
-                    Some(Proposed::Start { given, place, .. }) => given.chosen_access(place) == target.access,
-                    Some(Proposed::Refused { access, .. }) => *access == target.access,
-                    None => true,
-                }
+                && !matches!(proposed, Some(Proposed::Refused { access, .. }) if *access != target.access)
         }
     }
 }

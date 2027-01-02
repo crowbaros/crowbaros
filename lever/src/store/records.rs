@@ -315,14 +315,24 @@ impl StandingChoice {
         !self.replaced && self.retry.is_none()
     }
 
+    fn selected_child(&self) -> Option<&str> {
+        if let Some(child) = &self.child {
+            return Some(&child.thread);
+        }
+        let [member] = self.target.saved.as_ref()?.members.as_slice() else {
+            return None;
+        };
+        member.continue_child.as_deref()
+    }
+
     pub(crate) fn available_for(&self, choice: &Assignment) -> bool {
         choice.replaces_task.as_ref() == Some(&self.task)
             && self.remote.is_none()
             && self.retry_available()
             && choice
                 .continue_child
-                .as_ref()
-                .is_none_or(|child| self.child.as_ref().is_some_and(|source| &source.thread == child))
+                .as_deref()
+                .is_none_or(|child| self.selected_child() == Some(child))
     }
 
     pub(crate) fn same_role(&self, choice: &Assignment) -> bool {

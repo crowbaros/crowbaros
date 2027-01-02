@@ -316,3 +316,45 @@ fn a_refused_return_leaves_the_retry_for_a_fresh_system_copy() {
         }
     }
 }
+
+#[test]
+fn a_refused_named_return_can_retry_only_its_chosen_child() {
+    let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, true);
+    let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+    let first = by_person(
+        &mut work.pair,
+        &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"first","assignments":[reader]}),
+    );
+    let child = first["tasks"][0]["child"].as_str().unwrap();
+    let mut returning = reader.clone();
+    returning["continue_child"] = json!(child);
+    let given = by_person(
+        &mut work.pair,
+        &json!({"op":"delegate","thread":work.parent,"turn":1,"key":"both","assignments":[returning,reader]}),
+    );
+    let refused = &given["tasks"][0];
+    assert!(refused["refusal"].as_str().unwrap().contains("busy"), "{given}");
+    assert!(refused["child"].is_null(), "{given}");
+    let sibling = given["tasks"][1]["child"].as_str().unwrap();
+    for id in [child, sibling] {
+        work.opens(id, 1, reader["model"].as_str().unwrap());
+        work.finishes(id, 1);
+    }
+    refresh_parent(&mut work.pair);
+    returning["replaces_task"] = refused["task"].clone();
+    let mut wrong = returning.clone();
+    wrong["continue_child"] = json!(sibling);
+    let reply = asking::reply(&mut work.pair, asking::request("wrong", &[wrong]));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(asking::tasks(&work.pair), 3);
+    let retry = asking::receipt(&asking::reply(&mut work.pair, asking::request("retry", &[returning])));
+    assert_eq!(retry["tasks"][0]["child"], child, "{retry}");
+    assert_eq!(retry["tasks"][0]["access"], "files-only", "{retry}");
+    assert_eq!(
+        work.text(
+            "SELECT value FROM meta WHERE key='task_retry:'||?1",
+            refused["task"].as_str().unwrap()
+        ),
+        retry["tasks"][0]["task"]
+    );
+}

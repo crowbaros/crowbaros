@@ -612,14 +612,14 @@ fn check_busy_continuation(from: usize, at: usize, extra: bool) {
     assert_eq!(taken, later["tasks"][0]["task"], "{later}");
 }
 
-fn failed_reviewer_return(twin: bool) -> (Working, Value, String) {
+fn failed_reviewer_return(twin: Option<&str>) -> (Working, Value, String) {
     let writer = named(asking::asks("opencode", "parent"), "reviewer");
     let mut work = failed_group_in(std::slice::from_ref(&writer), true);
     let child = work.text("SELECT child_thread FROM tasks WHERE instance=?1", "opencode");
     let returning = with("opencode", &json!({"role":"reviewer","continue_child":child}));
     let mut choices = vec![replacing(&work, 0, 0, returning.clone())];
-    if twin {
-        choices.push(writer.clone());
+    if let Some(access) = twin {
+        choices.push(named(asking::asks("opencode", access), "reviewer"));
     }
     let card = group_card(&mut work, "explicit", &choices);
     let given = allow_group(&mut work, &card);
@@ -633,7 +633,7 @@ fn failed_reviewer_return(twin: bool) -> (Working, Value, String) {
         outcome: TurnOutcome::Failed("No result".into()),
     });
     until(&mut work, "the return to fail", |work| work.task_of(&child) == "failed");
-    if twin {
+    if twin.is_some() {
         fail(&mut work, &given["tasks"][1], writer["model"].as_str().unwrap());
     }
     finish_report(&mut work, 2);
@@ -651,7 +651,7 @@ fn a_busy_reviewer_keeps_its_return_when_a_fresh_reviewer_starts() {
 }
 
 fn check_reviewer_return(at: usize, twin: bool, early: bool) {
-    let (mut work, returning, source) = failed_reviewer_return(twin);
+    let (mut work, returning, source) = failed_reviewer_return(twin.then_some("parent"));
     let child = returning["continue_child"].as_str().unwrap();
     let reviewer = named(asking::asks("opencode", "parent"), "reviewer");
     let mut choices = vec![if twin {
@@ -715,7 +715,7 @@ fn check_reviewer_return(at: usize, twin: bool, early: bool) {
 
 #[test]
 fn a_returning_reviewers_actual_mode_still_needs_to_match() {
-    let (mut work, returning, _) = failed_reviewer_return(false);
+    let (mut work, returning, _) = failed_reviewer_return(None);
     let mode = work.choose_mode(returning["continue_child"].as_str().unwrap(), "plan");
     assert_eq!(mode["reply"], "mode-set", "{mode}");
     let card = group_card(&mut work, "changed", &[returning]);
@@ -724,4 +724,22 @@ fn a_returning_reviewers_actual_mode_still_needs_to_match() {
     assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
     refused(&work.pair.next(), "declined");
     assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
+}
+
+#[test]
+fn a_return_wider_than_a_siblings_limit_replaces_only_the_approved_task() {
+    let (mut work, returning, source) = failed_reviewer_return(Some("files-only"));
+    let card = group_card(&mut work, "wider", std::slice::from_ref(&returning));
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains("more than you chose for it: Files only"), "{detail}");
+    let given = allow_group(&mut work, &card);
+    let task = &given["tasks"][0];
+    assert_eq!(task["child"], returning["continue_child"], "{given}");
+    assert_eq!(task["mode"], FULL, "{given}");
+    assert_eq!(
+        work.text("SELECT value FROM meta WHERE key='task_replaced_by:'||?1", &source),
+        task["task"]
+    );
+    assert_eq!(work.pair.count("meta WHERE key GLOB 'task_retry:*'"), 0);
+    assert_eq!(work.pair.count("tasks WHERE position=1 AND replaced_turn IS NULL"), 1);
 }
