@@ -111,3 +111,52 @@ fn a_fresh_refusal_beside_a_writer_cannot_restore_an_already_transferred_limit()
         check_default(&mut work, has_role, "parent");
     }
 }
+
+#[test]
+fn a_moved_retry_narrowed_after_a_fresh_refusal_keeps_its_limit_across_reports() {
+    for has_role in [true, false] {
+        for between in [false, true] {
+            let mut work = failed_readers(has_role, ["commands-with-scratch", "commands-with-scratch", "parent"]);
+            let held = refuse_reader(&mut work, has_role, None, false);
+            let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
+            let give_writer = |work: &mut Working, key: &str, task: Value| {
+                let mut choice = writer.clone();
+                choice["replaces_task"] = task;
+                let mut choices = vec![choice];
+                if !has_role {
+                    choices.push(asking::assign("fake"));
+                }
+                approve_choices(work, key, &choices, None);
+            };
+            let [second, third] = [1, 2].map(|at| replacing(&work, 0, at, json!({}))["replaces_task"].clone());
+            give_writer(&mut work, "third", third);
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let card = group_card(&mut work, "strict", std::slice::from_ref(&reader));
+            let given = allow_group(&mut work, &card);
+            let strict = &given["tasks"][0];
+            fail(&mut work, strict, reader["model"].as_str().unwrap());
+            let choice = replacing(&work, 0, 0, as_reviewer(asking::assign("opencode"), has_role));
+            let given = asking::receipt(&asking::reply(
+                &mut work.pair,
+                asking::request("retry", std::slice::from_ref(&choice)),
+            ));
+            let tip = &given["tasks"][0];
+            assert_eq!(tip["access"], "files-only", "{given}");
+            fail(&mut work, tip, choice["model"].as_str().unwrap());
+            let mut other = named(asking::asks("opencode", "files-only"), "researcher");
+            other["replaces_task"] = tip["task"].clone();
+            approve_choices(&mut work, "move", &[other], None);
+            give_writer(&mut work, "strict-writer", strict["task"].clone());
+            let last = if between { 8 } else { 2 };
+            for turn in 2..last {
+                finish_report(&mut work, turn);
+            }
+            give_writer(&mut work, "last-writer", second);
+            for turn in last..=8 {
+                finish_report(&mut work, turn);
+            }
+            check_default(&mut work, has_role, "files-only");
+            check_reader_limit(&work, &held, tip["task"].as_str().unwrap());
+        }
+    }
+}
