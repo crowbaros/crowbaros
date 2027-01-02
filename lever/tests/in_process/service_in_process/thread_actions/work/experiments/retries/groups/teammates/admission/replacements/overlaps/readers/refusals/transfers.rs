@@ -454,3 +454,37 @@ fn a_second_named_refusal_beside_a_moving_retry_ends_only_when_the_original_is_r
         }
     }
 }
+
+#[test]
+fn a_failed_move_cannot_take_a_standing_retry_away_from_an_early_refusal() {
+    for has_role in [true, false] {
+        let mut work = failed_readers(has_role, ["commands-with-scratch", "commands-with-scratch", "parent"]);
+        refuse_reader(&mut work, has_role, Some(1), false);
+        let (second, strict, tip) = prepare_retry_move(&mut work, has_role, 0);
+        give_writer(&mut work, has_role, "strict-writer", strict);
+        let mut failed_move = invalid_copy(!has_role);
+        failed_move["replaces_task"] = tip.clone();
+        let mut bad = as_reviewer(with("opencode", &json!({"files":["text"]})), has_role);
+        bad["replaces_task"] = second.clone();
+        let choices = [failed_move, bad, named(asking::assign("fake"), "researcher")];
+        let card = group_card(&mut work, "failed-move", &choices);
+        let given = allow_group(&mut work, &card);
+        let tasks = &given["tasks"];
+        assert!(
+            tasks[0]["refusal"].as_str().unwrap().contains("Commit 0000000"),
+            "{given}"
+        );
+        assert!(tasks[1]["refusal"].is_string(), "{given}");
+        let child = tasks[2]["child"].as_str().unwrap();
+        work.opens(child, 1, choices[2]["model"].as_str().unwrap());
+        work.finishes(child, 1);
+        let mut moved = named(asking::assign("fake"), "researcher");
+        moved["replaces_task"] = tip;
+        approve_choices(&mut work, "move-retry", &[moved], None);
+        give_writer(&mut work, has_role, "last-writer", second);
+        for turn in 2..=9 {
+            finish_report(&mut work, turn);
+        }
+        check_default(&mut work, has_role, "files-only");
+    }
+}
