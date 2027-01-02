@@ -278,6 +278,16 @@ impl AssignmentEvidence {
         })
     }
 
+    pub(crate) fn release_reader(&self, limit: &mut RefusedLimit, source: &StandingChoice, latest: Option<&str>) {
+        limit.released.insert(source.task.clone());
+        if let Some(tip) = latest.and_then(|task| self.limit_source(task))
+            && tip.target.access == source.target.access
+            && tip.same_target(source)
+        {
+            limit.released.insert(tip.task.clone());
+        }
+    }
+
     pub(crate) fn keep_displaced_reader(&self, limit: &mut RefusedLimit) {
         let Some(kept) = limit.kept.as_deref().and_then(|task| self.limit_source(task)) else {
             return;

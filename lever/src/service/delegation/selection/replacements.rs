@@ -101,13 +101,16 @@ impl AssignmentChoices {
         }
         for limit in request.unapproved.values_mut().flatten() {
             self.evidence.keep_displaced_reader(limit);
-            let moving = self.evidence.saved.iter().filter(|item| {
-                !item.replaced
+            for item in &self.evidence.saved {
+                if !item.replaced
                     && Some(&item.task) != limit.kept.as_ref()
                     && item.target == limit.target
-                    && request.replacements.get(&item.task).is_some_and(|next| !next.in_place)
-            });
-            limit.released.extend(moving.map(|item| item.task.clone()));
+                    && let Some(Replacement { index, in_place: false }) = request.replacements.get(&item.task)
+                {
+                    self.evidence
+                        .release_reader(limit, item, request.assignments[*index].replaces_task.as_deref());
+                }
+            }
         }
         for (task, limit) in &self.evidence.limits.ordinary {
             if let Some(remaining) = self.evidence.surviving_limit(limit, |id| {
@@ -118,12 +121,13 @@ impl AssignmentChoices {
                 request.reassigned_limits.push((task.clone(), remaining));
             } else if let Some(source) = self.kept_choice(limit, &request.replaces)
                 && !source.replaced
-                && let Some(Replacement { in_place: false, .. }) = request.replacements.get(&source.task)
+                && let Some(Replacement { index, in_place: false }) = request.replacements.get(&source.task)
                 && let Some(reader) = self.remaining_reader(source, &request.replaces)
             {
                 let mut moved = limit.clone();
                 moved.kept = Some(reader.task.clone());
-                moved.released.insert(source.task.clone());
+                self.evidence
+                    .release_reader(&mut moved, source, request.assignments[*index].replaces_task.as_deref());
                 request.reassigned_limits.push((task.clone(), moved));
             }
         }

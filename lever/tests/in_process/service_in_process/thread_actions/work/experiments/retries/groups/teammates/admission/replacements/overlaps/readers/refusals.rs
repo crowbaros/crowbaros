@@ -437,20 +437,20 @@ fn check_overlapping_moves(late: bool) {
 #[test]
 fn an_unchanged_retry_does_not_revive_a_limit_transferred_to_an_identical_reader() {
     for has_role in [true, false] {
-        for turn in [2, 5] {
+        for timing in [(2, false), (5, false), (2, true), (6, true)] {
             let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
             let mut work = failed_group_in(&[reader.clone(), reader], true);
             std::fs::write(work.pair.project.join("text"), "original").unwrap();
             copies::repository(&work.pair.project);
             let held = refuse_reader(&mut work, has_role, Some(0), false);
-            check_transferred_limit(work, &held, has_role, (0, 0), (0, 1), 2, turn);
+            check_transferred_limit(work, &held, has_role, (0, 0), (0, 1), 2, timing);
         }
     }
 }
 
 #[test]
 fn an_unchanged_retry_of_one_team_member_releases_the_transferred_limit() {
-    for turn in [3, 6] {
+    for timing in [(3, false), (6, false), (3, true), (7, true)] {
         let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, true);
         std::fs::write(work.pair.project.join("text"), "original").unwrap();
         copies::repository(&work.pair.project);
@@ -469,7 +469,7 @@ fn an_unchanged_retry_of_one_team_member_releases_the_transferred_limit() {
         finish_report(&mut work, 1);
         finish_report(&mut work, 2);
         let held = refuse_reader(&mut work, true, Some(1), false);
-        check_transferred_limit(work, &held, true, (0, 1), (1, 1), 3, turn);
+        check_transferred_limit(work, &held, true, (0, 1), (1, 1), 3, timing);
     }
 }
 
@@ -480,7 +480,7 @@ fn check_transferred_limit(
     first: (usize, usize),
     last_reader: (usize, usize),
     start: u64,
-    turn: u64,
+    (turn, fresh): (u64, bool),
 ) {
     let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
     let retry = replacing(&work, first.0, first.1, reader.clone());
@@ -497,11 +497,21 @@ fn check_transferred_limit(
     approve_choices(&mut work, "displace-retry", &[other], None);
     let last = replacing(&work, last_reader.0, last_reader.1, reader);
     check_reader_limit(&work, held, last["replaces_task"].as_str().unwrap());
+    if fresh {
+        let bad = as_reviewer(with("opencode", &json!({"files":["text"]})), has_role);
+        let refusal = approve_pair(
+            &mut work,
+            "fresh",
+            [named(asking::assign("fake"), "researcher"), bad],
+            1,
+        );
+        check_reader_limit(&work, &refusal, last["replaces_task"].as_str().unwrap());
+    }
     for report in start..turn {
         finish_report(&mut work, report);
     }
     replace_with_writer(&mut work, has_role, last_reader.0, last_reader.1);
-    for report in turn..=start + 3 {
+    for report in turn..=start + 3 + u64::from(fresh) {
         finish_report(&mut work, report);
     }
     check_default(&mut work, has_role, "parent");
