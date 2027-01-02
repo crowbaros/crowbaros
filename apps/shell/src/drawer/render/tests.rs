@@ -5141,7 +5141,7 @@ fn a_paired_task_keeps_the_machine_and_the_action_even_when_the_child_is_not_loc
 
 #[test]
 fn stop_group_help_and_task_rows_agree_on_handoffs_and_manual_assignments() {
-    use super::tasks::{paired_task_note, stop_group_help};
+    use super::tasks::paired_task_note;
     use crowbar_protocol::lever::TaskSummary;
     use serde_json::json;
     for handoff in [false, true] {
@@ -5154,7 +5154,7 @@ fn stop_group_help_and_task_rows_agree_on_handoffs_and_manual_assignments() {
         });
         let task: TaskSummary = serde_json::from_value(wire.clone()).unwrap();
         let row = paired_task_note(&task).unwrap();
-        let help = stop_group_help(&[task]);
+        let help = TaskSummary::group_stop_help(&[task]);
         for message in [row.as_str(), help] {
             assert!(message.contains("fleet sync"), "{message}");
             assert_eq!(message.contains("Keep handoffs open"), handoff, "{message}");

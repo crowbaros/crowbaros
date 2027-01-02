@@ -1102,6 +1102,19 @@ impl TaskSummary {
         self.return_pending && !self.state.is_active()
     }
 
+    pub fn group_stop_help(tasks: &[Self]) -> &'static str {
+        for task in tasks.iter().filter(|task| task.active_and_attached()) {
+            if let Some(super::FleetTaskView::Outgoing { handoff, .. }) = task.fleet.as_deref() {
+                return if *handoff {
+                    "Cancel the report and request Stop. Keep handoffs open or use fleet sync. Only the assigned machine can confirm Stop."
+                } else {
+                    "Cancel the report and request Stop. Use fleet sync for each paired task to send Stop and check the result. Independent threads keep working."
+                };
+            }
+        }
+        GROUP_STOP_SCOPE
+    }
+
     pub fn can_stop_group(&self) -> bool {
         !self.group_stopped
             && (self.group_work_pending

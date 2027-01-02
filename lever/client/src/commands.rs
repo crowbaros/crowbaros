@@ -19,10 +19,10 @@ use crowbar_protocol::lever::{
     Assignment, BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend,
     CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,
     DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, FleetTaskView,
-    GROUP_STOP_SCOPE, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart,
-    ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD,
-    TaskHistory, TaskOverlap, TaskParent, TaskSummary, ThreadState, ThreadSummary, WindowsClosing, task_start_status,
+    GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
+    InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
+    RecoverTasks, RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap,
+    TaskParent, TaskSummary, ThreadState, ThreadSummary, WindowsClosing, task_start_status,
 };
 pub(crate) use decisions::decisions;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1269,7 +1269,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 println!("  crowbar-agent recover {} --return {group}", plain(thread));
             }
             if !tasks.iter().any(|task| task.group_stopped) && tasks.iter().any(TaskSummary::can_stop_group) {
-                println!("  {GROUP_STOP_SCOPE}");
+                println!("  {}", TaskSummary::group_stop_help(tasks));
                 println!("  crowbar-agent stop-group {} {group}", plain(thread));
             }
         }

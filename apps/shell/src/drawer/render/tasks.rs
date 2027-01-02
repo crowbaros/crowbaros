@@ -6,9 +6,9 @@ mod workspace;
 use super::places::WorksIn;
 use super::*;
 use crowbar_protocol::lever::{
-    DelegateAccess, FleetTaskState, FleetTaskView, GROUP_STOP_SCOPE, OverlapEvidence, REPEAT_WARNING, RecoveryAction,
-    RecoveryState, RetryState, TaskDelegates, TaskDiscussion, TaskState, TaskSummary, TaskSystemCopy, ThreadState,
-    ThreadSummary, full_mode_name, mode_can_write, same_access,
+    DelegateAccess, FleetTaskState, FleetTaskView, OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState,
+    RetryState, TaskDelegates, TaskDiscussion, TaskState, TaskSummary, TaskSystemCopy, ThreadState, ThreadSummary,
+    full_mode_name, mode_can_write, same_access,
 };
 use std::fmt::Write as _;
 
@@ -364,19 +364,6 @@ pub(super) fn task_title(task: &TaskSummary) -> String {
         Some(fleet) => format!("{} · {title}", fleet.location()),
         None => title,
     }
-}
-
-pub(super) fn stop_group_help(tasks: &[TaskSummary]) -> &'static str {
-    for task in tasks.iter().filter(|task| task.active_and_attached()) {
-        if let Some(FleetTaskView::Outgoing { handoff, .. }) = task.fleet.as_deref() {
-            return if *handoff {
-                "Cancel the report and request Stop. Keep handoffs open or use fleet sync. Only the assigned machine can confirm Stop."
-            } else {
-                "Cancel the report and request Stop. Use fleet sync for each paired task to send Stop and check the result. Independent threads keep working."
-            };
-        }
-    }
-    GROUP_STOP_SCOPE
 }
 
 pub(super) fn paired_task_note(task: &TaskSummary) -> Option<String> {
@@ -1293,7 +1280,7 @@ impl AgentSurface {
             && tasks.iter().any(TaskSummary::can_stop_group)
             && let Some(thread) = parent.thread()
         {
-            let help = stop_group_help(tasks);
+            let help = TaskSummary::group_stop_help(tasks);
             let stop = self
                 .stop_button(
                     parent,
