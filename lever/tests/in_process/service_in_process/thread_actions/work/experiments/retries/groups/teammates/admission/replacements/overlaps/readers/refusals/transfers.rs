@@ -200,8 +200,15 @@ fn check_narrowed_retry(other_reader: OtherReader) {
             for turn in last..=end {
                 finish_report(&mut work, turn);
             }
-            check_default(&mut work, has_role, "files-only");
             check_reader_limit(&work, &held, tip["task"].as_str().unwrap());
+            if matches!(other_reader, OtherReader::Standing | OtherReader::Absent) {
+                let default = as_reviewer(asking::assign("opencode"), has_role);
+                let card = group_card(&mut work, "default", &[default]);
+                let given = allow_group(&mut work, &card);
+                assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
+            } else {
+                check_default(&mut work, has_role, "files-only");
+            }
         }
     }
 }
