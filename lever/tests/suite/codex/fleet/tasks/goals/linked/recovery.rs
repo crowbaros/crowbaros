@@ -139,6 +139,7 @@ fn unconfirmed(unlink: bool) {
         "{tasks}"
     );
     assert!(!tasks.contains("fleet sync"), "{tasks}");
+    assert!(tasks.contains("Only the assigned machine can confirm Stop"), "{tasks}");
     let (ok, report) = terminal(&["stop-group", &parent, group], "");
     assert!(ok, "{report}");
     assert_eq!(work.sync(&task, address)["response"]["state"], "stopped");

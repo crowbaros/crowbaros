@@ -1104,8 +1104,10 @@ impl TaskSummary {
 
     pub fn group_stop_help(tasks: &[Self]) -> &'static str {
         for task in tasks.iter().filter(|task| task.active_and_attached()) {
-            if let Some(super::FleetTaskView::Outgoing { handoff, .. }) = task.fleet.as_deref() {
-                return if *handoff {
+            if let Some(super::FleetTaskView::Outgoing { goal, handoff, .. }) = task.fleet.as_deref() {
+                return if goal.is_some() {
+                    "Cancel the report and request Stop. Unsent tasks stay here. Only the assigned machine can confirm Stop for work it received."
+                } else if *handoff {
                     "Cancel the report and request Stop. Keep handoffs open or use fleet sync. Only the assigned machine can confirm Stop."
                 } else {
                     "Cancel the report and request Stop. Use fleet sync for each paired task to send Stop and check the result. Independent threads keep working."
