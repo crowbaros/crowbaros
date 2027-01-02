@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use crate::rename::rename_noreplace;
+
 /// The device and inode of what is at `path`, without following a link.
 pub fn item_identity(path: &Path) -> Option<(u64, u64)> {
     identity(path).ok()
@@ -22,36 +24,6 @@ pub(super) fn file_name_of(path: &Path) -> Result<&OsStr, String> {
 
 fn is_cross_device(err: &io::Error) -> bool {
     err.raw_os_error() == Some(libc::EXDEV)
-}
-
-/// Renames `src` to `dst` and never replaces what is at `dst`, even if it appears after a check:
-/// an existing target fails with `AlreadyExists`.
-pub fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
-    match rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        src,
-        rustix::fs::CWD,
-        dst,
-        rustix::fs::RenameFlags::NOREPLACE,
-    ) {
-        Ok(()) => Ok(()),
-        Err(err) if err == rustix::io::Errno::INVAL => rename_noreplace_fallback(src, dst),
-        Err(err) => Err(io::Error::from(err)),
-    }
-}
-
-fn rename_noreplace_fallback(src: &Path, dst: &Path) -> io::Result<()> {
-    if !fs::symlink_metadata(src)?.is_dir() {
-        match fs::hard_link(src, dst) {
-            Ok(()) => {
-                return fs::remove_file(src).inspect_err(|_| {
-                    let _ = fs::remove_file(dst);
-                });
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 /// The name to try on attempt `idx`: `name`, then `stem (copy).ext`, `stem (copy 2).ext`, …
@@ -540,6 +512,7 @@ pub fn duplicate_entry(src: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rename::rename_noreplace_fallback;
     use std::io::Write;
     fn temp_dir(label: &str) -> PathBuf {
         tempfile::Builder::new().prefix(label).tempdir().unwrap().keep()

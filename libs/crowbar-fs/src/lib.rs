@@ -22,6 +22,7 @@ pub mod inotify;
 pub mod new_folder;
 pub mod placement;
 pub mod read;
+mod rename;
 pub mod trash;
 mod unfinished;
 pub mod uri;

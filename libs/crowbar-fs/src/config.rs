@@ -218,7 +218,7 @@ pub fn write_private_atomic_if_unchanged(path: &Path, data: &[u8], expected: Opt
 
 fn publish_if_unchanged(temp: &Path, path: &Path, expected: Option<&[u8]>) -> io::Result<()> {
     let Some(expected) = expected else {
-        return crate::placement::rename_noreplace(temp, path);
+        return crate::rename::rename_noreplace(temp, path);
     };
     match crate::read_regular_bounded(path, expected.len() as u64) {
         Ok(bytes) if bytes == expected => fs::rename(temp, path),
