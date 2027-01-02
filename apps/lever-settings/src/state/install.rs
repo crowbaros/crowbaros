@@ -442,11 +442,11 @@ impl LeverSettingsState {
                 return self.connected;
             }
         }
-        self.notice = Some(Notice::Message(if was_enabled {
-            format!("Installed {name}.")
+        if was_enabled {
+            self.notice = Some(Notice::Message(format!("Installed {name}.")));
         } else {
-            format!("Installed {name} and switched it on.")
-        }));
+            self.settings_saved(format!("Installed {name} and switched it on."));
+        }
         true
     }
 }

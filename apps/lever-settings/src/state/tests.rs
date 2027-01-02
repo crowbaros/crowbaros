@@ -1057,12 +1057,26 @@ fn a_finished_install_switches_the_instance_on_and_looks_again_so_it_offers_sign
     assert!(!can_install(cc));
     assert!(can_sign_in(cc), "the row shows Sign in");
     assert_eq!(backend.inner.lock().unwrap().checks, 1);
-    assert!(
-        state
-            .notice
-            .as_deref()
-            .is_some_and(|n| n.contains("Installed Claude Code"))
+    assert_eq!(
+        state.notice.as_deref(),
+        Some("Installed Claude Code and switched it on.")
     );
+
+    let mut broken = state.snapshot().clone();
+    broken.settings_error = Some("Invalid settings".into());
+    state.apply_snapshot(broken);
+    let mut repaired = state.snapshot().clone();
+    repaired.settings_error = None;
+    let claude = repaired
+        .instances
+        .iter_mut()
+        .find(|i| i.config.id == "claude-code")
+        .unwrap();
+    claude.config.enabled = false;
+    claude.state = InstanceState::Off;
+    state.apply_snapshot(repaired);
+    assert!(!state.instance("claude-code").unwrap().config.enabled);
+    assert!(state.notice.is_none(), "{:?}", state.notice);
 }
 
 #[test]
@@ -1591,6 +1605,10 @@ fn an_instance_already_on_is_not_said_to_be_switched_on() {
     assert!(run_install(&mut state, &backend));
     assert_eq!(state.notice.as_deref(), Some("Installed Claude Code."));
     assert_eq!(backend.inner.lock().unwrap().writes, writes, "nothing to switch on");
+    let mut broken = state.snapshot().clone();
+    broken.settings_error = Some("Invalid settings".into());
+    state.apply_snapshot(broken);
+    assert_eq!(state.notice.as_deref(), Some("Installed Claude Code."));
 }
 
 #[test]
