@@ -476,7 +476,7 @@ impl Store {
         self.save_task_stop(roots, scope, stop.by_person, || {
             for (task, thread) in &stop.input_owners {
                 if stop.whole_threads().any(|id| id == thread) {
-                    self.stage_unassigned_messages(task, thread)?;
+                    self.stage_unassigned_messages(stop, task, thread)?;
                 }
             }
             let giver: Option<Option<String>> = self

@@ -1,4 +1,5 @@
-use super::{InputOwner, StoppedGroupInputs, Store, TaskChild};
+use super::branches::attached_groups;
+use super::{GroupStop, InputOwner, StoppedGroupInputs, Store, TaskChild};
 use rusqlite::OptionalExtension;
 
 fn failed(e: rusqlite::Error) -> String {
@@ -67,19 +68,24 @@ impl Store {
             .map_err(|e| format!("could not release the stopped assignment’s inputs: {e}"))
     }
 
-    pub(super) fn stage_unassigned_messages(&self, task: &str, thread: &str) -> Result<(), String> {
+    pub(super) fn stage_unassigned_messages(&self, stop: &GroupStop, task: &str, thread: &str) -> Result<(), String> {
+        let groups = attached_groups(
+            "SELECT id FROM task_groups WHERE parent_thread=?3 AND id=?4 AND NOT stopped
+               AND delivery IN ('collecting','ready','held','suppressed')",
+        );
         self.conn
             .execute(
-                "INSERT INTO stopped_group_inputs
+                &format!(
+                    "{groups} INSERT INTO stopped_group_inputs
                  SELECT q.thread_id,q.turn_number,q.id,t.group_id FROM queued q
                  JOIN tasks t ON t.id=?2 AND t.child_thread=q.thread_id
-                 JOIN task_groups g ON g.id=t.group_id
                  WHERE q.thread_id=?1 AND q.state='queued'
-                   AND NOT g.stopped AND g.delivery IN ('collecting','ready','held','suppressed')
+                   AND t.group_id IN (SELECT id FROM attached)
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=q.thread_id)
                    AND return_from IS NULL AND NOT EXISTS (SELECT 1 FROM meta WHERE key='queued_assignment:'||q.id)
-                   AND NOT EXISTS (SELECT 1 FROM stopped_group_inputs WHERE queued_id=q.id)",
-                [thread, task],
+                   AND NOT EXISTS (SELECT 1 FROM stopped_group_inputs WHERE queued_id=q.id)"
+                ),
+                [thread, task, &stop.parent, &stop.group],
             )
             .map(drop)
             .map_err(failed)
