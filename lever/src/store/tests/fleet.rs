@@ -727,6 +727,32 @@ fn a_later_parent_stop_withdraws_work_before_contact() {
 }
 
 #[test]
+fn a_later_parent_stop_withdraws_only_the_unsent_member_of_an_older_pair() {
+    let store = store_in_temp("working-pair");
+    let receipts = assign(&store, &["B", "C"]);
+    let running = &receipts[0];
+    let unsent = &receipts[1];
+    store
+        .reconcile_fleet(contact(&store, running), running, 11)
+        .unwrap()
+        .unwrap();
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    let later = store.create_turn("parent", "Next", None, 13).unwrap();
+    store.stop_tasks(Some("parent"), Some(later), None).unwrap();
+    let active = stored(&store, &running.id.task);
+    assert_eq!(active.summary.status(), Some(State::Working));
+    assert!(!active.stopped && !active.ended);
+    let withdrawn = stored(&store, &unsent.id.task);
+    assert_eq!(withdrawn.contact, 0);
+    assert_eq!(withdrawn.summary.status(), Some(State::Stopped));
+    assert!(withdrawn.stopped && withdrawn.ended);
+    let group = &running.id.group;
+    let stop = store.group_to_stop("parent", group, true).unwrap().unwrap();
+    store.stop_group(&stop, 14).unwrap();
+    assert!(stored(&store, &running.id.task).stopped);
+}
+
+#[test]
 fn a_suppressed_paired_group_loses_stop_when_only_independent_work_remains() {
     for peers in [&["B"][..], &["B", "C"][..]] {
         let store = store_in_temp("independent-pair");
@@ -738,13 +764,9 @@ fn a_suppressed_paired_group_loses_stop_when_only_independent_work_remains() {
                 .unwrap()
                 .unwrap();
         }
-        store
-            .conn
-            .execute(
-                "UPDATE task_groups SET delivery='suppressed',report_only_stop=1 WHERE id=?1",
-                [&group],
-            )
-            .unwrap();
+        store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+        let later = store.create_turn("parent", "Next", None, 13).unwrap();
+        store.stop_tasks(Some("parent"), Some(later), None).unwrap();
         for (index, receipt) in receipts.iter_mut().enumerate() {
             let before = store.group_tasks("parent", &group).unwrap();
             assert_eq!(before.len(), peers.len());

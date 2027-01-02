@@ -1568,10 +1568,11 @@ CREATE TABLE fleet_stop_branches (
 );
 CREATE INDEX fleet_stop_member ON fleet_stop_branches(member);
 CREATE TRIGGER stop_fleet_group AFTER UPDATE OF delivery ON task_groups
-WHEN NEW.delivery='suppressed' AND NOT NEW.report_only_stop AND (OLD.delivery<>'suppressed' OR OLD.report_only_stop) BEGIN
+WHEN NEW.delivery='suppressed' AND (OLD.delivery<>'suppressed' OR OLD.report_only_stop AND NOT NEW.report_only_stop) BEGIN
     UPDATE tasks SET stop_scope=coalesce(stop_scope,'thread')
     WHERE group_id=NEW.id AND ended_at IS NULL
-      AND id IN (SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent'));
+      AND id IN (SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent')
+                 AND (NOT NEW.report_only_stop OR contact=0));
     UPDATE tasks SET state='stopped',ended_at=unixepoch()
     WHERE group_id=NEW.id AND ended_at IS NULL AND stop_scope IS NOT NULL
       AND id IN (SELECT task FROM fleet_outbox WHERE contact=0);

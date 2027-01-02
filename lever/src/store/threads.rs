@@ -1011,7 +1011,9 @@ impl Store {
                  UPDATE task_groups SET delivery='suppressed',
                    report_only_stop=CASE WHEN parent_thread=?1 AND parent_turn<>?2 AND ?3 IS NULL
                        AND (report_only_stop OR delivery<>'suppressed' AND EXISTS (
-                            SELECT 1 FROM tasks t WHERE t.group_id=task_groups.id AND t.child_thread IS NOT NULL))
+                            SELECT 1 FROM tasks t WHERE t.group_id=task_groups.id
+                              AND (t.child_thread IS NOT NULL OR EXISTS (
+                                   SELECT 1 FROM fleet_outbox f WHERE f.task=t.id AND f.contact>0 AND t.ended_at IS NULL))))
                        AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=task_groups.within_task
                            AND t.child_thread=?1 AND t.ended_at IS NULL AND t.child_turn<=?2)
                      THEN 1 ELSE 0 END
