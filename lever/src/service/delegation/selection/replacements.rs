@@ -82,6 +82,7 @@ impl AssignmentChoices {
                 return true;
             };
             if in_place
+                && request.assignments[index].replaces_task.as_ref() == Some(task)
                 && let Some(source) = self.evidence.saved.iter().find(|choice| &choice.task == task)
                 && source.target.access.limited()
                 && held
@@ -135,10 +136,11 @@ impl AssignmentChoices {
             .flatten()
             .chain(request.reassigned_limits.iter().map(|(_, limit)| limit))
             .all(|limit| {
-                self.evidence
-                    .saved
-                    .iter()
-                    .any(|source| Some(&source.task) == limit.kept.as_ref() && source.supports_limit(&limit.target))
+                limit
+                    .kept
+                    .as_deref()
+                    .and_then(|task| self.evidence.limit_source(task))
+                    .is_some_and(|source| source.supports_limit(&limit.target))
             })
     }
 

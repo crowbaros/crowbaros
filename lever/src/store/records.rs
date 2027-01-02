@@ -229,6 +229,13 @@ pub(crate) struct AssignmentEvidence {
 }
 
 impl AssignmentEvidence {
+    pub(crate) fn limit_source(&self, task: &str) -> Option<&StandingChoice> {
+        self.saved
+            .iter()
+            .find(|choice| choice.task == task)
+            .or_else(|| self.limits.displaced.get(task))
+    }
+
     pub(crate) fn surviving_limit(
         &self,
         limit: &RefusedLimit,
@@ -239,7 +246,7 @@ impl AssignmentEvidence {
             return None;
         }
         let requested = limit.requested.as_ref()?;
-        let source = self.saved.iter().find(|item| &item.task == requested)?;
+        let source = self.limit_source(requested)?;
         (!source.system_copy
             && source.remote.is_none()
             && !source.replaced_in_place()
@@ -268,6 +275,7 @@ impl AssignmentEvidence {
 pub(crate) struct AssignmentLimits {
     pub report: Vec<TurnDelegate>,
     pub ordinary: Vec<(String, RefusedLimit)>,
+    pub(super) displaced: BTreeMap<String, StandingChoice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

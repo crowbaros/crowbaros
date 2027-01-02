@@ -769,7 +769,19 @@ impl Store {
         let failed = |e| format!("could not read the access limits for refused assignments: {e}");
         let mut limits = AssignmentLimits {
             report: self.report_limits(thread, turn)?,
-            ordinary: Vec::new(),
+            ..AssignmentLimits::default()
+        };
+        let original = |id: &str| {
+            self.conn
+                .prepare_cached(&format!(
+                    "SELECT {} FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                     LEFT JOIN meta m ON m.key='message_member:'||t.id
+                     WHERE t.id=?1 AND g.parent_thread=?2 AND g.parent_turn<=?3 AND t.person_chose
+                       AND m.value->>'$.claim' IS NOT 'limit'",
+                    choice_columns()
+                ))
+                .and_then(|mut query| query.query_row(params![id, thread, turn as i64], standing_choice))
+                .map_err(failed)
         };
         let mut held = self
             .conn
@@ -789,22 +801,21 @@ impl Store {
             let member: Option<u16> = row.get("member").map_err(failed)?;
             match (&kept, message, member) {
                 (Some(id), None, None) => {
-                    let source = self
-                        .conn
-                        .prepare_cached(&format!(
-                            "SELECT {} FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                             LEFT JOIN meta m ON m.key='message_member:'||t.id
-                             WHERE t.id=?1 AND g.parent_thread=?2 AND g.parent_turn<=?3 AND t.person_chose
-                               AND m.value->>'$.claim' IS NOT 'limit'",
-                            choice_columns()
-                        ))
-                        .and_then(|mut query| query.query_row(params![id, thread, turn as i64], standing_choice))
-                        .map_err(failed)?;
+                    let source = original(id)?;
                     if !source.supports_limit(&target) {
                         return Err("The saved limit does not match its assignment.".into());
                     }
                     let task = row.get("id").map_err(failed)?;
-                    let requested = row.get("replaces_task").map_err(failed)?;
+                    let requested: Option<String> = row.get("replaces_task").map_err(failed)?;
+                    if let Some(earlier) = &requested
+                        && earlier != id
+                        && !limits.displaced.contains_key(earlier)
+                    {
+                        let named = original(earlier)?;
+                        if named.replaced && !named.replaced_in_place() {
+                            limits.displaced.insert(earlier.clone(), named);
+                        }
+                    }
                     limits.ordinary.push((
                         task,
                         RefusedLimit {

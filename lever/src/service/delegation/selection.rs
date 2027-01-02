@@ -67,15 +67,27 @@ impl AssignmentChoices {
                 self.same_grant(review, id)
                     || self.evidence.limits.ordinary.iter().any(|entry| {
                         &entry.0 == id
-                            && review
-                                .evidence
-                                .limits
-                                .ordinary
-                                .iter()
-                                .all(|seen| seen.0 != entry.0 || seen == entry)
+                            && self.matches_limit(review, entry)
                             && self.kept_choice(&entry.1, replaces).is_some()
                     })
             })
+    }
+
+    fn matches_limit(&self, review: &AssignmentChoices, (id, current): &(String, RefusedLimit)) -> bool {
+        let Some((_, seen)) = review.evidence.limits.ordinary.iter().find(|(task, _)| task == id) else {
+            return true;
+        };
+        if seen == current {
+            return true;
+        }
+        let retired = |task: &String| {
+            self.evidence
+                .saved
+                .iter()
+                .any(|item| &item.task == task && item.replaced_in_place())
+        };
+        seen.kept.as_ref().is_some_and(|task| self.same_grant(review, task))
+            && review.evidence.surviving_limit(seen, retired).as_ref() == Some(current)
     }
 
     fn kept_choice(&self, limit: &RefusedLimit, replaces: &[String]) -> Option<&StandingChoice> {
