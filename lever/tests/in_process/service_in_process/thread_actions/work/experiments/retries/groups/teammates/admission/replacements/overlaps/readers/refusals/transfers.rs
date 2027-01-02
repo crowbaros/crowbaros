@@ -112,11 +112,43 @@ fn a_fresh_refusal_beside_a_writer_cannot_restore_an_already_transferred_limit()
     }
 }
 
+#[derive(Clone, Copy)]
+enum OtherReader {
+    Replaced,
+    Moved,
+    Standing,
+    Absent,
+}
+
 #[test]
 fn a_moved_retry_narrowed_after_a_fresh_refusal_keeps_its_limit_across_reports() {
+    check_narrowed_retry(OtherReader::Replaced);
+}
+
+#[test]
+fn a_narrowed_retry_still_limits_work_when_its_twin_moves() {
+    check_narrowed_retry(OtherReader::Moved);
+}
+
+#[test]
+fn a_narrowed_retry_still_limits_work_while_its_twin_stands() {
+    check_narrowed_retry(OtherReader::Standing);
+}
+
+#[test]
+fn a_narrowed_retry_still_limits_work_without_a_twin() {
+    check_narrowed_retry(OtherReader::Absent);
+}
+
+fn check_narrowed_retry(other_reader: OtherReader) {
     for has_role in [true, false] {
         for between in [false, true] {
-            let mut work = failed_readers(has_role, ["commands-with-scratch", "commands-with-scratch", "parent"]);
+            let other_access = if matches!(other_reader, OtherReader::Absent) {
+                "parent"
+            } else {
+                "commands-with-scratch"
+            };
+            let mut work = failed_readers(has_role, ["commands-with-scratch", other_access, "parent"]);
             let held = refuse_reader(&mut work, has_role, None, false);
             let writer = as_reviewer(asking::asks("opencode", "parent"), has_role);
             let give_writer = |work: &mut Working, key: &str, task: Value| {
@@ -143,7 +175,7 @@ fn a_moved_retry_narrowed_after_a_fresh_refusal_keeps_its_limit_across_reports()
             let tip = &given["tasks"][0];
             assert_eq!(tip["access"], "files-only", "{given}");
             fail(&mut work, tip, choice["model"].as_str().unwrap());
-            let mut other = named(asking::asks("opencode", "files-only"), "researcher");
+            let mut other = named(asking::assign("fake"), "researcher");
             other["replaces_task"] = tip["task"].clone();
             approve_choices(&mut work, "move", &[other], None);
             give_writer(&mut work, "strict-writer", strict["task"].clone());
@@ -151,8 +183,21 @@ fn a_moved_retry_narrowed_after_a_fresh_refusal_keeps_its_limit_across_reports()
             for turn in 2..last {
                 finish_report(&mut work, turn);
             }
-            give_writer(&mut work, "last-writer", second);
-            for turn in last..=8 {
+            match other_reader {
+                OtherReader::Replaced => give_writer(&mut work, "last-writer", second),
+                OtherReader::Moved => {
+                    let mut moved = named(asking::assign("fake"), "researcher");
+                    moved["replaces_task"] = second;
+                    approve_choices(&mut work, "move-other", &[moved], None);
+                }
+                OtherReader::Standing | OtherReader::Absent => {}
+            }
+            let end = if matches!(other_reader, OtherReader::Standing | OtherReader::Absent) {
+                7
+            } else {
+                8
+            };
+            for turn in last..=end {
                 finish_report(&mut work, turn);
             }
             check_default(&mut work, has_role, "files-only");
