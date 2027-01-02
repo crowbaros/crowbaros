@@ -18,7 +18,7 @@ use crowbar_protocol::lever::{
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MessageSource {
@@ -218,6 +218,7 @@ pub(crate) struct RefusedLimit {
     pub kept: Option<String>,
     pub requested: Option<String>,
     pub(super) prior: Option<String>,
+    pub(super) released: BTreeSet<String>,
 }
 
 impl RefusedLimit {
@@ -245,6 +246,7 @@ impl RefusedLimit {
             kept: Some(source.task.clone()),
             requested: requested.cloned(),
             prior: None,
+            released: BTreeSet::new(),
         })
     }
 }
@@ -286,7 +288,7 @@ impl AssignmentEvidence {
                 && item.retry.is_none()
                 && item.same_target(kept)
                 && item.role() == kept.role()
-                && (!transferred || item.target != kept.target)
+                && (!transferred || item.target.access != kept.target.access)
         });
         limit.prior =
             RefusedLimit::narrowest(moved, limit.requested.as_ref(), |_| (true, false)).and_then(|item| item.kept);
@@ -302,31 +304,36 @@ impl AssignmentEvidence {
             return None;
         }
         let displaced = limit.requested.as_ref().and_then(|id| self.limits.displaced.get(id));
-        let applies = |item: &StandingChoice| {
-            if !item.replaced {
-                return true;
-            }
-            let narrowed_retry = displaced.is_some_and(|choice| {
-                choice.latest.task == item.task && choice.original_access.exceeds(item.target.access)
-            });
-            item.retry.is_none()
-                && (item.target != kept.target || narrowed_retry || Some(&item.task) == limit.prior.as_ref())
-        };
+        let mut released = limit.released.clone();
         let remaining = self
             .saved
             .iter()
             .chain(displaced.map(|choice| &choice.latest))
             .chain(limit.prior.as_deref().and_then(|task| self.limit_source(task)))
             .filter(|item| {
-                replacement_in_place(&item.task) != Some(true)
-                    && item.same_target(kept)
-                    && item.role() == kept.role()
-                    && applies(item)
+                replacement_in_place(&item.task) != Some(true) && item.same_target(kept) && item.role() == kept.role()
+            })
+            .filter(|item| {
+                if !item.replaced {
+                    return true;
+                }
+                if item.retry.is_some() || item.replaced_in_place() || released.contains(&item.task) {
+                    return false;
+                }
+                let narrowed = displaced.is_some_and(|choice| {
+                    choice.latest.task == item.task && choice.original_access.exceeds(item.target.access)
+                });
+                if item.target.access == kept.target.access && !narrowed && Some(&item.task) != limit.prior.as_ref() {
+                    released.insert(item.task.clone());
+                    return false;
+                }
+                true
             });
         let mut next = RefusedLimit::narrowest(remaining, limit.requested.as_ref(), |item| {
             (item.replaced, replacement_in_place(&item.task).is_some())
         })?;
         next.prior.clone_from(&limit.prior);
+        next.released = released;
         Some(next)
     }
 

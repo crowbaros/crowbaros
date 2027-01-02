@@ -3784,10 +3784,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   still limits the work in `message_member:` as `prior`. A report
   between the refusal and the next approval cannot drop that grant.
   A limit already transferred to an identical reader clears when
-  the person replaces that last reader in place. Retrying with
-  the same access does not restore it. A retry whose access narrowed
-  keeps that narrower grant when it moves. Send again can reopen
-  that retry without breaking its link to the earlier task.
+  the person replaces that last reader in place. If a wider limit
+  still stands, keep the released task IDs with it so replacing the
+  next reader cannot restore a cleared limit. Retrying with the
+  same access, even as one member of a team, does not restore it.
+  A retry whose access narrowed after the refusal keeps that grant
+  when it moves. Send again can reopen that retry without breaking
+  its link to the earlier task.
   Record the first such successor in
   `task_replaced_by:`. Its group’s admission order (`task_groups.seq`)
   determines which grants can be retried without the old limit. The

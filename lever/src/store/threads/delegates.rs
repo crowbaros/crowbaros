@@ -789,7 +789,8 @@ impl Store {
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
              m.value->>'$.saved' AS choice,NULL AS task_role,
              m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
-             t.id,t.replaces_task,m.value->>'$.kept' AS kept,m.value->>'$.prior' AS prior",
+             t.id,t.replaces_task,m.value->>'$.kept' AS kept,m.value->>'$.prior' AS prior,
+             coalesce(m.value->>'$.released','[]') AS released",
                 "m.value->>'$.claim'='limit' AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)",
             ))
             .map_err(failed)?;
@@ -841,6 +842,8 @@ impl Store {
                             kept,
                             requested,
                             prior,
+                            released: from_json(row, "released", &row.get::<_, String>("released").map_err(failed)?)
+                                .map_err(failed)?,
                         },
                     ));
                 }

@@ -187,6 +187,8 @@ pub(super) struct MessageMember {
     kept: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prior: Option<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    released: BTreeSet<String>,
     #[serde(flatten)]
     index: Option<MemberIndex>,
     refused: bool,
@@ -202,6 +204,7 @@ impl MessageMember {
             claim: MemberUse::Limit,
             kept: limit.kept.clone(),
             prior: limit.prior.clone(),
+            released: limit.released.clone(),
             index: None,
             refused: true,
             saved: limit.target.saved.clone(),
@@ -220,6 +223,7 @@ impl MessageMember {
             claim,
             kept: None,
             prior: None,
+            released: BTreeSet::new(),
             index: Some(MemberIndex { turn, member }),
             refused,
             saved,

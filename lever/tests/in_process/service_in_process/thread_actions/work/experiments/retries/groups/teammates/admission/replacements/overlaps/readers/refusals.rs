@@ -439,32 +439,118 @@ fn an_unchanged_retry_does_not_revive_a_limit_transferred_to_an_identical_reader
     for has_role in [true, false] {
         for turn in [2, 5] {
             let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
-            let mut work = failed_group_in(&[reader.clone(), reader.clone()], true);
+            let mut work = failed_group_in(&[reader.clone(), reader], true);
             std::fs::write(work.pair.project.join("text"), "original").unwrap();
             copies::repository(&work.pair.project);
             let held = refuse_reader(&mut work, has_role, Some(0), false);
-            let retry = replacing(&work, 0, 0, reader.clone());
-            check_reader_limit(&work, &held, retry["replaces_task"].as_str().unwrap());
-            let given = asking::receipt(&asking::reply(
+            check_transferred_limit(work, &held, has_role, (0, 0), (0, 1), 2, turn);
+        }
+    }
+}
+
+#[test]
+fn an_unchanged_retry_of_one_team_member_releases_the_transferred_limit() {
+    for turn in [3, 6] {
+        let mut work = parent_in_folder(HarnessKind::OpenCode, FULL, true);
+        std::fs::write(work.pair.project.join("text"), "original").unwrap();
+        copies::repository(&work.pair.project);
+        let reader = named(asking::asks("opencode", "files-only"), "reviewer");
+        let team = [named(asking::assign("fake"), "researcher"), reader.clone()];
+        for key in ["team-1", "team-2"] {
+            let given = by_person(
                 &mut work.pair,
-                asking::request("retry", std::slice::from_ref(&retry)),
-            ));
-            let task = &given["tasks"][0];
-            assert_eq!(task["access"], "files-only", "{given}");
-            fail(&mut work, task, retry["model"].as_str().unwrap());
-            let mut other = named(asking::asks("opencode", "files-only"), "researcher");
-            other["replaces_task"] = task["task"].clone();
-            approve_choices(&mut work, "displace-retry", &[other], None);
-            let last = replacing(&work, 0, 1, reader);
-            check_reader_limit(&work, &held, last["replaces_task"].as_str().unwrap());
-            for report in 2..turn {
-                finish_report(&mut work, report);
+                &json!({"op":"delegate","thread":work.parent,"turn":1,"key":key,"team":"second-look","report":"group","assignments":team}),
+            );
+            let child = given["tasks"][0]["child"].as_str().unwrap();
+            work.opens(child, 1, MODEL);
+            work.finishes(child, 1);
+            fail(&mut work, &given["tasks"][1], reader["model"].as_str().unwrap());
+        }
+        finish_report(&mut work, 1);
+        finish_report(&mut work, 2);
+        let held = refuse_reader(&mut work, true, Some(1), false);
+        check_transferred_limit(work, &held, true, (0, 1), (1, 1), 3, turn);
+    }
+}
+
+fn check_transferred_limit(
+    mut work: Working,
+    held: &str,
+    has_role: bool,
+    first: (usize, usize),
+    last_reader: (usize, usize),
+    start: u64,
+    turn: u64,
+) {
+    let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+    let retry = replacing(&work, first.0, first.1, reader.clone());
+    check_reader_limit(&work, held, retry["replaces_task"].as_str().unwrap());
+    let given = asking::receipt(&asking::reply(
+        &mut work.pair,
+        asking::request("retry", std::slice::from_ref(&retry)),
+    ));
+    let task = &given["tasks"][0];
+    assert_eq!(task["access"], "files-only", "{given}");
+    fail(&mut work, task, retry["model"].as_str().unwrap());
+    let mut other = named(asking::asks("opencode", "files-only"), "researcher");
+    other["replaces_task"] = task["task"].clone();
+    approve_choices(&mut work, "displace-retry", &[other], None);
+    let last = replacing(&work, last_reader.0, last_reader.1, reader);
+    check_reader_limit(&work, held, last["replaces_task"].as_str().unwrap());
+    for report in start..turn {
+        finish_report(&mut work, report);
+    }
+    replace_with_writer(&mut work, has_role, last_reader.0, last_reader.1);
+    for report in turn..=start + 3 {
+        finish_report(&mut work, report);
+    }
+    check_default(&mut work, has_role, "parent");
+}
+
+#[test]
+fn replacing_a_wider_reader_cannot_restore_a_transferred_limit() {
+    for has_role in [true, false] {
+        for again in [false, true] {
+            for between in [false, true] {
+                let mut work = failed_readers(has_role, ["files-only", "files-only", "commands-with-scratch"]);
+                let held = refuse_reader(&mut work, has_role, Some(0), false);
+                let mut other = replacing(&work, 0, 0, named(asking::asks("opencode", "files-only"), "researcher"));
+                if again {
+                    let retry = replacing(&work, 0, 0, as_reviewer(asking::assign("opencode"), has_role));
+                    let given = asking::receipt(&asking::reply(
+                        &mut work.pair,
+                        asking::request("retry", std::slice::from_ref(&retry)),
+                    ));
+                    let task = &given["tasks"][0];
+                    assert_eq!(task["access"], "files-only", "{given}");
+                    fail(&mut work, task, retry["model"].as_str().unwrap());
+                    other["replaces_task"] = task["task"].clone();
+                }
+                approve_choices(&mut work, "displace", &[other], None);
+                let twin = replacing(&work, 0, 1, json!({}));
+                check_reader_limit(&work, &held, twin["replaces_task"].as_str().unwrap());
+                replace_with_writer(&mut work, has_role, 0, 1);
+                let wider = replacing(&work, 0, 2, as_reviewer(asking::asks("opencode", "parent"), has_role));
+                assert_eq!(
+                    work.text(
+                        "SELECT value->>'$.kept' FROM meta WHERE key='message_member:'||?1 AND value->>'$.access'='commands-with-scratch'",
+                        &held
+                    ),
+                    wider["replaces_task"]
+                );
+                if between {
+                    finish_report(&mut work, 2);
+                }
+                let mut choices = vec![wider];
+                if !has_role {
+                    choices.push(asking::assign("fake"));
+                }
+                approve_choices(&mut work, "last-writer", &choices, None);
+                for report in 2 + u64::from(between)..=5 + u64::from(again) {
+                    finish_report(&mut work, report);
+                }
+                check_default(&mut work, has_role, "parent");
             }
-            replace_with_writer(&mut work, has_role, 0, 1);
-            for report in turn..=5 {
-                finish_report(&mut work, report);
-            }
-            check_default(&mut work, has_role, "parent");
         }
     }
 }
