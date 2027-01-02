@@ -307,9 +307,9 @@ impl FolderPicker {
                     self.review = None;
                     self.pending = None;
                     self.removed = Some(if ids.len() == 1 {
-                        "Copy removed. You can still read its thread.".into()
+                        "Copy removed. Thread history stays available.".into()
                     } else {
-                        format!("Removed {} copies. You can still read the threads.", ids.len())
+                        format!("Removed {} copies. Thread history stays available.", ids.len())
                     });
                 }
                 Err(reason) => self.failed(reason.clone()),

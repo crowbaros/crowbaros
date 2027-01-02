@@ -1337,7 +1337,7 @@ fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut Tes
 fn copy_storage_points_to_manual_review_and_refreshes_by_keyboard_after_a_failure(cx: &mut TestAppContext) {
     use crate::backend::LiveLeverBackend;
     use crowbar_ipc::frames::{LARGE_MAX_FRAME, VERSION_1, read_frame, state_version, write_frame};
-    use crowbar_protocol::lever::{ClientRequest, CopyStorage, Reply, ServerMessage};
+    use crowbar_protocol::lever::{ClientRequest, CopyStorage, Reply};
     use std::os::unix::net::UnixListener;
 
     cx.update(crate::bind_settings_keys);
@@ -1389,7 +1389,7 @@ fn copy_storage_points_to_manual_review_and_refreshes_by_keyboard_after_a_failur
             copies: 1,
             ..Default::default()
         };
-        write_frame(&mut stream, &ServerMessage::Reply(Reply::CopyStorage(total))).unwrap();
+        write_frame(&mut stream, &Reply::CopyStorage(total)).unwrap();
     });
     window.simulate_keystrokes("enter");
     window.run_until_parked();

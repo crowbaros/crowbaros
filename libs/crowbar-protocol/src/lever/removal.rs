@@ -181,8 +181,10 @@ impl CopyReview {
             "These edits or commits will be lost. This can’t be undone."
         } else if self.copies.iter().any(|copy| copy.work.unique()) {
             "You’ll decide separately about unique work. Nothing goes until then."
-        } else {
+        } else if self.copies.iter().any(|row| row.used_by.is_some()) {
             "The project stays as it is. You can still read the threads, but you can’t continue them."
+        } else {
+            "The project stays as it is. Removal can’t be undone."
         }
     }
 

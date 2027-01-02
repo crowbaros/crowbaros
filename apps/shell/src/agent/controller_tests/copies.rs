@@ -381,18 +381,28 @@ fn closing_a_review_or_receiving_a_stale_answer_never_confirms_a_new_removal() {
             discard: false,
         })
     };
-    let sends = |effects: &[AgentEffect]| {
-        effects.iter().any(|effect| {
-            matches!(
-                effect,
-                AgentEffect::SendLeverCommand(AgentCommand::ManageCopies {
-                    confirmation: Some(_),
-                    ..
-                })
-            )
+    let picker = ctrl.render_snapshot().folder_picker.unwrap();
+    let review = picker.review.as_ref().unwrap();
+    assert!(!review.consequence().contains("thread"));
+    let removal = |effects: Vec<AgentEffect>| {
+        effects.into_iter().find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::ManageCopies {
+                key,
+                confirmation: Some(_),
+                ..
+            }) => Some(key),
+            _ => None,
         })
     };
-    assert!(!sends(&act(&mut ctrl, confirm(&first))));
-    assert!(sends(&act(&mut ctrl, confirm(&second))));
-    assert!(!sends(&act(&mut ctrl, confirm(&second))));
+    assert!(removal(act(&mut ctrl, confirm(&first))).is_none());
+    let key = removal(act(&mut ctrl, confirm(&second))).unwrap();
+    assert!(removal(act(&mut ctrl, confirm(&second))).is_none());
+    ctrl.handle_event(AgentEvent::CopiesChecked {
+        key,
+        result: Ok(CopyResponse::Removed(vec!["c-one".into()])),
+    });
+    assert_eq!(
+        ctrl.render_snapshot().folder_picker.unwrap().removed.as_deref(),
+        Some("Copy removed. Thread history stays available.")
+    );
 }
