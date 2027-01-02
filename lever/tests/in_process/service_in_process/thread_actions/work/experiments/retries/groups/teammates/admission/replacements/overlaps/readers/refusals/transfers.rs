@@ -585,3 +585,31 @@ fn check_standing_reader_on_move(has_role: bool, late: bool, equal: bool) {
     }
     check_default(&mut work, has_role, "parent");
 }
+
+#[test]
+fn a_refused_copy_for_a_different_role_keeps_that_roles_own_reader() {
+    for has_role in [true, false] {
+        let mut work = failed_readers(has_role, ["commands-with-scratch", "commands-with-scratch", "parent"]);
+        refuse_reader(&mut work, has_role, Some(1), false);
+        let (second, strict, tip) = prepare_retry_move(&mut work, has_role, 0);
+        give_writer(&mut work, has_role, "strict-writer", strict);
+        let reader = as_reviewer(asking::asks("opencode", "files-only"), !has_role);
+        let card = group_card(&mut work, "other-reader", std::slice::from_ref(&reader));
+        let given = allow_group(&mut work, &card);
+        let other = &given["tasks"][0];
+        fail(&mut work, other, reader["model"].as_str().unwrap());
+        let mut moved = named(asking::assign("fake"), "researcher");
+        moved["replaces_task"] = tip;
+        let mut bad = invalid_copy(!has_role);
+        bad["replaces_task"] = second.clone();
+        let held = approve_pair(&mut work, "move-and-refuse", [moved.clone(), bad], 1);
+        moved["replaces_task"] = other["task"].clone();
+        approve_choices(&mut work, "move-standing", &[moved], None);
+        give_writer(&mut work, has_role, "last-writer", second);
+        for turn in 2..=10 {
+            finish_report(&mut work, turn);
+        }
+        check_default(&mut work, !has_role, "files-only");
+        check_reader_limit(&work, &held, other["task"].as_str().unwrap());
+    }
+}
