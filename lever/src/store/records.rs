@@ -18,7 +18,7 @@ use crowbar_protocol::lever::{
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MessageSource {
@@ -212,16 +212,34 @@ pub(crate) enum TaskEvidence<'a> {
     Discussion(&'a str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum ReaderRelease {
+    Transferred,
+    Superseded,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RefusedLimit {
     pub target: TurnDelegate,
     pub kept: Option<String>,
     pub requested: Option<String>,
     pub(super) prior: Option<String>,
-    pub(crate) released: BTreeSet<String>,
+    pub(super) released: BTreeMap<String, ReaderRelease>,
 }
 
 impl RefusedLimit {
+    fn transferred(&self, task: &str) -> bool {
+        self.released.get(task) == Some(&ReaderRelease::Transferred)
+    }
+
+    pub(crate) fn transferred_from(&self, seen: &Self) -> bool {
+        self.target == seen.target
+            && self.requested == seen.requested
+            && self.prior == seen.prior
+            && seen.kept.as_deref().is_some_and(|task| self.transferred(task))
+    }
+
     pub(crate) fn same_source(&self, other: &Self) -> bool {
         self.target == other.target
             && self.kept == other.kept
@@ -253,7 +271,7 @@ impl RefusedLimit {
             kept: Some(source.task.clone()),
             requested: requested.cloned(),
             prior: None,
-            released: BTreeSet::new(),
+            released: BTreeMap::new(),
         })
     }
 }
@@ -279,12 +297,12 @@ impl AssignmentEvidence {
     }
 
     pub(crate) fn release_reader(&self, limit: &mut RefusedLimit, source: &StandingChoice, latest: Option<&str>) {
-        limit.released.insert(source.task.clone());
+        limit.released.insert(source.task.clone(), ReaderRelease::Transferred);
         if let Some(tip) = latest.and_then(|task| self.limit_source(task))
             && tip.target.access == source.target.access
             && tip.same_target(source)
         {
-            limit.released.insert(tip.task.clone());
+            limit.released.insert(tip.task.clone(), ReaderRelease::Transferred);
         }
     }
 
@@ -292,14 +310,14 @@ impl AssignmentEvidence {
         let Some(kept) = limit.kept.as_deref().and_then(|task| self.limit_source(task)) else {
             return;
         };
-        if kept.replaced || limit.kept == limit.requested {
+        if kept.replaced {
             return;
         }
         let transferred = |task: &String| {
             self.limits
                 .ordinary
                 .iter()
-                .any(|(_, earlier)| earlier.kept == limit.kept && earlier.released.contains(task))
+                .any(|(_, earlier)| earlier.transferred(task))
         };
         let moved = self.saved.iter().filter(|item| {
             item.replaced
@@ -335,14 +353,14 @@ impl AssignmentEvidence {
                 if !item.replaced {
                     return true;
                 }
-                if item.retry.is_some() || item.replaced_in_place() || released.contains(&item.task) {
+                if item.retry.is_some() || item.replaced_in_place() || released.contains_key(&item.task) {
                     return false;
                 }
                 let narrowed = displaced.is_some_and(|choice| {
                     choice.latest.task == item.task && choice.original_access.exceeds(item.target.access)
                 });
                 if item.target.access == kept.target.access && !narrowed && Some(&item.task) != limit.prior.as_ref() {
-                    released.insert(item.task.clone());
+                    released.insert(item.task.clone(), ReaderRelease::Superseded);
                     return false;
                 }
                 true

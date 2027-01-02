@@ -1,5 +1,5 @@
 use super::{Assignment, DelegateGroup, IN_OWN_COPY, LIMITED_ACCESS, Store, from_json, limited_to};
-use crate::store::{DelegatePlan, DelegateTools, PreviousRole, RefusedLimit, ResolvedRole};
+use crate::store::{DelegatePlan, DelegateTools, PreviousRole, ReaderRelease, RefusedLimit, ResolvedRole};
 use crowbar_protocol::lever::{
     DelegateAccess, MemberTarget, SavedChoice, SavedMember, TaskRole, Teammate, TurnDelegate,
 };
@@ -187,8 +187,8 @@ pub(super) struct MessageMember {
     kept: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prior: Option<String>,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    released: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    released: BTreeMap<String, ReaderRelease>,
     #[serde(flatten)]
     index: Option<MemberIndex>,
     refused: bool,
@@ -223,7 +223,7 @@ impl MessageMember {
             claim,
             kept: None,
             prior: None,
-            released: BTreeSet::new(),
+            released: BTreeMap::new(),
             index: Some(MemberIndex { turn, member }),
             refused,
             saved,

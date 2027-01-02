@@ -88,10 +88,11 @@ impl AssignmentChoices {
                 .map(StandingChoice::replaced_in_place)
         };
         seen.kept.as_ref().is_some_and(|task| self.same_grant(review, task))
-            && self
-                .evidence
-                .surviving_limit(seen, replacement_in_place)
-                .is_some_and(|next| next.same_source(current))
+            && (current.transferred_from(seen)
+                || self
+                    .evidence
+                    .surviving_limit(seen, replacement_in_place)
+                    .is_some_and(|next| next.same_source(current)))
     }
 
     fn kept_choice(&self, limit: &RefusedLimit, replaces: &[String]) -> Option<&StandingChoice> {
