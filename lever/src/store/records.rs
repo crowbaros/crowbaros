@@ -331,16 +331,18 @@ impl AssignmentEvidence {
         request: &DelegateGroup,
         index: usize,
     ) -> Option<(DelegateAccess, BTreeSet<String>)> {
-        let task = request.assignments[index].replaces_task.as_ref()?;
+        let choice = &request.assignments[index];
+        let task = choice.replaces_task.as_ref()?;
         let mut kept = BTreeSet::new();
         let access = self
             .limits
             .ordinary
             .iter()
             .filter_map(|(_, linked)| {
-                if linked.replacement_source() != Some(task) {
+                if linked.replacement_source() != Some(task) || !matches_role(&linked.target, choice) {
                     return None;
                 }
+                kept.extend(linked.kept.iter().cloned());
                 let mut after = linked.clone();
                 self.keep_narrowest_move(&mut after, &request.replacements, &request.assignments);
                 kept.insert(after.kept?);
@@ -357,11 +359,7 @@ impl AssignmentEvidence {
         assignments: &[Assignment],
     ) {
         let target = &limit.target;
-        let role = target
-            .saved
-            .as_ref()
-            .and_then(|saved| saved.members.first())
-            .map(|member| member.role.as_str());
+        let role = target_role(target);
         let moved = self.saved.iter().filter(|item| {
             !item.replaced
                 && !item.system_copy
@@ -511,6 +509,15 @@ pub(crate) struct StandingChoice {
     pub remote: Option<Box<FleetTaskView>>,
 }
 
+fn target_role(target: &TurnDelegate) -> Option<&str> {
+    Some(&target.saved.as_ref()?.members.first()?.role)
+}
+
+fn matches_role(target: &TurnDelegate, choice: &Assignment) -> bool {
+    target_role(target) == choice.role.as_deref()
+        && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
+}
+
 impl StandingChoice {
     fn set_access(target: &mut TurnDelegate, access: DelegateAccess) {
         target.access = access;
@@ -592,10 +599,7 @@ impl StandingChoice {
     }
 
     pub(crate) fn same_role(&self, choice: &Assignment) -> bool {
-        self.role() == choice.role.as_deref()
-            && self
-                .target
-                .matches_assignment(&choice.instance, &choice.model, &choice.effort)
+        matches_role(&self.target, choice)
     }
 
     pub(crate) fn retried_by(&self, other: &Self) -> bool {
@@ -607,7 +611,7 @@ impl StandingChoice {
     }
 
     pub(crate) fn role(&self) -> Option<&str> {
-        Some(&self.target.saved.as_ref()?.members.first()?.role)
+        target_role(&self.target)
     }
 
     pub(crate) fn same_member(&self, other: &Self) -> bool {
