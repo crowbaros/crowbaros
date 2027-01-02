@@ -2,7 +2,8 @@
 
 Lever Settings (`crowbaros-lever-settings`, `app_id = "com.crowbaros.LeverSettings"`)
 is the Rust/GPUI window where the person sets up Lever's harness instances, new
-threads, project copy retention, image generation and the Agent's surface.
+threads, image generation and the Agent's surface. It also shows how much
+space project copies use.
 
 ## Build and run on Void
 
@@ -362,24 +363,18 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 
   **Project copies** shows the space used by personal and delegated copies
   across all projects, including builds. **Refresh** measures again. The
-  [storage guide](../../lever/README.md#copy-storage-set-copy-retention)
-  explains partial totals and how to recover interrupted work.
+  [storage guide](../../lever/README.md#copy-storage) explains partial
+  totals and how to recover interrupted work.
 
-  **Keep after integration** defaults to **Forever**. A period of 1, 7,
-  30 or 90 days runs from successful integration, so older copies can qualify
-  right away. You can change the period even while Lever measures storage.
-  Other open windows follow the saved choice. Lever needs a complete
-  application, a current project result and an unchanged copy with no unique
-  work. You can stage or commit the result in the project. Copies with
-  builds, ignored files, local Git notes, tags or extra branches stay for
-  review. A copy can hold a version of a file that the project no longer
-  has, such as the edits before a merge or the uncommitted work a delegate
-  started from. Lever keeps that copy too.
-  **Paused** means Lever couldn’t read the settings file. Repair the file
-  to resume the saved choice. Deleting a thread leaves its work alone.
-  To [review a copy](../../lever/README.md#review-copies-remove-copies)
-  yourself, choose **Change → Manage copies** from a draft in the drawer.
-  Discarding unique work always needs a separate confirmation.
+  Bringing back changes and deleting a thread both leave its copy in place.
+  To [review and remove copies](../../lever/README.md#review-copies-remove-copies),
+  open a draft in the drawer and choose **Change → Manage copies**. Save any
+  ignored files or build output you need before confirming. Discarding
+  unique work needs a separate confirmation.
+
+  If **Settings file error** mentions `copy_retention` or version 7, follow
+  the [repair steps](../../lever/README.md#settings-file-versions) for
+  `lever.json`. Lever reads the corrected file without a restart.
 
 - **Providers** manages OpenAI Images and Google Gemini. Set a name, base
   URL and default Model ID. For a local OpenAI-compatible server that needs

@@ -3945,7 +3945,7 @@ Reply:
 
 #### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-access`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-delegation`, `set-project-delegation`, `set-title-model`
 
-- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. Only the person socket includes non-default `delegation`, `project_delegation` and [`copy_retention`](#copy-storage-set-copy-retention) settings. On that socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`. The surface socket omits both.
+- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. Only the person socket includes non-default `delegation` and `project_delegation` settings. On that socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`. The surface socket omits both.
 - `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
 - `{"op":"add-instance","instance":{...},"secrets":{...}}` validates and adds an instance to `lever.json` (and stores any optional `secrets` in the keyring before writing `lever.json`, keeping only variable names in `sensitive_env`), replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event. Refused with `locked` if `secrets` is non-empty while the keyring is locked.
 - `{"op":"update-instance","instance":{...}}` updates an instance by ID while preserving its existing `sensitive_env` list (sensitive variables are added or removed only through `set-instance-secret`, `remove-instance-secret`, `remove-instance`, `reset-instance`, or hand-editing `lever.json`), replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
@@ -4087,19 +4087,29 @@ Then select it for image generation.
   only after the project and Model checks pass. An allowed override can
   select a different backend.
 
+#### Settings file versions
+
 Lever writes the first applicable version of `lever.json` in this list.
 
 1. Use version 8 with project CPU or memory limits or overrides.
-2. Use version 7 with a finite [`copy_retention`](#copy-storage-set-copy-retention) period.
-3. Use version 6 with one or more shared `mcp_servers` entries.
-4. Use version 5 with a changed limit on delegates.
-5. Use version 4 with one or more `project_capabilities` entries.
-6. Use version 3 with Providers or a non-default global Capability choice.
-7. Use version 2 with project delegation limits.
-8. Use version 1 otherwise.
+2. Use version 6 with one or more shared `mcp_servers` entries.
+3. Use version 5 with a changed limit on delegates.
+4. Use version 4 with one or more `project_capabilities` entries.
+5. Use version 3 with Providers or a non-default global Capability choice.
+6. Use version 2 with project delegation limits.
+7. Use version 1 otherwise.
 
 Lever rejects a version mismatch and keeps the last good settings. Removing
 the last entry for a version restores the version for the remaining settings.
+
+**Earlier settings files.** Lever rejects version 7 and unknown top-level
+fields. If `lever.json` contains `copy_retention`, remove that field and
+its value, even if it says `forever`. Set `version` to the first match
+above, keeping version 8 if you have project CPU or memory limits or
+overrides. Keep all other choices. Until the file is valid, Lever reports
+`settings_error` and refuses to save settings. It
+[reloads the repaired file](#harness-instances-and-settings-file) without
+a restart.
 
 #### Project image generation limits
 
@@ -5457,10 +5467,10 @@ folder has none of this. Compare the two folders.
 **Bringing work back.** [Compare and keep selected changes](#integrate-copies)
 from one or more copies. A check in a copy proves only the copy. Run the
 relevant check again in the original folder. Archiving, deleting or making a
-child independent leaves its copy in place. The person can [remove a finished
-copy or a group’s copies](#review-copies-remove-copies) or choose
-[how long to keep integrated copies](#copy-storage-set-copy-retention).
-Lever clears a delegate’s unused copy if no task took it.
+child independent leaves its copy in place. Even after a complete
+integration, only the person can [remove a finished copy or a group’s
+copies](#review-copies-remove-copies). Lever clears a delegate’s unused
+copy if no task took it.
 
 **From a copy.** A thread that works in a copy gives work like any other. Its
 delegates share that copy or get a copy of it. `copy_source` stays the original
@@ -9234,9 +9244,9 @@ expires before the final rename, the prepared copy stays available for
 another retry. Lever keeps any edits. A replacement or an occupied
 destination blocks recovery. If the copy's folder is gone, the refusal names
 where it was. Put it back there, or use a new key for another copy. Lever
-never overwrites another folder. By default it keeps published copies
-unless no task took a delegate’s copy. The person can also
-[set retention after integration](#copy-storage-set-copy-retention).
+never overwrites another folder. Published copies stay until the person
+[reviews and removes them](#review-copies-remove-copies), with one exception
+for a delegate’s unused copy.
 
 A copy made for a delegate is held for its task from the moment it is
 recorded. Until the task takes it, no launch, direct start, fork or project
@@ -9591,83 +9601,27 @@ After Lever has decided the outcome, Stop can no longer change it. Read
 `check.status` for success or failure. Restoring files cannot recall
 messages or undo effects of commands outside these files.
 
-#### `copy-storage`, `set-copy-retention`
+#### `copy-storage`
 
 In **Lever Settings → General → Project copies**, choose **Refresh** for
 the space used across all projects. This includes copies you started and
 copies made for delegates, their builds, and files held during preparation,
-review or removal. The default **Forever** leaves removal to you. Choose
-**1 day**, **7 days**, **30 days** or **90 days** to let Lever remove
-unchanged copies after a complete integration. The period starts when
-the application succeeds. A shorter period can make an older copy eligible
-immediately. Choosing **Forever** stops new automatic removals. If Lever
-is committing a removal, wait for it to finish and choose the period again.
-You can change the period even while Lever measures storage or if a
-measurement fails.
+review or removal. If the total says **measured so far**, check folder
+access and refresh.
 
-Lever checks on startup, when the period changes and hourly while enabled.
-It needs a saved starting point, every edit selected and written in one
-application, a current receipt and readable recovery files. It checks the
-same folder identities, owner, task, turn history, files, permissions and
-Git state in the copy. The project must still hold the applied result.
-You can stage or commit those files in the project. Changing one keeps
-the copy. Lever leaves unrelated project files alone.
-A partial application, a later edit in the copy, missing evidence from
-an older version, incomplete coverage or a recovery in progress keeps
-the copy. A clean comparison alone gives no permission to remove it.
-Moving, archiving or deleting a thread gives none either.
-If you choose a returning teammate, Lever keeps their copy while it checks
-your message and captures any window or display you share. The copy stays
-while the message waits in the queue and while the turn runs.
-If the Agent asks to return to a teammate, Lever keeps their copy while
-you decide and while it prepares the assignment. After you decline or the
-work ends, the next automatic check considers the copy again, including
-any new work.
+Copies stay on disk until you [review and remove them](#review-copies-remove-copies).
+This includes copies used only for review and copies whose changes you
+brought back in full. To free space, open a draft in the drawer and choose
+**Change → Manage copies**.
 
-Review copies with builds or ignored files yourself. The comparison can
-leave these out even when they contain work you need. Lever also keeps
-copies with local Git work such as branch descriptions, tags, extra
-branches and unapplied patches. A merge can leave a copy with the only
-version of a file that contains just its edits. A delegate’s starting
-snapshot can hold uncommitted work even after you commit the result.
-In a plain folder, changing another project file can leave the copy
-with its last saved version. Lever keeps these copies for review too.
-Save anything you need elsewhere before confirming removal.
-
-Before removal Lever runs the [same review](#review-copies-remove-copies)
-as for a person. It waits for a closing harness and checks the thread’s
-control group for commands even after a restart. It also checks whether
-a command it can see is working in the copy or a subfolder, even if you
-moved or deleted the thread. Use **Stop** for commands the thread still
-controls. Otherwise close the command or wait for it to finish. If you
-rename a thread during review, Lever leaves its copy for the next check.
-
-Lever keeps unique, missing or unchecked work for review. Only the
-person can confirm discarding unique work.
-The saved receipt, recovery files and thread history remain available.
-A restart restores a copy still under automatic review for a fresh check.
-Once deletion has begun it resumes only the approved entries.
-
-Both operations use the person socket. Request `{"op":"copy-storage"}`.
-The `copy-storage` reply gives the saved `retention` and a fresh count of
-allocated `bytes` below [Lever’s copies folder](#state-and-logging).
+Send `{"op":"copy-storage"}` on the person socket. The `copy-storage` reply
+gives a fresh count of allocated `bytes` below [Lever’s copies folder](#state-and-logging).
 It counts hard links once, skips link targets and stays on that filesystem.
 Shared blocks can make the space freed smaller. When `incomplete` is true,
-the measurement is partial. Check folder access and refresh. The counts
-`copies`, `prepared`, `review_updates` and `removing` describe published
-folders, prepared folders, review backups and removals in progress.
+the measurement is partial. The counts `copies`, `prepared`, `review_updates`
+and `removing` describe published folders, prepared folders, review backups
+and removals in progress.
 A missing folder uses no space even if it still has a record.
-
-Send the period you saw in `expected` and your choice in `retention`.
-For example, send
-`{"op":"set-copy-retention","expected":"forever","retention":"seven-days"}`
-to keep integrated copies for a week.
-Both take `forever`, `one-day`, `seven-days`, `thirty-days` or `ninety-days`.
-An `ok` reply confirms the saved choice. If it changed elsewhere, refresh
-and choose again. The person socket also sends the period in `instances`
-replies and events, so a window can follow changes independently of the
-storage measurement. Lever omits `copy_retention` from those messages and
-from `lever.json` for `forever`. Invalid settings suspend automatic cleanup.
 
 **Interrupted work.** Let an active operation finish and refresh. If the
 count remains, check `copies` under Lever’s state folder, normally
@@ -9742,6 +9696,17 @@ blocks with the project. Removing one may free less space than it shows.
   A linked worktree there still blocks removal. An interrupted review
   update keeps the copy and the files set aside during the update.
 
+Check ignored files and build output before you confirm. Even a `clean`
+copy can hold files that the comparison skips. Save anything you need
+elsewhere.
+
+Lever checks for commands in the thread’s control group even after a
+restart. It also checks for commands it can see working in the copy or a
+subfolder, even if you moved or deleted the thread. Use **Stop** for a
+command the thread still controls. Otherwise close it or wait for it to
+finish. Returning to a teammate keeps their copy while Lever checks the
+message, waits for your decision, queues the work or runs the turn.
+
 The first removal review shows the latest title of the same thread, even
 if naming finished during inspection. Renaming the thread after that
 invalidates the confirmation. Review the copy again before removing it.
@@ -9751,7 +9716,9 @@ That value works once and expires after five minutes or a restart. When
 there is unique work, Lever returns another `copy-review` with `discard`
 true and a new `confirmation`. Show the named work and get a separate
 decision before sending it. Keeping the work at either step leaves all
-copies in place. If a copy or its work changes, review it again.
+copies in place. Lever rechecks the group before deletion. If a copy, its
+users or its work changed, review it again. After a restart Lever can
+[finish an approved removal](#state-and-logging).
 
 The `copies-removed` reply lists the removed IDs in `copies`. The project
 and thread histories stay. Affected tasks and threads say `copy_removed`.
@@ -9901,8 +9868,8 @@ folder or a subfolder, including through a symbolic link. While a copy
 is reserved or owned, a new `send`, a direct launch or `make-project`
 cannot use that folder or its subfolders, even through an alias.
 Archiving, moving or deleting the thread leaves the files, edits and
-commits intact. [Retention after integration](#copy-storage-set-copy-retention)
-is a separate choice. Use `project-copies` to find retained copies.
+commits intact. Use `project-copies` to find the copy. The person can
+[review it for removal](#review-copies-remove-copies).
 
 Only the person can choose another project. The Agent can use its own
 verified project or explicitly choose **No project**. A project ID,
@@ -12279,10 +12246,9 @@ in a resumed thread. The person's messages omit it.
   ```
 
 - **`instances`** — to connections that sent `watch`, when harness instances,
-  their probed states, delegation choices, copy retention, `new_thread` or
-  `settings_error` change. The person's socket includes non-default
-  `delegation`, `project_delegation` and `copy_retention` settings,
-  `settings_path` and each instance's launch fields
+  their probed states, delegation choices, `new_thread` or `settings_error`
+  change. The person's socket includes non-default `delegation` and
+  `project_delegation` settings, `settings_path` and each instance's launch fields
   (`program`, `args`,
   `config_dir`, `env`, `watch_paths`, `signed_in_as`). The surface socket
   omits these fields.
@@ -12379,14 +12345,14 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   task took it.
   Lever can clear an unused delegate’s copy under either its prepared or
   its published name.
-  For [removal on request](#review-copies-remove-copies) or
-  [after integration](#copy-storage-set-copy-retention), Lever records the
-  decision and keeps new work out. `copies/.review-<nonce>` holds a copy
-  while Lever rechecks the work. Under `copies/.discard-<nonce>` deletion
-  can resume after a restart. Before deletion, Lever saves a fingerprint for
-  each approved entry in `copies/.approved-<nonce>`. The intent in the
-  database identifies that inventory by its digest. Lever checks each
-  remaining entry against it and refuses a replacement or a later edit.
+  For [removal on request](#review-copies-remove-copies), Lever records
+  the person’s decision and keeps new work out. `copies/.review-<nonce>`
+  holds a copy while Lever rechecks the work. Under `copies/.discard-<nonce>`
+  deletion can resume after a restart. Before deletion, Lever saves a
+  fingerprint for each approved entry in `copies/.approved-<nonce>`.
+  The intent in the database identifies that inventory by its digest.
+  Lever checks each remaining entry against it and refuses a replacement
+  or a later edit.
   A link or replacement at either hidden folder leaves the removal pending.
   When the original folder is back, a restart can finish. Lever clears the
   inventory when the folder is gone. The database record stays to identify
@@ -12480,7 +12446,17 @@ own version and fingerprint. It makes that one when it is missing or empty. If
 SQLite cannot read it, Lever does not start and leaves the file's contents as
 they are.
 
-**Version 83 starts with an empty database.** Lever checks a repeated
+**Version 84 starts with an empty database.** Only the person can approve
+removal of a project copy. An earlier reservation for automatic removal
+cannot serve as that approval. Before switching, check unfinished copy
+removals, unresolved sends and pending Provider key removals with the
+earlier build. Earlier threads, projects, schedules, access choices and
+outstanding work stay in that database. Project folders, copies and
+harness sessions stay on disk. The new database lists none of those
+copies. Check the [settings file version](#settings-file-versions)
+before starting Lever.
+
+Version 83 starts with an empty database. Lever checks a repeated
 assignment against the brief and options the parent sent. The saved
 check for earlier versions included a choice to share the parent’s
 conversation. Earlier threads, projects, schedules, access choices and

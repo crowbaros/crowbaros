@@ -3096,9 +3096,8 @@ today from the deliveries that establish these guarantees.
   both folder identities before the worker publishes by a rename that
   cannot replace another entry. Until it is complete, a copy's folder has a
   name that no record knows, so a start removes a half-made copy by that
-  name alone and never decides from a missing record. A complete copy
-  stays by default. If publication fails, Lever removes the copy and its
-  record. A copy made for a delegate is
+  name alone and never decides from a missing record. If publication
+  fails, Lever removes the copy and its record. A copy made for a delegate is
   recorded as held for its task, and no launch, direct start, fork or project
   action can use it until the task takes it. If none does, Lever removes it
   at once or at its next start, after checking that no thread or launch uses
@@ -3106,45 +3105,35 @@ today from the deliveries that establish these guarantees.
   and the hold ends. Before Lever deletes anything in a copy's folder, it
   gives the folder a name that no one takes for a complete copy. If it can't
   rename the folder, it deletes nothing and keeps the record.
-  [Removal on request](../lever/README.md#review-copies-remove-copies)
-  binds the person’s decision to the copies, their users and their work.
+
+  Only the person can [remove a managed copy](../lever/README.md#review-copies-remove-copies).
+  Independent, delegated and review copies stay through integration,
+  archival, thread deletion, settings changes and restarts. No copy expires.
+  The integration receipt and recovery point preserve the record of what
+  changed and the files needed for undo. Neither these records nor a copy
+  ID grants authority to remove a copy.
+
+  Bind the person’s decision to the copies, their users and their work.
   A bounded worker measures disk use and compares files and Git objects
-  without running project code. A turn, command or waiting task keeps its
-  copy. Unique edits or commits need a second decision. Lever commits the
-  intent to `project_copies` before moving a folder, excludes new work and
-  rechecks the group before deleting anything. It works from open directory
-  handles, checks the recorded identity and crosses no links or mounts.
-  A restart finishes an approved removal. The record marks the copy gone
-  so its threads can still be read and cannot start work there.
-  A copy ID grants no authority.
-  The person can set [retention after integration](../lever/README.md#copy-storage-set-copy-retention)
-  for independent and delegated copies. The recovery store links a complete
-  application to the copy’s starting point and the revision compared at
-  apply time. It saves a fingerprint of the selected edits, the resulting
-  files and the recovery entries. The period starts at successful application.
-  A new application retires the earlier link before writing.
-  Only a current receipt, complete file coverage, unchanged ownership and
-  turn history, and a clean removal review can authorize automatic removal.
-  Before inspection and again before automatic removal, Lever checks
-  for a return to a teammate who uses the copy. It keeps the copy while
-  checking the message, capturing an attached Share, rechecking the
-  folder, reading roles, waiting for approval or preparing the assignment.
-  The reservation transaction checks queued messages and
-  working turns for that choice, even when the parent works elsewhere.
-  A worker checks the project result and recovery files again. It holds
-  the recovery lock and excludes changes to the retention period through
-  the rename that commits the copy to erasure. Settings reloads that arrive
-  during that step wait for the worker before announcing a new period.
-  Both reviews check Git metadata against file fingerprints saved with
-  the starting point before publication. They cover configuration,
-  references, objects and pending work. The index is compared by its
-  entries so a refresh of file timestamps alone is harmless.
-  The person socket reports
-  the period in instance snapshots independently of the storage walk.
-  A restart returns an automatic review to the original name for a fresh
-  decision, or resumes an erasure from its saved inventory. A separate
-  bounded walk measures allocated blocks under the copies directory,
-  including hidden folders with no record. Measuring grants no authority.
+  without running project code. It checks Git configuration, references,
+  objects and pending work against fingerprints saved before publication.
+  Comparing the index by its entries ignores a refresh of file timestamps.
+  Unique edits or commits need a second decision. A turn, command or
+  waiting task keeps its copy. Keep a returning teammate’s copy through
+  message checks, capture of an attached Share, approval and preparation.
+  Check queued messages and working turns for that choice in the removal
+  transaction, even when the parent works elsewhere.
+
+  Lever commits the intent to `project_copies` before moving a folder,
+  excludes new work and rechecks the group before deleting anything.
+  It works from open directory handles, checks the recorded identity and
+  crosses no links or mounts. A restart can finish an approved removal
+  using the saved inventory of files. The record marks the copy gone so
+  its threads can still be read and cannot start work there.
+  A separate bounded [storage measurement](../lever/README.md#copy-storage)
+  counts allocated blocks under the copies directory, including hidden
+  folders with no record. Measuring grants no authority.
+
   An independent launch can prepare a copy or claim an available one
   from the selected project. When approval is required, ask before
   preparation and again with the actual folder and harness choices.
