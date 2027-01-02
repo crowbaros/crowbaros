@@ -826,6 +826,9 @@ impl Store {
                                 }
                                 named = retry;
                             }
+                            if !named.replaced || named.replaced_in_place() {
+                                continue;
+                            }
                             limits.displaced.insert(
                                 earlier.clone(),
                                 DisplacedChoice {
