@@ -36,6 +36,7 @@ struct ThreadCommands {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum InstanceUnusable {
     NoInstanceOn,
+    SettingsFile,
     Off { name: String },
     Removed { name: String },
     NotInstalled { name: String },
@@ -76,6 +77,7 @@ impl InstanceUnusable {
         match self {
             Self::Removed { .. } => "This harness was removed. Start a new thread",
             Self::NoInstanceOn | Self::Off { .. } => "Turn on this harness in Lever Settings",
+            Self::SettingsFile => "Lever couldn’t read its settings file",
             Self::CheckingSignIn { .. } => "Checking sign-in…",
             Self::SignInUnknown { .. } => "Choose Check harnesses in Lever Settings",
             Self::NotSignedIn { .. } => "Sign in to this harness",
@@ -89,6 +91,7 @@ impl InstanceUnusable {
     pub(crate) fn badge_tag(&self) -> &'static str {
         match self {
             Self::NoInstanceOn => "No harness",
+            Self::SettingsFile => "Settings file error",
             Self::Off { .. } => "Off",
             Self::Removed { .. } => "Removed",
             Self::NotInstalled { .. } => "Not installed",
@@ -103,7 +106,7 @@ impl InstanceUnusable {
     /// Label shown on the muted composer harness chip.
     pub(crate) fn chip_label(&self) -> String {
         match self {
-            Self::NoInstanceOn => "No harness".into(),
+            Self::NoInstanceOn | Self::SettingsFile => self.badge_tag().into(),
             Self::Off { name }
             | Self::Removed { name }
             | Self::NotInstalled { name }
@@ -119,6 +122,7 @@ impl InstanceUnusable {
     pub(crate) fn placeholder(&self, has_other_enabled: bool) -> String {
         match self {
             Self::NoInstanceOn => "No harness is on — open Lever Settings".into(),
+            Self::SettingsFile => self.fixed_harness_hint().into(),
             Self::Off { name } => format!("{name} is off — pick another harness below to continue"),
             Self::Removed { name } => format!("{name} was removed — pick another harness below to continue"),
             Self::NotInstalled { name } if has_other_enabled => {
@@ -1088,7 +1092,11 @@ impl AgentState {
             return None;
         }
         if self.no_harness {
-            return Some(InstanceUnusable::NoInstanceOn);
+            return Some(if self.settings_error.is_some() {
+                InstanceUnusable::SettingsFile
+            } else {
+                InstanceUnusable::NoInstanceOn
+            });
         }
         let target_id = self.active_instance()?;
         if self.instances.unknown(target_id)
@@ -2222,7 +2230,7 @@ impl AgentState {
     }
 
     pub(crate) fn harness_settings_error(&self) -> Option<&'static str> {
-        (self.no_harness && self.settings_error.is_some()).then_some("Lever couldn’t read its settings file")
+        (self.no_harness && self.settings_error.is_some()).then(|| InstanceUnusable::SettingsFile.fixed_harness_hint())
     }
 
     pub(crate) fn accepts_attachments(&self, thread: &str) -> bool {
