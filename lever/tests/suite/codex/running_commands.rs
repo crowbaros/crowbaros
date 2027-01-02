@@ -196,7 +196,7 @@ fn quick_idle(dir: &Path, instance: Value) -> RunningLever {
 
 fn quick_idle_in(dir: &Path, instance: Value, group: &Path, idle_ms: u64) -> RunningLever {
     let file = dir.join("settings.json");
-    let settings = json!({"version":1,"instances":[instance],"new_thread":{}});
+    let settings = json!({"version":SETTINGS_VERSION,"instances":[instance],"new_thread":{}});
     fs::write(&file, settings.to_string()).unwrap();
     RunningLever::start_raw(
         dir,

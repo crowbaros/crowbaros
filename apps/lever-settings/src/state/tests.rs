@@ -1057,12 +1057,26 @@ fn a_finished_install_switches_the_instance_on_and_looks_again_so_it_offers_sign
     assert!(!can_install(cc));
     assert!(can_sign_in(cc), "the row shows Sign in");
     assert_eq!(backend.inner.lock().unwrap().checks, 1);
-    assert!(
-        state
-            .notice
-            .as_deref()
-            .is_some_and(|n| n.contains("Installed Claude Code"))
+    assert_eq!(
+        state.notice.as_deref(),
+        Some("Installed Claude Code and switched it on.")
     );
+
+    let mut broken = state.snapshot().clone();
+    broken.settings_error = Some("Invalid settings".into());
+    state.apply_snapshot(broken);
+    let mut repaired = state.snapshot().clone();
+    repaired.settings_error = None;
+    let claude = repaired
+        .instances
+        .iter_mut()
+        .find(|i| i.config.id == "claude-code")
+        .unwrap();
+    claude.config.enabled = false;
+    claude.state = InstanceState::Off;
+    state.apply_snapshot(repaired);
+    assert!(!state.instance("claude-code").unwrap().config.enabled);
+    assert!(state.notice.is_none(), "{:?}", state.notice);
 }
 
 #[test]
@@ -1591,6 +1605,10 @@ fn an_instance_already_on_is_not_said_to_be_switched_on() {
     assert!(run_install(&mut state, &backend));
     assert_eq!(state.notice.as_deref(), Some("Installed Claude Code."));
     assert_eq!(backend.inner.lock().unwrap().writes, writes, "nothing to switch on");
+    let mut broken = state.snapshot().clone();
+    broken.settings_error = Some("Invalid settings".into());
+    state.apply_snapshot(broken);
+    assert_eq!(state.notice.as_deref(), Some("Installed Claude Code."));
 }
 
 #[test]
@@ -2638,6 +2656,33 @@ fn move_model_ignores_stale_hidden_ids_and_threads_preload_keeps_hidden_models()
     let second_id = rows[1].id.clone();
     assert!(state.move_model("opencode", &second_id, -1, &backend));
     assert_eq!(state.resolved_models_for("opencode")[0].id, second_id);
+}
+
+#[test]
+fn a_settings_file_error_clears_the_confirmation_for_a_harness_switch() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.toggle_instance_enabled("opencode", false, &backend));
+    assert!(state.harness_notice().is_some());
+    let mut broken = backend.instances().unwrap();
+    broken.settings_error = Some("Invalid settings".into());
+    state.apply_snapshot(broken);
+    assert!(state.harness_notice().is_none());
+    assert!(!state.instance("opencode").unwrap().config.enabled);
+}
+
+#[test]
+fn a_settings_file_error_leaves_the_drawers_separate_save_confirmation_alone() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::General);
+    state.load_initial(&backend);
+    assert!(state.set_drawer_popped(true, &backend));
+    let saved = state.notice.as_deref().unwrap().to_owned();
+    let mut broken = backend.instances().unwrap();
+    broken.settings_error = Some("Invalid settings".into());
+    state.apply_snapshot(broken);
+    assert_eq!(state.notice.as_deref(), Some(saved.as_str()));
 }
 
 #[test]

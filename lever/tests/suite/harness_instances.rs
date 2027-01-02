@@ -9,6 +9,7 @@ mod workers;
 use crate::common;
 
 use common::*;
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -162,7 +163,7 @@ fn a_moved_settings_file_explains_recovery_and_retains_the_project_limits() {
     let path = dir.0.join("private-config/lever.json");
     let backup = path.with_extension("bak");
     let rules = json!([{"folder":dir.0,"allowed":[]}]);
-    let settings = json!({"version":2,"instances":[],"project_delegation":rules});
+    let settings = json!({"version":SETTINGS_VERSION,"instances":[],"project_delegation":rules});
     write_atomic(&path, &serde_json::to_vec(&settings).unwrap());
     let extra = ["--settings".into(), path.to_str().unwrap().into()];
     let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
@@ -190,6 +191,45 @@ fn a_moved_settings_file_explains_recovery_and_retains_the_project_limits() {
     let restored = wait_for_instances(&mut person, |reply| reply.get("settings_error").is_none());
     assert_eq!(restored["project_delegation"], rules);
     assert_eq!(ask_lever(&mut person, edit)["reply"], "new-thread");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn missing_or_unsupported_versions_preserve_project_limits_until_the_file_is_repaired() {
+    let dir = TempDir::new();
+    let path = dir.0.join("lever.json");
+    let rules = json!([{"folder":dir.0,"allowed":[]}]);
+    let valid = serde_json::to_vec(&json!({"version":SETTINGS_VERSION,"project_delegation":rules})).unwrap();
+    write_atomic(&path, &valid);
+    let extra = ["--settings".into(), path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+    let initial = ask_lever(&mut person, json!({"op":"instances"}));
+    assert_eq!(initial["project_delegation"], rules, "{initial}");
+    let edit = json!({"op":"set-new-thread","new_thread":{"mode":"ask-first"}});
+    for document in [json!({}), json!({"version":1}), json!({"version":SETTINGS_VERSION + 1})] {
+        let invalid = serde_json::to_vec(&document).unwrap();
+        write_atomic(&path, &invalid);
+        let failed = wait_for_instances(&mut person, |reply| {
+            reply["settings_error"].is_string() || reply["project_delegation"] != rules
+        });
+        assert_eq!(failed["project_delegation"], rules, "{document}: {failed}");
+        assert!(
+            failed["settings_error"].as_str().unwrap().contains("version"),
+            "{failed}"
+        );
+        assert_eq!(ask_lever(&mut person, edit.clone())["code"], "settings-error");
+        assert_eq!(std::fs::read(&path).unwrap(), invalid);
+        write_atomic(&path, &valid);
+        let restored = wait_for_instances(&mut person, |reply| reply.get("settings_error").is_none());
+        assert_eq!(restored["project_delegation"], rules);
+    }
+    assert_eq!(ask_lever(&mut person, edit)["reply"], "new-thread");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["project_delegation"], rules);
+    assert_eq!(saved["new_thread"]["mode"], "ask-first");
+    assert_eq!(saved["version"], SETTINGS_VERSION);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
@@ -269,6 +309,8 @@ fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
     assert_eq!(oc_after["state"], "off");
     let mode = std::fs::metadata(&settings_path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "settings file must be private (0600)");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+    assert_eq!(saved["version"], SETTINGS_VERSION);
 
     write_frame(&mut person, &json!({ "op": "reset-instance", "id": "opencode" })).unwrap();
     let reset = read_reply(&mut person);
@@ -323,7 +365,7 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
 
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "new_thread": {"mode":"ask-first"},
         "instances": [
             {
@@ -503,7 +545,7 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
 
     let settings_path = dir.0.join("lever.json");
     let v1_cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "new_thread": {"mode":"ask-first"},
         "instances": [{
             "id": "alpha",
@@ -529,7 +571,7 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
     let req_id = req_ev["request"].as_str().unwrap().to_string();
 
     let v2_cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "new_thread": {"mode":"ask-first"},
         "instances": [
             {
@@ -623,7 +665,7 @@ fn refusals_for_off_removed_not_installed_unsupported_version_and_missing_instan
     );
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "alpha",
@@ -774,7 +816,7 @@ fn new_thread_uses_configured_start_or_persisted_last_pick_across_restart() {
 
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "one",
@@ -885,7 +927,7 @@ fn second_opencode_instance_isolates_config_and_xdg_directories() {
     let cfg_b = dir.0.join("oc-work");
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "oc-personal",
@@ -942,7 +984,10 @@ fn second_opencode_instance_isolates_config_and_xdg_directories() {
 fn capability_watch_reaches_only_the_person_socket() {
     let dir = TempDir::new();
     let path = dir.0.join("lever.json");
-    write_atomic(&path, br#"{"version":1}"#);
+    write_atomic(
+        &path,
+        &serde_json::to_vec(&json!({"version":SETTINGS_VERSION})).unwrap(),
+    );
     let extra = vec!["--settings".into(), path.to_str().unwrap().into()];
     let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
     let mut person = handshake(&lever.person);
@@ -995,7 +1040,7 @@ fn surface_socket_sanitizes_instances_reply_and_broadcast() {
     let dir = TempDir::new();
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "delegation": {"disabled":["private-id"]},
         "instances": [
             {
@@ -1095,7 +1140,7 @@ fn clearing_full_access_in_new_thread_starts_next_thread_in_ask_first() {
     .unwrap();
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "acp-1",
@@ -1171,7 +1216,7 @@ fn mid_reload_new_thread_starts_with_new_settings_while_active_thread_finishes()
     let settings_path = dir.0.join("lever.json");
     let make_cfg = |tag: &str| {
         json!({
-            "version": 1,
+            "version": SETTINGS_VERSION,
             "new_thread": {"mode":"ask-first"},
             "instances": [
                 {
@@ -1261,7 +1306,7 @@ fn disabling_new_thread_instance_falls_through_and_independent_instances_share_s
 
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "inst-a",
@@ -1348,7 +1393,7 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
     .unwrap();
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "slow-acp",
@@ -1407,7 +1452,7 @@ fn project_delegation_is_private_and_a_recreated_harness_needs_permission_again(
     let path = dir.0.join("lever.json");
     write_atomic(
         &path,
-        &serde_json::to_vec(&json!({"version":1,"instances":[alpha]})).unwrap(),
+        &serde_json::to_vec(&json!({"version":SETTINGS_VERSION,"instances":[alpha]})).unwrap(),
     );
     let extra = vec!["--settings".into(), path.to_str().unwrap().into()];
     let start = || RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
@@ -1429,7 +1474,7 @@ fn project_delegation_is_private_and_a_recreated_harness_needs_permission_again(
     assert!(updated.get("project_delegation").is_none());
     assert!(!updated.to_string().contains("private-project"));
     let read = || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(read()["version"], 2);
+    assert_eq!(read()["version"], SETTINGS_VERSION);
     assert_eq!(read()["project_delegation"], rules);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -1467,7 +1512,7 @@ fn project_delegation_is_private_and_a_recreated_harness_needs_permission_again(
     );
     let remove = json!({"op":"set-project-delegation","expected":rules,"projects":[]});
     assert_eq!(ask_lever(&mut person, remove)["reply"], "ok");
-    assert_eq!(read()["version"], 1);
+    assert_eq!(read()["version"], SETTINGS_VERSION);
     assert!(read().get("project_delegation").is_none());
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -1477,7 +1522,7 @@ fn project_delegation_is_private_and_a_recreated_harness_needs_permission_again(
 fn malformed_delegation_details_stay_off_the_surface_socket() {
     let dir = TempDir::new();
     let path = dir.0.join("lever.json");
-    let cfg = json!({"version":1,"instances":[],"delegation":{"when":"private-choice"}});
+    let cfg = json!({"version":SETTINGS_VERSION,"instances":[],"delegation":{"when":"private-choice"}});
     write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
     let extra = vec!["--settings".into(), path.to_str().unwrap().into()];
     let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
@@ -1511,7 +1556,7 @@ fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
         }),
     );
     let path = dir.0.join("lever.json");
-    let mut cfg = json!({"version":1,"instances":[
+    let mut cfg = json!({"version":SETTINGS_VERSION,"instances":[
         {"id":"alpha","kind":"acp","name":"Alpha","program":stub_bin(),"args":["--script",script]}
     ]});
     write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
@@ -1613,7 +1658,7 @@ fn targets_explain_unavailable_instances_without_disclosing_settings() {
         }),
     );
     let settings = dir.0.join("lever.json");
-    let cfg = json!({"version":1,"instances":[
+    let cfg = json!({"version":SETTINGS_VERSION,"instances":[
         {"id":"alpha","kind":"acp","name":"Alpha","program":stub_bin(),"args":["--script",script],
          "env":{"EXAMPLE_OPTION":"private-setting"},"models":{"hidden":["hidden"],"added":[{"id":"unlisted"}]}},
         {"id":"off","kind":"acp","name":"Off","program":stub_bin(),"enabled":false},
@@ -1678,7 +1723,7 @@ fn sensitive_env_instance_reports_locked_and_refuses_send_and_models() {
     let dir = TempDir::new();
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "secret-acp",
@@ -1776,7 +1821,7 @@ fn live_subagent_child_session_on_one_instance_does_not_hide_discovery_on_anothe
 
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "inst-a",
@@ -1861,7 +1906,7 @@ fn off_instance_says_whether_its_program_is_installed_and_a_terminal_install_swi
     let program = dir.0.join("bin/claude");
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": [
             {
                 "id": "claude-code",
@@ -1934,7 +1979,7 @@ fn start_antigravity_stub(dir: &TempDir, script: &Path) -> RunningLever {
     let instance = antigravity_stub_instance(dir, script);
     write_atomic(
         &settings,
-        &serde_json::to_vec(&json!({"version": 1, "instances": [instance]})).unwrap(),
+        &serde_json::to_vec(&json!({"version": SETTINGS_VERSION, "instances": [instance]})).unwrap(),
     );
     let extra = vec!["--settings".into(), settings.to_str().unwrap().into()];
     RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[])

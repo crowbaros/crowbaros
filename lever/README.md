@@ -400,7 +400,8 @@ its memory. Existing threads can keep both until they next start.
 
 Lever reads its harness instances and new-thread start settings from
 `~/.config/crowbaros/lever.json` (or `--settings <path>`) and watches the file
-with `inotify`.
+with `inotify`. The [settings file](#settings-file-versions) must include
+`"version": 8` for every combination of choices.
 Harness instances are never passed on Lever's command line.
 
 - **Fresh-install defaults.** When the settings file does not exist, Lever
@@ -731,6 +732,10 @@ Harness instances are never passed on Lever's command line.
   missing and keeps the last good settings. Settings edits and reports that
   need the original folder’s harness limits wait for a valid file. Restore the
   file to keep your choices or restart Lever without it to use the defaults.
+  Finish a manual edit before saving in Lever Settings. Lever checks for
+  edits again after preparing the new file. A first save cannot replace a
+  file created in the meantime. With an existing file, the final check
+  and replacement are separate steps.
   New work uses the last valid CPU and memory limits. A corrected file
   reapplies them to running projects even when the values are unchanged.
   When Lever starts with an invalid or unreadable file, it keeps all
@@ -866,9 +871,6 @@ Harness instances are never passed on Lever's command line.
   list. Adding it again gives it no place on those lists. A thread cannot
   remove a harness on a list. When editing the file by hand, remove its ID
   from every list too. Lever rejects lists with unknown IDs.
-  Project delegation requires at least version 2 of the settings file.
-  [Capability choices](#providers-and-image-generation) can require a later
-  version. Lever writes the lowest version that covers every setting.
   Lever accepts up to 32 absolute folder paths. Use the real folder name
   to keep a rule tied to that location if a link changes.
   Lever checks folders in the background while it lists targets. If a
@@ -4091,27 +4093,36 @@ Then select it for image generation.
 
 #### Settings file versions
 
-Lever writes the first applicable version of `lever.json` in this list.
+Lever reads and writes one format for `lever.json`. The top level is a JSON
+object with the number `8` in `version`. Adding or removing a setting leaves
+the version unchanged. For example, this fresh file allows one level of
+delegation and uses the defaults for everything else.
 
-1. Use version 8 with project CPU or memory limits or overrides.
-2. Use version 6 with one or more shared `mcp_servers` entries.
-3. Use version 5 with a changed limit on delegates.
-4. Use version 4 with one or more `project_capabilities` entries.
-5. Use version 3 with Providers or a non-default global Capability choice.
-6. Use version 2 with project delegation limits.
-7. Use version 1 otherwise.
+```json
+{"version":8,"delegation":{"levels":1}}
+```
 
-Lever rejects a version mismatch and keeps the last good settings. Removing
-the last entry for a version restores the version for the remaining settings.
+Lever rejects a missing version or any value other than `8`. It also
+rejects invalid JSON, unrecognized fields, repeated keys and unsupported
+choices. Use named fields for settings such as `new_thread` and
+`delegation`. A list cannot take the place of an object.
+**Settings file error** in Lever Settings explains why. Lever leaves the
+file intact and refuses to save changes to it. A bad file at startup keeps
+all harnesses off. On [reload](#harness-instances-and-settings-file) the
+last valid permissions, project limits and other choices stay in force.
 
-**Earlier settings files.** Lever rejects version 7 and unknown top-level
-fields. If `lever.json` contains `copy_retention`, remove that field and
-its value, even if it says `forever`. Set `version` to the first match
-above, keeping version 8 if you have project CPU or memory limits or
-overrides. Keep all other choices. Until the file is valid, Lever reports
-`settings_error` and refuses to save settings. It
-[reloads the repaired file](#harness-instances-and-settings-file) without
-a restart.
+**Repairing an earlier file.** Back up the file first. Keep both copies
+private (mode `0600`) and leave keys in the keyring. Replacing the file
+with the example above would discard your choices.
+
+1. Check the format. These steps cover versions 1 through 8. For an
+   unfamiliar or newer format, consult the documentation for the release
+   that wrote it or restore a known good copy.
+2. Remove the retired `copy_retention` field and its value if present,
+   even if it says `forever` or the file already says `"version": 8`.
+3. Check that Lever supports the remaining settings. Keep your harnesses,
+   permissions and project limits. Set `version` to `8` and save. Lever
+   reads the repaired file without a restart.
 
 #### Project image generation limits
 

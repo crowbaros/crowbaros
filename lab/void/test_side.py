@@ -35,6 +35,7 @@ class Side(unittest.TestCase):
                 self.assertEqual(stub.tmp, folder)
                 raise RuntimeError('capture failed')
         config = side.settings(folder)
+        self.assertEqual(config['version'], 8)
         instance, = config['instances']
         self.assertEqual((instance['kind'], instance['program'], instance['args'], instance['config_dir']),
                          ('codex', '/usr/bin/python3', ['/tmp/scripted/codex_stub.py'], folder))

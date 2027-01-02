@@ -1,5 +1,6 @@
 use super::folders::open;
 use crate::common::*;
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::net::UnixStream;
@@ -277,7 +278,7 @@ fn changing_the_inherited_harness_requires_a_fresh_check_before_starting_a_proje
     let script = script(&dir.0);
     let path = dir.0.join("settings.json");
     let harness = |id| json!({"id":id,"kind":"opencode","name":id,"program":stub_bin(),"args":["--script",script]});
-    let settings = json!({"version":1,"instances":[harness("work"),harness("other")],
+    let settings = json!({"version":SETTINGS_VERSION,"instances":[harness("work"),harness("other")],
         "new_thread":{"instance":"work","mode":"full-access"}});
     fs::write(&path, settings.to_string()).unwrap();
     let lever = RunningLever::start_raw(
@@ -335,7 +336,7 @@ fn a_project_uses_the_visible_folder_default_when_the_global_model_is_hidden() {
     fs::create_dir_all(&book).unwrap();
     let script = script(&dir.0);
     let path = dir.0.join("settings.json");
-    let settings = json!({"version":1,"instances":[{"id":"work","kind":"opencode","name":"Work","program":stub_bin(),
+    let settings = json!({"version":SETTINGS_VERSION,"instances":[{"id":"work","kind":"opencode","name":"Work","program":stub_bin(),
         "args":["--script",script],"models":{"hidden":["writer"]}}],
         "new_thread":{"instance":"work","model":"writer"}});
     fs::write(&path, settings.to_string()).unwrap();
@@ -375,7 +376,7 @@ fn intersecting_delegation_limits_survive_a_project_harness_choice_and_disableme
     let other = harness("other");
     fs::write(
         &path,
-        serde_json::to_vec(&json!({"version":1,"instances":[other,work]})).unwrap(),
+        serde_json::to_vec(&json!({"version":SETTINGS_VERSION,"instances":[other,work]})).unwrap(),
     )
     .unwrap();
     let lever = RunningLever::start_raw(

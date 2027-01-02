@@ -7,10 +7,14 @@
 //! cannot be read or fails validation leaves the last good settings in place
 //! and records why.
 
+mod document;
+
 use crate::factory;
 use crate::harness::{self, HarnessConfig};
 use crowbar_fs::dir_watcher::{DirWatcher, Target};
-use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
+use crowbar_fs::{
+    ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic_if_unchanged, xdg_config_dir,
+};
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
     CapabilitySettings, CapabilityTarget, DelegationSettings, HarnessInstanceConfig, HarnessKind, MAX_PROVIDER_MODELS,
@@ -24,16 +28,8 @@ use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
 pub use crowbar_protocol::lever::{
-    ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
+    ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID, SETTINGS_VERSION,
 };
-/// Current schema version of `lever.json`.
-pub const SETTINGS_VERSION: u32 = 8;
-const MCP_SETTINGS_VERSION: u32 = 6;
-const BASIC_SETTINGS_VERSION: u32 = 1;
-const PROJECT_SETTINGS_VERSION: u32 = 2;
-const CAPABILITY_SETTINGS_VERSION: u32 = 3;
-const PROJECT_CAPABILITY_SETTINGS_VERSION: u32 = 4;
-const DELEGATION_SETTINGS_VERSION: u32 = 5;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 
@@ -150,15 +146,10 @@ pub fn discovery_settings_equal(a: &HarnessInstanceConfig, b: &HarnessInstanceCo
         && a.watch_paths == b.watch_paths
 }
 
-fn default_version() -> u32 {
-    BASIC_SETTINGS_VERSION
-}
-
 /// Full contents of `~/.config/crowbaros/lever.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeverSettings {
-    #[serde(default = "default_version")]
     pub version: u32,
     #[serde(default = "default_instances")]
     pub instances: Vec<HarnessInstanceConfig>,
@@ -186,7 +177,7 @@ pub struct LeverSettings {
 impl Default for LeverSettings {
     fn default() -> Self {
         Self {
-            version: default_version(),
+            version: SETTINGS_VERSION,
             instances: default_instances(),
             new_thread: NewThreadStart::default(),
             titles: TitleModel::default(),
@@ -202,24 +193,6 @@ impl Default for LeverSettings {
 }
 
 impl LeverSettings {
-    fn file_version(&self) -> u32 {
-        if !self.delegation.resources.is_default() {
-            SETTINGS_VERSION
-        } else if !self.mcp_servers.is_empty() {
-            MCP_SETTINGS_VERSION
-        } else if !self.delegation.default_limits() {
-            DELEGATION_SETTINGS_VERSION
-        } else if !self.project_capabilities.is_empty() {
-            PROJECT_CAPABILITY_SETTINGS_VERSION
-        } else if !self.providers.is_empty() || !self.capabilities.is_default() {
-            CAPABILITY_SETTINGS_VERSION
-        } else if !self.project_delegation.is_empty() {
-            PROJECT_SETTINGS_VERSION
-        } else {
-            BASIC_SETTINGS_VERSION
-        }
-    }
-
     pub fn provider(&self, id: &str) -> Option<&ProviderConfig> {
         self.providers.iter().find(|p| p.id == id)
     }
@@ -630,25 +603,14 @@ pub fn validate_capabilities(
     Ok(())
 }
 
+fn unsupported_version(version: u32) -> String {
+    format!("Unsupported settings file version {version}. Lever reads version {SETTINGS_VERSION}.")
+}
+
 /// Validates a complete `LeverSettings` document.
 pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
-    if !matches!(
-        settings.version,
-        BASIC_SETTINGS_VERSION
-            | PROJECT_SETTINGS_VERSION
-            | CAPABILITY_SETTINGS_VERSION
-            | PROJECT_CAPABILITY_SETTINGS_VERSION
-            | DELEGATION_SETTINGS_VERSION
-            | MCP_SETTINGS_VERSION
-            | SETTINGS_VERSION
-    ) {
-        return Err(format!("Unsupported settings file version {}.", settings.version));
-    }
-    if settings.version != settings.file_version() {
-        return Err(format!(
-            "Use settings version {} for these choices.",
-            settings.file_version()
-        ));
+    if settings.version != SETTINGS_VERSION {
+        return Err(unsupported_version(settings.version));
     }
     let mut ids = HashSet::new();
     let mut builtins = HashSet::new();
@@ -782,16 +744,11 @@ pub fn read_settings_file(path: &Path) -> ReadSettings {
             return ReadSettings::Error(format!("Could not read settings file {}: {e}", path.display()));
         }
     };
-    if !raw.trim_ascii_start().starts_with(b"{") {
-        return ReadSettings::Error("Lever settings must be a JSON object.".into());
-    }
-    let mut settings: LeverSettings = match serde_json::from_slice(&raw) {
+    let mut settings = match document::parse(&raw) {
         Ok(s) => s,
-        Err(e) if e.is_data() => {
-            return ReadSettings::Error(format!("Settings file {} is invalid: {e}", path.display()));
-        }
         Err(e) => {
-            return ReadSettings::Error(format!("Settings file {} is not valid JSON: {e}", path.display()));
+            let problem = document::problem(&raw, &e);
+            return ReadSettings::Error(format!("Settings file {} {problem}", path.display()));
         }
     };
     settings.instances = settings.instances.into_iter().map(normalize_instance).collect();
@@ -802,10 +759,15 @@ pub fn read_settings_file(path: &Path) -> ReadSettings {
     ReadSettings::Loaded(Box::new(settings), raw)
 }
 
-/// Atomically writes `settings` to `path` with mode `0600` (whole or not at
-/// all). Returns the exact serialized bytes written.
+#[cfg(any(test, feature = "test-support"))]
 pub fn write_settings_file(path: &Path, settings: &LeverSettings) -> Result<Vec<u8>, String> {
     validate_settings(settings)?;
+    let bytes = settings_bytes(path, settings)?;
+    crowbar_fs::write_private_atomic(path, &bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+fn settings_bytes(path: &Path, settings: &LeverSettings) -> Result<Vec<u8>, String> {
     if path.parent().is_none_or(|p| p.as_os_str().is_empty()) {
         return Err(format!("Settings path {} has no parent directory.", path.display()));
     }
@@ -818,7 +780,6 @@ pub fn write_settings_file(path: &Path, settings: &LeverSettings) -> Result<Vec<
             MAX_SETTINGS_BYTES
         ));
     }
-    write_private_atomic(path, &bytes).map_err(|e| format!("Could not write settings file {}: {e}", path.display()))?;
     Ok(bytes)
 }
 
@@ -1034,15 +995,22 @@ impl SettingsManager {
 
     /// Validates, atomically persists (when file-backed), and activates `next`.
     pub fn save(&mut self, mut next: LeverSettings) -> Result<(), String> {
-        next.version = next.file_version();
         next.instances = next.instances.into_iter().map(normalize_instance).collect();
         ensure_builtins_present(&mut next.instances);
         validate_settings(&next)?;
         if let Some(path) = self.path.as_ref() {
+            const CHANGED: &str = "Lever settings changed. Check the current settings before trying again.";
             if !self.backing_file_unchanged() {
-                return Err("Lever settings changed. Check the current settings before trying again.".into());
+                return Err(CHANGED.into());
             }
-            let raw = write_settings_file(path, &next)?;
+            let raw = settings_bytes(path, &next)?;
+            write_private_atomic_if_unchanged(path, &raw, self.last_raw.as_deref()).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    CHANGED.into()
+                } else {
+                    format!("Could not write settings file {}: {e}", path.display())
+                }
+            })?;
             self.last_raw = Some(raw);
         }
         self.activate(next);
@@ -1306,13 +1274,13 @@ mod tests {
         });
         mgr.save(settings).unwrap();
         let saved = mgr.settings().clone();
-        assert_eq!(saved.version, 2);
+        assert_eq!(saved.version, SETTINGS_VERSION);
         let json = serde_json::to_value(&saved).unwrap();
         for bad in [
             serde_json::json!([]),
             serde_json::json!({"version": 2}),
             serde_json::json!({"version": 1, "project_delegation":json["project_delegation"]}),
-            serde_json::json!({"version": 2, "project_delegation":[{"folder":dir,"allowed":["missing"]}]}),
+            serde_json::json!({"version": SETTINGS_VERSION, "project_delegation":[{"folder":dir,"allowed":["missing"]}]}),
             serde_json::json!({"version": 3, "project_delegation":json["project_delegation"]}),
         ] {
             std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
@@ -1516,7 +1484,11 @@ mod tests {
 
         let dir = temp_dir("builtins");
         let path = dir.join("lever.json");
-        std::fs::write(&path, r#"{"version": 1, "instances": []}"#).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::json!({"version": SETTINGS_VERSION, "instances": []}).to_string(),
+        )
+        .unwrap();
         let ReadSettings::Loaded(loaded, _) = read_settings_file(&path) else {
             panic!("expected loaded settings");
         };
@@ -1655,127 +1627,52 @@ mod tests {
     }
 
     #[test]
-    fn providers_and_capabilities_round_trip_and_choose_the_settings_version() {
-        let dir = temp_dir("capabilities-round-trip");
-        let path = dir.join("lever.json");
-        for (settings, version) in [
-            (LeverSettings::default(), 1),
-            (with_capabilities(), 3),
-            (
-                LeverSettings {
-                    capabilities: CapabilitySettings {
-                        image_generation: CapabilityTarget::Off,
-                    },
-                    ..LeverSettings::default()
+    fn providers_and_capabilities_round_trip_and_omit_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        for settings in [
+            LeverSettings::default(),
+            with_capabilities(),
+            LeverSettings {
+                capabilities: CapabilitySettings {
+                    image_generation: CapabilityTarget::Off,
                 },
-                3,
-            ),
-            (
-                LeverSettings {
-                    capabilities: CapabilitySettings {
-                        image_generation: CapabilityTarget::Harness {
-                            instance: ANTIGRAVITY_INSTANCE_ID.into(),
-                        },
+                ..LeverSettings::default()
+            },
+            LeverSettings {
+                capabilities: CapabilitySettings {
+                    image_generation: CapabilityTarget::Harness {
+                        instance: ANTIGRAVITY_INSTANCE_ID.into(),
                     },
-                    ..LeverSettings::default()
                 },
-                3,
-            ),
+                ..LeverSettings::default()
+            },
         ] {
-            let mut mgr = SettingsManager::from_file(path.clone());
-            mgr.save(settings.clone()).unwrap();
-            assert_eq!(mgr.settings().version, version);
-            let raw = std::fs::read(&path).unwrap();
+            let raw = write_settings_file(&path, &settings).unwrap();
             let json: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-            assert_eq!(json["version"], version);
+            assert_eq!(json["version"], SETTINGS_VERSION);
             assert_eq!(json.get("providers").is_some(), !settings.providers.is_empty());
             assert_eq!(json.get("capabilities").is_some(), !settings.capabilities.is_default());
-            let ReadSettings::Loaded(loaded, _) = read_settings_file(&path) else {
+            let ReadSettings::Loaded(loaded, bytes) = read_settings_file(&path) else {
                 panic!("expected loaded settings");
             };
-            assert_eq!(loaded.providers, settings.providers);
-            assert_eq!(loaded.capabilities, settings.capabilities);
-            assert_eq!(&*loaded, mgr.settings());
-            std::fs::remove_file(&path).unwrap();
+            assert_eq!(bytes, raw);
+            assert_eq!(*loaded, settings);
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn earlier_settings_files_load_with_no_providers_and_automatic_and_move_to_version_three_on_save() {
-        let dir = temp_dir("capabilities-migrate");
-        let path = dir.join("lever.json");
-        for raw in [
-            serde_json::json!({"version": 1}),
-            serde_json::json!({"version": 1, "instances": []}),
-            serde_json::json!({"version": 2, "project_delegation": [{"folder": dir, "allowed": []}]}),
-        ] {
-            std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
-            let mut mgr = SettingsManager::from_file(path.clone());
-            assert!(mgr.error().is_none(), "{raw}: {:?}", mgr.error());
-            assert!(mgr.settings().providers.is_empty());
-            assert!(mgr.settings().capabilities.image_generation.is_auto());
-            let before = mgr.settings().clone();
-            mgr.save(before.clone()).unwrap();
-            assert_eq!(mgr.settings().version, before.version);
-            let mut next = before;
-            next.providers.push(a_provider("openai", "OpenAI"));
-            mgr.save(next).unwrap();
-            assert_eq!(mgr.settings().version, CAPABILITY_SETTINGS_VERSION);
-            assert_eq!(SettingsManager::from_file(path.clone()).settings(), mgr.settings());
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn adding_and_removing_a_project_capability_round_trips_each_earlier_file_version() {
-        let dir = temp_dir("project-capability-versions");
-        let path = dir.join("lever.json");
-        for delegation in [false, true] {
-            for providers in [false, true] {
-                let mut original = if providers {
-                    with_capabilities()
-                } else {
-                    LeverSettings::default()
-                };
-                if delegation {
-                    original.project_delegation.push(ProjectDelegation {
-                        folder: "/work".into(),
-                        allowed: Default::default(),
-                    });
-                }
-                let mut manager = SettingsManager::from_file(path.clone());
-                manager.save(original).unwrap();
-                let saved = manager.settings().clone();
-                assert_eq!(
-                    saved.version,
-                    if providers {
-                        3
-                    } else if delegation {
-                        2
-                    } else {
-                        1
-                    }
-                );
-                let mut next = saved.clone();
-                next.project_capabilities.push(ProjectCapabilityPolicy {
-                    folder: "/work".into(),
-                    image_generation: ProjectCapabilityRule::Provider {
-                        provider: "missing".into(),
-                        model: Some("ink".into()),
-                    },
-                });
-                manager.save(next).unwrap();
-                let loaded = SettingsManager::from_file(path.clone());
-                assert_eq!(loaded.settings().version, 4);
-                assert_eq!(loaded.settings(), manager.settings());
-                let mut cleared = loaded.settings().clone();
-                cleared.project_capabilities.clear();
-                manager.save(cleared).unwrap();
-                assert_eq!(SettingsManager::from_file(path.clone()).settings(), &saved);
-            }
-        }
-        std::fs::remove_dir_all(dir).unwrap();
+    fn omitted_optional_choices_use_the_same_defaults_as_a_fresh_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        std::fs::write(&path, serde_json::json!({"version":SETTINGS_VERSION}).to_string()).unwrap();
+        let mut manager = SettingsManager::from_file(path.clone());
+        assert!(manager.error().is_none());
+        assert_eq!(manager.settings(), &LeverSettings::default());
+        let mut next = manager.settings().clone();
+        next.providers.push(a_provider("openai", "OpenAI"));
+        manager.save(next.clone()).unwrap();
+        assert_eq!(SettingsManager::from_file(path).settings(), &next);
     }
 
     #[test]
@@ -1789,7 +1686,7 @@ mod tests {
         manager.save(settings).unwrap();
         let loaded = SettingsManager::from_file(path.clone());
         assert_eq!(loaded.settings(), manager.settings());
-        assert_eq!(loaded.settings().version, DELEGATION_SETTINGS_VERSION);
+        assert_eq!(loaded.settings().version, SETTINGS_VERSION);
         assert_eq!(loaded.settings().delegation.project_limit("p-book"), 1);
         assert_eq!(loaded.settings().delegation.project_limit("p-other"), 4);
         for (part, value) in [
@@ -1825,7 +1722,7 @@ mod tests {
         manager.save(settings).unwrap();
         let loaded = SettingsManager::from_file(path.clone());
         assert_eq!(loaded.settings(), manager.settings());
-        assert_eq!(loaded.settings().version, 8);
+        assert_eq!(loaded.settings().version, SETTINGS_VERSION);
         let budgets = &loaded.settings().delegation.resources;
         assert_eq!(budgets.for_project("p-book").cpu_percent, Unlimited);
         assert_eq!(budgets.for_project("p-book").memory_mib, Maximum(4096));
@@ -1858,11 +1755,11 @@ mod tests {
         write_settings_file(&path, loaded.settings()).unwrap();
         assert_eq!(manager.reload_now(), ReloadOutcome::Updated);
         manager.save(LeverSettings::default()).unwrap();
-        assert_eq!(manager.settings().version, 1);
+        assert_eq!(manager.settings().version, SETTINGS_VERSION);
     }
 
     #[test]
-    fn retired_copy_settings_cannot_replace_restrictive_settings_or_be_silently_discarded() {
+    fn invalid_files_cannot_replace_restrictive_settings_or_be_silently_discarded() {
         use crowbar_protocol::lever::ResourceLimit::Maximum;
         use serde_json::json;
 
@@ -1877,13 +1774,23 @@ mod tests {
         });
         manager.save(limited).unwrap();
         let saved = manager.settings().clone();
+        let mut invalid_server = shared_server();
+        invalid_server.revision.clear();
         let mut with_budget = serde_json::to_value(&saved).unwrap();
         with_budget["copy_retention"] = json!("one-day");
         for (document, reason) in [
             (json!({"version": 7, "copy_retention": "one-day"}), "copy_retention"),
             (with_budget, "copy_retention"),
+            (
+                json!({"version": SETTINGS_VERSION, "mcp_servers": [invalid_server]}),
+                "server identifier",
+            ),
             (json!({"version": 1, "copy_retention": "forever"}), "copy_retention"),
             (json!({"version": 7}), "Unsupported settings file version 7"),
+            (json!({"version": 1}), "Unsupported settings file version 1"),
+            (json!({"version": 999}), "Unsupported settings file version 999"),
+            (json!({"instances": []}), "version"),
+            (json!({}), "version"),
         ] {
             let raw = serde_json::to_vec(&document).unwrap();
             std::fs::write(&path, &raw).unwrap();
@@ -1915,11 +1822,196 @@ mod tests {
     }
 
     #[test]
-    fn shared_mcp_settings_require_version_six_and_removal_restores_the_earlier_file() {
-        use crowbar_protocol::lever::{McpSetup, McpTarget, SharedMcpServer};
+    fn malformed_nested_settings_cannot_enable_a_harness_or_reset_access() {
+        use crowbar_protocol::lever::ResourceLimit::Maximum;
+        use serde_json::json;
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lever.json");
-        let server = SharedMcpServer {
+        let mut manager = SettingsManager::from_file(path.clone());
+        let mut saved = LeverSettings::default();
+        saved.delegation.resources.cpu_percent.default = Maximum(75);
+        saved.instances[0].enabled = false;
+        saved.new_thread.mode = Some("ask-first".into());
+        manager.save(saved.clone()).unwrap();
+        let original = std::fs::read_to_string(&path).unwrap();
+        let mut bad = serde_json::to_value(&saved).unwrap();
+        bad["new_thread"] = json!([]);
+        let bad_start = bad.to_string();
+        let mut bad = serde_json::to_value(&saved).unwrap();
+        bad["delegation"]["resources"]["memory_mib"] = json!([]);
+        for (raw, reason) in [
+            (original.replacen(r#""enabled""#, r#""enabeld""#, 1), "enabeld"),
+            (original.replacen(r#""mode""#, r#""modde""#, 1), "modde"),
+            (bad_start, "object"),
+            (bad.to_string(), "object"),
+            (
+                original.replace(r#""resources":"#, r#""project_limits": {"p":1,"p":16}, "resources":"#),
+                "duplicate",
+            ),
+            (
+                original.replace(r#""maximum":"#, r#""maximum":100, "maximum":"#),
+                r#"only one field, found an extra "maximum""#,
+            ),
+            (format!("{original}{{}}"), "JSON"),
+        ] {
+            std::fs::write(&path, &raw).unwrap();
+            let outcome = manager.reload_now();
+            assert_eq!(manager.settings(), &saved);
+            assert!(
+                matches!(&outcome, ReloadOutcome::Error(e) if e.contains(reason)),
+                "{outcome:?}"
+            );
+            assert!(manager.save(saved.clone()).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+            std::fs::write(&path, &original).unwrap();
+            assert_eq!(manager.reload_now(), ReloadOutcome::Updated);
+        }
+    }
+
+    #[test]
+    fn a_positional_choice_explains_which_field_the_settings_object_needs() {
+        use serde_json::json;
+        let mut server = shared_server();
+        server.setup.variables.clear();
+        let mut server = serde_json::to_value(server).unwrap();
+        server["setup"]["target"] = json!(["http", "https://example.org/mcp"]);
+        for (key, value, expected) in [
+            (
+                "capabilities",
+                json!({"image_generation": ["harness", "opencode"]}),
+                "image_generation object with a mode",
+            ),
+            (
+                "project_capabilities",
+                json!([{"folder": "/work", "image_generation": ["off"]}]),
+                "image_generation object with a mode",
+            ),
+            ("mcp_servers", json!([server]), "target object with a transport"),
+        ] {
+            let mut file = json!({"version": SETTINGS_VERSION});
+            file[key] = value;
+            let error = document::parse(&serde_json::to_vec(&file).unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    fn file_error(value: serde_json::Value) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let raw = serde_json::to_vec(&value).unwrap();
+        std::fs::write(&path, &raw).unwrap();
+        let ReadSettings::Error(reason) = read_settings_file(&path) else {
+            panic!("accepted {value}");
+        };
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        reason
+    }
+
+    #[test]
+    fn a_newer_format_is_identified_before_an_unrecognized_setting() {
+        use serde_json::json;
+
+        let newer = SETTINGS_VERSION + 1;
+        let error = file_error(json!({"version": newer, "new_setting": 1}));
+        let reason = format!("Unsupported settings file version {newer}. Lever reads version {SETTINGS_VERSION}.");
+        assert!(error.contains(&reason), "{error}");
+        let error = file_error(json!({"version": 7, "copy_retention": "one-day"}));
+        assert!(error.contains("Unsupported settings file version 7"), "{error}");
+        assert!(error.contains("copy_retention"), "{error}");
+    }
+
+    #[test]
+    fn wrong_choices_in_valid_json_explain_the_accepted_values() {
+        use serde_json::json;
+
+        for (delegation, expected) in [
+            (json!({"resources":{"memory_mib":{"default":4096}}}), "maximum"),
+            (json!({"resources":{"cpu_percent":{"projects":{"p":50}}}}), "maximum"),
+            (json!({"when": 1}), "only-when-i-ask"),
+            (json!({"when": []}), "only-when-i-ask"),
+        ] {
+            let error = file_error(json!({"version": SETTINGS_VERSION,"delegation": delegation}));
+            assert!(!error.contains("not valid JSON"), "{error}");
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_truncated_choice_reports_a_json_error_and_keeps_the_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let raw = format!(r#"{{"version":{SETTINGS_VERSION},"capabilities":{{"image_generation":{{"mode":"#);
+        std::fs::write(&path, &raw).unwrap();
+        let ReadSettings::Error(reason) = read_settings_file(&path) else {
+            panic!("accepted incomplete settings");
+        };
+        assert!(reason.contains("not valid JSON"), "{reason}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
+
+    #[test]
+    fn a_bad_mode_or_transport_names_the_setting_and_its_line() {
+        use serde_json::json;
+
+        let mut server = serde_json::to_value(shared_server()).unwrap();
+        server["setup"]["target"]["transport"] = json!(null);
+        let mut misspelled = server.clone();
+        misspelled["setup"]["target"]["transport"] = json!("htp");
+        for (key, value, expected) in [
+            ("capabilities", json!({"image_generation":{"mode":0}}), "mode"),
+            ("capabilities", json!({"image_generation":{"mode":"automatic"}}), "mode"),
+            (
+                "project_capabilities",
+                json!([{"folder":"/work","image_generation":{"mode":false}}]),
+                "mode",
+            ),
+            (
+                "project_capabilities",
+                json!([{"folder":"/work","image_generation":{"mode":"of"}}]),
+                "mode",
+            ),
+            ("mcp_servers", json!([server]), "transport"),
+            ("mcp_servers", json!([misspelled]), "transport"),
+        ] {
+            let mut file = json!({"version": SETTINGS_VERSION});
+            file[key] = value;
+            let raw = serde_json::to_string_pretty(&file).unwrap();
+            let field = format!(r#""{expected}":"#);
+            let line = raw.lines().position(|line| line.contains(&field)).unwrap() + 1;
+            let error = document::parse(raw.as_bytes()).unwrap_err();
+            assert_eq!(error.line(), line, "{error}");
+            assert!(error.to_string().contains(expected), "{error}");
+            assert!(!error.to_string().contains("variant identifier"), "{error}");
+        }
+    }
+
+    #[test]
+    fn unsupported_versions_are_never_rewritten_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        let saved = with_capabilities();
+        manager.save(saved.clone()).unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        for version in (0..SETTINGS_VERSION).chain([SETTINGS_VERSION + 1, u32::MAX]) {
+            let bad = LeverSettings {
+                version,
+                ..Default::default()
+            };
+            assert!(manager.save(bad.clone()).is_err());
+            assert!(write_settings_file(&path, &bad).is_err());
+            assert_eq!(manager.settings(), &saved);
+            assert_eq!(std::fs::read(&path).unwrap(), raw);
+        }
+    }
+
+    fn shared_server() -> crowbar_protocol::lever::SharedMcpServer {
+        use crowbar_protocol::lever::{McpSetup, McpTarget, SharedMcpServer};
+
+        SharedMcpServer {
             id: "123456789abc".into(),
             revision: "a".repeat(32),
             setup: McpSetup {
@@ -1932,102 +2024,91 @@ mod tests {
                 start_with_session: false,
                 excluded: vec!["example".into()],
             },
-        };
-        for version in 1..=DELEGATION_SETTINGS_VERSION {
-            let mut original = LeverSettings::default();
-            match version {
-                PROJECT_SETTINGS_VERSION => original.project_delegation.push(ProjectDelegation {
-                    folder: "/work".into(),
-                    allowed: Default::default(),
-                }),
-                CAPABILITY_SETTINGS_VERSION => original = with_capabilities(),
-                PROJECT_CAPABILITY_SETTINGS_VERSION => original.project_capabilities.push(ProjectCapabilityPolicy {
-                    folder: "/work".into(),
-                    image_generation: ProjectCapabilityRule::Off {},
-                }),
-                DELEGATION_SETTINGS_VERSION => original.delegation.levels = 1,
-                _ => {}
-            }
-            let mut manager = SettingsManager::from_file(path.clone());
-            manager.save(original).unwrap();
-            let before = std::fs::read(&path).unwrap();
-            let mut next = manager.settings().clone();
-            assert_eq!(next.version, version);
-            next.mcp_servers.push(server.clone());
-            assert!(validate_settings(&next).is_err());
-            manager.save(next).unwrap();
-            let mut loaded = SettingsManager::from_file(path.clone()).settings().clone();
-            assert_eq!(loaded.version, MCP_SETTINGS_VERSION);
-            let original_mcp = std::fs::read(&path).unwrap();
-            loaded.delegation.resources.cpu_percent.default = crowbar_protocol::lever::ResourceLimit::Maximum(75);
-            assert!(validate_settings(&loaded).is_err());
-            manager.save(loaded).unwrap();
-            let mut loaded = SettingsManager::from_file(path.clone()).settings().clone();
-            assert_eq!(&loaded, manager.settings());
-            assert_eq!(loaded.version, SETTINGS_VERSION);
-            loaded.delegation.resources = Default::default();
-            manager.save(loaded.clone()).unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), original_mcp);
-            assert_eq!(loaded.mcp_servers, std::slice::from_ref(&server));
-            loaded.mcp_servers.clear();
-            manager.save(loaded).unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), before);
         }
     }
 
     #[test]
-    fn limits_on_delegates_keep_to_their_range_and_only_a_change_moves_the_file_version() {
-        let dir = temp_dir("delegate-limits");
-        let path = dir.join("lever.json");
-        let mut originals = vec![LeverSettings::default(), with_capabilities()];
-        for original in originals.clone() {
-            let mut limited = original.clone();
-            limited.project_delegation.push(ProjectDelegation {
+    fn every_combination_round_trips_and_removing_a_choice_restores_the_same_file() {
+        use crowbar_protocol::lever::ResourceLimit;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        let mut combinations = vec![LeverSettings::default(), with_capabilities()];
+        let add_project = |s: &mut LeverSettings| {
+            s.project_delegation.push(ProjectDelegation {
                 folder: "/work".into(),
                 allowed: Default::default(),
             });
-            let mut capable = limited.clone();
-            capable.project_capabilities.push(ProjectCapabilityPolicy {
+        };
+        let limit_images = |s: &mut LeverSettings| {
+            s.project_capabilities.push(ProjectCapabilityPolicy {
                 folder: "/work".into(),
-                image_generation: ProjectCapabilityRule::Off {},
+                image_generation: ProjectCapabilityRule::Provider {
+                    provider: "missing".into(),
+                    model: Some("ink".into()),
+                },
             });
-            originals.extend([limited, capable]);
-        }
-        for original in originals {
-            let mut manager = SettingsManager::from_file(path.clone());
-            manager.save(original).unwrap();
-            let saved = manager.settings().clone();
-            let written = std::fs::read(&path).unwrap();
-            assert!(saved.version < DELEGATION_SETTINGS_VERSION);
-            for (levels, active) in [(1, 8), (3, 16), (5, 1)] {
-                let mut changed = saved.clone();
-                changed.delegation.levels = levels;
-                changed.delegation.active = active;
-                manager.save(changed).unwrap();
-                let loaded = SettingsManager::from_file(path.clone());
-                assert_eq!(loaded.settings(), manager.settings());
-                assert_eq!(loaded.settings().version, DELEGATION_SETTINGS_VERSION);
-                let limits = &loaded.settings().delegation;
-                assert_eq!((limits.levels, limits.active), (levels, active));
-                for (part, wrong, reason) in [
-                    ("levels", 0, "Choose 1 to 5 levels of delegates."),
-                    ("levels", 6, "Choose 1 to 5 levels of delegates."),
-                    ("active", 0, "Choose 1 to 16 delegates at once."),
-                    ("active", 17, "Choose 1 to 16 delegates at once."),
-                ] {
-                    let mut bad = serde_json::to_value(manager.settings()).unwrap();
-                    bad["delegation"][part] = wrong.into();
-                    std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
-                    assert!(matches!(manager.reload_now(), ReloadOutcome::Error(why) if why.contains(reason)));
-                    assert_eq!(manager.settings(), loaded.settings());
-                    write_settings_file(&path, loaded.settings()).unwrap();
-                    assert_eq!(manager.reload_now(), ReloadOutcome::Updated);
-                }
-                manager.save(saved.clone()).unwrap();
-                assert_eq!(std::fs::read(&path).unwrap(), written);
+        };
+        let limit_depth = |s: &mut LeverSettings| s.delegation.levels = 1;
+        let share_server = |s: &mut LeverSettings| s.mcp_servers.push(shared_server());
+        let limit_cpu = |s: &mut LeverSettings| s.delegation.resources.cpu_percent.default = ResourceLimit::Maximum(75);
+        let choices: [fn(&mut LeverSettings); 5] = [add_project, limit_images, limit_depth, share_server, limit_cpu];
+        for enable in choices {
+            for mut next in combinations.clone() {
+                manager.save(next.clone()).unwrap();
+                let original = std::fs::read(&path).unwrap();
+                let before = next.clone();
+                enable(&mut next);
+                manager.save(next.clone()).unwrap();
+                let ReadSettings::Loaded(loaded, raw) = read_settings_file(&path) else {
+                    panic!("expected valid settings");
+                };
+                assert_eq!(loaded.version, SETTINGS_VERSION);
+                assert_eq!(*loaded, next);
+                assert_eq!(manager.settings(), &next);
+                assert_ne!(raw, original);
+                manager.save(before).unwrap();
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+                combinations.push(next);
             }
         }
-        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn limits_on_delegates_keep_to_their_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        let saved = LeverSettings::default();
+        manager.save(saved.clone()).unwrap();
+        let written = std::fs::read(&path).unwrap();
+        for (levels, active) in [(1, 8), (3, 16), (5, 1)] {
+            let mut changed = saved.clone();
+            changed.delegation.levels = levels;
+            changed.delegation.active = active;
+            manager.save(changed).unwrap();
+            let loaded = SettingsManager::from_file(path.clone());
+            assert_eq!(loaded.settings(), manager.settings());
+            assert_eq!(loaded.settings().version, SETTINGS_VERSION);
+            let limits = &loaded.settings().delegation;
+            assert_eq!((limits.levels, limits.active), (levels, active));
+            for (part, wrong, reason) in [
+                ("levels", 0, "Choose 1 to 5 levels of delegates."),
+                ("levels", 6, "Choose 1 to 5 levels of delegates."),
+                ("active", 0, "Choose 1 to 16 delegates at once."),
+                ("active", 17, "Choose 1 to 16 delegates at once."),
+            ] {
+                let mut bad = serde_json::to_value(manager.settings()).unwrap();
+                bad["delegation"][part] = wrong.into();
+                std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+                assert!(matches!(manager.reload_now(), ReloadOutcome::Error(why) if why.contains(reason)));
+                assert_eq!(manager.settings(), loaded.settings());
+                write_settings_file(&path, loaded.settings()).unwrap();
+                assert_eq!(manager.reload_now(), ReloadOutcome::Updated);
+            }
+            manager.save(saved.clone()).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), written);
+        }
     }
 
     #[test]
@@ -2070,7 +2151,6 @@ mod tests {
             invalid.push(bad);
         }
         for records in [
-            json!([]),
             json!([{"folder":"/work"}]),
             json!([{"folder":"/work","image_generation":{"mode":"off"},"unknown":false}]),
             json!([good["project_capabilities"][0],{"folder":"/work/.","image_generation":{"mode":"off"}}]),
@@ -2146,6 +2226,9 @@ mod tests {
                     serde_json::json!({"mode": "provider", "provider": "local", "model": "a\nb"});
             }),
             with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "sometimes"})),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "auto", "provider":"local"})),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "off", "instance":"one"})),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!(["auto"])),
             with(&|v| v["providers"] = serde_json::json!({"id": "x"})),
         ];
         for bad in bad_files {

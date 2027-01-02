@@ -6,6 +6,7 @@ use crate::common::{
     RunningLever, TempDir, ask_lever, handshake, live_log_entries, my_uid, read_until, resume, text_of, turn_events,
     wait_until, write_frame, write_script,
 };
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -42,7 +43,7 @@ impl Claude {
         let settings = dir.0.join("lever-settings.json");
         std::fs::write(
             &settings,
-            json!({"version":1,"instances":[instance],"new_thread":{}}).to_string(),
+            json!({"version":SETTINGS_VERSION,"instances":[instance],"new_thread":{}}).to_string(),
         )
         .unwrap();
         Self { dir, settings }

@@ -39,7 +39,7 @@ impl LeverSettingsState {
                     Ok(()) => {
                         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
                         self.forget_instance(&id);
-                        self.notice = Some(format!("Removed harness '{name}'."));
+                        self.settings_saved(format!("Removed harness '{name}'."));
                         true
                     }
                     Err(err) => {
@@ -65,7 +65,7 @@ impl LeverSettingsState {
                     return false;
                 }
                 if !can_install(current) {
-                    self.notice = Some(format!("{} is already installed.", expected.name));
+                    self.notice = Some(Notice::Message(format!("{} is already installed.", expected.name)));
                     return false;
                 }
                 let instance_revision = match backend.instance_revision(&expected) {
@@ -96,7 +96,7 @@ impl LeverSettingsState {
                     Ok(reset) => {
                         self.offers.remove(&id);
                         self.upsert_status(reset, true);
-                        self.notice = Some(format!("Reset '{name}' to its default settings."));
+                        self.settings_saved(format!("Reset '{name}' to its default settings."));
                         true
                     }
                     Err(err) => {

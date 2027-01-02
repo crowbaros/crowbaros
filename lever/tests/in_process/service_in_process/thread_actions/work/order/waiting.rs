@@ -2,7 +2,7 @@ mod goal_returns;
 
 use super::*;
 use crowbar_lever::keyring::MemoryKeyring;
-use crowbar_lever::settings::SettingsManager;
+use crowbar_lever::settings::{SETTINGS_VERSION, SettingsManager};
 use crowbar_protocol::lever::InstanceState;
 
 const NAMES: [&str; 3] = ["“Check the API”", "“Check the tests”", "“Write the summary”"];
@@ -662,7 +662,7 @@ fn closing_a_group_ends_what_still_waits() {
 }
 
 fn two_harnesses(dir: &std::path::Path) -> Value {
-    json!({"instances":[
+    json!({"version":SETTINGS_VERSION,"instances":[
         {"id":"fake","name":"Fake","kind":"opencode","program":"fake-harness","config_dir":dir.join("fake")},
         {"id":"secret","name":"Secret","kind":"acp","program":"secret","sensitive_env":["API_KEY"]},
     ]})

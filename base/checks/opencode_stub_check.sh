@@ -75,7 +75,7 @@ trap cleanup EXIT
 install -d -o "$u" -g "$u" -m 700 "$h/.config/crowbaros"
 cat > "$h/.config/crowbaros/lever.json" <<'LEVERCFG'
 {
-  "version": 1,
+  "version": 8,
   "instances": [
     {
       "id": "opencode",

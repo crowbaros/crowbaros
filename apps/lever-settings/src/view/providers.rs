@@ -10,7 +10,7 @@ use crowbar_protocol::lever::{
 use crowbar_ui::{TextInput, UiPalette};
 use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px, rgb};
 
-pub(super) enum Change {
+pub(crate) enum Change {
     Save(String),
     Remove,
     Choose(gpui::FocusHandle),
@@ -68,7 +68,7 @@ impl Form {
     }
 }
 
-pub(super) fn change_provider(
+pub(crate) fn change_provider(
     view: &mut LeverSettingsView,
     window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
@@ -101,15 +101,9 @@ pub(super) fn change_provider(
                 cx.notify();
                 return;
             }
+            let confirmed = result.is_ok();
             let snapshot = match result {
-                Ok(status) => {
-                    this.state.notice = match &change {
-                        Change::Save(_) => Some("Saved Provider settings.".into()),
-                        Change::Remove => Some("Removed the Provider and its API key.".into()),
-                        Change::Choose(_) | Change::Project => None,
-                    };
-                    Some(status)
-                }
+                Ok(status) => Some(status),
                 Err(err) => {
                     this.state.refusal_error = Some(if partial.is_some() {
                         format!("Provider saved, but the API key could not be changed. {err}")
@@ -121,6 +115,15 @@ pub(super) fn change_provider(
             };
             let saved = snapshot.is_some();
             this.providers.finish_change(snapshot);
+            if confirmed && this.providers.error.is_none() {
+                match &change {
+                    Change::Save(_) => this.state.settings_saved("Saved Provider settings.".into()),
+                    Change::Remove => this
+                        .state
+                        .settings_saved("Removed the Provider and its API key.".into()),
+                    Change::Choose(_) | Change::Project => {}
+                }
+            }
             if saved {
                 this.refresh_project_images(cx);
                 if let Change::Save(id) = &change {

@@ -151,12 +151,19 @@ impl ProviderConfig {
 
 /// Configured routing target for a named Capability slot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    tag = "mode",
+    rename_all = "kebab-case",
+    deny_unknown_fields,
+    expecting = "an image_generation object with a mode field"
+)]
 pub enum CapabilityTarget {
     /// Select the sole unambiguous eligible Harness or ready Provider.
     #[default]
+    #[serde(deserialize_with = "no_backend")]
     Auto,
     /// Disable the capability completely.
+    #[serde(deserialize_with = "no_backend")]
     Off,
     /// Route explicitly to a configured direct Provider and optional Model.
     Provider {
@@ -166,6 +173,14 @@ pub enum CapabilityTarget {
     },
     /// Route explicitly to an eligible configured Harness instance.
     Harness { instance: String },
+}
+
+fn no_backend<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    let fields = std::collections::BTreeMap::<String, serde::de::IgnoredAny>::deserialize(input)?;
+    if let Some(key) = fields.keys().next() {
+        return Err(serde::de::Error::unknown_field(key, &["mode"]));
+    }
+    Ok(())
 }
 
 impl CapabilityTarget {
@@ -1255,7 +1270,17 @@ mod tests {
             assert_eq!(value, expected);
             assert_eq!(serde_json::from_value::<CapabilitySettings>(value).unwrap(), settings);
         }
-        assert!(serde_json::from_value::<CapabilitySettings>(json!({"image_generation": {"mode": "maybe"}})).is_err());
+        for invalid in [
+            json!({"mode": "maybe"}),
+            json!({"mode": "auto", "provider": "img"}),
+            json!({"mode": "off", "instance": "agy"}),
+            json!(["auto"]),
+        ] {
+            assert!(
+                serde_json::from_value::<CapabilitySettings>(json!({"image_generation": invalid})).is_err(),
+                "{invalid}"
+            );
+        }
 
         let minimal: ProviderConfig =
             serde_json::from_value(json!({"id": "img", "kind": "google-gemini", "name": "Gemini"})).unwrap();

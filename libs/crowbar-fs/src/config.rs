@@ -205,11 +205,33 @@ pub fn write_private_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     write_atomic(path, data, WriteOptions::private())
 }
 
+/// Sync a private file, then publish it only if the destination still matches.
+/// `None` requires a new name and never replaces an entry. For `Some`, the
+/// byte comparison and the rename are separate operations. The comparison
+/// follows links and the rename replaces the entry at `path`. A mismatch
+/// returns [`io::ErrorKind::AlreadyExists`].
+pub fn write_private_atomic_if_unchanged(path: &Path, data: &[u8], expected: Option<&[u8]>) -> io::Result<()> {
+    write_atomic_inner(path, data, WriteOptions::private(), None, |temp, _| {
+        publish_if_unchanged(temp, path, expected)
+    })
+}
+
+fn publish_if_unchanged(temp: &Path, path: &Path, expected: Option<&[u8]>) -> io::Result<()> {
+    let Some(expected) = expected else {
+        return crate::rename::rename_noreplace(temp, path);
+    };
+    match crate::read_regular_bounded(path, expected.len() as u64) {
+        Ok(bytes) if bytes == expected => fs::rename(temp, path),
+        Err(crate::ReadError::PermissionDenied(e) | crate::ReadError::Io(e)) => Err(e),
+        _ => Err(io::Error::new(io::ErrorKind::AlreadyExists, "The destination changed.")),
+    }
+}
+
 /// Atomically write `data` to `path` using the supplied [`WriteOptions`].
 ///
 /// Always cleans up the temporary file if writing, syncing, or renaming fails.
 pub fn write_atomic(path: &Path, data: &[u8], options: WriteOptions) -> io::Result<()> {
-    write_atomic_inner(path, data, options, None)
+    write_atomic_inner(path, data, options, None, |temp, _| fs::rename(temp, path))
 }
 
 /// Atomically write `data` to `path`, preserving existing regular-file permissions.
@@ -229,7 +251,7 @@ pub fn write_atomic_preserving_mode(path: &Path, data: &[u8], options: WriteOpti
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(err),
     };
-    write_atomic_inner(path, data, options, permissions)
+    write_atomic_inner(path, data, options, permissions, |temp, _| fs::rename(temp, path))
 }
 
 fn write_atomic_inner(
@@ -237,6 +259,7 @@ fn write_atomic_inner(
     data: &[u8],
     options: WriteOptions,
     permissions: Option<fs::Permissions>,
+    publish: impl FnOnce(&Path, &File) -> io::Result<()>,
 ) -> io::Result<()> {
     let parent = resolved_parent(path)?;
     if options.refuse_symlink_ancestors {
@@ -249,9 +272,7 @@ fn write_atomic_inner(
         .and_then(|s| s.to_str())
         .filter(|name| name.len() <= 128)
         .unwrap_or("file");
-    staged_write(path, data, options, permissions, prefix, |temp_path, _| {
-        fs::rename(temp_path, path)
-    })
+    staged_write(path, data, options, permissions, prefix, publish)
 }
 
 pub(crate) fn staged_write<T>(
@@ -347,6 +368,56 @@ mod tests {
         assert!(FileTarget::inspect(&path).is_err());
         assert!(FileTarget::inspect(&folder).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_private_save_keeps_an_edit_creation_or_deletion_during_staging() {
+        let original = Some(b"left".as_slice());
+        let edit = Some(b"next".as_slice());
+        for (expected, intervening) in [(original, edit), (None, edit), (original, None)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("state");
+            if let Some(bytes) = expected {
+                fs::write(&path, bytes).unwrap();
+            }
+            let result = write_atomic_inner(&path, b"mine", WriteOptions::private(), None, |temp, _| {
+                assert_eq!(fs::read(temp)?, b"mine");
+                match intervening {
+                    Some(bytes) => fs::write(&path, bytes)?,
+                    None => fs::remove_file(&path)?,
+                }
+                publish_if_unchanged(temp, &path, expected)
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&path).ok().as_deref(), intervening);
+            assert_eq!(
+                fs::read_dir(dir.path()).unwrap().count(),
+                usize::from(intervening.is_some())
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_save_checks_the_original_bytes_and_never_inherits_shared_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("private");
+        let path = parent.join("state");
+        write_private_atomic_if_unchanged(&path, b"first", None).unwrap();
+        assert_eq!(fs::metadata(&parent).unwrap().permissions().mode() & 0o777, 0o700);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        for stale in [None, Some(b"".as_slice()), Some(b"other"), Some(b"longer")] {
+            let err = write_private_atomic_if_unchanged(&path, b"lost", stale).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&path).unwrap(), b"first");
+        }
+        write_private_atomic_if_unchanged(&path, b"saved", Some(b"first")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"saved");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let link = parent.join("link");
+        symlink("missing", &link).unwrap();
+        assert!(write_private_atomic_if_unchanged(&link, b"lost", None).is_err());
+        assert!(link.is_symlink());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 2);
     }
 
     #[test]

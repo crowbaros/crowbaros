@@ -22,6 +22,7 @@ pub mod inotify;
 pub mod new_folder;
 pub mod placement;
 pub mod read;
+mod rename;
 pub mod trash;
 mod unfinished;
 pub mod uri;
@@ -29,7 +30,7 @@ pub mod uri;
 pub use config::{
     PERSON_CONFIG_DIR, WriteOptions, create_private_temp, crowbar_cache_dir, crowbar_config_dir, crowbar_config_path,
     ensure_dir, person_config_dir, person_state_dir, refuse_symlink_ancestors, sync_parent_dir, write_atomic,
-    write_atomic_preserving_mode, write_private_atomic, xdg_config_dir,
+    write_atomic_preserving_mode, write_private_atomic, write_private_atomic_if_unchanged, xdg_config_dir,
 };
 #[cfg(target_os = "linux")]
 pub use cover::is_covered;

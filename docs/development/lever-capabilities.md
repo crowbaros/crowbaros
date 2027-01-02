@@ -286,7 +286,8 @@ covers the card and its keyboard controls.
   Harness, a specific Provider + Model, or **Off**) with live sync over
   Lever's `watch` stream.
 - **C23. Project limits in Stage 5.** A person can restrict image generation
-  under **Lever Settings → Projects**. Version 4 of `lever.json` stores
+  under **Lever Settings → Projects**. The
+  [settings file](../../lever/README.md#settings-file-versions) stores
   [folder rules](../../lever/README.md#project-image-generation-limits)
   separately from global Providers and Capability choices. Intersect every
   applicable rule using the same folder checks as `project_delegation`.

@@ -373,7 +373,10 @@ fn recovery_keeps_a_desktop_question_until_the_parent_harness_settings_can_be_re
     plan.wake();
     assert_eq!(plan.working.pair.count("root_asks"), 1);
     assert!(helper.requests().is_empty());
-    let settings = json!({"instances":[{"id":"fake","name":"Fake","kind":"opencode","program":"fake-harness"}]});
+    let settings = json!({
+        "version":crowbar_lever::settings::SETTINGS_VERSION,
+        "instances":[{"id":"fake","name":"Fake","kind":"opencode","program":"fake-harness"}]
+    });
     std::fs::write(&file, settings.to_string()).unwrap();
     let pair = &mut plan.working.pair;
     pair.service.on_settings_changed(&mut pair.log);

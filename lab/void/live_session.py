@@ -328,7 +328,7 @@ class Session:
         start.update({name: value for name, value in chosen.items() if value})
         settings = INSIDE / 'lever/settings.json'
         settings.parent.mkdir(exist_ok=True)
-        settings.write_text(json.dumps(dict(version=1, instances=instances, new_thread=start), indent=1))
+        settings.write_text(json.dumps(dict(version=8, instances=instances, new_thread=start), indent=1))
 
     def spawn(self, name, args, env, ready, **options):
         with (INSIDE / f'{name}.log').open('ab') as log:

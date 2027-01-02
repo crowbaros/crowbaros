@@ -36,7 +36,7 @@ impl Lab {
         let settings = dir.0.join("lever.json");
         write_atomic(
             &settings,
-            &serde_json::to_vec(&json!({"version":1,"instances":[work, other]})).unwrap(),
+            &serde_json::to_vec(&json!({"version":SETTINGS_VERSION,"instances":[work, other]})).unwrap(),
         );
         let lever = RunningLever::start_raw(
             &dir.0,

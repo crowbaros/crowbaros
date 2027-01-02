@@ -15,7 +15,7 @@ mod threads;
 use super::*;
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_protocol::{
-    lever::{HarnessInstanceConfig, HarnessKind, OPENCODE_INSTANCE_ID},
+    lever::{HarnessInstanceConfig, HarnessKind, OPENCODE_INSTANCE_ID, SETTINGS_VERSION},
     remote::{Frame, lever as wire},
 };
 use host::{
@@ -99,7 +99,7 @@ impl RealLever {
         fs::write(&scripted, script(dir.path()).to_string()).unwrap();
         fs::write(
             &settings,
-            json!({"instances":instances(kind, stub, &scripted)}).to_string(),
+            json!({"version":SETTINGS_VERSION,"instances":instances(kind, stub, &scripted)}).to_string(),
         )
         .unwrap();
         let (state, person) = (dir.path().join("state"), sockets.join("person"));

@@ -64,6 +64,12 @@ Lever Settings runs as the person's account, opens centred on the display the
 pointer is on (Fulcrum places `com.crowbaros.LeverSettings` centred), and talks
 directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person`).
 
+**Settings file error** explains why Lever cannot use `lever.json`. Every
+file needs `"version": 8`. Lever keeps the last valid settings on reload
+and refuses to save over a bad file. Find the file under **General** and
+follow the [repair steps](../../lever/README.md#settings-file-versions).
+The error clears when Lever reads the corrected file.
+
 - **Harnesses** lists each instance, its state and an on/off switch. Select
   one to see its version and sign-in status. **Install needed** means the
   instance is on but Lever could not find its program. **Checking sign-in…**
@@ -373,10 +379,6 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   open a draft in the drawer and choose **Change → Manage copies**. Save any
   ignored files or build output you need before confirming. Discarding
   unique work needs a separate confirmation.
-
-  If **Settings file error** mentions `copy_retention` or version 7, follow
-  the [repair steps](../../lever/README.md#settings-file-versions) for
-  `lever.json`. Lever reads the corrected file without a restart.
 
 - **Providers** manages OpenAI Images and Google Gemini. Set a name, base
   URL and default Model ID. For a local OpenAI-compatible server that needs

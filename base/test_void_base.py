@@ -2565,6 +2565,12 @@ class LeverChecks(unittest.TestCase):
             f'PROBE_TIMEOUT={boot_checks.PROBE_TIMEOUT}\n'
         ))
 
+    def test_the_opencode_stub_writes_current_lever_settings(self):
+        script = boot_checks.OPENCODE_STUB_CHECK_PATH.read_text()
+        settings = json.loads(script.split("<<'LEVERCFG'\n", 1)[1].split('\nLEVERCFG', 1)[0])
+        self.assertEqual(settings['version'], 8)
+        self.assertEqual([i['id'] for i in settings['instances'] if i['enabled']], ['opencode'])
+
     def test_opencode_and_stub_model_boot_check_parsers(self):
         tools_ok = (
             'opencode-path /usr/local/bin/opencode\n'

@@ -13,6 +13,7 @@ use common::{
     BIN, RunningLever, Stub, TempDir, handshake, read_frame, read_pid_file, read_until, stub_bin, wait_until,
     write_frame, write_script,
 };
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -814,7 +815,7 @@ fn crowbar_tool_call_runs_in_threads_real_cgroup_v2_when_delegated() {
     fs::write(
         &settings_path,
         serde_json::to_vec(&json!({
-            "version": 1,
+            "version": SETTINGS_VERSION,
             "instances": [{
                 "id": "opencode",
                 "kind": "opencode",

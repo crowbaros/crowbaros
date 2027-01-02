@@ -209,6 +209,28 @@ impl ProjectLimitChange {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum Notice {
+    SettingsSaved(String),
+    Message(String),
+}
+
+impl std::ops::Deref for Notice {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::SettingsSaved(text) | Self::Message(text) => text,
+        }
+    }
+}
+
+impl From<&str> for Notice {
+    fn from(value: &str) -> Self {
+        Self::Message(value.into())
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct LeverSettingsState {
     pub(crate) page: PageId,
     pub(crate) connected: bool,
@@ -223,7 +245,7 @@ pub(crate) struct LeverSettingsState {
     pub(crate) checking: bool,
     pub(crate) snapshot_seq: u64,
     pub(crate) refusal_error: Option<String>,
-    pub(crate) notice: Option<String>,
+    pub(crate) notice: Option<Notice>,
     pub(crate) add_wizard: Option<AddHarnessWizard>,
     pub(crate) confirm: Option<PendingConfirm>,
     pub(crate) install: Installation,
@@ -258,6 +280,18 @@ impl LeverSettingsState {
             confirm: None,
             install: Installation::Idle,
             queued_look: false,
+        }
+    }
+
+    pub(crate) fn settings_saved(&mut self, message: String) {
+        if self.instances.settings_error.is_none() {
+            self.notice = Some(Notice::SettingsSaved(message));
+        }
+    }
+
+    pub(crate) fn clear_settings_confirmation(&mut self) {
+        if matches!(self.notice, Some(Notice::SettingsSaved(_))) {
+            self.notice = None;
         }
     }
 
@@ -320,6 +354,9 @@ impl LeverSettingsState {
             self.sync_offers(inst);
         }
         self.instances = snapshot;
+        if self.instances.settings_error.is_some() {
+            self.clear_settings_confirmation();
+        }
 
         let replaced = prev_selected
             .as_ref()
@@ -341,7 +378,9 @@ impl LeverSettingsState {
 
         if was_dirty && draft_changed {
             let change = if replaced { "replaced" } else { "removed" };
-            self.notice = Some(format!("Harness {change}. Unsaved fields were discarded."));
+            self.notice = Some(Notice::Message(format!(
+                "Harness {change}. Unsaved fields were discarded."
+            )));
             if matches!(
                 self.confirm,
                 Some(
@@ -602,7 +641,7 @@ impl LeverSettingsState {
         match backend.update_instance(next) {
             Ok(status) => {
                 self.upsert_status(status, false);
-                self.notice = Some(if enabled {
+                self.settings_saved(if enabled {
                     format!("Switched {name} on.")
                 } else {
                     format!("Switched {name} off.")
@@ -724,7 +763,7 @@ impl LeverSettingsState {
             Ok(saved) => {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
                 self.instances.new_thread = saved;
-                self.notice = Some("Saved new-thread defaults.".into());
+                self.settings_saved("Saved new-thread defaults.".into());
                 true
             }
             Err(err) => {
@@ -813,7 +852,7 @@ impl LeverSettingsState {
             Ok(()) => {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
                 self.instances.project_delegation = change.projects;
-                self.notice = Some("Saved project delegation limits.".into());
+                self.settings_saved("Saved project delegation limits.".into());
                 true
             }
             Err(err) => {
@@ -875,7 +914,7 @@ impl LeverSettingsState {
         if !self.save_delegation(next, backend) {
             return false;
         }
-        self.notice = Some("Saved resource limits. Check Activity for enforcement.".into());
+        self.settings_saved("Saved resource limits. Check Activity for enforcement.".into());
         true
     }
 
@@ -901,7 +940,7 @@ impl LeverSettingsState {
             Ok(()) => {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
                 self.instances.delegation = next;
-                self.notice = Some("Saved delegation settings.".into());
+                self.settings_saved("Saved delegation settings.".into());
                 true
             }
             Err(err) => {
@@ -947,7 +986,7 @@ impl LeverSettingsState {
             Ok(saved) => {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
                 self.instances.titles = saved;
-                self.notice = Some("Saved thread title settings.".into());
+                self.settings_saved("Saved thread title settings.".into());
                 true
             }
             Err(err) => {

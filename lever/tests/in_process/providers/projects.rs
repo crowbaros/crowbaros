@@ -77,7 +77,7 @@ fn folder_and_thread_routes_follow_every_symlink_hop_and_intersect_enclosing_pin
     ]);
     let saved = rig.set_limits(&json!([]), &rules);
     assert_eq!(saved["image_generation"]["state"], "ambiguous");
-    assert_eq!(rig.file()["version"], 4);
+    assert_eq!(rig.file()["version"], SETTINGS_VERSION);
     assert_eq!(rig.file()["project_capabilities"], rules);
     for scope in [
         json!({"thread":"t-draft"}),
@@ -205,7 +205,7 @@ fn a_missing_pinned_provider_never_reopens_automatic_or_explicit_routes() {
     let removed = rig.ask(json!({"op":"remove-provider","id":"desk"})).0;
     assert_eq!(removed["project_capabilities"], pin);
     assert_eq!(removed["image_generation"]["resolved"]["provider"], "cloud");
-    assert_eq!(rig.file()["version"], 4);
+    assert_eq!(rig.file()["version"], SETTINGS_VERSION);
     assert_eq!(rig.file()["project_capabilities"], pin);
     let loaded = SettingsManager::from_file(rig.settings.clone());
     assert!(loaded.error().is_none());
@@ -220,7 +220,7 @@ fn a_missing_pinned_provider_never_reopens_automatic_or_explicit_routes() {
     assert_eq!(denied["reason_code"], "project-restricted");
     assert!(denied.get("resolved").is_none());
     rig.set_limits(&pin, &json!([]));
-    assert_eq!(rig.file()["version"], 3);
+    assert_eq!(rig.file()["version"], SETTINGS_VERSION);
     assert_eq!(rig.preview(&scope, json!({}))["resolved"]["provider"], "cloud");
 }
 
@@ -343,7 +343,6 @@ fn a_policy_edit_during_a_check_invalidates_the_result_even_after_a_live_reload(
     let pending = rig.svc.handle_request(1, true, false, &query, &mut rig.log);
     assert!(pending.reply.is_none());
     let mut edited = rig.file();
-    edited["version"] = json!(4);
     edited["project_capabilities"] = json!([{"folder":folder,"image_generation":{"mode":"off"}}]);
     std::fs::write(&rig.settings, serde_json::to_vec(&edited).unwrap()).unwrap();
     rig.svc.on_settings_changed(&mut rig.log);
@@ -358,6 +357,28 @@ fn a_policy_edit_during_a_check_invalidates_the_result_even_after_a_live_reload(
     let status = rig.ask(json!({"op":"capability-status"})).0;
     assert!(status["settings_error"].is_string());
     assert_eq!(status["project_capabilities"][0]["image_generation"]["mode"], "off");
+}
+
+#[test]
+fn an_unsupported_settings_version_cannot_lift_a_project_restriction_on_reload() {
+    let mut rig = Rig::with_image_providers();
+    let folder = rig._dir.0.clone();
+    let mut unrestricted = rig.file();
+    unrestricted["version"] = json!(3);
+    let limits = json!([{"folder":folder,"image_generation":{"mode":"off"}}]);
+    rig.set_limits(&json!([]), &limits);
+
+    let bytes = serde_json::to_vec(&unrestricted).unwrap();
+    std::fs::write(&rig.settings, &bytes).unwrap();
+    rig.svc.on_settings_changed(&mut rig.log);
+    let status = rig.ask(json!({"op":"capability-status"})).0;
+    assert!(status["settings_error"].is_string(), "{status}");
+    assert_eq!(status["project_capabilities"], limits);
+    let query = json!({"op":"project-capability-status","scope":{"folder":folder},"provider":"cloud"});
+    let refused = rig.ask(query).0;
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(refused.get("resolved").is_none());
+    assert_eq!(std::fs::read(&rig.settings).unwrap(), bytes);
 }
 
 #[test]

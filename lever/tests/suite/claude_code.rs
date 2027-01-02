@@ -17,6 +17,7 @@ use common::{
     RunningLever, TempDir, handshake, live_log_entries, my_uid, read_frame, read_until, resume, steer, stub_claude_bin,
     text_of, turn_events, write_frame,
 };
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -38,7 +39,7 @@ fn transcripts(config: &Path) -> Vec<std::path::PathBuf> {
 fn write_claude_settings(dir: &Path, instances: Value) -> std::path::PathBuf {
     let settings_path = dir.join("lever-settings.json");
     let body = json!({
-        "version": 1,
+        "version": SETTINGS_VERSION,
         "instances": instances,
         "new_thread": {},
     });

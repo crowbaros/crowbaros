@@ -4,6 +4,7 @@ use crate::common::{
     RunningLever, TempDir, handshake, live_log_entries, my_uid, read_until, resume, stub_claude_bin, turn_events,
     wait_until, write_frame,
 };
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -73,7 +74,7 @@ impl Lab {
         plain.as_object_mut().unwrap().remove("config_dir");
         let mut claude = stub("claude", "claude-code", "Claude", &claude);
         claude["args"].as_array_mut().unwrap().extend(self.claude_args.clone());
-        let settings = json!({"version":1,"machine":"desk","new_thread":{},"instances":[
+        let settings = json!({"version":SETTINGS_VERSION,"machine":"desk","new_thread":{},"instances":[
             {"id":"fixture","kind":"codex","name":"Fixture","enabled":true,
              "program":"/usr/bin/python3","args":[codex],"config_dir":dir},
             claude,

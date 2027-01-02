@@ -19,7 +19,12 @@ pub struct ProjectCapabilityPolicy {
 
 /// A folder can narrow the eligible backends, pin one target or forbid the job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    tag = "mode",
+    rename_all = "kebab-case",
+    deny_unknown_fields,
+    expecting = "an image_generation object with a mode field"
+)]
 pub enum ProjectCapabilityRule {
     Off {},
     Allow {

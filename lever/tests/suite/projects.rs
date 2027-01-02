@@ -7,6 +7,7 @@ mod starts;
 use crate::common;
 
 use common::*;
+use crowbar_lever::settings::SETTINGS_VERSION;
 use serde_json::json;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -1844,7 +1845,7 @@ fn mcp_make_project_works_with_relative_and_long_state_directories() {
         std::fs::write(
             &settings_path,
             serde_json::to_vec(&json!({
-                "version": 1,
+                "version": SETTINGS_VERSION,
                 "instances": [{
                     "id": "opencode",
                     "kind": "opencode",

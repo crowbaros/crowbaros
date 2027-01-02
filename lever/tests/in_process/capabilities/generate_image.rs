@@ -5,7 +5,7 @@ use super::*;
 use crate::service_in_process as sessions;
 use crowbar_lever::harness::HarnessEvent;
 use crowbar_lever::service::RequestOutcome;
-use crowbar_lever::settings::write_settings_file;
+use crowbar_lever::settings::{SETTINGS_VERSION, write_settings_file};
 use sha2::{Digest, Sha256};
 
 const PEER: u64 = 71;
@@ -32,9 +32,9 @@ impl Caller {
         let dir = TempDir::new();
         let (cwd, limits) = folder(&dir.0);
         let kind = if mode == "read-only" { "codex" } else { "acp" };
-        let version = if limits == json!([]) { 3 } else { 4 };
         let settings: LeverSettings = serde_json::from_value(json!({
-            "version":version, "project_capabilities":limits, "capabilities":{"image_generation":{"mode":"provider","provider":"local"}},
+            "version":SETTINGS_VERSION, "project_capabilities":limits,
+            "capabilities":{"image_generation":{"mode":"provider","provider":"local"}},
             "instances":[{"id":"fake","kind":kind,"name":"Fake","program":"fake-harness"}],
             "providers":[{"id":"local","kind":"openai-images","name":"Local pictures",
                 "api_key_secret":"IMAGE_KEY","base_url":url,"default_model":"gpt-image-1"}]
@@ -1034,7 +1034,11 @@ fn an_unprocessed_hand_edit_invalidates_a_pending_approval() {
     let mut caller = Caller::new("accept-edits", &url);
     let outcome = caller.generate(json!({"prompt":"cat"}));
     let (request, _) = caller.approval(&outcome);
-    std::fs::write(caller.dir.0.join("lever.json"), b"{}").unwrap();
+    std::fs::write(
+        caller.dir.0.join("lever.json"),
+        json!({"version":SETTINGS_VERSION}).to_string(),
+    )
+    .unwrap();
     let reply = caller.answer(&request, "once");
     assert_eq!(reply["ok"], false);
     assert!(reply["text"].as_str().unwrap().contains("changed"));

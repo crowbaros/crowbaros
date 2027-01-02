@@ -2646,18 +2646,23 @@ fn the_limits_on_delegates_are_chosen_from_a_list_and_say_what_they_do(cx: &mut 
         view.read_with(window, |v, _| v.state.snapshot().delegation.per_project),
         2
     );
-    window.update(|_, cx| {
-        view.update(cx, |v, cx| {
+    let saved = "Saved delegation settings.";
+    let error = "Settings file error: Invalid settings";
+    for (invalid, confirmed) in [(false, true), (true, false), (false, false)] {
+        view.update(window, |v, cx| {
             let mut snapshot = v.state.snapshot().clone();
-            snapshot.settings_error = Some("Invalid settings".into());
+            snapshot.settings_error = invalid.then(|| "Invalid settings".into());
             v.state.apply_snapshot(snapshot);
             cx.notify();
         });
-    });
-    window.run_until_parked();
-    let tree = assert_window_tree(window);
-    for name in ["Levels of delegates", "Delegates at once", "Delegates per project"] {
-        assert!(tree.find(Role::ComboBox, name).unwrap().disabled, "{name}");
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        assert_eq!(tree.find(Role::Status, saved).is_some(), confirmed);
+        assert_eq!(tree.find(Role::Status, error).is_some(), invalid);
+        assert_eq!(limits(window), (1, 16));
+        for name in ["Levels of delegates", "Delegates at once", "Delegates per project"] {
+            assert_eq!(tree.find(Role::ComboBox, name).unwrap().disabled, invalid, "{name}");
+        }
     }
 }
 
@@ -3607,6 +3612,29 @@ fn provider_watch_keeps_keyboard_focus_on_the_same_capability_choice(cx: &mut Te
             .selected,
         Some(true)
     );
+}
+
+#[gpui::test]
+fn a_late_provider_reply_cannot_confirm_a_save_during_a_settings_error(cx: &mut TestAppContext) {
+    use crate::view::providers::{Change, change_provider};
+
+    let (view, window) = open("providers-configured", cx);
+    window.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let id = v.providers.selected_id.clone().unwrap();
+            let mut invalid = v.providers.status.clone();
+            let saved = invalid.clone();
+            change_provider(v, w, cx, Change::Save(id), move |_, _| Ok(saved));
+            invalid.settings_error = Some("Invalid settings".into());
+            v.apply_provider_update(invalid, cx);
+        });
+    });
+    window.run_until_parked();
+    view.read_with(window, |v, _| {
+        assert!(!v.providers.saving);
+        assert_eq!(v.providers.error.as_deref(), Some("Invalid settings"));
+        assert!(v.state.notice.is_none(), "{:?}", v.state.notice);
+    });
 }
 
 #[gpui::test]

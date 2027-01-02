@@ -356,7 +356,7 @@ supports_websockets = {str(harness == "codex").lower()}
 ''')
     instance = {"id": "real", "name": "Real", "kind": "claude-code" if claude else "codex", "enabled": True,
                 "program": program, "config_dir": str(profile), "env": env}
-    (home / "settings").write_text(json.dumps({"version": 1, "instances": [instance], "new_thread": {}}))
+    (home / "settings").write_text(json.dumps({"version": 8, "instances": [instance], "new_thread": {}}))
     return subprocess.check_output([program, "--version"], text=True, env={**os.environ, **env}).strip()
 
 

@@ -10,7 +10,12 @@ pub const MAX_MCP_VARIABLES: usize = 32;
 pub const MAX_MCP_ARGUMENTS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "transport", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    tag = "transport",
+    rename_all = "kebab-case",
+    deny_unknown_fields,
+    expecting = "an MCP target object with a transport field"
+)]
 pub enum McpTarget {
     Command {
         program: String,

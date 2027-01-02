@@ -17,7 +17,7 @@ use crowbar_lever::keyring::{Keyring, KeyringError, KeyringSignal, MemoryKeyring
 use crowbar_lever::log::Log;
 use crowbar_lever::probe::{InstanceProber, KeyringProbe, ProbeResult};
 use crowbar_lever::service::{Service, unix_now};
-use crowbar_lever::settings::{LeverSettings, SettingsManager};
+use crowbar_lever::settings::{LeverSettings, SETTINGS_VERSION, SettingsManager};
 use crowbar_lever::store::Store;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState};
 use serde_json::{Value, json};
@@ -259,8 +259,8 @@ fn provider_edits_preserve_a_pending_file_change_and_the_saved_key() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(reply.unwrap()["reply"], "capability-status");
-    let pending = br#"{"version":1}"#;
-    std::fs::write(&path, pending).unwrap();
+    let pending = serde_json::to_vec(&json!({"version":SETTINGS_VERSION})).unwrap();
+    std::fs::write(&path, &pending).unwrap();
     for request in [
         json!({"op":"set-provider-secret","provider":"art","value":"replacement"}),
         json!({"op":"remove-provider-secret","provider":"art"}),

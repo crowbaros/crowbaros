@@ -682,7 +682,7 @@ mod tests {
     use crate::log::Log;
     use crate::probe::SystemInstanceProber;
     use crate::service::Service;
-    use crate::settings::SettingsManager;
+    use crate::settings::{SETTINGS_VERSION, SettingsManager};
     use crate::store::{BranchLimits, Store};
     use std::time::Duration;
 
@@ -691,8 +691,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("crowbar-limits-{}", crate::sys::random_hex(8)));
         std::fs::create_dir(&dir).unwrap();
         let file = dir.join("lever.json");
-        let lowered = r#"{"version":5,"instances":[],"delegation":{"levels":1,"active":2}}"#;
-        std::fs::write(&file, lowered).unwrap();
+        let lowered =
+            serde_json::json!({"version":SETTINGS_VERSION,"instances":[],"delegation":{"levels":1,"active":2}});
+        std::fs::write(&file, lowered.to_string()).unwrap();
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let keyring = MemoryKeyring::unlocked();
         let mut service = Service::with_settings(

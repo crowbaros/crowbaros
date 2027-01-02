@@ -32,7 +32,7 @@ fn check_transition(target: &str, queued: bool) {
             json!({}),
         )
     };
-    let settings = json!({"version":1,"instances":[oc("oc-a"),oc("oc-c"),
+    let settings = json!({"version":SETTINGS_VERSION,"instances":[oc("oc-a"),oc("oc-c"),
         acp_instance("acp-b","B",&script("b.json",false),Some(&log))]});
     let (_, lever) = start_with_settings(&dir.0, &settings, &[]);
     let mut peer = handshake(&lever.person);

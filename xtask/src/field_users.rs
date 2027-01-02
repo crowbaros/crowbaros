@@ -45,7 +45,6 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("apps/lever-settings/src/state", "LeverSettingsState", "notice", "install"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "notice", "mod"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "notice", "models"),
-    ("apps/lever-settings/src/state", "LeverSettingsState", "notice", "wizard"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "offers", "confirm"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "offers", "mod"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "offers", "models"),
