@@ -1867,6 +1867,35 @@ mod tests {
     }
 
     #[test]
+    fn a_positional_choice_explains_which_field_the_settings_object_needs() {
+        use serde_json::json;
+        let mut server = shared_server();
+        server.setup.variables.clear();
+        let mut server = serde_json::to_value(server).unwrap();
+        server["setup"]["target"] = json!(["http", "https://example.org/mcp"]);
+        for (key, value, expected) in [
+            (
+                "capabilities",
+                json!({"image_generation": ["harness", "opencode"]}),
+                "image_generation object with a mode",
+            ),
+            (
+                "project_capabilities",
+                json!([{"folder": "/work", "image_generation": ["off"]}]),
+                "image_generation object with a mode",
+            ),
+            ("mcp_servers", json!([server]), "target object with a transport"),
+        ] {
+            let mut file = json!({"version": SETTINGS_VERSION});
+            file[key] = value;
+            let error = document::parse(&serde_json::to_vec(&file).unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
     fn unsupported_versions_are_never_rewritten_on_save() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lever.json");
@@ -2107,7 +2136,6 @@ mod tests {
             with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "auto", "provider":"local"})),
             with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "off", "instance":"one"})),
             with(&|v| v["capabilities"]["image_generation"] = serde_json::json!(["auto"])),
-            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!(["harness", "opencode"])),
             with(&|v| v["providers"] = serde_json::json!({"id": "x"})),
         ];
         for bad in bad_files {

@@ -151,7 +151,12 @@ impl ProviderConfig {
 
 /// Configured routing target for a named Capability slot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    tag = "mode",
+    rename_all = "kebab-case",
+    deny_unknown_fields,
+    expecting = "an image_generation object with a mode field"
+)]
 pub enum CapabilityTarget {
     /// Select the sole unambiguous eligible Harness or ready Provider.
     #[default]
