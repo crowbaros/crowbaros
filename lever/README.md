@@ -9621,7 +9621,8 @@ It counts hard links once, skips link targets and stays on that filesystem.
 Shared blocks can make the space freed smaller. When `incomplete` is true,
 the measurement is partial. The counts `copies`, `prepared`, `review_updates`
 and `removing` describe published folders, prepared folders, review backups
-and removals in progress.
+and folders set aside for removal. The count includes folders without a
+matching record in the current database.
 A missing folder uses no space even if it still has a record.
 
 **Interrupted work.** Let an active operation finish and refresh. If the
@@ -9637,8 +9638,11 @@ checking them.
   `<copy-id>/.git/lever-update`. Keep that copy and its backup together,
   compare them with the project, save the work you need and start a fresh
   copy. Removal stays blocked while the backup is present.
-- If a removal stops, restore access and restart Lever. Keep the
-  [saved inventory](#state-and-logging) beside the folder.
+- Keep the [saved inventory](#state-and-logging) beside the folder. If a
+  removal stops, restore access and restart Lever. Lever can only resume
+  removals recorded in the database it opens. After an upgrade, check
+  [which database holds the decision](#which-databases-lever-opens).
+  Leave the folder in place and save any files you need elsewhere.
 
 #### `review-copies`, `remove-copies`
 

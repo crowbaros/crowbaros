@@ -51,7 +51,8 @@ fn notes(total: &CopyStorage) -> Vec<&'static str> {
         notes.push("A review update left files in .git/lever-update. Keep that copy, save the files you need and start a fresh copy.");
     }
     if total.removing > 0 {
-        notes.push("Removal is in progress. If it stops, restart Lever to finish checking the files.");
+        notes
+            .push("If a removal stopped, restart Lever. Lever can’t resume a removal recorded in an earlier database.");
     }
     notes
 }

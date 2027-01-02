@@ -364,7 +364,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   **Project copies** shows the space used by personal and delegated copies
   across all projects, including builds. **Refresh** measures again. The
   [storage guide](../../lever/README.md#copy-storage) explains partial
-  totals and how to recover interrupted work.
+  totals and how to recover interrupted work. Restarting Lever can resume
+  a removal only if the [current database](../../lever/README.md#which-databases-lever-opens)
+  holds the approval.
 
   Bringing back changes and deleting a thread both leave its copy in place.
   To [review and remove copies](../../lever/README.md#review-copies-remove-copies),

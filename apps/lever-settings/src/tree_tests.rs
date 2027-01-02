@@ -1431,6 +1431,7 @@ fn incomplete_storage_explains_how_to_recover_preparations_and_review_backups(cx
         ".preparing-c-",
         ".git/lever-update",
         "restart Lever",
+        "can’t resume a removal recorded in an earlier database",
     ] {
         assert!(
             tree.controls
