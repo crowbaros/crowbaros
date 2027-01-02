@@ -4,7 +4,7 @@ use super::*;
 use crate::project::Folder;
 use crate::project::history::{Scope, TimeLimits, capture};
 use crate::project::recovery::{Keeper, Start, copy::SavedStart};
-use crowbar_protocol::lever::RecoveryStart;
+use crowbar_protocol::lever::{CopyWork, RecoveryStart};
 use proptest::prelude::*;
 use std::sync::Arc;
 
@@ -1060,7 +1060,7 @@ fn interrupted_start(fixture: &Fixture, source: &CopySource, deadline: Instant) 
 }
 
 #[test]
-fn retention_leaves_a_saved_copy_for_review_and_retry_until_publication_finishes() {
+fn a_prepared_copy_can_be_reviewed_for_removal_until_publication_resumes() {
     use crate::project::recovery::integration::inspect_copies;
 
     for repository in [false, true] {
@@ -1081,19 +1081,19 @@ fn retention_leaves_a_saved_copy_for_review_and_retry_until_publication_finishes
             id: copy.id.clone(),
         };
         plan.prepared_only.insert(copy.id.clone());
-        let automatic = inspect_copies(Some(&keeper), &plan, true, &[]);
-        assert!(!automatic.clean(), "{automatic:?}");
-        assert!(plan.approved(&automatic.seals).is_err());
-        let manual = inspect_copies(Some(&keeper), &plan, false, &[]);
-        assert!(manual.clean(), "{manual:?}");
+        let manual = inspect_copies(Some(&keeper), &plan, &[]);
+        assert_eq!(manual.review.copies[0].blocked, None);
+        assert_eq!(manual.review.copies[0].work, CopyWork::Clean);
         assert!(plan.approved(&manual.seals).is_ok());
         recover(&copy, deadline, source.saved.as_ref(), || Ok(())).unwrap();
-        let reserved = inspect_copies(Some(&keeper), &plan, true, &[]);
-        assert!(!reserved.clean(), "{reserved:?}");
+        let reserved = inspect_copies(Some(&keeper), &plan, &[]);
+        assert!(reserved.review.copies[0].blocked.is_some());
         assert!(plan.approved(&reserved.seals).is_err());
         plan.prepared_only.clear();
-        let published = inspect_copies(Some(&keeper), &plan, true, &[]);
-        assert!(published.clean(), "{published:?}");
+        let published = inspect_copies(Some(&keeper), &plan, &[]);
+        assert_eq!(published.review.copies[0].blocked, None);
+        assert_eq!(published.review.copies[0].work, CopyWork::Clean);
+        assert!(plan.approved(&published.seals).is_ok());
         assert_ne!(manual.seals, published.seals);
         assert_eq!(fs::read(at(&copy).join("page")).unwrap(), b"original");
     }

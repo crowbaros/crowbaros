@@ -1,6 +1,6 @@
 use super::repository::{at, delegate, git, put};
 use super::{Fixture, ProjectCopy, folder, fs, request, symlink};
-use crate::project::copies::removal::{Approved, Inspection, Outcome, Plan, remove};
+use crate::project::copies::removal::{self, Approved, Inspection, Outcome, Plan};
 use crowbar_protocol::lever::{CopyReview, CopyWork, ReviewCopies, ReviewedCopy};
 use proptest::prelude::*;
 use std::path::Path;
@@ -40,7 +40,11 @@ pub(super) fn plan(copies: &[&ProjectCopy]) -> Plan {
 
 fn inspect(review: CopyReview) -> Inspection {
     use crate::project::copies::removal::{Check, inspect};
-    inspect(review, &Check::new(false, &[]), |_| None)
+    inspect(review, &Check::new(&[]), |_| None)
+}
+
+pub(in crate::project::copies) fn remove(approved: &[Approved]) -> Vec<Outcome> {
+    removal::remove(approved, &[])
 }
 
 fn checked(copy: &ProjectCopy) -> ReviewedCopy {

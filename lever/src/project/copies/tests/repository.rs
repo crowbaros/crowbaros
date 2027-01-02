@@ -1515,7 +1515,7 @@ fn a_source_that_changes_is_copied_as_it_was_at_one_moment_or_refused_after_thre
 }
 
 #[test]
-fn retention_comparison_keeps_the_rest_of_the_patch_when_git_cannot_read_a_path() {
+fn copy_comparison_keeps_the_rest_of_the_patch_when_git_cannot_read_a_path() {
     let fixture = Fixture::repository();
     for name in ["a", "b", "dir/x", "z"] {
         put(&fixture.source, name, "old");
@@ -1571,7 +1571,7 @@ fn retention_comparison_keeps_the_rest_of_the_patch_when_git_cannot_read_a_path(
 }
 
 #[test]
-fn retention_comparison_with_temporary_files_inside_the_copy_shows_only_real_work() {
+fn copy_comparison_with_temporary_files_inside_the_copy_shows_only_real_work() {
     let fixture = Fixture::repository();
     fixture.commit("first");
     let copy = fixture.given();
@@ -1596,7 +1596,7 @@ fn retention_comparison_with_temporary_files_inside_the_copy_shows_only_real_wor
 }
 
 #[test]
-fn retention_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs() {
+fn removal_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs() {
     use crate::project::copies::removal::git_files;
 
     let fixture = Fixture::repository();

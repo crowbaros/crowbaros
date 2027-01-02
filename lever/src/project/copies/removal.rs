@@ -10,9 +10,7 @@ use super::git::{CHECK_GIT, OTHER_GIT_WORK};
 use super::stage::{self, DIRECTORY};
 use super::{File, Path, ProjectCopy, ProjectError, Result, failure, identity};
 use crowbar_protocol::lever::{CopyReview, CopyWork, ReviewedCopy};
-#[cfg(test)]
-pub(crate) use erase::remove;
-pub(crate) use erase::{Outcome, remove_if_applied};
+pub(crate) use erase::{Outcome, remove};
 use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -30,14 +28,12 @@ const REVIEW_BACKUP: &str =
     "This copy holds files from a review update. Keep the copy and check those files before removing it.";
 
 pub(crate) struct Check {
-    automatic: bool,
     occupied: std::io::Result<HashSet<(u64, u64)>>,
 }
 
 impl Check {
-    pub(crate) fn new(automatic: bool, harnesses: &[(u32, u64)]) -> Self {
+    pub(crate) fn new(harnesses: &[(u32, u64)]) -> Self {
         Self {
-            automatic,
             occupied: crate::sys::working_folders_except(harnesses),
         }
     }
@@ -60,13 +56,12 @@ pub(crate) struct Inspection {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Removal {
     pub(crate) batch: String,
     pub(crate) nonce: String,
     pub(crate) seal: String,
     pub(crate) used: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) automatic: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,12 +123,6 @@ impl Inspection {
             };
         }
     }
-
-    pub(crate) fn clean(&self) -> bool {
-        self.git.is_empty()
-            && !self.review.discard
-            && matches!(self.review.copies.as_slice(), [row] if row.blocked.is_none() && row.work == CopyWork::Clean)
-    }
 }
 
 impl Plan {
@@ -182,7 +171,6 @@ impl Plan {
                         nonce: crate::sys::random_hex(16),
                         seal: seal.clone(),
                         used: *used,
-                        automatic: false,
                     },
                 })
             })
@@ -244,7 +232,7 @@ fn measure(
         let name = prepared_name(copy);
         let prepared = root(parent, &name, copy)?;
         if prepared.is_some() {
-            if check.automatic || !matches!(copy.start, super::CopyStart::RecoveryPoint(_)) {
+            if !matches!(copy.start, super::CopyStart::RecoveryPoint(_)) {
                 return Err(failure("This copy is still being prepared. Wait for it to finish."));
             }
             path.set_file_name(name);

@@ -427,7 +427,7 @@ pub(super) fn measure(
     walk.git = copy
         .git
         .as_ref()
-        .map(|_| GitWork::read(copy, working, &mut walk.ignores, until, check.automatic))
+        .map(|_| GitWork::read(copy, working, &mut walk.ignores, until))
         .transpose()?;
     walk.bytes = dir.metadata()?.blocks().saturating_mul(512);
     walk.seal.update(copy.working.identity.as_bytes());

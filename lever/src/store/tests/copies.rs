@@ -1186,6 +1186,46 @@ mod removal {
     }
 
     #[test]
+    fn checking_for_a_return_before_removal_does_not_scan_finished_messages() {
+        let measured = |messages: i64| {
+            let copies = Copies::new("copies-return-history");
+            let task = attached(&copies, "c-back", "a");
+            copies.tree.end("a", &TurnState::Done);
+            let store = &copies.tree.store;
+            let plan = store.removal_plan(ReviewCopies::Task { task: task.id }, None).unwrap();
+            let copy = &plan.review.copies[0].copy;
+            store
+                .conn
+                .execute_batch(&format!(
+                    "WITH RECURSIVE n(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM n WHERE n<={messages})
+                     INSERT INTO turns(thread_id,turn_number,message,state,created_at,ended_at,delegate)
+                     SELECT 'top',n,'Check','done',1,2,json_object('saved',
+                         json_object('members',json_array(json_object('continue_child','a')))) FROM n;
+                     INSERT INTO queued(id,thread_id,turn_number,text,state,created_at,delegate)
+                     SELECT 'old-'||turn_number,thread_id,turn_number,message,'dropped',1,delegate FROM turns
+                     WHERE thread_id='top' AND turn_number>1;"
+                ))
+                .unwrap();
+            let (missing, selected) = steps(store, || store.selected_for_return(copy).unwrap());
+            assert!(!selected);
+            store
+                .conn
+                .execute(
+                    "UPDATE queued SET state='queued' WHERE id=?1",
+                    [format!("old-{}", messages + 1)],
+                )
+                .unwrap();
+            let (present, selected) = steps(store, || store.selected_for_return(copy).unwrap());
+            assert!(selected);
+            copies.tree.close();
+            (missing, present)
+        };
+        let (short, long) = (measured(500), measured(5000));
+        bounded("no selected return", short.0, long.0);
+        bounded("selected return", short.1, long.1);
+    }
+
+    #[test]
     fn access_in_a_persons_copy_uses_the_working_folder() {
         let copies = Copies::new("copies-access-direct");
         let store = &copies.tree.store;
@@ -1332,6 +1372,23 @@ mod removal {
         let recovered = store.interrupted_removals().unwrap();
         assert!(!recovered.held);
         assert_eq!(recovered.pending.len(), 3);
+        store
+            .conn
+            .execute(
+                "UPDATE project_copies SET setup=json_set(setup,'$.removing.automatic',json('true')) WHERE id='c-first'",
+                [],
+            )
+            .unwrap();
+        let recovered = store.interrupted_removals().unwrap();
+        assert!(recovered.held);
+        assert_eq!(recovered.pending, pending);
+        store
+            .conn
+            .execute(
+                "UPDATE project_copies SET setup=json_remove(setup,'$.removing.automatic') WHERE id='c-first'",
+                [],
+            )
+            .unwrap();
         let mut mismatched = details.clone();
         mismatched["working"]["path"] = "/unrelated/c-first".into();
         set(&mismatched);
@@ -1373,6 +1430,59 @@ mod removal {
             assert_eq!(idle.review.copies[0].blocked, None, "{pending}");
             copies.tree.close();
         }
+    }
+
+    #[test]
+    fn a_return_chosen_after_review_holds_only_the_selected_teammates_copy() {
+        let copies = Copies::new("copies-selected-return");
+        let task = attached(&copies, "c-back", "a");
+        copies.tree.end("a", &TurnState::Done);
+        let store = &copies.tree.store;
+        let review = store.removal_plan(ReviewCopies::Task { task: task.id }, None).unwrap();
+        let (request, copy) = copies.unheld("c-other");
+        store.save_copy(&request, &copy).unwrap();
+        let other = store
+            .removal_plan(
+                ReviewCopies::Copy {
+                    project: copy.project,
+                    id: copy.id,
+                },
+                None,
+            )
+            .unwrap();
+        let choice = serde_json::json!({
+            "instance":"work", "model":"example", "effort":"high", "access":"parent",
+            "saved":{"members":[
+                {"role":"writer","target":{"instance":"work","model":"example","effort":"high"},"access":"parent"},
+                {"role":"reviewer","target":{"instance":"work","model":"example","effort":"high"},"access":"parent","continue_child":"a"}
+            ]}
+        }).to_string();
+        store
+            .conn
+            .execute(
+                "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at,delegate)
+                 VALUES ('pick','top',1,'Check','queued',10,?1)",
+                [&choice],
+            )
+            .unwrap();
+        for state in ["queued", "steering", "confirming"] {
+            store
+                .conn
+                .execute("UPDATE queued SET state=?1 WHERE id='pick'", [state])
+                .unwrap();
+            assert!(store.begin_removal(&review, None, &["seal".into()]).is_err(), "{state}");
+        }
+        store
+            .conn
+            .execute("UPDATE queued SET state='dropped' WHERE id='pick'", [])
+            .unwrap();
+        store.set_turn_delegate("top", 1, &choice).unwrap();
+        assert!(store.begin_removal(&review, None, &["seal".into()]).is_err());
+        let pending = store.begin_removal(&other, None, &["other".into()]).unwrap();
+        assert_eq!(store.interrupted_removals().unwrap().pending, pending);
+        copies.tree.end("top", &TurnState::Done);
+        store.begin_removal(&review, None, &["seal".into()]).unwrap();
+        copies.tree.close();
     }
 
     #[test]
