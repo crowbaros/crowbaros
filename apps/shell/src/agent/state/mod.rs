@@ -1878,6 +1878,9 @@ impl AgentState {
             ) {
                 return Some(reason.placeholder(false));
             }
+            if let Some(problem) = self.harness_settings_error() {
+                return Some(format!("{problem}. Open Lever Settings for details."));
+            }
             if reason == InstanceUnusable::NoInstanceOn {
                 return Some("Draft not sent. Turn on a harness in Lever Settings.".into());
             }
@@ -2216,6 +2219,10 @@ impl AgentState {
 
     pub(crate) fn no_harness(&self) -> bool {
         self.no_harness
+    }
+
+    pub(crate) fn harness_settings_error(&self) -> Option<&'static str> {
+        (self.no_harness && self.settings_error.is_some()).then_some("Lever couldn’t read its settings file")
     }
 
     pub(crate) fn accepts_attachments(&self, thread: &str) -> bool {

@@ -366,6 +366,25 @@ fn an_open_thread_shows_the_sign_in_check_on_send_without_suggesting_setup(cx: &
 }
 
 #[gpui::test]
+fn repairing_the_settings_file_keeps_the_draft_and_clears_the_notice(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    drawer.hear(&json!({"event":"instances","instances":[],"settings_error":"Invalid field"}));
+    drawer.model.update(drawer.win, |m, _| {
+        let _ = m
+            .agent
+            .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
+    });
+    drawer.type_draft("Keep this");
+    let title = "Lever couldn’t read its settings file";
+    assert!(drawer.shows(title), "{:?}", drawer.labels());
+    assert!(!drawer.shows("No harness is on"));
+    assert!(drawer.offers("Open Lever Settings"));
+    drawer.hear(&instances(&[("work", "codex", "Codex", "signed-in")]));
+    assert!(!drawer.shows(title));
+    assert_eq!(drawer.draft(), "Keep this");
+}
+
+#[gpui::test]
 fn with_no_harness_signed_in_the_drawer_says_so_offers_it_and_keeps_the_draft(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 320.);
     let (signed_out, signed_in) = (

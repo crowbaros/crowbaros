@@ -219,6 +219,8 @@ impl AgentRenderSnapshot {
             && let Some(problem) = self.project.draft_blocker(state)
         {
             Some(problem)
+        } else if let Some(problem) = state.harness_settings_error() {
+            Some(problem)
         } else if let Some(unusable) = state.fixed_harness_problem() {
             Some(unusable.fixed_harness_hint())
         } else if state.no_harness() {

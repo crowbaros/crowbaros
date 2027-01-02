@@ -735,7 +735,8 @@ Harness instances are never passed on Lever's command line.
   reapplies them to running projects even when the values are unchanged.
   When Lever starts with an invalid or unreadable file, it keeps all
   harnesses off until the file is repaired. Activity reports the limits
-  as unknown.
+  as unknown. In a new thread, choose **Open Lever Settings** to see the
+  file error. The drawer keeps your draft while you repair the file.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`. When Lever has no local sign-in for Codex
   or Claude Code, `status` and updates to subscribers say
