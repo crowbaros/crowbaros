@@ -241,9 +241,9 @@ impl LeverSettingsState {
     pub(crate) fn apply_sign_in_result(&mut self, name: &str, res: Result<(), BackendError>) -> bool {
         match res {
             Ok(()) => {
-                self.notice = Some(format!(
+                self.notice = Some(Notice::Message(format!(
                     "Opened sign-in terminal for {name}. Lever will re-check when it closes."
-                ));
+                )));
                 true
             }
             Err(err) => {
@@ -407,22 +407,24 @@ impl LeverSettingsState {
             return self.connected;
         }
         if !self.connected {
-            self.notice = Some(format!(
+            self.notice = Some(Notice::Message(format!(
                 "Installed {name}. Lever is not running, so it was not switched on."
-            ));
+            )));
             return false;
         }
         let Some(current) = self.instance(&run.expected.id) else {
-            self.notice = Some(format!("Installed {name}."));
+            self.notice = Some(Notice::Message(format!("Installed {name}.")));
             return true;
         };
         let Some(target) = install_target(&current.config).filter(|_| current.config == *run.expected) else {
-            self.notice = Some(format!("Installed {name}. The instance changed during installation."));
+            self.notice = Some(Notice::Message(format!(
+                "Installed {name}. The instance changed during installation."
+            )));
             return true;
         };
         let was_enabled = current.config.enabled;
         if was_enabled && current.config.program == target.program {
-            self.notice = Some(format!("Installed {name}."));
+            self.notice = Some(Notice::Message(format!("Installed {name}.")));
             return true;
         }
         let mut next = current.config.clone();
@@ -432,19 +434,19 @@ impl LeverSettingsState {
             Ok(status) => self.upsert_status(status, false),
             Err(err) => {
                 self.handle_backend_error(err);
-                self.notice = Some(if was_enabled {
+                self.notice = Some(Notice::Message(if was_enabled {
                     format!("Installed {name}, but could not save the program path.")
                 } else {
                     format!("Installed {name}, but could not switch it on.")
-                });
+                }));
                 return self.connected;
             }
         }
-        self.notice = Some(if was_enabled {
+        self.notice = Some(Notice::Message(if was_enabled {
             format!("Installed {name}.")
         } else {
             format!("Installed {name} and switched it on.")
-        });
+        }));
         true
     }
 }

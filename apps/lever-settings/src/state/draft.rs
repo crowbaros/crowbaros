@@ -224,7 +224,7 @@ impl LeverSettingsState {
         match backend.update_instance(next) {
             Ok(updated) => {
                 self.upsert_status(updated, true);
-                self.notice = Some("Saved harness settings.".into());
+                self.settings_saved("Saved harness settings.".into());
                 true
             }
             Err(err) => {
@@ -255,7 +255,7 @@ impl LeverSettingsState {
                     b.accent.clone_from(&updated.config.accent);
                 }
                 self.upsert_status(updated, false);
-                self.notice = Some("Saved accent colour.".into());
+                self.settings_saved("Saved accent colour.".into());
                 true
             }
             Err(err) => {
@@ -290,7 +290,7 @@ impl LeverSettingsState {
                     b.env = updated.config.env.clone();
                 }
                 self.upsert_status(updated, false);
-                self.notice = Some(format!("Saved environment variable {key}."));
+                self.settings_saved(format!("Saved environment variable {key}."));
                 true
             }
             Err(err) => {
@@ -323,7 +323,7 @@ impl LeverSettingsState {
                     b.env = updated.config.env.clone();
                 }
                 self.upsert_status(updated, false);
-                self.notice = Some(format!("Removed environment variable {key}."));
+                self.settings_saved(format!("Removed environment variable {key}."));
                 true
             }
             Err(err) => {
@@ -362,7 +362,9 @@ impl LeverSettingsState {
                     b.sensitive_env.clone_from(&updated.config.sensitive_env);
                 }
                 self.upsert_status(updated, false);
-                self.notice = Some(format!("Saved sensitive variable {key} to the keyring."));
+                self.notice = Some(Notice::Message(format!(
+                    "Saved sensitive variable {key} to the keyring."
+                )));
                 true
             }
             Err(err) => {
@@ -391,7 +393,9 @@ impl LeverSettingsState {
                     b.sensitive_env.clone_from(&updated.config.sensitive_env);
                 }
                 self.upsert_status(updated, false);
-                self.notice = Some(format!("Removed sensitive variable {key} from the keyring."));
+                self.notice = Some(Notice::Message(format!(
+                    "Removed sensitive variable {key} from the keyring."
+                )));
                 true
             }
             Err(err) => {

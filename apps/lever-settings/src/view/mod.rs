@@ -674,6 +674,9 @@ impl LeverSettingsView {
 
     pub(crate) fn apply_provider_update(&mut self, status: CapabilityStatus, cx: &mut Context<Self>) {
         let previous = self.providers.draft_base.clone();
+        if status.settings_error.is_some() && self.state.page == PageId::Providers {
+            self.state.clear_settings_confirmation();
+        }
         self.providers.apply_status(status);
         self.refresh_project_images(cx);
         self.sync_provider_disabled(cx);
@@ -1350,7 +1353,7 @@ impl LeverSettingsView {
         if self.state.confirm.is_some() || self.state.harness_notice().is_some() {
             return None;
         }
-        let notice = self.state.notice.as_ref()?;
+        let notice = self.state.notice.as_deref()?;
         Some(
             div()
                 .w_full()
@@ -1366,7 +1369,7 @@ impl LeverSettingsView {
                 })
                 .child(widgets::message(
                     "notice-detail",
-                    notice.clone(),
+                    notice.to_owned(),
                     palette.muted,
                     palette,
                 )),

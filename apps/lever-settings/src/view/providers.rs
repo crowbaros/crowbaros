@@ -101,15 +101,9 @@ pub(super) fn change_provider(
                 cx.notify();
                 return;
             }
+            let confirmed = result.is_ok();
             let snapshot = match result {
-                Ok(status) => {
-                    this.state.notice = match &change {
-                        Change::Save(_) => Some("Saved Provider settings.".into()),
-                        Change::Remove => Some("Removed the Provider and its API key.".into()),
-                        Change::Choose(_) | Change::Project => None,
-                    };
-                    Some(status)
-                }
+                Ok(status) => Some(status),
                 Err(err) => {
                     this.state.refusal_error = Some(if partial.is_some() {
                         format!("Provider saved, but the API key could not be changed. {err}")
@@ -121,6 +115,15 @@ pub(super) fn change_provider(
             };
             let saved = snapshot.is_some();
             this.providers.finish_change(snapshot);
+            if confirmed && this.providers.error.is_none() {
+                match &change {
+                    Change::Save(_) => this.state.settings_saved("Saved Provider settings.".into()),
+                    Change::Remove => this
+                        .state
+                        .settings_saved("Removed the Provider and its API key.".into()),
+                    Change::Choose(_) | Change::Project => {}
+                }
+            }
             if saved {
                 this.refresh_project_images(cx);
                 if let Change::Save(id) = &change {
@@ -474,4 +477,26 @@ pub(crate) fn render(
             .child(body)
             .child(actions),
     )
+}
+
+#[cfg(all(test, feature = "gallery"))]
+#[gpui::test]
+fn a_late_provider_reply_cannot_confirm_a_save_during_a_settings_error(cx: &mut gpui::TestAppContext) {
+    let (view, window) = crate::tree_tests::open("providers-configured", cx);
+    window.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let id = v.providers.selected_id.clone().unwrap();
+            let mut invalid = v.providers.status.clone();
+            let saved = invalid.clone();
+            change_provider(v, w, cx, Change::Save(id), move |_, _| Ok(saved));
+            invalid.settings_error = Some("Invalid settings".into());
+            v.apply_provider_update(invalid, cx);
+        });
+    });
+    window.run_until_parked();
+    view.read_with(window, |v, _| {
+        assert!(!v.providers.saving);
+        assert_eq!(v.providers.error.as_deref(), Some("Invalid settings"));
+        assert!(v.state.notice.is_none(), "{:?}", v.state.notice);
+    });
 }

@@ -304,7 +304,7 @@ impl LeverSettingsState {
                     inst.config.free_hosted_models = enabled;
                     self.upsert_status(inst, false);
                 }
-                self.notice = Some(if enabled {
+                self.settings_saved(if enabled {
                     "OpenCode free hosted Models switched on.".into()
                 } else {
                     "OpenCode free hosted Models switched off.".into()
@@ -511,7 +511,10 @@ impl LeverSettingsState {
             Ok(offer) => {
                 offers.models = Some(offer);
                 if notify_on_ok && let Some(instance) = self.instance(&query.instance) {
-                    self.notice = Some(format!("Refreshed Models for {}.", instance.config.name));
+                    self.notice = Some(Notice::Message(format!(
+                        "Refreshed Models for {}.",
+                        instance.config.name
+                    )));
                 }
                 true
             }

@@ -2641,6 +2641,33 @@ fn move_model_ignores_stale_hidden_ids_and_threads_preload_keeps_hidden_models()
 }
 
 #[test]
+fn a_settings_file_error_clears_the_confirmation_for_a_harness_switch() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.toggle_instance_enabled("opencode", false, &backend));
+    assert!(state.harness_notice().is_some());
+    let mut broken = backend.instances().unwrap();
+    broken.settings_error = Some("Invalid settings".into());
+    state.apply_snapshot(broken);
+    assert!(state.harness_notice().is_none());
+    assert!(!state.instance("opencode").unwrap().config.enabled);
+}
+
+#[test]
+fn a_settings_file_error_leaves_the_drawers_separate_save_confirmation_alone() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::General);
+    state.load_initial(&backend);
+    assert!(state.set_drawer_popped(true, &backend));
+    let saved = state.notice.as_deref().unwrap().to_owned();
+    let mut broken = backend.instances().unwrap();
+    broken.settings_error = Some("Invalid settings".into());
+    state.apply_snapshot(broken);
+    assert_eq!(state.notice.as_deref(), Some(saved.as_str()));
+}
+
+#[test]
 fn external_snapshot_updates_window_live_without_restart() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);
