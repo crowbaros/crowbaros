@@ -660,7 +660,11 @@ impl Service {
         })
     }
 
-    pub(super) fn check_assignment_text(&self, thread: &str, fields: &serde_json::Value) -> Result<(), RequestOutcome> {
+    pub(super) fn check_assignment_text(
+        &mut self,
+        thread: &str,
+        fields: &serde_json::Value,
+    ) -> Result<(), RequestOutcome> {
         if !super::requests::task_scope(self.secret_files(), thread, fields) {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
