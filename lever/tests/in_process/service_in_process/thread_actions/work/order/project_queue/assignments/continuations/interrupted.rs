@@ -51,7 +51,10 @@ fn queued_at_interruption(interruption: Interruption) {
         finish_before_wake(&mut plan, &child, 1);
         assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
         match interruption {
-            Interruption::LiveHelper => plan.working.pair.harness.mark_exited(&child),
+            Interruption::LiveHelper => {
+                plan.working.pair.harness.mark_exited(&child);
+                plan.until("the helper was interrupted", |p| p.row(0)["state"] == "interrupted");
+            }
             _ => plan = waiting::again(plan),
         }
         if op == "stop" {
@@ -257,8 +260,16 @@ fn send_interrupted_reminder(mut plan: Plan, child: &str, outcome: &str) {
         if outcome == "revoke" {
             clear_project(&plan);
         }
+        let pair = &mut plan.working.pair;
+        drive_harness_start(&mut pair.service, &mut pair.log, child);
         open_on(&mut plan.working, child, child, FULL, MODEL);
-        assert_eq!(plan.working.prompt_in(child, 2).is_some(), outcome == "resume");
+        assert_eq!(
+            plan.working.prompt_in(child, 2).is_some(),
+            outcome == "resume",
+            "{outcome}: {}",
+            plan.working
+                .text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", child)
+        );
         plan.rest();
         assert_eq!(plan.working.pair.count("waits WHERE pending IS NOT NULL"), 0);
         assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
@@ -564,12 +575,15 @@ fn a_report_is_scheduled_as_soon_as_a_reminder_is_held() {
         "timeout {}",
         pair.service.poll_timeout_ms()
     );
+    plan.until("the report is claimed", |p| {
+        p.working.pair.count("task_groups WHERE delivery='ready'") == 0
+    });
 }
 
 fn check_scheduled(plan: &mut Plan) {
     let pair = &mut plan.working.pair;
     let deadline = Instant::now() + LIMIT;
-    while pair.count("tasks WHERE state='done'") == 0 {
+    while pair.count("tasks WHERE state='done'") == 0 || pair.service.next_project_check_for_test().is_some() {
         assert!(Instant::now() < deadline);
         pair.service.on_wake(&mut pair.log);
         std::thread::sleep(Duration::from_millis(1));

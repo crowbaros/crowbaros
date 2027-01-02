@@ -239,7 +239,7 @@ fn reminder_across_assignments(before: bool) {
             p.row(2)["state"] == "interrupted"
         });
         if !before {
-            reminder_due(&mut plan, &child);
+            plan.working.notify_wait(&child);
         }
         let pair = &mut plan.working.pair;
         drive_harness_start(&mut pair.service, &mut pair.log, &child);

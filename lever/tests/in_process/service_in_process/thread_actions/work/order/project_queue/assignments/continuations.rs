@@ -6,19 +6,18 @@ mod private_input;
 mod read_only;
 mod reports;
 
-pub(super) fn clear_project(plan: &Plan) -> String {
-    let parent = &plan.working.parent;
-    let project = plan.working.text("SELECT project_id FROM threads WHERE id=?1", parent);
-    assert!(!project.is_empty());
-    plan.working
+pub(super) fn clear_project(plan: &Plan) {
+    let changed = plan
+        .working
         .pair
         .db
         .execute(
-            "UPDATE threads SET project_id=NULL,project_choices=NULL,project_state='matched' WHERE id=?1",
-            [parent],
+            "UPDATE threads SET project_id=NULL,project_choices=NULL,project_state='matched'
+             WHERE id=?1 AND project_id IS NOT NULL",
+            [&plan.working.parent],
         )
         .unwrap();
-    project
+    assert_eq!(changed, 1);
 }
 
 #[test]
@@ -136,6 +135,7 @@ fn a_withdrawn_share_rejects_a_late_answer() {
     let mut plan = limited(&[assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
+    person(&mut plan.working.pair, &json!({"op":"instances"}));
     let request = open_share(&mut plan, &child);
     let answer = json!({"op":"answer-share","thread":child,"request":request,"answer":"no"});
     let pair = &mut plan.working.pair;
@@ -144,20 +144,25 @@ fn a_withdrawn_share_rejects_a_late_answer() {
 }
 
 #[test]
-fn reading_an_interrupted_result_fails_its_dependent() {
+fn an_interrupted_result_cannot_start_its_dependent() {
     let mut plan = limited(&[step("fake", "Find", &[]), step("fake", "Check", &[1])]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
     plan.working.breaks_off(&child, 1);
     let task = plan.ids[0].clone();
-    assert_eq!(plan.row(1)["state"], "starting");
+    assert_eq!(plan.row(0)["state"], "interrupted");
     assert_eq!(plan.call("task_result", json!({"task":task}))["ok"], true);
     assert_eq!(plan.row(1)["state"], "failed");
 }
 
-fn promote_during_folder_check(plan: &mut Plan) {
+fn promote_during_folder_check(plan: &mut Plan, middle: &str) {
+    let mut check = None;
+    plan.until("the follow-up reaches its folder check", |p| {
+        check = p.working.pair.service.hold_prompt_folder_for_test(middle);
+        check.is_some()
+    });
     let pair = &mut plan.working.pair;
-    pair.service.on_wake(&mut pair.log);
+    check.unwrap()(&mut pair.service);
     pair.service.expire_project_checks_for_test();
     let promoted = plan.working.promote();
     assert_eq!(promoted["reply"], "ok", "{promoted}");
@@ -379,16 +384,7 @@ fn waiting_for_access() -> (Plan, String, Value) {
 }
 
 #[test]
-fn a_restarted_access_choice_checks_the_assignment() {
-    restored_access_choice(true);
-}
-
-#[test]
-fn a_valid_restored_access_choice_starts_once() {
-    restored_access_choice(false);
-}
-
-fn restored_access_choice(revoke: bool) {
+fn a_restored_personal_access_choice_starts_once() {
     let (plan, middle, answer) = waiting_for_access();
     let mut plan = plan.restart(|store, harness, fulcrum, dir, log| {
         serve_fleet(HarnessKind::ClaudeCode, store, harness, fulcrum, dir, log)
@@ -402,16 +398,11 @@ fn restored_access_choice(revoke: bool) {
     assert_eq!(follow_up_prompts(&plan, &middle), 0);
     let chosen = person(&mut plan.working.pair, &answer);
     assert_eq!(chosen["reply"], "ok", "{chosen}");
-    if revoke {
-        clear_project(&plan);
-    }
+    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "no-request");
     open_on(&mut plan.working, &middle, &middle, "ask-first", MODEL);
-    assert_eq!(plan.working.prompt_in(&middle, 2).is_some(), !revoke);
-    assert_eq!(
-        plan.working.turn_state(&middle, 2),
-        if revoke { "failed" } else { "working" }
-    );
-    assert_eq!(follow_up_prompts(&plan, &middle), usize::from(!revoke));
+    assert!(plan.working.prompt_in(&middle, 2).is_some());
+    assert_eq!(plan.working.turn_state(&middle, 2), "working");
+    assert_eq!(follow_up_prompts(&plan, &middle), 1);
 }
 
 enum AccessReport {

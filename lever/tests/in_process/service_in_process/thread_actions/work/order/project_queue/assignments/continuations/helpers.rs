@@ -104,10 +104,13 @@ fn a_restored_access_choice_survives_an_interrupted_helper() {
         if stop {
             stop_group_ok(&mut plan);
             plan.rest();
-            assert_eq!(person(&mut plan.working.pair, &choose)["code"], "no-request");
-            assert_eq!(plan.working.pair.count("requests WHERE state='waiting'"), 0);
+            assert_eq!(
+                plan.working
+                    .pair
+                    .count("requests WHERE state='waiting' AND kind='choose-access'"),
+                1
+            );
             assert_eq!(follow_up_prompts(&plan, &middle), 0);
-            continue;
         }
         assert_eq!(person(&mut plan.working.pair, &choose)["reply"], "ok");
         open_on(&mut plan.working, &middle, &middle, "ask-first", MODEL);

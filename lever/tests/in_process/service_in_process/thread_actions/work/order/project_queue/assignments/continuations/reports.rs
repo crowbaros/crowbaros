@@ -70,7 +70,7 @@ fn deliver_nested_report(mut plan: Plan, middle: String, child: String, claimed:
         plan.working.finishes(&child, 1);
     }
     if matches!(recipient, Recipient::Promoted) {
-        promote_during_folder_check(&mut plan);
+        promote_during_folder_check(&mut plan, &middle);
     }
     let sent = plan.working.prompt_in(&middle, 2).is_some();
     assert_eq!(
