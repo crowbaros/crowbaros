@@ -237,7 +237,7 @@ impl Service {
                         .selected_for_return(&row.copy)
                         .map_err(|e| failure(agent.is_some(), &e))?)
             {
-                let reason = "A teammate is returning to this copy. Wait for the assignment to finish or cancel it.";
+                let reason = "This copy is reserved for a teammate. Check the parent thread for a queued message or request, or wait for the parent’s turn to end.";
                 if !matches!(plan.review.target, ReviewCopies::Project { .. }) {
                     return Err(refused(agent.is_some(), reason));
                 }

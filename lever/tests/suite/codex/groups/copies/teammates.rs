@@ -7,7 +7,7 @@ fn manual_removal_waits_for_the_teammate_chosen_in_a_queued_message_until_delive
 }
 
 #[test]
-fn manual_removal_waits_for_the_teammate_chosen_for_a_working_turn_until_assignment() {
+fn manual_removal_waits_for_the_parent_turn_even_after_the_teammate_finishes() {
     return_to_teammate(false);
 }
 
@@ -65,11 +65,16 @@ fn check_in_use(peer: &mut UnixStream, project: &Value, task: &Value, review: &V
     assert_eq!(review["copies"][0]["work"], "clean", "{review}");
     let confirm = removal::confirm(peer, review);
     assert_eq!(confirm["code"], "refused", "{confirm}");
+    check_reserved(peer, project, task);
+}
+
+fn check_reserved(peer: &mut UnixStream, project: &Value, task: &Value) {
     let fresh = call(
         peer,
         json!({"op":"review-copies","type":"copy","project":project,"id":task["copy"]["copy_id"]}),
     );
     assert_eq!(fresh["code"], "refused", "{fresh}");
+    assert!(fresh["message"].as_str().unwrap().contains("parent’s turn"), "{fresh}");
 }
 
 fn integrated_teammates(dir: &Path) -> (RunningLever, UnixStream, String, Value, [Value; 2]) {
@@ -157,6 +162,12 @@ fn return_to_teammate(queued: bool) {
         );
         assert_eq!(reply["reply"], "delegated", "{reply}");
         assert_eq!(reply["tasks"][0]["child"], selected["child"]);
+        assert_eq!(task_ended(&mut peer, &reply)["state"], "done");
+        assert_eq!(resume(&mut person, &parent)["working"], true);
+        check_reserved(&mut person, &project, &selected);
         fs::write(dir.0.join(format!("release-{parent}")), "").unwrap();
+        let events = turn_events(&mut peer, &parent, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done");
+        removal::remove_clean(&mut person, &project, &copy["copy_id"]);
     }
 }
