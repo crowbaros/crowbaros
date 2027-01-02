@@ -60,7 +60,7 @@ impl AssignmentChoices {
             && self.evidence.limits.report == review.evidence.limits.report
             && review.pending.covers(&self.pending)
             && review.evidence.limits.ordinary.iter().all(|entry| {
-                entry.1.kept.as_ref().is_none_or(|task| !replaces.contains(task))
+                entry.1.replacement_source().is_none_or(|task| !replaces.contains(task))
                     || self.evidence.limits.ordinary.contains(entry)
             })
             && replaces.iter().all(|id| {
@@ -68,7 +68,7 @@ impl AssignmentChoices {
                     || self.evidence.limits.ordinary.iter().any(|entry| {
                         &entry.0 == id
                             && self.matches_limit(review, entry)
-                            && self.kept_choice(&entry.1, replaces).is_some()
+                            && entry.1.replacement_source().is_some_and(|task| replaces.contains(task))
                     })
             })
     }

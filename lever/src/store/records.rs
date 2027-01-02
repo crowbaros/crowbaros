@@ -224,11 +224,20 @@ pub(crate) struct RefusedLimit {
     pub target: TurnDelegate,
     pub kept: Option<String>,
     pub requested: Option<String>,
+    pub(super) ends_with_requested: bool,
     pub(super) prior: Option<String>,
     pub(super) released: BTreeMap<String, ReaderRelease>,
 }
 
 impl RefusedLimit {
+    pub(crate) fn replacement_source(&self) -> Option<&String> {
+        if self.ends_with_requested {
+            self.requested.as_ref()
+        } else {
+            self.kept.as_ref()
+        }
+    }
+
     fn transferred(&self, task: &str) -> bool {
         self.released.get(task) == Some(&ReaderRelease::Transferred)
     }
@@ -236,6 +245,7 @@ impl RefusedLimit {
     pub(crate) fn transferred_from(&self, seen: &Self) -> bool {
         self.target == seen.target
             && self.requested == seen.requested
+            && self.ends_with_requested == seen.ends_with_requested
             && self.prior == seen.prior
             && seen.kept.as_deref().is_some_and(|task| self.transferred(task))
     }
@@ -244,6 +254,7 @@ impl RefusedLimit {
         self.target == other.target
             && self.kept == other.kept
             && self.requested == other.requested
+            && self.ends_with_requested == other.ends_with_requested
             && self.prior == other.prior
     }
 
@@ -270,6 +281,7 @@ impl RefusedLimit {
             target: source.target.clone(),
             kept: Some(source.task.clone()),
             requested: requested.cloned(),
+            ends_with_requested: false,
             prior: None,
             released: BTreeMap::new(),
         })
@@ -331,6 +343,7 @@ impl AssignmentEvidence {
                 one
             }
         }) {
+            limit.ends_with_requested |= limit.kept == limit.requested;
             limit.kept = Some(narrowest.task.clone());
             limit.target.clone_from(&narrowest.target);
         }
@@ -365,10 +378,11 @@ impl AssignmentEvidence {
         limit: &RefusedLimit,
         replacement_in_place: impl Fn(&String) -> Option<bool>,
     ) -> Option<RefusedLimit> {
-        let kept = self.saved.iter().find(|item| Some(&item.task) == limit.kept.as_ref())?;
-        if replacement_in_place(&kept.task) != Some(true) || limit.kept == limit.requested {
+        let source = limit.replacement_source()?;
+        if replacement_in_place(source) != Some(true) || Some(source) == limit.requested.as_ref() {
             return None;
         }
+        let kept = self.saved.iter().find(|item| &item.task == source)?;
         let displaced = limit.requested.as_ref().and_then(|id| self.limits.displaced.get(id));
         let mut released = limit.released.clone();
         let remaining = self

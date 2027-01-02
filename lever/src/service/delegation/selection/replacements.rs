@@ -213,8 +213,8 @@ impl AssignmentChoices {
     pub(super) fn reconcile_limits(&self, request: &mut DelegateGroup) {
         for (task, limit) in &self.evidence.limits.ordinary {
             if !request.replaces.contains(task)
-                && let Some(choice) = self.kept_choice(limit, &request.replaces)
-                && let Some(&Replacement { index, in_place: true }) = request.replacements.get(&choice.task)
+                && let Some(source) = limit.replacement_source()
+                && let Some(&Replacement { index, in_place: true }) = request.replacements.get(source)
             {
                 request
                     .replacements

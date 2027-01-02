@@ -790,6 +790,7 @@ impl Store {
              m.value->>'$.saved' AS choice,NULL AS task_role,
              m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
              t.id,t.replaces_task,m.value->>'$.kept' AS kept,m.value->>'$.prior' AS prior,
+             coalesce(m.value->>'$.ends_with_requested',0) AS ends_with_requested,
              coalesce(m.value->>'$.released','{}') AS released",
                 "m.value->>'$.claim'='limit' AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)",
             ))
@@ -808,6 +809,16 @@ impl Store {
                     }
                     let task = row.get("id").map_err(failed)?;
                     let requested: Option<String> = row.get("replaces_task").map_err(failed)?;
+                    let ends_with_requested = row.get("ends_with_requested").map_err(failed)?;
+                    if ends_with_requested {
+                        let Some(id) = &requested else {
+                            return Err("The saved limit has no original assignment.".into());
+                        };
+                        let named = original(id, None)?;
+                        if !named.same_target(&source) || !named.target.access.exceeds(source.target.access) {
+                            return Err("The saved limit does not narrow the original assignment.".into());
+                        }
+                    }
                     let prior: Option<String> = row.get("prior").map_err(failed)?;
                     for earlier in requested.iter().chain(&prior) {
                         if earlier == id || limits.displaced.contains_key(earlier) {
@@ -844,6 +855,7 @@ impl Store {
                             target,
                             kept,
                             requested,
+                            ends_with_requested,
                             prior,
                             released: from_json(row, "released", &row.get::<_, String>("released").map_err(failed)?)
                                 .map_err(failed)?,

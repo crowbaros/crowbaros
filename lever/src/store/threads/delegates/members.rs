@@ -50,8 +50,8 @@ impl DelegateGroup {
         }
         if let Some(facts) = &self.evidence {
             for (task, limit) in &facts.limits.ordinary {
-                if let Some(kept) = &limit.kept
-                    && let Some(&(index, true)) = replaced.get(kept)
+                if let Some(source) = limit.replacement_source()
+                    && let Some(&(index, true)) = replaced.get(source)
                 {
                     if let Some(remaining) = facts.surviving_limit(limit, |id| replaced.get(id).map(|entry| entry.1)) {
                         if !self
@@ -185,6 +185,8 @@ pub(super) struct MessageMember {
     claim: MemberUse,
     #[serde(skip_serializing_if = "Option::is_none")]
     kept: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ends_with_requested: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     prior: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -203,6 +205,7 @@ impl MessageMember {
         Self {
             claim: MemberUse::Limit,
             kept: limit.kept.clone(),
+            ends_with_requested: limit.ends_with_requested,
             prior: limit.prior.clone(),
             released: limit.released.clone(),
             index: None,
@@ -222,6 +225,7 @@ impl MessageMember {
         Self {
             claim,
             kept: None,
+            ends_with_requested: false,
             prior: None,
             released: BTreeMap::new(),
             index: Some(MemberIndex { turn, member }),
