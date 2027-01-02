@@ -4264,8 +4264,8 @@ same. `why` on a task is the reason its [receipt](#delegate) gave. Files that ch
 [`changes`](#files-that-changed) and those it may share with another thread in
 [`overlaps`](#overlapping-edits). A named task has a `purpose` and a named
 group has a `group_purpose` on each task. Both are optional. A refusal can have
-an `error` and no child. The terminal lists [Pause or Resume](#pause-group-and-resume-group)
-and [Stop group](#stop-group) once per group where each applies.
+an `error` and no child. The terminal lists [Stop group](#stop-group)
+once for each group with work or a return to stop.
 Use the `group` ID with the parent thread. An
 independent task still working on a report for the parent carries
 `"return_pending":true`. So does each result that is saved and has yet to
@@ -5588,8 +5588,7 @@ the first prompt, even on an automatic retry, Lever checks that the parent
 still belongs to the project that accepted the work. If the work no longer
 fits, it ends without sending a prompt and the next task can take the place.
 
-Use [tasks](#tasks) to read the reason. [Pause the group](#pause-group-and-resume-group)
-to keep the assignment in place. [Stop the waiting task](#withdraw-task)
+Use [tasks](#tasks) to read the reason. [Stop the waiting task](#withdraw-task)
 or [stop its group](#stop-group) to withdraw it before it starts. A late check can't launch
 work that has been stopped. Repeating the same request with its original key
 shows the same task, including its child if it has since started.
@@ -6742,10 +6741,9 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    assignment with `fleet stop`. Stop remains pending for work sent
    elsewhere until the assigned machine confirms the outcome. An open
    handoff route sends it automatically. Otherwise use `fleet sync`.
-   Lever checks the live main session, parent and folder. It refuses
-   cancellation if it would reach a group the person paused, including
-   one under the selected task. It leaves independent threads alone, even
-   when every child is independent and only the report can be cancelled.
+   Lever checks the live main session, parent and folder.
+   It leaves independent threads alone, even when every child is
+   independent and only the report can be cancelled.
    A question the person queued for a child
    stays in the queue, even across a restart. A follow-up of theirs that already
    works goes on and hears of the work it gave. A person's Stop on that
@@ -11348,159 +11346,6 @@ The other tasks keep going unless they needed its result. A different
 parent or a task that already started gives `refused`. The parent's
 `cancel_task` tool can also stop a waiting task.
 
-#### `pause-group` and `resume-group`
-
-Choose **Pause group** on the parent turn in the drawer. In the terminal,
-use the parent thread and the group ID from [tasks](#tasks).
-
-```sh
-crowbar-agent pause-group THREAD GROUP
-crowbar-agent tasks THREAD
-crowbar-agent resume-group THREAD GROUP
-```
-
-The surface and person sockets take the same requests. The Agent cannot
-pause or resume a group on the person's behalf. For work received from a
-paired machine, use **Stop group** here or pause it on the machine that
-gave the work.
-
-```json
-{"op":"pause-group","thread":"t-01a2b3c4d5e6","group":"group-a"}
-```
-
-```json
-{"op":"resume-group","thread":"t-01a2b3c4d5e6","group":"group-a"}
-```
-
-An `ok` reply to Pause means Lever has saved the pause. It holds new
-starts, including retries, work waiting for a project place or another
-result, and messages still waiting for their final checks. Lever holds
-automatic reports and the Agent can read completed results after Resume.
-If you move the parent to another harness, it sees the task IDs and pause
-states. Answers and progress stay with Lever until you resume the group.
-This covers attached work under the group. The parent, other groups and
-independent threads keep going. A paused task keeps its original
-ID and place in the order. A task that already holds a project place keeps
-it until it yields the place or ends.
-
-Read the rows under **Group paused** or **New starts paused**. A task's
-optional `pause` carries a `revision` and one of these states.
-
-| State | What the person sees |
-| --- | --- |
-| `paused` | **Paused**. Lever is holding the start or the next step. Saved answers keep their outcome. |
-| `waiting` | **Paused · Resume the group to answer**. Lever keeps the request open. |
-| `finishing` | **Finishing an operation · Can’t pause mid-turn**. The harness can finish the operation and continue its turn. |
-| `desktop` | **This turn can’t pause · Answer on the desktop**. Fulcrum still owns the question. |
-| `unsupported` | **This turn can’t pause**. The harness or another machine already has the work. |
-| `released` | The hold has ended. The revision keeps an older update from restoring it. |
-
-A group with `"inherited":true` in `pause` says **Paused by a parent group**.
-Resume it from the parent that paused the work. Check the delegate count
-on each row. A child that finished its own turn can still have delegates
-at work. Use [Stop group](#stop-group) at any time to end attached work
-and cancel the report. When all remaining attached tasks are stopping,
-the group says **Stopping group** and you can no longer pause it.
-Stopping a later turn on the parent cancels the earlier report. You can
-still pause and resume the earlier group’s running tasks. A question
-already on the desktop can still be answered, and an operation already
-running can finish.
-
-**Resume group** checks every request Lever holds against the current project,
-folder and access before releasing any. If a check fails, the group stays
-paused. Resume never answers a request. Check the child and answer there.
-A private input request can outlast an idle session or a later turn.
-Lever checks the recipient and keeps the original expiry. If a turn is
-interrupted, Lever withdraws unanswered private requests from that turn.
-During a pause, Lever holds permission requests for you to answer even
-when your access mode would normally allow them automatically. If a
-separate operation or turn is running, the row shows that alongside the
-instruction for answering. This also applies when the harness continues
-while a private input card stays open.
-
-A question already on the desktop stays there. You can answer it while
-the group is paused. If the tool stopped waiting and the answer or the
-operation's outcome would start another turn, Lever holds it for Resume.
-The answer stays with the assignment that asked, even if the task ended
-before you paused the group or a nested report started another turn.
-If a later group on the same child holds the answer, Lever still checks
-the project of the task that asked.
-The row keeps the task's outcome beside **Answer on the desktop** or
-**Finishing an operation**. For example, **Done · Finishing an operation**
-means the task returned its answer while the desktop operation continues.
-If you pause again before Lever sends the reply, the new turn waits too.
-Once the harness has the reply, the row shows **This turn can’t pause**
-beside the saved outcome. A permission request from that turn still needs
-**Resume group** even if the turn ends before you answer.
-
-If the harness starts a turn to report on background work from the task
-or its reply, the same pause applies to that turn and its requests.
-Stop also reaches reports that arrive while Lever is saving the Stop.
-If a finished task’s report arrives while the child is taking your next
-message, stopping the group or its parent turn asks the report, its
-helpers and its background commands to stop. Even after the parent has
-read or received the result, stopping the turn that gave the assignment
-stops a running report and any follow-up from it. Stopping the parent
-thread, stopping the child thread and **Stop all** also keep the report
-from starting work again. If you stop the report in the child before
-the parent gets the result, the result can still reach the parent
-and the other children keep working. The result stays in the record.
-The child can still ask for permission on your message or
-a later assignment. Messages queued behind yours keep their places.
-
-Queued messages, event waits and reports from nested groups go through
-the usual project, folder, access, harness and Model checks as they come due.
-This includes read-only delegates and work in a project copy. If a child
-passes work on while handling a desktop reply, its delegates and their
-report stay with the assignment even after the reply ends. If a turn
-is interrupted while paused, it stays **Interrupted**. Pending messages,
-events and answers from the desktop still wait for Resume. Stop drops
-the queued messages, holds the waits and withdraws open questions.
-
-An event wait stays with the assignment that set it, even when the
-child set it while following up on an answer. An event still pending
-when you pause the group waits for Resume, even if the task finished.
-Lever checks the project of the task that set the wait, even if a later
-task on the same child was interrupted.
-
-The pause leaves later work you give the child alone. You can answer
-requests and provide private input in your next turn even while a command
-from the finished assignment keeps running. Your questions and reminders
-also stay separate while the child waits for a report from its delegates.
-
-After a restart, Lever picks up your reply to the assignment’s desktop
-question when the harness is ready, even if you never paused the group.
-Messages ahead of the reply keep their place. Lever also picks up
-messages you queued while the group was paused. It checks the original
-assignment before sending a reply or starting a turn for an event. A message
-the harness might have taken stays uncertain.
-
-If the harness or Model is unavailable after Resume, the child keeps the
-message or pending event and releases the finished task’s project place. Lever
-checks the original assignment when the work can start, even if the child
-has since taken another task or you chose access after a restart.
-A message that needs your attention stays queued in the child. If the
-folder changed, check it before sending another message or setting a
-new wait.
-
-Private input submitted before Pause and still waiting for delivery
-gets the same checks in a new turn after Resume. If the original turn is
-still running, the input waits for it to finish. Lever checks the original
-assignment even if it finished or was interrupted. Stop cancels input
-still waiting for delivery. An assignment that no longer qualifies can
-fail without sending its brief.
-
-A restart keeps the pause. A response to a request that ended cannot
-restart the assignment. Resume allows eligible work to start and leaves
-interrupted work and held results for [recovery](#recover-tasks).
-Only an explicit **Send again** can repeat an eligible uncertain prompt.
-
-A build that cannot enforce a saved pause must never open that queue.
-Group pauses stay in [the database for this build](#which-databases-lever-opens).
-The first start opens an empty database. Earlier threads, projects, copies
-and waits stay in their old database. Work folders stay on disk. Before
-switching builds, check unresolved sends and pending Provider key removals.
-
 #### `stop-group`
 
 Choose **Stop group** beside the assignments in the drawer, or run
@@ -11524,14 +11369,14 @@ as the work ends. The parent, sibling groups, independent threads and
 later turns on completed assignments keep going.
 The person can still open every saved answer. If only independent threads
 are working, **Return pending** means Stop can still cancel the report
-without interrupting them.
+without interrupting them. A harness that has the prompt can continue
+until it acts on Stop. You can give new work later.
 
 A follow-up waits for the assignment to settle, including any helper that
 continues after the assigned turn. The first group Stop sets the queue
 boundary. A person's group Stop drops messages already queued behind
 unfinished attached assignments. The parent's cancellation keeps those
-messages, even if the person repeats the same group Stop. This includes
-messages and desktop answers that were waiting for Resume. Messages queued
+messages, even if the person repeats the same group Stop. Messages queued
 after either Stop keep their place through a restart. A direct [Stop](#stop)
 on a child still clears its queue.
 
@@ -11544,6 +11389,21 @@ restarting the stopped assignment. If a reply has ended with a command
 still running or a permission unanswered, stopping the group or the
 parent turn reaches that work and leaves your later turn and its
 queued messages alone.
+
+An assignment keeps the questions, event waits and reports it started,
+including those from a reply to a desktop question. Even if the parent
+has read the result, Stop on the assigning turn still reaches a running
+report and its helpers. Stopping only that report in the child can still
+let the assignment's saved result reach the parent.
+
+A private input request keeps its recipient and expiry even if the
+harness goes idle. Interruption withdraws unanswered private requests.
+Stop cancels input still waiting for delivery. At restart, Lever checks
+the original assignment, project, folder and current access before
+sending a queued reply or starting a turn for an event. A later task on
+the same child cannot take that input. A response to a closed request
+cannot restart the work. Only an explicit **Send again** can repeat an
+eligible uncertain prompt during [recovery](#recover-tasks).
 
 Repeating Stop is safe. Repeating the original assignment request returns
 the same receipt. A late confirmation or restart cannot launch it again.
@@ -11706,10 +11566,9 @@ With a `turn`, Stop reaches active attached tasks assigned on that turn, even if
 the parent has moved on. It also reaches a child whose task from that turn ended
 early while work given under it goes on or [waits to start](#starting-after-other-tasks).
 That child and all attached work under it stop. Stopping the current turn suppresses all
-pending returns to the parent. An older group outside that Stop keeps
-its pause, including the work its children gave out. Tasks waiting for
-a project place, another task or a paired machine keep their place.
-Resume can release this work while the report stays suppressed.
+pending returns to the parent. Work already running in an older group
+outside that Stop continues. Lever withdraws starts still waiting for
+a project place, another task or first contact with a paired machine.
 Stopping the turn that gave the work also stops input held for that
 assignment, including desktop questions and queued replies. A delayed Stop for an older turn can
 still withdraw its requests, stop its native subagents, suppress
@@ -12598,6 +12457,14 @@ schema's text, as in `lever-v1-0a1b2c3d.sqlite`. Lever opens the one with its
 own version and fingerprint. It makes that one when it is missing or empty. If
 SQLite cannot read it, Lever does not start and leaves the file's contents as
 they are.
+
+**Version 81 starts with an empty database.** Earlier builds could hold
+a group at the person's request. Opening that queue could start work the
+person had put on hold. Threads, projects, schedules, access choices
+and outstanding work stay in the earlier database. Lever leaves it
+untouched. Check unresolved sends and pending Provider key removals
+with the earlier build before switching. Project folders, copies and
+harness session files remain on disk.
 
 The schema without delegate schedules has a new fingerprint at version
 80. The first start opens an empty database. Earlier threads, projects,

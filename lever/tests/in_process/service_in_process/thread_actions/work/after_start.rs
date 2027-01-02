@@ -3,7 +3,7 @@ use super::asking::{
 };
 use super::copies::{copying, project, working};
 use super::groups::open_on;
-use super::starts::fail_folder_check;
+use super::starts::{DELAY, fail_folder_check};
 use super::*;
 
 const SURE: &str = "The person, the parent and its other children may be changing the same folder";
@@ -229,9 +229,8 @@ fn work_that_edited_in_an_earlier_turn_of_its_copy_has_nothing_to_compare_later(
 
 #[test]
 fn a_brief_that_never_reached_its_copy_counts_as_unsent_and_starts_again() {
-    let pause = Duration::from_secs(600);
     let mut working = working(project(FULL));
-    working.pair.service.set_start_again_after(pause);
+    working.pair.service.set_start_again_after(DELAY);
     let parent = working.parent.clone();
     let reply = working.passes_on(&parent, "first", &copying(&json!({})));
     let child = accepted(&reply);
@@ -243,7 +242,7 @@ fn a_brief_that_never_reached_its_copy_counts_as_unsent_and_starts_again() {
     let sent = "SELECT count(started_from)||'' FROM turns WHERE thread_id=?1";
     assert_eq!(working.text(sent, &child), "0");
     std::fs::write(working.pair.project.join("text"), "changed meanwhile").unwrap();
-    working.pair.service.start_again_after(pause * 4, &mut working.pair.log);
+    working.pair.service.start_again_after(DELAY * 4, &mut working.pair.log);
     working.pair.harness.take_calls();
     assert!(working.open(1, FULL).is_some());
     assert_eq!(working.text(sent, &child), "1");

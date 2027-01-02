@@ -1,17 +1,17 @@
 use super::*;
 
 #[test]
-fn group_pause_keeps_a_helpers_permission_beside_a_later_access_choice() {
+fn a_helpers_permission_survives_a_later_access_choice() {
     helper_with_access_choice(true, false);
 }
 
 #[test]
-fn group_pause_keeps_a_helpers_permission_that_arrives_while_choosing_access() {
+fn a_helpers_permission_can_arrive_while_choosing_access() {
     helper_with_access_choice(false, false);
 }
 
 #[test]
-fn group_pause_keeps_a_helpers_permission_beside_an_access_choice_during_a_report() {
+fn a_helpers_permission_and_access_choice_survive_a_report() {
     helper_with_access_choice(true, true);
 }
 
@@ -76,25 +76,7 @@ fn helper_with_access_choice(earlier: bool, report: bool) {
         assert_eq!(plan.working.turn_state(&middle, 3), "working");
         assert_eq!(plan.working.pair.count("requests WHERE state='waiting'"), 2);
     }
-    change(&mut plan, "pause-group");
-    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "refused");
-    if !report {
-        let project = clear_project(&plan);
-        assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
-        restore_project(&plan, &project);
-        for mode in ["unknown", FULL] {
-            let pair = &mut plan.working.pair;
-            pair.harness.set_session_mode(&middle, mode);
-            pair.service.on_harness_readable(&mut pair.log);
-            if mode == "unknown" {
-                assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
-            }
-        }
-    }
-    assert_eq!(plan.working.pair.count("requests WHERE state='waiting'"), 2);
-    change(&mut plan, "resume-group");
-    assert_eq!(approvals(&plan), 0);
-    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
+    approve_once(&mut plan, &answer);
     assert_eq!(person(&mut plan.working.pair, &choose)["reply"], "ok");
     assert_eq!(approvals(&plan), 1);
     if report {
@@ -109,26 +91,27 @@ fn helper_with_access_choice(earlier: bool, report: bool) {
 }
 
 #[test]
-fn group_pause_keeps_a_restored_access_choice_after_its_helper_is_interrupted() {
+fn a_restored_access_choice_survives_an_interrupted_helper() {
     for stop in [false, true] {
-        let (mut plan, middle, _, choose) = helper_and_choice(true);
-        change(&mut plan, "pause-group");
+        let (plan, middle, answer, choose) = helper_and_choice(true);
         let mut plan = plan.restart(|store, harness, fulcrum, dir, log| {
             serve_fleet(HarnessKind::ClaudeCode, store, harness, fulcrum, dir, log)
         });
         assert_eq!(plan.working.pair.count("requests WHERE state='waiting'"), 1);
-        assert_eq!(person(&mut plan.working.pair, &choose)["code"], "refused");
+        assert_eq!(person(&mut plan.working.pair, &answer)["code"], "no-request");
+        assert_eq!(approvals(&plan), 0);
+        assert_eq!(follow_up_prompts(&plan, &middle), 0);
         if stop {
-            change(&mut plan, "stop-group");
+            stop_group_ok(&mut plan);
             plan.rest();
-            assert_eq!(plan.working.pair.count("requests WHERE state='waiting'"), 0);
+            assert_eq!(
+                plan.working
+                    .pair
+                    .count("requests WHERE state='waiting' AND kind='choose-access'"),
+                1
+            );
             assert_eq!(follow_up_prompts(&plan, &middle), 0);
-            continue;
         }
-        let project = clear_project(&plan);
-        assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
-        restore_project(&plan, &project);
-        change(&mut plan, "resume-group");
         assert_eq!(person(&mut plan.working.pair, &choose)["reply"], "ok");
         open_on(&mut plan.working, &middle, &middle, "ask-first", MODEL);
         assert!(plan.working.prompt_in(&middle, 2).is_some());
@@ -137,20 +120,20 @@ fn group_pause_keeps_a_restored_access_choice_after_its_helper_is_interrupted() 
 }
 
 #[test]
-fn group_pause_keeps_a_reports_question_during_an_access_choice() {
+fn a_report_can_ask_a_question_during_an_access_choice() {
     for mode in [FULL, "ask-first"] {
         report_request(mode, "question");
     }
 }
 
 #[test]
-fn group_pause_keeps_a_reports_permission_during_an_access_choice() {
+fn a_report_can_ask_for_permission_during_an_access_choice() {
     for mode in ["ask-first", FULL] {
         report_request(mode, "command");
     }
 }
 
-fn paused_report(mode: &str) -> (Plan, String, Value) {
+fn report_with_pending_choice(mode: &str) -> (Plan, String, Value) {
     let (mut plan, middle, choose) = waiting_for_access();
     let pair = &mut plan.working.pair;
     pair.harness.set_session_mode(&middle, mode);
@@ -170,14 +153,13 @@ fn paused_report(mode: &str) -> (Plan, String, Value) {
             .text("SELECT mode FROM turns WHERE thread_id=?1 AND turn_number=3", &middle),
         mode
     );
-    change(&mut plan, "pause-group");
     (plan, middle, choose)
 }
 
 #[test]
-fn group_pause_keeps_a_helpers_request_after_a_report_ends_beside_an_access_choice() {
+fn a_helpers_request_survives_a_report_ending_beside_an_access_choice() {
     for mode in [FULL, "ask-first"] {
-        let (mut plan, middle, choose) = paused_report(mode);
+        let (mut plan, middle, choose) = report_with_pending_choice(mode);
         let pair = &mut plan.working.pair;
         pair.harness.allow_prompts_during_subagent_requests();
         let helper = ask_from_task_helper(&mut pair.service, &pair.harness, &mut pair.log, &middle);
@@ -194,10 +176,7 @@ fn group_pause_keeps_a_helpers_request_after_a_report_ends_beside_an_access_choi
                 .count("requests WHERE state='waiting' AND turn_number=3"),
             1
         );
-        assert_eq!(person(&mut plan.working.pair, &answer)["code"], "refused");
-        change(&mut plan, "resume-group");
-        assert_eq!(approvals(&plan), 0);
-        assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
+        approve_once(&mut plan, &answer);
         assert_eq!(person(&mut plan.working.pair, &choose)["reply"], "ok");
         assert_eq!(approvals(&plan), 1);
         assert!(plan.working.prompt_in(&middle, 2).is_some());
@@ -206,7 +185,7 @@ fn group_pause_keeps_a_helpers_request_after_a_report_ends_beside_an_access_choi
 }
 
 fn report_request(mode: &str, kind: &str) {
-    let (mut plan, middle, choose) = paused_report(mode);
+    let (mut plan, middle, choose) = report_with_pending_choice(mode);
     let mut event = permission(&middle, 91);
     if let HarnessEvent::PermissionRequested { kind: request, .. } = &mut event {
         *request = Some(kind.into());
@@ -221,21 +200,8 @@ fn report_request(mode: &str, kind: &str) {
         .unwrap();
     assert_eq!(request.message["turn"], 3);
     let answer = json!({"op":"answer","thread":middle,"request":request.message["request"],"answer":"once"});
-    assert_eq!(person(pair, &answer)["code"], "refused");
     assert_eq!(pair.count("requests WHERE state='waiting'"), 2);
-    pair.harness
-        .set_session_mode(&middle, if mode == FULL { "ask-first" } else { FULL });
-    pair.service.on_harness_readable(&mut pair.log);
-    assert_eq!(pair.count("requests WHERE state='waiting'"), 2);
-    let denied = control(&mut plan, "resume-group");
-    assert_eq!(denied["code"], "refused", "{denied}");
-    let pair = &mut plan.working.pair;
-    pair.harness.set_session_mode(&middle, mode);
-    pair.service.on_harness_readable(&mut pair.log);
-    change(&mut plan, "resume-group");
-    assert_eq!(approvals(&plan), 0);
-    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
-    assert_eq!(approvals(&plan), 1);
+    approve_once(&mut plan, &answer);
     assert_eq!(person(&mut plan.working.pair, &choose)["reply"], "ok");
     plan.working.pair.harness.push_event(HarnessEvent::OwnTurnFinished {
         thread_id: middle.clone(),
@@ -251,7 +217,7 @@ fn report_request(mode: &str, kind: &str) {
 }
 
 #[test]
-fn group_pause_keeps_a_narrower_helpers_permission_after_access_was_widened() {
+fn a_narrower_helpers_permission_survives_wider_access() {
     let (mut plan, middle, _) = nested_group_on(HarnessKind::ClaudeCode);
     plan.working.finishes(&middle, 1);
     plan.working.pair.harness.allow_prompts_during_subagent_requests();
@@ -288,10 +254,5 @@ fn group_pause_keeps_a_narrower_helpers_permission_after_access_was_widened() {
     pair.service.on_harness_readable(&mut pair.log);
     assert_eq!(pair.count("requests WHERE state='waiting'"), 2);
     let answer = json!({"op":"answer","thread":middle,"request":helper,"answer":"once"});
-    change(&mut plan, "pause-group");
-    assert_eq!(person(&mut plan.working.pair, &answer)["code"], "refused");
-    change(&mut plan, "resume-group");
-    assert_eq!(approvals(&plan), 0);
-    assert_eq!(person(&mut plan.working.pair, &answer)["reply"], "ok");
-    assert_eq!(approvals(&plan), 1);
+    approve_once(&mut plan, &answer);
 }

@@ -1697,34 +1697,20 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     assert!(listed.out.contains("Checking recovery"), "{listed:?}");
     assert_eq!(listed.out.contains("Return pending"), independent, "{listed:?}");
     assert!(!listed.out.contains("Private"));
-    assert_eq!(
-        listed.out.contains("crowbar-agent pause-group parent group"),
-        !independent
+    assert!(
+        listed.out.contains("crowbar-agent stop-group parent group"),
+        "{listed:?}"
     );
+    assert!(listed.out.contains("attached work in this group"), "{listed:?}");
+    assert!(listed.out.contains("Independent threads keep working"), "{listed:?}");
     let group = command[0] == "stop-group";
     if group && !independent {
-        let paused = lab.run(&["pause-group", "parent", "group"], "");
-        assert_eq!(paused.status, 0, "{paused:?}");
-        assert!(paused.err.contains("New starts paused for group group"), "{paused:?}");
-        let tasks = lab.run(&["tasks", "parent"], "");
-        for label in [
-            "New starts paused",
-            "This turn can’t pause",
-            "crowbar-agent resume-group parent group",
-            "crowbar-agent stop-group parent group",
-        ] {
-            assert!(tasks.out.contains(label), "{tasks:?}");
+        for op in ["pause-group", "resume-group"] {
+            assert!(!listed.out.contains(op), "{listed:?}");
+            let rejected = lab.run(&[op, "parent", "group"], "");
+            assert_eq!(rejected.status, 2, "{rejected:?}");
+            assert!(client.child.try_wait().unwrap().is_none());
         }
-        assert!(!tasks.out.contains("pause-group parent group"));
-        assert!(client.child.try_wait().unwrap().is_none());
-        let resumed = lab.run(&["resume-group", "parent", "group"], "");
-        assert_eq!(resumed.status, 0, "{resumed:?}");
-        assert!(resumed.err.contains("Resumed group group"), "{resumed:?}");
-        let after = lab.run(&["tasks", "parent"], "");
-        assert!(
-            after.out.contains("working") && after.out.contains("pause-group parent group"),
-            "{after:?}"
-        );
     }
     if group {
         let missing = lab.run(&["stop-group", "parent", "check"], "");
@@ -2900,7 +2886,6 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     }
     let recovery = blocks.iter().find(|v| v["op"] == "recover-tasks").unwrap().clone();
     let stop_group = blocks.iter().find(|v| v["op"] == "stop-group").unwrap().clone();
-    let activity = ["pause-group", "resume-group"].map(|op| blocks.iter().find(|v| v["op"] == op).unwrap().clone());
     let stop_command = blocks.iter().find(|v| v["op"] == "stop-command").unwrap().clone();
     let stop_subagent = blocks.iter().find(|v| v["op"] == "stop-subagent").unwrap().clone();
     let steer_subagent = blocks.iter().find(|v| v["op"] == "steer-subagent").unwrap().clone();
@@ -3008,7 +2993,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..50 {
+        for turn_case in 0..48 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -3220,10 +3205,6 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (47, "inspect-activity") => {
                     assert_eq!(req, query_activity);
                     write_framed(&mut stream, &machine_activity);
-                }
-                (48, "pause-group") | (49, "resume-group") => {
-                    assert_eq!(req, activity[turn_case - 48]);
-                    write_framed(&mut stream, &reply_ok);
                 }
                 (42 | 43, "projects") => {
                     assert_eq!(req, json!({"op":"projects"}));
@@ -3759,10 +3740,6 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let activity = lab.run(&["activity"], "");
     assert_eq!(activity.status, 0, "{activity:?}");
     assert_eq!(activity.out, "No threads yet. Send a message to start one.\n");
-    for op in ["pause-group", "resume-group"] {
-        let activity = lab.run(&[op, "t-01a2b3c4d5e6", "group-a"], "");
-        assert_eq!(activity.status, 0, "{activity:?}");
-    }
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

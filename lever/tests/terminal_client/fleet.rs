@@ -145,10 +145,14 @@ fn tasks_and_stop_group_explain_which_handoff_contacts_the_person_can_make() {
                     "thread":"reader","handoff":true,"state":state,"unconfirmed":true}
             })
         };
+        let mut manual = task("edit", "draft", "working");
+        manual["fleet"]["handoff"] = json!(false);
+        manual["fleet"]["unconfirmed"] = json!(false);
+        manual["fleet"]["child"] = json!({"thread":"editor","turn":1});
         write_framed(
             &mut peer,
             &json!({"reply":"tasks","thread":"book","tasks":[
-                task("read","proof","stopping"), task("check","review","unsent")
+                task("read","proof","stopping"), task("check","review","unsent"), manual
             ]}),
         );
         drop(peer);
@@ -159,6 +163,15 @@ fn tasks_and_stop_group_explain_which_handoff_contacts_the_person_can_make() {
             "{shown}"
         );
         if !stop {
+            for (group, advice) in [
+                ("proof", "Keep handoffs open"),
+                ("draft", "Use fleet sync for each paired task"),
+            ] {
+                let command = format!("crowbar-agent stop-group book {group}");
+                let (before, _) = shown.split_once(&command).unwrap();
+                let scope = before.trim_end().lines().next_back().unwrap();
+                assert!(scope.contains(advice) && scope.contains("request Stop"), "{shown}");
+            }
             assert!(
                 shown.contains("If the brief never arrived, fleet sync can send it."),
                 "{shown}"

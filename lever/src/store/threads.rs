@@ -8,13 +8,13 @@ mod discussion;
 mod fleet;
 mod forks;
 mod goal_notes;
+mod inputs;
 mod instructions;
 mod launches;
 mod links;
 mod order;
 mod ownership;
 mod paired;
-mod pause;
 mod project_queue;
 mod projects;
 mod recovery;
@@ -27,7 +27,7 @@ mod usage;
 
 pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
-pub(super) use branches::{assignment_continuations, paused_groups, suppressed_groups_to_stop};
+pub(super) use branches::{suppressed_groups_to_stop, tasks_waiting_for_delegates};
 pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
 pub(crate) use fleet::{IncomingAssignment, IncomingResult, OutgoingTask};
@@ -405,37 +405,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         SELECT 1 FROM suppressed_groups_to_stop s WHERE s.id=g.id AND s.by_person
                     ) ELSE 0 END AS group_work_pending,
                     CASE WHEN t.ended_at IS NOT NULL THEN t.state END AS copy_end,
-                    (SELECT value FROM meta WHERE key='task_role:'||t.id) AS task_role,
-                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_revision:'||g.id) AS pause_revision,
-                    (SELECT inherited FROM paused_groups WHERE id=g.id) AS inherited_pause,
-                    EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id AND f.contact>0) AS external_work,
-                    EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND asking) AS desktop_ask,
-                    EXISTS (SELECT 1 FROM assignment_inputs WHERE task=t.id AND running) AS desktop_running,
-                    EXISTS (SELECT 1 FROM live_assignment_inputs WHERE task=t.id) AS input_work,
-                    EXISTS (SELECT 1 FROM acts a JOIN turns c ON c.thread_id=a.thread_id AND c.turn_number=a.turn_number
-                        WHERE a.thread_id=t.child_thread AND a.turn_number>=t.child_turn
-                            AND (t.ended_at IS NULL OR c.id IN (SELECT turn FROM task_input_turns WHERE task=t.id))
-                            AND (a.state='background' OR c.state='working' AND a.state='working')
-                            AND NOT EXISTS (SELECT 1 FROM pending_requests q WHERE q.thread_id=t.child_thread AND q.act_id=a.id)
-                        UNION ALL
-                        SELECT 1 FROM subagents s JOIN subagent_acts a ON a.subagent_id=s.id
-                        WHERE s.thread_id=t.child_thread AND s.turn_number>=t.child_turn
-                            AND (t.ended_at IS NULL OR EXISTS (SELECT 1 FROM assignment_inputs i
-                                 WHERE i.task=t.id AND i.turn_number=s.turn_number))
-                            AND (a.state='background' OR s.state='working' AND a.state='working')
-                            AND NOT EXISTS (SELECT 1 FROM pending_requests q WHERE q.thread_id=t.child_thread AND q.act_id=a.id)
-                    ) AS finishing,
-                    EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number>=t.child_turn
-                            AND (t.ended_at IS NULL OR c.id IN (SELECT turn FROM task_input_turns WHERE task=t.id))
-                            AND c.state='working' AND (c.prompted OR c.started_from IS NOT NULL OR c.origin='harness')
-                            AND NOT EXISTS (SELECT 1 FROM waiting_decisions q WHERE q.blocking AND q.thread_id=c.thread_id
-                                AND q.turn_number=c.turn_number AND q.subagent_id IS NULL))
-                        OR EXISTS (SELECT 1 FROM subagents s WHERE s.thread_id=t.child_thread
-                            AND s.turn_number>=t.child_turn AND s.state='working'
-                            AND (t.ended_at IS NULL OR EXISTS (SELECT 1 FROM assignment_inputs i
-                                 WHERE i.task=t.id AND i.turn_number=s.turn_number))
-                            AND NOT EXISTS (SELECT 1 FROM waiting_decisions q WHERE q.blocking AND q.thread_id=s.thread_id
-                                AND q.subagent_id=s.id)) AS in_flight";
+                    (SELECT value FROM meta WHERE key='task_role:'||t.id) AS task_role";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -652,11 +622,6 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         group_stopped,
         group_work_pending: r.get("group_work_pending")?,
         stopping,
-        pause: pause::summary(
-            r,
-            !independent && (ended.is_none() || r.get("input_work")?),
-            r.get("waiting_for_person")?,
-        )?,
         return_pending,
         report: r.get::<_, String>("report")?.into(),
         overlaps: overlaps(r.get("overlaps")?, &folder).map_err(|error| {
@@ -879,9 +844,7 @@ impl Store {
             }
             self.release_goal_branch(thread)?;
             self.forget_these_waiting_modes(thread, over)?;
-            let mut assignments = self.assignments_for_child(thread, false)?;
-            assignments.extend(self.release_inherited_pause(thread)?);
-            Ok(assignments)
+            self.assignments_for_child(thread, false)
         })
     }
 
@@ -1047,15 +1010,14 @@ impl Store {
                 "{THREAD_ROOT} {ATTACHED_BRANCH}
                  UPDATE task_groups SET delivery='suppressed',
                    report_only_stop=CASE WHEN parent_thread=?1 AND parent_turn<>?2 AND ?3 IS NULL
-                       AND (report_only_stop OR delivery<>'suppressed' AND (
-                            EXISTS (SELECT 1 FROM tasks t WHERE t.group_id=task_groups.id AND t.child_thread IS NOT NULL)
-                            OR id IN (SELECT id FROM paused_groups)
-                            OR EXISTS (SELECT 1 FROM meta WHERE key='pause_revision:'||task_groups.id)))
+                       AND (report_only_stop OR delivery<>'suppressed' AND EXISTS (
+                            SELECT 1 FROM tasks t WHERE t.group_id=task_groups.id
+                              AND (t.child_thread IS NOT NULL OR EXISTS (
+                                   SELECT 1 FROM fleet_outbox f WHERE f.task=t.id AND f.contact>0 AND t.ended_at IS NULL))))
                        AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=task_groups.within_task
                            AND t.child_thread=?1 AND t.ended_at IS NULL AND t.child_turn<=?2)
                      THEN 1 ELSE 0 END
-                 WHERE ((delivery IN ('collecting','ready','held') OR report_only_stop
-                        OR delivery='suppressed' AND id IN (SELECT id FROM paused_groups))
+                 WHERE ((delivery IN ('collecting','ready','held') OR report_only_stop)
                    AND (?1 IS NULL OR (parent_thread=?1 AND ?3 IS NULL) OR id IN (SELECT id FROM turn_groups)
                     OR parent_thread IN (SELECT child FROM branch)))
                    OR id IN (SELECT id FROM stopping_groups)
@@ -1159,9 +1121,7 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS}
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                 WHERE t.child_thread=?1 AND (NOT ?2 OR t.ended_at IS NULL OR
-                   (t.group_id IN (SELECT id FROM paused_groups) AND t.id IN
-                      (SELECT task FROM assignment_inputs WHERE thread_id=?1)))
+                 WHERE t.child_thread=?1 AND (NOT ?2 OR t.ended_at IS NULL)
                     OR t.group_id IN (
                         SELECT m.group_id FROM tasks m JOIN suppressed_groups_to_refresh o ON o.id=m.group_id
                         WHERE m.child_thread=?1)
@@ -1211,7 +1171,6 @@ impl Store {
                 "SELECT g.seq,{TASK_COLUMNS}
                  FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
                        UNION SELECT ?3 WHERE ?3 IS NOT NULL
-                       UNION SELECT id FROM paused_groups
                        UNION SELECT id FROM suppressed_groups_to_stop WHERE by_person AND parent_thread=?1 AND parent_turn<?2
                        UNION SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery='ready'
                        UNION SELECT id FROM (SELECT id FROM task_groups

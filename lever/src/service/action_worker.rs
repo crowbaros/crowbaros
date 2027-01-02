@@ -351,27 +351,6 @@ impl PendingActions {
         true
     }
 
-    pub(super) fn set_copy_creation_paused(&mut self, child: &str, turn: u64, paused: bool) {
-        let retry = (!paused).then(|| Instant::now() + crowbar_protocol::describe::ACTION_WAIT);
-        for work in &mut self.waiting_copies {
-            if work.thread == child
-                && work.turn == turn
-                && let CopyStep::Create(deadline) = &mut work.step
-                && (paused || matches!(work.progress, CopyProgress::Finished { .. }))
-            {
-                *deadline = retry;
-            }
-        }
-        for entry in self.active.values_mut() {
-            if entry.thread_id == child
-                && entry.turn == Some(turn)
-                && let ActionTarget::Copy(CopyStep::Create(deadline)) = &mut entry.target
-            {
-                *deadline = retry;
-            }
-        }
-    }
-
     pub(super) fn delay_copy_creation(&mut self, until: Instant) {
         self.create_after = Some(until);
     }

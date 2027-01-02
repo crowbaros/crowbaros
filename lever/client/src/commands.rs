@@ -19,7 +19,7 @@ use crowbar_protocol::lever::{
     Assignment, BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend,
     CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,
     DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, FleetTaskView,
-    GenerateImageRequest, GroupAction, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
+    GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
     InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
     RecoverTasks, RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap,
     TaskParent, TaskSummary, ThreadState, ThreadSummary, WindowsClosing, task_start_status,
@@ -1268,14 +1268,8 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             } else if (RecoveryAction::ReturnResults {}).request(thread, tasks).is_some() {
                 println!("  crowbar-agent recover {} --return {group}", plain(thread));
             }
-            if let Some(action) = TaskSummary::group_action(tasks) {
-                let command = match action {
-                    GroupAction::Pause => "pause-group",
-                    GroupAction::Resume => "resume-group",
-                };
-                println!("  crowbar-agent {command} {} {group}", plain(thread));
-            }
             if !tasks.iter().any(|task| task.group_stopped) && tasks.iter().any(TaskSummary::can_stop_group) {
+                println!("  {}", TaskSummary::group_stop_help(tasks));
                 println!("  crowbar-agent stop-group {} {group}", plain(thread));
             }
         }
@@ -1976,22 +1970,6 @@ fn paired_stop_threads(lever: &mut Connection, thread: &str, group: Option<&str>
         };
         before = Some(cursor);
     }
-}
-
-pub(crate) fn group_activity(lever: &mut Connection, thread: &str, group: &str, action: GroupAction) -> Result<Ended> {
-    let reply = lever.request(&action.request(thread.into(), group.into()))?;
-    if refused(&reply).is_some() || !matches!(reply, Reply::Ok) {
-        return Ok(Ended::Failed);
-    }
-    let group = plain(group);
-    match action {
-        GroupAction::Pause => eprintln!("New starts paused for group {group}. Work already in progress may finish."),
-        GroupAction::Resume => {
-            eprintln!("Resumed group {group}. Requests and interrupted work still need your decision.");
-        }
-    }
-    eprintln!("Run crowbar-agent tasks {} to check the group.", plain(thread));
-    Ok(Ended::Done)
 }
 
 /// `crowbar-agent --stop ID`: stop a working turn in a thread.

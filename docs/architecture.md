@@ -3623,18 +3623,10 @@ Apply these rules at each step of a
   Signal only verified members.
   Stop the whole group only when every member falls within the scope
   the person chose.
-- **Pause before the next start.** A running operation can finish.
-  Before releasing held work, check the original assignment, pause
-  revision, access and destination again. Stop wins over a pending
-  release. Save promotion and the release of inherited pauses in
-  one transaction. Check the current assignment to authorize promotion.
-  Release inherited pauses under every assignment of that thread,
-  including work it gave out before a continuation. For Pause, Resume
-  and promotion, use the task summaries from that transaction to update
-  pending copy creation, wake notices and publish the result. A nested
-  group with a pause of its own stays paused. Restore the retry deadline
-  for a busy creation only for the matching child and turn when its
-  pause ends.
+- **Promotion ends the parent's control.** Check the current assignment
+  before making a child independent. Include work it gave out before a
+  continuation when deciding which assignments still belong to the parent.
+  Refresh affected task summaries after the transaction commits.
 - **Apply only the reviewed changes.** Bind the protected ask to the
   assignment, owner, system copy, paths and digest of the comparison.
   Check them and current permission again before applying anything.
@@ -3682,9 +3674,8 @@ Apply these rules at each step of a
   to a desktop request or a wait, check the original recipient, claim
   and access at delivery. Record the task that asked the question in
   `queued_assignment:` when its reply is queued. Record the task that set
-  an event wait in `wait_source:` when the wait is created. A pause controls
-  delivery and never establishes ownership. The store resolves both links
-  through `assignment_messages` and `assignment_waits` for Pause, Stop,
+  an event wait in `wait_source:` when the wait is created. The store resolves
+  both links through `assignment_messages` and `assignment_waits` for Stop,
   startup and delivery. When the person stops a group, save each
   selected message ID in `stopping_queued:` in the same transaction.
   A marked message cannot start. At startup finish dropping those
@@ -4304,7 +4295,7 @@ from what [Lever supports today](../lever/README.md#delegate).
   approval and again in the transaction that saves the wait. Include
   the original assignment, turns that continue it and turns bound to
   its inputs. A person’s queued message and its reports can still set
-  reminders when Pause and Stop tie the message to interrupted work.
+  reminders when Stop ties the message to interrupted work.
   A verified report keeps the personal turn that started it, including
   a wait or the result of work the person gave out, even if the assignment
   has resumed. A callback can follow the last prompt for Stop without
@@ -4404,30 +4395,24 @@ from what [Lever supports today](../lever/README.md#delegate).
   unfinished replies separately from the single-line preview and mark
   any truncation. Leave questions and request details out of the report.
   A Stop that suppressed delivery or an existing claim closes recovery.
-- **Pause at a boundary Lever controls.** Save a [group pause](../lever/README.md#pause-group-and-resume-group)
-  with the parent and group ID. Follow attached assignments through their
-  nested groups until promotion. Keep the order, outstanding requests and
-  saved results. Hold new starts, retries, unsent messages, result reads
-  and automatic returns. Leave paused answers and progress out of a
-  handoff. A harness that already has the brief can finish its turn.
-  Show that limit even when another helper needs an answer. Resume checks
-  each request's own turn and the current session against the original
-  assignment. When a person must choose access, check live helpers against
-  the mode the harness confirms and the new prompt against the mode the
-  person chooses. A deferred private request can outlive an idle session
+- **Keep an input with the assignment that requested it.** Check the
+  asking turn, current session and original assignment. When a person
+  must choose access, check live helpers against the mode the harness
+  confirms and the new prompt against the mode the person chooses.
+  A deferred private request can outlive an idle session
   or a later turn. Check its saved recipient. Withdraw requests belonging
-  to an interrupted turn before offering recovery. Recheck the folders
-  together before releasing any request. Keep unsent messages, due waits
-  and submitted private input with the assignment when its turn ends.
+  to an interrupted turn before offering recovery. Keep unsent messages,
+  due waits and submitted private input with the assignment when its
+  turn ends.
   Use the saved queue and waits even when the harness is unavailable
   at restart. An ask that has reached Fulcrum stays with Fulcrum. Save the
   asking turn and its assignment when the question opens. On restart and
   on every retry, check its Stop and the current access of the thread
   and its parents. For an assignment, check the original project, the
-  folder and current delegation rules as for Resume. For a nested
-  assignment, check every attached owner even after the inner report
-  arrives. Recheck their folders together. Then read the question and
-  its owners again before contacting the helper. Retry if a read fails,
+  folder and current delegation rules. For a nested assignment, check
+  every attached owner even after the inner report arrives. Recheck
+  their folders together. Then read the question and its owners again
+  before contacting the helper. Retry if a read fails,
   a parent’s move is pending or a rule changes during the check. If
   authority has ended, withdraw only that question. Once the parent
   receives a report or reads the result with `task_result`, stopping
@@ -4437,9 +4422,7 @@ from what [Lever supports today](../lever/README.md#delegate).
   Exclude those questions from pending decisions and retry their
   removal after restart.
   Keep the answer or the operation's outcome with its task, even when
-  a nested report advances the assignment or the task ends before Pause.
-  Check the asking task even when a pause on a later assignment holds
-  the answer.
+  a nested report advances the assignment or the task ends.
   A person's group Stop withdraws the question and drops its queued answer.
   Use the assignment that owns each question, reply and event wait so a Stop
   on a reused child leaves the other groups' inputs alone. An Agent's
@@ -4478,9 +4461,9 @@ from what [Lever supports today](../lever/README.md#delegate).
   reports keeps its questions and schedules separate from the assignment.
   Hold the task's event waits even if they match after it finishes.
   Check the task that set the wait, even if a later assignment on
-  the same child was interrupted while paused.
-  Keep the link to the task when a held input becomes a turn. Another
-  Pause or Stop still reaches it before the prompt goes out. After dispatch,
+  the same child was interrupted.
+  Keep the link to the task when a held input becomes a turn. A
+  Stop still reaches it before the prompt goes out. After dispatch,
   report the running turn and keep its unanswered requests with the group
   even after that turn ends. Event waits set in that turn belong to the
   same task. Follow a harness report back to the turn it names, even
@@ -4495,17 +4478,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   Check each request against its own turn once the assignment ends.
   A command still running for the group leaves the person's next turn
   free to receive answers. Stop the group's remaining work by turn.
-  Remember personal messages held by a pause for the startup queue check.
-  Keep their ownership separate from the assignment that held them.
-  Recheck the assignment at dispatch for these turns, goal waits and
-  nested reports, even if the turn begins after Resume. Promotion discards
-  outstanding assignment checks. Neither a restart nor Resume answers a
-  request or repeats an uncertain prompt. Refuse Agent cancellation that
-  would end a pause. Save when stopping another turn suppresses only the
-  report. Nested work still inherits a pause through a suppressed report.
-  Keep queued and unsent work for Resume, even through a restart.
-  Carry a revision on both pause and release so
-  a late event cannot reverse the person's choice.
+  Recheck the assignment at dispatch for its inputs, goal waits and
+  nested reports. Promotion discards outstanding assignment checks.
+  A restart cannot answer a request or repeat an uncertain prompt.
+  Save when stopping another turn suppresses only the report.
 - **Stop one group by its ID and parent.** Save the [group Stop](../lever/README.md#stop-group),
   the scope on each unfinished attached assignment and suppression of
   the unsent report in one transaction. Promotion ends the parent's control

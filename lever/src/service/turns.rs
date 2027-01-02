@@ -44,7 +44,7 @@ pub(super) use system_copy::COPY_SAVE_FAILED;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TaskContext {
-    FollowUp(Option<u64>),
+    FollowUp(u64),
     Handoff(Option<u64>),
     Report(Option<u64>),
     Delegate,
@@ -277,28 +277,9 @@ impl WorkingTurn {
 
     pub(super) fn parked_assignment(&self) -> Option<u64> {
         match self.task_context {
-            Some(TaskContext::FollowUp(turn) | TaskContext::Report(turn) | TaskContext::Handoff(turn)) => turn,
+            Some(TaskContext::FollowUp(turn)) => Some(turn),
+            Some(TaskContext::Report(turn) | TaskContext::Handoff(turn)) => turn,
             _ => None,
-        }
-    }
-
-    pub(super) fn pause_prompt(&mut self, limited: bool) {
-        match &mut self.dispatch {
-            TurnDispatch::PromptInFlight { .. } => return,
-            TurnDispatch::HarnessStarted { waiting, .. } => {
-                if let Some(prompt) = waiting {
-                    prompt.pause_prompt(limited);
-                }
-                return;
-            }
-            TurnDispatch::CheckingFolder => self.dispatch = TurnDispatch::ReadyForFolderCheck,
-            _ => {}
-        }
-        if let Some(session) = self.system_copy.as_mut() {
-            session.invalidate();
-        }
-        if !limited && self.task_context.is_none() && self.delivery.is_none() {
-            self.task_context = Some(TaskContext::FollowUp(None));
         }
     }
 
@@ -1884,10 +1865,6 @@ impl TurnTracker {
 
     pub(super) fn comparing_turn(&self, thread: &str, turn: u64) -> bool {
         self.changes.has_turn(thread, turn)
-    }
-
-    pub(super) fn drain_pending(&self, thread: &str) -> bool {
-        self.drain_wanted.contains_key(thread) && !self.is_drain_stuck(thread)
     }
 
     pub(super) fn threads_wanting_drain(&self) -> hash_map::Iter<'_, String, Duration> {
@@ -4164,12 +4141,8 @@ impl Service {
         self.turns
             .working_turns()
             .filter_map(|(thread, active)| match active.dispatch {
-                TurnDispatch::WaitingForReport if self.recorded().assignment_paused(thread) == Ok(false) => {
-                    self.own_turn_wait(thread)
-                }
-                TurnDispatch::WaitingForAuthorization { .. }
-                    if self.recorded().assignment_paused(thread) == Ok(false) =>
-                {
+                TurnDispatch::WaitingForReport => self.own_turn_wait(thread),
+                TurnDispatch::WaitingForAuthorization { .. } => {
                     let wait = self.own_turn_wait(thread)?;
                     if wait.is_zero() {
                         active.delivery.as_ref()?.check.wait(self)
@@ -4235,7 +4208,7 @@ impl Service {
         tasks: Option<String>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        if self.starting_own_turn(thread_id) || self.recorded().assignment_paused(thread_id) != Ok(false) {
+        if self.starting_own_turn(thread_id) {
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForReport;
             }
@@ -4723,7 +4696,6 @@ impl Service {
                 }
                 _ => false,
             })
-            .filter(|(tid, _)| self.recorded().assignment_paused(tid) == Ok(false))
             .map(|(tid, _)| tid.clone())
             .collect();
         let mut broadcasts = Vec::new();
@@ -6176,7 +6148,7 @@ mod tests {
     }
 
     #[test]
-    fn group_pause_a_report_stop_holds_the_thread_only_if_it_covers_the_prompt() {
+    fn a_report_stop_holds_the_thread_only_if_it_covers_the_prompt() {
         for (current, stopped) in [(false, false), (true, false), (false, true)] {
             let dir = TempDir::new();
             let (mut service, _db) = stopped_launcher(&dir);

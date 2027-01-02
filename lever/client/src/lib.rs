@@ -159,9 +159,6 @@ pub fn run() -> ExitCode {
         Command::StopRunning { thread, act } => commands::stop_command(&mut lever, thread, act),
         Command::WithdrawTask { thread, task } => commands::withdraw_task(&mut lever, thread, task),
         Command::StopGroup { thread, group } => commands::stop(&mut lever, thread, Some(group)),
-        Command::GroupActivity { thread, group, action } => {
-            commands::group_activity(&mut lever, thread, group, *action)
-        }
         Command::Modes { instance } => commands::modes(&mut lever, instance.as_deref()),
         Command::Models { instance } => commands::models(&mut lever, instance.as_deref()),
         Command::Retry { thread, choice } => talk::retry(&mut lever, thread, choice),

@@ -34,10 +34,11 @@ def in_terminal(text, expected):
     return seen == expected.keys()
 
 
-def group_actions(text, parent, actions):
-    offered = [line.strip() for line in text.splitlines()
-               if line.strip().startswith(('crowbar-agent pause-group ', 'crowbar-agent resume-group '))]
-    expected = [f'crowbar-agent {action}-group {parent} {group}' for group, action in actions.items()]
+def group_actions(text, parent, groups):
+    commands = [line.split() for line in text.splitlines()]
+    offered = [words for words in commands
+               if len(words) >= 2 and words[0] == 'crowbar-agent' and words[1].endswith('-group')]
+    expected = [['crowbar-agent', 'stop-group', parent, group] for group in groups]
     return sorted(offered) == sorted(expected)
 
 
@@ -89,28 +90,20 @@ def exercise(stub, parent):
     sibling = other['task']
     session.wait('the sibling task starts', lambda: any(t['id'] == sibling and t['state'] == 'working' for t in tasks()))
     button = 'stop-group:' + group
-    session.wait('the selected group offers Stop', lambda: button in side.controls(session.agent_view()))
+    groups = {group, other['group']}
+    session.wait('both groups offer Stop', lambda: {'stop-group:' + g for g in groups}
+                 <= side.controls(session.agent_view()))
+    session.check('the terminal offers one Stop for each group',
+                  group_actions(stub.crowbar_agent('tasks ' + parent), parent, groups))
     drawer.frame(session, 'group-01-active', min_canvas=0.20)
-    active = outcomes(tasks())
-    for action, next_action, stage in [('pause', 'resume', '01a-paused'), ('resume', 'pause', '01b-resumed')]:
-        stub.click_control(f'{action}-group:{group}', click=session.click)
-        expected = {button, f'{next_action}-group:{group}', 'pause-group:' + other['group']}
-        session.wait(f'the selected group offers {next_action} while the sibling still offers Pause',
-                     lambda: expected <= side.controls(session.agent_view()))
-        listed = stub.crowbar_agent('tasks ' + parent)
-        session.check(f'{action} keeps both groups and the saved result',
-                      outcomes(tasks()) == active and in_drawer(session.agent_view(), parent, active))
-        session.check(f'the terminal offers {next_action} for the selected group',
-                      group_actions(listed, parent, {group: next_action, other['group']: 'pause'})
-                      and ('New starts paused' in listed) == (action == 'pause')
-                      and ('This turn can’t pause' in listed) == (action == 'pause'))
-        drawer.frame(session, 'group-' + stage, min_canvas=0.20)
     stub.click_control(button, click=session.click)
     stopped = {done['id']: (group, 'done', True, 'Independent answer'), live['id']: (group, 'stopped', True, None),
                sibling: (other['group'], 'working', False, None)}
     session.wait('only the selected group stops', lambda: outcomes(tasks()) == stopped)
     check_clients(stopped)
-    session.check('the stopped group no longer offers Stop', button not in side.controls(session.agent_view()))
+    session.check('only the sibling still offers Stop',
+                  button not in side.controls(session.agent_view())
+                  and group_actions(stub.crowbar_agent('tasks ' + parent), parent, {other['group']}))
     drawer.frame(session, 'group-02-stopped', min_canvas=0.20)
     side.fixture_file(stub, 'release-3', '')
     final = {**stopped, sibling: (other['group'], 'done', False, 'Finding 3')}

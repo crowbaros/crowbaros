@@ -806,11 +806,7 @@ impl Service {
         {
             return Err(denied(NOT_CONTINUED));
         }
-        if task.ended.is_none()
-            || record.assignment_paused(child).map_err(storage)?
-            || !self.free_for_assignment(child)
-            || record.return_waits_for_work(child)
-        {
+        if task.ended.is_none() || !self.free_for_assignment(child) || record.return_waits_for_work(child) {
             return Err(denied(BUSY));
         }
         Ok(task.access)

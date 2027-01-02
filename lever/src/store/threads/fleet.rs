@@ -109,7 +109,7 @@ impl Store {
                 "SELECT g.parent_thread,t.id,f.summary->'$.machine' AS machine,f.contact>0,t.stop_scope IS NOT NULL
                  FROM fleet_outbox f JOIN tasks t ON t.id=f.task JOIN task_groups g ON g.id=t.group_id
                  WHERE t.ended_at IS NULL AND NOT (f.summary->>'$.independent')
-                   AND (t.stop_scope IS NOT NULL OR g.delivery IN ('collecting','ready','held'))
+                   AND (t.stop_scope IS NOT NULL OR g.report_only_stop OR g.delivery IN ('collecting','ready','held'))
                  ORDER BY t.id",
             )
             .and_then(|mut query| {

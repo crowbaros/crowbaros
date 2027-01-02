@@ -14,8 +14,6 @@ struct HeldAccess {
     check_launch: bool,
     first: bool,
     handoff: bool,
-    #[serde(default)]
-    follow_up: bool,
     parked_assignment: Option<u64>,
     harness_command: Option<bool>,
     pending_move: Option<crate::service::turns::PendingMoveCommit>,
@@ -52,7 +50,6 @@ impl WorkingTurn {
             check_launch: self.launch.is_some(),
             first: self.launch.as_ref().is_some_and(|launch| launch.session.is_some()),
             handoff: self.is_handoff(),
-            follow_up: self.is_follow_up(),
             parked_assignment: self.parked_assignment(),
             harness_command: Some(self.harness_command),
             pending_move: self.move_commit.clone().filter(|pending| !pending.committed),
@@ -154,11 +151,14 @@ impl Service {
             active.desired_effort = held.effort;
             active.effort_required = held.effort_required.unwrap_or(active.desired_effort.is_some());
             active.desired_switches = held.switches;
-            let independent = (held.follow_up || held.parked_assignment.is_some())
-                && matches!(self.recorded().task_parent(&thread), Ok(Some(parent)) if parent.independent);
+            let assignment = held
+                .parked_assignment
+                .filter(|_| !matches!(self.recorded().task_parent(&thread), Ok(Some(parent)) if parent.independent));
             if held.handoff {
-                active.task_context = Some(TaskContext::Handoff(held.parked_assignment.filter(|_| !independent)));
+                active.task_context = Some(TaskContext::Handoff(assignment));
                 active.handoff_pending = !active.harness_command;
+            } else {
+                active.task_context = assignment.map(TaskContext::FollowUp);
             }
             if let Some(mut pending) = held.pending_move {
                 active.existing_session_id = if pending.shared_resume {
@@ -185,11 +185,6 @@ impl Service {
                     fingerprint: active.folder,
                     revision: self.project_revision(),
                 }));
-            }
-            if held.follow_up && !independent {
-                active.task_context = Some(TaskContext::FollowUp(held.parked_assignment));
-            } else if self.recheck_after_pause(&thread) {
-                active.pause_prompt(false);
             }
             active.user_images = message.images;
             active.user_documents = message.documents;

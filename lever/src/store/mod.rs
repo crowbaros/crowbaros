@@ -554,10 +554,6 @@ pub struct Store {
 }
 
 impl Store {
-    pub(crate) fn set_request_deferred(&self, id: &str, deferred: bool) {
-        self.conn.set_request_deferred(id, deferred);
-    }
-
     pub(crate) fn request_end_pending(&self, id: &str) {
         self.conn.request_end_pending(id, true);
     }

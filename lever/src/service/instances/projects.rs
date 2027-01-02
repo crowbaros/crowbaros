@@ -23,7 +23,7 @@ use crate::project::{
 use crate::store::{AssignedTurn, CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
     ClientRequest, CopyFolder, DirectoryIdentity, ErrorCode, PendingWork, ProjectCapabilityPolicy, ProjectCopy,
-    ProjectDelegation, RequestLink, SendDelegate, TaskChild,
+    ProjectDelegation, SendDelegate,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, RawFd};
@@ -359,16 +359,6 @@ pub(in super::super) struct DesktopCheck {
     pub(in super::super) completed: Vec<(AssignedTurn, FolderRules, ProjectResult)>,
 }
 
-pub(in super::super) struct GroupResume {
-    pub(in super::super) parent: String,
-    pub(in super::super) group: String,
-    pub(in super::super) revision: u64,
-    pub(in super::super) waiting: Vec<(TaskChild, String)>,
-    pub(in super::super) requests: BTreeSet<RequestLink>,
-    pub(in super::super) checked: Vec<(FolderRules, ProjectResult)>,
-    pub(in super::super) cancelled: bool,
-}
-
 pub(in super::super) struct RecoveryCheck {
     pub(in super::super) client: SendClient,
     pub(in super::super) request: Box<crowbar_protocol::lever::RecoverTasks>,
@@ -504,13 +494,6 @@ pub(in super::super) enum ProjectCheck {
         needs_checked_folder: bool,
     },
     DesktopQuestion(DesktopCheck),
-    ReleaseGroup(Box<GroupResume>),
-    ResumeGroup {
-        child: String,
-        turn: u64,
-        folders: FolderRules,
-        resume: Box<GroupResume>,
-    },
     Targets {
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
@@ -617,7 +600,7 @@ impl ProjectCheck {
             Self::Recover(check) => Some(&check.request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
-            Self::Prompt { child, .. } | Self::ResumeGroup { child, .. } => Some(child),
+            Self::Prompt { child, .. } => Some(child),
             Self::DesktopQuestion(check) => Some(&check.next.as_ref()?.0.child.thread),
             Self::Discussion { call, .. } => Some(&call.scope.sender.thread),
             Self::Steer { request, .. } => request.thread.as_deref(),
@@ -634,7 +617,6 @@ impl ProjectCheck {
             | Self::Destination { .. }
             | Self::Automatic { .. }
             | Self::ReportFolder { .. }
-            | Self::ReleaseGroup(_)
             | Self::DesktopQuestion(DesktopCheck { next: None, .. })
             | Self::Capture { .. }
             | Self::Catalog { .. }
@@ -659,7 +641,6 @@ impl ProjectCheck {
                 next: Some((_, folders)),
                 ..
             })
-            | Self::ResumeGroup { folders, .. }
             | Self::Discussion { folders, .. }
             | Self::Steer { folders, .. }
             | Self::SendDelegate { folders, .. }
@@ -1806,29 +1787,6 @@ impl Service {
         }
     }
 
-    pub(in crate::service) fn cancel_group_resume(&mut self, group: &str) {
-        for pending in &mut self.instances.projects {
-            if let Some((_, ProjectCheck::ResumeGroup { resume, .. } | ProjectCheck::ReleaseGroup(resume))) =
-                &mut pending.request
-            {
-                resume.cancelled |= resume.group == group;
-            }
-        }
-    }
-
-    pub(in crate::service) fn pause_start_checks(&mut self, task: &str, child_thread: Option<&str>) {
-        self.end_start_copies(|id| id == task);
-        for pending in &mut self.instances.projects {
-            pending.request.take_if(|(_, check)| match check {
-                ProjectCheck::StartTask(start) => start.task == task,
-                ProjectCheck::Prompt { child: thread, .. }
-                | ProjectCheck::Parent { thread, .. }
-                | ProjectCheck::LaunchPrompt { thread, .. } => Some(thread.as_str()) == child_thread,
-                _ => false,
-            });
-        }
-    }
-
     pub(in crate::service) fn forget_project_check(&mut self, peer: u64) {
         for job in &mut self.instances.projects {
             job.forget(peer);
@@ -1854,18 +1812,14 @@ impl Service {
             _ => {
                 let turn = match check {
                     ProjectCheck::Discussion { call, .. } => call.caller.turn,
-                    ProjectCheck::Prompt { turn, .. }
-                    | ProjectCheck::ResumeGroup { turn, .. }
-                    | ProjectCheck::Steer { turn, .. } => *turn,
+                    ProjectCheck::Prompt { turn, .. } | ProjectCheck::Steer { turn, .. } => *turn,
                     _ => return None,
                 };
                 let child = check.destination_thread()?;
                 let instance = self.limited_slot(child)?.0;
                 if let Some(parent) = self.recovery_parent_instance(child, turn) {
                     ids.insert(parent.into());
-                } else if !matches!(check, ProjectCheck::ResumeGroup { .. })
-                    && self.limited_verification(instance) != Some(crate::factory::LimitedVerification::Store)
-                {
+                } else if self.limited_verification(instance) != Some(crate::factory::LimitedVerification::Store) {
                     return None;
                 }
                 ids.insert(instance.into());
@@ -1972,7 +1926,6 @@ impl Service {
                 .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::LaunchPrompt { thread: child, .. }
             | ProjectCheck::Prompt { child, .. }
-            | ProjectCheck::ResumeGroup { child, .. }
             | ProjectCheck::Parent { thread: child, .. }
             | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
@@ -2177,10 +2130,6 @@ impl Service {
                 next: Some((_, FolderRules { cwd, .. })),
                 ..
             })
-            | ProjectCheck::ResumeGroup {
-                folders: FolderRules { cwd, .. },
-                ..
-            }
             | ProjectCheck::Discussion {
                 folders: FolderRules { cwd, .. },
                 ..
@@ -2194,38 +2143,22 @@ impl Service {
             },
             _ => None,
         };
-        let checked_folders: Option<Vec<_>> = match &check {
-            ProjectCheck::ReleaseGroup(resume) => Some(
-                resume
-                    .waiting
-                    .iter()
-                    .zip(&resume.checked)
-                    .map(|((child, _), (rules, result))| (child, rules, result))
-                    .collect(),
-            ),
-            ProjectCheck::DesktopQuestion(DesktopCheck {
-                next: None, completed, ..
-            }) => Some(
-                completed
-                    .iter()
-                    .map(|(owner, rules, result)| (&owner.child, rules, result))
-                    .collect(),
-            ),
-            _ => None,
-        };
-        let release = if let Some(checked_folders) = checked_folders {
+        let release = if let ProjectCheck::DesktopQuestion(DesktopCheck {
+            next: None, completed, ..
+        }) = &check
+        {
             let Ok(roots) = self.recorded().reserved_project_folders() else {
                 return failed();
             };
             let mut pending = Vec::new();
-            for (child, rules, checked) in checked_folders {
+            for (owner, rules, checked) in completed {
                 let Some(folder) = checked.folder() else {
                     return failed();
                 };
                 pending.push(ResumeFolder {
                     folder: folder.clone(),
                     process: self
-                        .thread_harness(&child.thread)
+                        .thread_harness(&owner.child.thread)
                         .and_then(crate::harness::Harness::session_process_cwd),
                     copy: checked.checked_copy.clone(),
                     rules: rules.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect(),
@@ -2332,7 +2265,6 @@ impl Service {
                 | ProjectCheck::Handoff { .. }
                 | ProjectCheck::StartTask(_)
                 | ProjectCheck::Prompt { .. }
-                | ProjectCheck::ResumeGroup { .. }
                 | ProjectCheck::DesktopQuestion(_)
                 | ProjectCheck::Discussion { .. }
                 | ProjectCheck::Steer { .. }

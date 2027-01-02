@@ -1584,14 +1584,13 @@ impl Service {
             .release_drained_copies(|owner, copy, kind| record.release_group_copy(owner, copy, kind));
     }
 
-    fn finish_tasks(&mut self, due: &HashSet<String>, log: &mut Log) -> (Vec<wire::Broadcast>, Vec<String>) {
+    fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns).finish_tasks(
             |thread| {
                 self.harnesses
                     .harness(&HarnessKey::Thread(thread.to_owned()))
                     .is_some_and(Harness::has_pending_events)
             },
-            due,
             log,
         )
     }

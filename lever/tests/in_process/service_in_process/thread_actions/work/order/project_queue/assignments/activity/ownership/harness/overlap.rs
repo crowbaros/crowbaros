@@ -1,12 +1,12 @@
 use super::*;
 
 #[test]
-fn group_pause_keeps_a_nested_report_when_a_later_turn_stopped_before_pause() {
+fn keeps_a_nested_report_when_a_later_turn_has_stopped() {
     earlier_nested_report(false);
 }
 
 #[test]
-fn group_pause_keeps_a_nested_report_while_a_later_stop_is_unsaved() {
+fn keeps_a_nested_report_while_a_later_stop_is_unsaved() {
     earlier_nested_report(true);
 }
 
@@ -14,15 +14,14 @@ fn earlier_nested_report(pending: bool) {
     let (mut plan, middle, child) = nested_after_crash();
     let stop = json!({"op":"stop","thread":middle,"turn":2});
     if pending {
-        pause_during_command(&mut plan, &child, 1);
+        finish_command(&mut plan, &child, 1);
         hold_stop(&mut plan);
         assert_eq!(by_person(&mut plan.working.pair, &stop)["code"], "storage-error");
     } else {
         assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
         plan.working.stops(&middle, 2);
-        pause_during_command(&mut plan, &child, 1);
+        finish_command(&mut plan, &child, 1);
     }
-    assert_eq!(plan.working.row_of(&middle, &child)["pause"]["inherited"], true);
     plan.working.pair.harness.take_calls();
     start_report(&mut plan, &child, 1);
     assert!(!plan.working.told_to_stop(&child));
@@ -30,24 +29,21 @@ fn earlier_nested_report(pending: bool) {
         save_stop(&mut plan);
         plan.working.stops(&middle, 2);
     }
-    assert_eq!(plan.working.row_of(&middle, &child)["pause"]["state"], "unsupported");
-    plan.working.pair.harness.cover_requests_in(FULL);
     plan.working.pair.harness.push_event(permission(&child, 80));
     plan.rest();
     assert_eq!(approvals(&plan), 0);
     assert_eq!(plan.working.pair.count("requests WHERE state='waiting'"), 1);
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     assert!(plan.working.told_to_stop(&child));
     assert_eq!(plan.working.pair.count("requests WHERE state='waiting'"), 0);
 }
 
 #[test]
-fn group_pause_a_later_stop_on_an_open_assignment_reaches_a_delayed_nested_report() {
+fn a_later_stop_on_an_open_assignment_reaches_a_delayed_nested_report() {
     for pending in [false, true] {
         let (mut plan, middle, child) = stop::open_reply();
-        pause_during_command(&mut plan, &child, 1);
+        finish_command(&mut plan, &child, 1);
         assert_eq!(plan.working.row_of(&middle, &child)["state"], "done");
-        change(&mut plan, "resume-group");
         assert_eq!(plan.row(0)["state"], "working");
         assert_eq!(plan.working.turn_state(&middle, 2), "working");
         let stop = json!({"op":"stop","thread":middle,"turn":2});
@@ -68,10 +64,9 @@ fn group_pause_a_later_stop_on_an_open_assignment_reaches_a_delayed_nested_repor
 }
 
 #[test]
-fn group_pause_a_pending_stop_on_the_assigned_turn_reaches_its_own_report_only() {
+fn a_pending_stop_on_the_assigned_turn_reaches_its_own_report_only() {
     let (mut plan, middle, _) = nested_group();
-    pause_during_command(&mut plan, &middle, 1);
-    change(&mut plan, "resume-group");
+    finish_command(&mut plan, &middle, 1);
     plan.working.follows_up(&middle, 2);
     assert_eq!(plan.row(0)["state"], "working");
     hold_stop(&mut plan);
@@ -86,7 +81,7 @@ fn group_pause_a_pending_stop_on_the_assigned_turn_reaches_its_own_report_only()
     assert_eq!(plan.working.turn_state(&middle, 2), "done");
 }
 
-fn unpaused_command() -> (Plan, String) {
+fn a_finished_command_with_siblings() -> (Plan, String) {
     let mut plan = Plan::new(
         FULL,
         "group",
@@ -95,18 +90,9 @@ fn unpaused_command() -> (Plan, String) {
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
     plan.open(1);
-    finish_unpaused_command(&mut plan, &child, 1);
+    finish_command(&mut plan, &child, 1);
     assert_eq!(plan.row(0)["state"], "done");
     (plan, child)
-}
-
-fn finish_unpaused_command(plan: &mut Plan, child: &str, turn: u64) {
-    plan.working.pair.harness.report_own_turns();
-    let [_, command] = work_beside_a_turn(child);
-    plan.working.pair.harness.push_events(command);
-    plan.working.finishes(child, turn);
-    plan.working.pair.harness.push_event(moved_command(child, "done"));
-    plan.rest();
 }
 
 fn report_or_callback(plan: &mut Plan, child: &str, verified: bool) {
@@ -125,7 +111,7 @@ fn report_or_callback(plan: &mut Plan, child: &str, verified: bool) {
 #[test]
 fn an_event_already_assigned_to_one_task_keeps_it_when_a_second_starts() {
     for verified in [true, false] {
-        let (mut plan, child) = unpaused_command();
+        let (mut plan, child) = a_finished_command_with_siblings();
         report_or_callback(&mut plan, &child, verified);
         set_reminder(&mut plan, &child);
         assert_eq!(wait_owner(&plan).as_ref(), Some(&plan.ids[0]));
@@ -147,7 +133,7 @@ fn an_event_already_assigned_to_one_task_keeps_it_when_a_second_starts() {
 #[test]
 fn an_event_wait_after_two_assignments_needs_a_verified_source() {
     for verified in [true, false] {
-        let (mut plan, child) = unpaused_command();
+        let (mut plan, child) = a_finished_command_with_siblings();
         let second = continue_in_new_group(&mut plan, &child, false);
         assert_ne!(plan.ids[0], second);
         assert!(plan.working.prompt_in(&child, 2).is_some());
@@ -237,7 +223,7 @@ fn decline_desktop_ask(plan: &mut Plan, thread: &str, turn: u64) {
 }
 
 fn desktop_answer_after_an_assignment(personal: bool) -> (Plan, String, u64) {
-    let (mut plan, child) = unpaused_command();
+    let (mut plan, child) = a_finished_command_with_siblings();
     plan.working.follows_up(&child, 2);
     let answer = if personal {
         decline_desktop_ask(&mut plan, &child, 2);
@@ -305,7 +291,7 @@ fn retry_keeps_the_owner_of_an_event() {
 }
 
 fn check_retried_input(personal: bool, desktop: bool) {
-    let (mut plan, child) = unpaused_command();
+    let (mut plan, child) = a_finished_command_with_siblings();
     if personal {
         plan.working.follows_up(&child, 2);
     } else {
@@ -376,7 +362,7 @@ fn returning_held_results_keeps_the_interrupted_assignment_for_waits() {
 fn check_assignment_report(mut plan: Plan, child: &str, turn: u64) {
     let session = plan.working.turn_to(child);
     cannot_schedule(&mut plan.working, &session);
-    finish_unpaused_command(&mut plan, child, turn);
+    finish_command(&mut plan, child, turn);
     start_report(&mut plan, child, turn);
     cannot_schedule(&mut plan.working, &session);
     plan.working.wait_for_notification(child, "Check the chapter.", true);
@@ -390,7 +376,7 @@ fn releasing_a_desktop_answer_after_cancellation_does_not_let_the_assignment_sch
     for report in [false, true] {
         let (mut plan, middle, child) = nested_group();
         let source = if report {
-            finish_unpaused_command(&mut plan, &middle, 1);
+            finish_command(&mut plan, &middle, 1);
             start_report(&mut plan, &middle, 1);
             2
         } else {
@@ -467,45 +453,39 @@ fn releasing_an_event_after_cancellation_keeps_who_requested_it() {
 
 #[test]
 fn a_persons_queued_message_can_schedule_after_an_interrupted_assignment() {
-    for paused in [false, true] {
-        for restart in [false, true] {
-            let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
-            let child = plan.child(0).unwrap();
-            plan.working.opens(&child, 1, MODEL);
-            if paused {
-                change(&mut plan, "pause-group");
-                change(&mut plan, "resume-group");
-            }
-            queue(&mut plan, &child, "Remind me about chapter two in an hour.");
-            if restart {
-                plan = waiting::again(plan);
-            } else {
-                plan.working.pair.harness.mark_exited(&child);
-            }
-            plan.rest();
-            assert_eq!(plan.row(0)["state"], "interrupted");
-            let next = json!({"op":"send","thread":child,"text":"Go on."});
-            let pair = &mut plan.working.pair;
-            pair.service.handle_request(PERSON, false, false, &next, &mut pair.log);
-            plan.rest();
-            let pair = &mut plan.working.pair;
-            drive_harness_start(&mut pair.service, &mut pair.log, &child);
-            open_on(&mut plan.working, &child, &child, FULL, MODEL);
-            assert!(plan.working.prompt_in(&child, 2).unwrap().contains("Remind me"));
-            let links = "task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=2";
-            assert_eq!(plan.working.pair.count(links), i64::from(paused));
-            set_personal_reminder(&mut plan, &child);
-            finish_unpaused_command(&mut plan, &child, 2);
-            start_report(&mut plan, &child, 2);
-            let reports = "turns WHERE origin='harness' AND state='working'";
-            assert_eq!(plan.working.pair.count(reports), 1);
-            set_reminder(&mut plan, &child);
-            assert_eq!(wait_owner(&plan), None);
-            let timer = plan.working.calls_tool(&child, "set_wait", time_waits()[2].clone());
-            assert_eq!(timer["ok"], true, "{timer}");
-            let plan = waiting::again(plan);
-            assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 2);
+    for restart in [false, true] {
+        let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
+        let child = plan.child(0).unwrap();
+        plan.working.opens(&child, 1, MODEL);
+        queue(&mut plan, &child, "Remind me about chapter two in an hour.");
+        if restart {
+            plan = waiting::again(plan);
+        } else {
+            plan.working.pair.harness.mark_exited(&child);
         }
+        plan.rest();
+        assert_eq!(plan.row(0)["state"], "interrupted");
+        let next = json!({"op":"send","thread":child,"text":"Go on."});
+        let pair = &mut plan.working.pair;
+        pair.service.handle_request(PERSON, false, false, &next, &mut pair.log);
+        plan.rest();
+        let pair = &mut plan.working.pair;
+        drive_harness_start(&mut pair.service, &mut pair.log, &child);
+        open_on(&mut plan.working, &child, &child, FULL, MODEL);
+        assert!(plan.working.prompt_in(&child, 2).unwrap().contains("Remind me"));
+        let links = "task_input_turns i JOIN turns t ON t.id=i.turn WHERE t.turn_number=2";
+        assert_eq!(plan.working.pair.count(links), 0);
+        set_personal_reminder(&mut plan, &child);
+        finish_command(&mut plan, &child, 2);
+        start_report(&mut plan, &child, 2);
+        let reports = "turns WHERE origin='harness' AND state='working'";
+        assert_eq!(plan.working.pair.count(reports), 1);
+        set_reminder(&mut plan, &child);
+        assert_eq!(wait_owner(&plan), None);
+        let timer = plan.working.calls_tool(&child, "set_wait", time_waits()[2].clone());
+        assert_eq!(timer["ok"], true, "{timer}");
+        let plan = waiting::again(plan);
+        assert_eq!(plan.working.pair.count("waits WHERE kind='time'"), 2);
     }
 }
 
@@ -552,7 +532,7 @@ fn a_personal_waits_report_keeps_its_timer_and_event_separate_from_the_assignmen
 }
 
 fn check_personal_report(mut plan: Plan, middle: &str, child: &str, source: u64, resumed: bool) {
-    finish_unpaused_command(&mut plan, middle, source);
+    finish_command(&mut plan, middle, source);
     let next = source + 1;
     if resumed {
         plan.working.finishes(child, 1);
@@ -577,10 +557,8 @@ fn check_personal_report(mut plan: Plan, middle: &str, child: &str, source: u64,
 }
 
 #[test]
-fn group_pause_a_later_parent_stop_leaves_an_unpaused_childs_report_alone() {
-    use crowbar_protocol::lever::{GroupAction, TaskSummary};
-
-    let (mut plan, child) = unpaused_command();
+fn a_later_parent_stop_leaves_a_childs_report_alone() {
+    let (mut plan, child) = a_finished_command_with_siblings();
     let parent = plan.working.parent.clone();
     plan.end_parent(1);
     plan.working.follows_up(&parent, 2);
@@ -593,20 +571,6 @@ fn group_pause_a_later_parent_stop_leaves_an_unpaused_childs_report_alone() {
     plan.working.pair.harness.take_calls();
     start_report(&mut plan, &child, 1);
     assert!(!plan.working.told_to_stop(&child));
-    let action = |plan: &mut Plan| {
-        let tasks: Vec<TaskSummary> = (0..plan.ids.len())
-            .map(|index| serde_json::from_value(plan.row(index)).unwrap())
-            .collect();
-        TaskSummary::group_action(&tasks)
-    };
-    assert_eq!(action(&mut plan), Some(GroupAction::Pause));
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "unsupported");
-    assert_eq!(plan.row(1)["pause"]["state"], "unsupported");
-    assert_eq!(action(&mut plan), Some(GroupAction::Resume));
-    change(&mut plan, "resume-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "released");
-    assert_eq!(plan.row(1)["pause"]["state"], "released");
     assert_eq!(plan.row(2)["state"], "stopped");
     assert_eq!(
         plan.working
@@ -616,30 +580,28 @@ fn group_pause_a_later_parent_stop_leaves_an_unpaused_childs_report_alone() {
     );
     plan.working.finishes(&child, 2);
     assert_eq!(plan.working.turn_state(&child, 2), "done");
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     assert!(plan.working.told_to_stop(SESSIONS[1]));
-    assert_eq!(action(&mut plan), None);
-    assert_eq!(control(&mut plan, "pause-group")["code"], "refused");
-    assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
+    assert_eq!(plan.row(1)["group_stopped"], true);
 }
 
 #[test]
-fn group_pause_group_stop_spares_a_personal_prompt_behind_an_earlier_report() {
+fn group_stop_spares_a_personal_prompt_behind_an_earlier_report() {
     personal_prompt_behind_report(true, false);
 }
 
 #[test]
-fn group_pause_parent_stop_spares_a_personal_prompt_behind_an_earlier_report() {
+fn parent_stop_spares_a_personal_prompt_behind_an_earlier_report() {
     personal_prompt_behind_report(false, false);
 }
 
 #[test]
-fn group_pause_group_stop_keeps_personal_permission_after_stopping_the_reports_command() {
+fn group_stop_keeps_personal_permission_after_stopping_the_reports_command() {
     personal_prompt_behind_report(true, true);
 }
 
 #[test]
-fn group_pause_parent_stop_keeps_personal_permission_after_stopping_the_reports_command() {
+fn parent_stop_keeps_personal_permission_after_stopping_the_reports_command() {
     personal_prompt_behind_report(false, true);
 }
 
@@ -655,7 +617,7 @@ fn finish_report(plan: &mut Plan, child: &str, turn: u64, state: &str) {
 fn stop_first_group(plan: &mut Plan, group: bool) {
     plan.working.pair.harness.take_calls();
     if group {
-        change(plan, "stop-group");
+        stop_group_ok(plan);
     } else {
         let stop = json!({"op":"stop","thread":plan.working.parent,"turn":1});
         assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
@@ -692,8 +654,8 @@ fn work_after_report(plan: &mut Plan, child: &str, turn: u64) {
 }
 
 fn personal_prompt_behind_report(group: bool, command: bool) {
-    for (paused, preparing) in [(false, false), (true, false), (false, true), (true, true)] {
-        let (mut plan, child) = unpaused_command();
+    for preparing in [false, true] {
+        let (mut plan, child) = a_finished_command_with_siblings();
         if preparing {
             plan.working.pair.service.hold_comparisons_for_test(true);
             let message = json!({"op":"send","thread":child,"text":"Check the references."});
@@ -713,9 +675,6 @@ fn personal_prompt_behind_report(group: bool, command: bool) {
         }
         if preparing {
             plan.working.pair.service.hold_comparisons_for_test(false);
-        }
-        if paused {
-            change(&mut plan, "pause-group");
         }
         stop_first_group(&mut plan, group);
         assert!(plan.working.told_to_stop(&child));
@@ -759,12 +718,12 @@ fn personal_prompt_behind_report(group: bool, command: bool) {
 }
 
 #[test]
-fn group_pause_stopping_a_reports_helper_spares_the_assignment_behind_it() {
+fn stopping_a_reports_helper_spares_the_assignment_behind_it() {
     another_assignment(true);
 }
 
 #[test]
-fn group_pause_stopping_a_reports_helper_spares_the_next_assignment() {
+fn stopping_a_reports_helper_spares_the_next_assignment() {
     another_assignment(false);
 }
 
@@ -781,7 +740,7 @@ fn report_helper(child: &str, state: &str) -> HarnessEvent {
 
 fn another_assignment(waiting: bool) {
     for group in [true, false] {
-        let (mut plan, child) = unpaused_command();
+        let (mut plan, child) = a_finished_command_with_siblings();
         let parent = plan.working.parent.clone();
         plan.end_parent(1);
         plan.working.follows_up(&parent, 2);
@@ -793,7 +752,6 @@ fn another_assignment(waiting: bool) {
         start_report(&mut plan, &child, 1);
         plan.working.pair.harness.push_event(report_helper(&child, "working"));
         plan.wake();
-        change(&mut plan, "pause-group");
         stop_first_group(&mut plan, group);
         assert!(plan.working.told_to_stop("report-helper"));
         assert!(plan.working.told_to_stop(&child));
@@ -821,7 +779,7 @@ fn after_manual_result() -> (Plan, String) {
     let mut plan = limited(&[assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
-    finish_unpaused_command(&mut plan, &child, 1);
+    finish_command(&mut plan, &child, 1);
     assert_eq!(plan.row(0)["state"], "done");
     assert_eq!(plan.call("task_result", json!({"task":plan.ids[0]}))["ok"], true);
     assert_eq!(plan.working.pair.count("task_groups WHERE delivery='manual'"), 1);
@@ -829,7 +787,7 @@ fn after_manual_result() -> (Plan, String) {
 }
 
 #[test]
-fn group_pause_parent_stop_catches_a_report_after_the_parent_read_the_result() {
+fn parent_stop_catches_a_report_after_the_parent_read_the_result() {
     let (mut plan, child) = after_manual_result();
     stop_report_with_helper(&mut plan, &child, 2, false);
     plan.working.pair.harness.take_calls();
@@ -846,7 +804,7 @@ fn group_pause_parent_stop_catches_a_report_after_the_parent_read_the_result() {
 }
 
 #[test]
-fn group_pause_parent_stop_keeps_both_assignments_stopped_after_the_child_is_reused() {
+fn parent_stop_keeps_both_assignments_stopped_after_the_child_is_reused() {
     let (mut plan, child) = after_manual_result();
     let parent = plan.working.parent.clone();
     let other = continue_in_new_group(&mut plan, &child, false);
@@ -871,7 +829,7 @@ fn group_pause_parent_stop_keeps_both_assignments_stopped_after_the_child_is_reu
 }
 
 #[test]
-fn group_pause_parent_stop_keeps_a_delivered_report_stopped_beside_a_desktop_reply() {
+fn parent_stop_keeps_a_delivered_report_stopped_beside_a_desktop_reply() {
     let (mut plan, child) = desktop_reply_after_delivery();
     let parent = plan.working.parent.clone();
     plan.working.pair.harness.report_own_turns();
@@ -897,12 +855,11 @@ fn group_pause_parent_stop_keeps_a_delivered_report_stopped_beside_a_desktop_rep
 }
 
 #[test]
-fn group_pause_parent_stop_keeps_a_nested_report_stopped_while_its_parent_reads_the_result() {
+fn parent_stop_keeps_a_nested_report_stopped_while_its_parent_reads_the_result() {
     let (mut plan, middle, child) = nested_group();
     let parent = plan.working.parent.clone();
-    pause_during_command(&mut plan, &child, 1);
+    finish_command(&mut plan, &child, 1);
     plan.working.finishes(&middle, 1);
-    change(&mut plan, "resume-group");
     assert!(plan.working.prompt_in(&middle, 2).is_some());
     assert_eq!(plan.working.pair.count("task_groups WHERE delivery='delivered'"), 1);
     assert_eq!(plan.row(0)["state"], "working");
@@ -916,23 +873,23 @@ fn group_pause_parent_stop_keeps_a_nested_report_stopped_while_its_parent_reads_
 }
 
 #[test]
-fn group_pause_stopping_the_parent_thread_keeps_a_delivered_report_stopped() {
+fn stopping_the_parent_thread_keeps_a_delivered_report_stopped() {
     stop_delivered_report(|parent, _| json!({"op":"stop","thread":parent}));
 }
 
 #[test]
-fn group_pause_stopping_the_child_thread_keeps_a_delivered_report_stopped() {
+fn stopping_the_child_thread_keeps_a_delivered_report_stopped() {
     stop_delivered_report(|_, child| json!({"op":"stop","thread":child}));
 }
 
 #[test]
-fn group_pause_stopping_the_childs_current_report_keeps_it_stopped_after_delivery() {
+fn stopping_the_childs_current_report_keeps_it_stopped_after_delivery() {
     stop_delivered_report(|_, child| json!({"op":"stop","thread":child,"turn":2}));
 }
 
 #[test]
-fn group_pause_stopping_a_child_keeps_its_report_stopped_while_a_sibling_works() {
-    let (mut plan, child) = unpaused_command();
+fn stopping_a_child_keeps_its_report_stopped_while_a_sibling_works() {
+    let (mut plan, child) = a_finished_command_with_siblings();
     assert_eq!(plan.working.pair.count("task_groups WHERE delivery='collecting'"), 1);
     stop_running_report(&mut plan, &child, json!({"op":"stop","thread":child}));
     personal_turn_beside_late_report(&mut plan, &child, "collecting");
@@ -941,9 +898,8 @@ fn group_pause_stopping_a_child_keeps_its_report_stopped_while_a_sibling_works()
 }
 
 #[test]
-fn group_pause_stopping_a_child_keeps_its_report_stopped_and_the_result_ready() {
+fn stopping_a_child_keeps_its_report_stopped_and_the_result_ready() {
     let (mut plan, child) = after_assigned_command();
-    change(&mut plan, "resume-group");
     assert_eq!(plan.working.pair.count("task_groups WHERE delivery='ready'"), 1);
     stop_running_report(&mut plan, &child, json!({"op":"stop","thread":child}));
     personal_turn_beside_late_report(&mut plan, &child, "ready");
@@ -955,7 +911,6 @@ fn group_pause_stopping_a_child_keeps_its_report_stopped_and_the_result_ready() 
 
 fn personal_turn_beside_report_helper() -> (Plan, String) {
     let (mut plan, child) = after_assigned_command();
-    change(&mut plan, "resume-group");
     plan.end_parent(1);
     plan.report(2);
     start_report(&mut plan, &child, 1);
@@ -981,7 +936,7 @@ fn a_delegates_helper_cannot_schedule_during_the_persons_next_turn() {
 }
 
 #[test]
-fn group_pause_stopping_a_previous_report_keeps_its_helpers_late_reply_stopped() {
+fn stopping_a_previous_report_keeps_its_helpers_late_reply_stopped() {
     let (mut plan, child) = personal_turn_beside_report_helper();
     let stop = json!({"op":"stop","thread":child,"turn":2});
     assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
@@ -999,7 +954,7 @@ fn group_pause_stopping_a_previous_report_keeps_its_helpers_late_reply_stopped()
 }
 
 #[test]
-fn group_pause_stopping_a_personal_turn_preserves_a_previous_reports_helper() {
+fn stopping_a_personal_turn_preserves_a_previous_reports_helper() {
     let (mut plan, child) = personal_turn_beside_report_helper();
     let stop = json!({"op":"stop","thread":child,"turn":3});
     assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
@@ -1017,13 +972,12 @@ fn group_pause_stopping_a_personal_turn_preserves_a_previous_reports_helper() {
 }
 
 #[test]
-fn group_pause_stop_all_keeps_a_delivered_report_stopped() {
+fn stop_all_keeps_a_delivered_report_stopped() {
     stop_delivered_report(|_, _| json!({"op":"stop-all"}));
 }
 
 fn stop_delivered_report(stop: impl FnOnce(&str, &str) -> Value) {
     let (mut plan, child) = after_assigned_command();
-    change(&mut plan, "resume-group");
     plan.end_parent(1);
     plan.report(2);
     plan.end_parent(2);
@@ -1081,14 +1035,13 @@ fn late_report(plan: &mut Plan, child: &str) {
 }
 
 #[test]
-fn group_pause_parent_stop_still_catches_a_late_report_after_delivery() {
+fn parent_stop_still_catches_a_late_report_after_delivery() {
     stopped_after_delivery(false, false);
 }
 
 #[test]
-fn group_pause_parent_stop_still_catches_a_delivered_tasks_report_after_restart() {
+fn parent_stop_still_catches_a_delivered_tasks_report_after_restart() {
     let (mut plan, child) = after_assigned_command();
-    change(&mut plan, "resume-group");
     plan.end_parent(1);
     plan.report(2);
     stop_report_with_helper(&mut plan, &child, 2, false);
@@ -1109,30 +1062,27 @@ fn group_pause_parent_stop_still_catches_a_delivered_tasks_report_after_restart(
 }
 
 #[test]
-fn group_pause_retries_a_parent_stop_after_the_delivered_tasks_report_ends() {
+fn retries_a_parent_stop_after_the_delivered_tasks_report_ends() {
     for nested in [false, true] {
         stopped_after_delivery(true, nested);
     }
 }
 
 #[test]
-fn group_pause_parent_stop_catches_a_report_after_a_nested_result_reached_both_parents() {
+fn parent_stop_catches_a_report_after_a_nested_result_reached_both_parents() {
     stopped_after_delivery(false, true);
 }
 
 fn stopped_after_delivery(pending: bool, nested: bool) {
     let (mut plan, child) = if nested {
         let (mut plan, middle, child) = nested_group();
-        pause_during_command(&mut plan, &child, 1);
+        finish_command(&mut plan, &child, 1);
         plan.working.finishes(&middle, 1);
-        change(&mut plan, "resume-group");
         assert!(plan.working.prompt_in(&middle, 2).is_some());
         plan.working.finishes(&middle, 2);
         (plan, child)
     } else {
-        let (mut plan, child) = after_assigned_command();
-        change(&mut plan, "resume-group");
-        (plan, child)
+        after_assigned_command()
     };
     plan.end_parent(1);
     plan.report(2);
@@ -1204,15 +1154,12 @@ fn stop_report_with_helper(plan: &mut Plan, child: &str, report: u64, pending: b
 }
 
 #[test]
-fn group_pause_refreshes_the_earlier_report_when_a_child_has_a_new_assignment() {
-    let (mut plan, child) = unpaused_command();
+fn an_earlier_report_completes_without_ending_the_childs_new_assignment() {
+    let (mut plan, child) = a_finished_command_with_siblings();
     continue_in_new_group(&mut plan, &child, false);
     assert!(plan.working.prompt_in(&child, 2).is_some());
-    change(&mut plan, "pause-group");
-    plan.told.clear();
     start_report(&mut plan, &child, 1);
-    assert_announced(&mut plan, "unsupported");
-    plan.told.clear();
+    assert_eq!(plan.working.turn_state(&child, 3), "working");
     plan.working.pair.harness.push_event(HarnessEvent::OwnTurnFinished {
         thread_id: child.clone(),
         outcome: TurnOutcome::Done,
@@ -1220,27 +1167,4 @@ fn group_pause_refreshes_the_earlier_report_when_a_child_has_a_new_assignment() 
     plan.rest();
     assert_eq!(plan.working.turn_state(&child, 3), "done");
     assert_eq!(plan.working.turn_state(&child, 2), "working");
-    assert_announced(&mut plan, "paused");
-}
-
-#[test]
-fn group_pause_announces_a_delayed_report_on_a_completed_assignment() {
-    let (mut plan, child) = after_assigned_command();
-    plan.told.clear();
-    start_report(&mut plan, &child, 1);
-    assert_announced(&mut plan, "unsupported");
-    plan.told.clear();
-    plan.told.extend(plan.working.finishes(&child, 2));
-    plan.rest();
-    assert_announced(&mut plan, "paused");
-}
-
-fn assert_announced(plan: &mut Plan, state: &str) {
-    assert_eq!(plan.row(0)["pause"]["state"], state);
-    assert!(
-        plan.told
-            .iter()
-            .any(|t| t["id"] == plan.ids[0] && t["pause"]["state"] == state),
-        "missing {state} update"
-    );
 }

@@ -627,8 +627,8 @@ Distinguish removable targets from files and skills. Use `$` for skills and
 
 ## 5. Managing activity
 
-The mark leads to work that needs the person. A busy project can wait or
-pause without making every other thread wait.
+The mark leads to work that needs the person. A busy project can queue work
+without making every other thread wait.
 
 ### L23. Go from the Agent’s mark to a waiting child
 
@@ -692,18 +692,20 @@ estimates.
   deadline and a task with none. Explain whether work can resume. Neither a
   compaction threshold nor an idle timer can stand in for a deadline.
 
-### L27. Pause and resume an attached group
+### L27. Keep Stop available for attached work
 
-[#1074](https://github.com/crowbaros/crowbaros/issues/1074) · **Needs** [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [L25](#l25-queue-assignments-that-exceed-a-project-budget) · [Q52](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#2268](https://github.com/crowbaros/crowbaros/issues/2268) supersedes [#1074](https://github.com/crowbaros/crowbaros/issues/1074) · [Q52](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
-Pause new starts immediately. Suspend running work only at supported safe
-points. Show what is paused, what is finishing an operation and what cannot
-suspend.
+A harness can continue its turn even when Lever holds new starts. Offer
+[Stop group](#l13-stop-one-named-group-without-stopping-its-siblings) to end
+attached work and cancel the pending report. The person can give new work
+later. Keep [recovery](#l14-resume-interrupted-assignments-deliberately)
+separate.
 
-- Pause a group with queued, running and waiting tasks. Leave a sibling group
-  alone. Resume without duplicating work or bypassing fresh policy checks.
-- Exercise Stop while paused, a restart and an outstanding request. A late
-  response must not resume the group or replay an uncertain effect.
+- Stop a group with waiting and running tasks and a saved answer. Keep
+  the answer, other groups, independent work and later messages intact.
+- Check a failed save, restart and late responses. A retry must neither
+  cancel twice nor repeat a prompt whose delivery is uncertain.
 
 ### L42. Prepare a Claude Code summary without interrupting the thread
 

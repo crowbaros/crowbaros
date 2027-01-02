@@ -18,7 +18,7 @@ const WORK: &str = "WITH since AS (
         SELECT g.id,g.parent_thread FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
         WHERE w.goal=?1 AND w.revision BETWEEN (SELECT first FROM since) AND ?2 AND NOT g.stopped
           AND NOT EXISTS (SELECT 1 FROM tasks t JOIN fleet_inbox i ON i.task=t.id WHERE t.group_id=g.id)
-          AND (g.delivery IN ('collecting','ready','held') OR g.id IN (SELECT id FROM paused_groups) OR EXISTS (
+          AND (g.delivery IN ('collecting','ready','held') OR EXISTS (
             SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.ended_at IS NULL AND t.stop_scope IS NULL
               AND t.id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
               AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread))))";

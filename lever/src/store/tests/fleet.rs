@@ -713,7 +713,7 @@ fn handoff_recovery_selects_only_contacted_members_of_the_exact_parent_pairing_a
 }
 
 #[test]
-fn a_later_parent_stop_withdraws_unpaused_work_before_contact() {
+fn a_later_parent_stop_withdraws_work_before_contact() {
     let store = store_in_temp("unsent-pair");
     let receipt = assign(&store, &["B"]).pop().unwrap();
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
@@ -727,40 +727,35 @@ fn a_later_parent_stop_withdraws_unpaused_work_before_contact() {
 }
 
 #[test]
-fn group_pause_a_later_stop_keeps_unsent_paired_work_until_resume_or_group_stop() {
-    use crowbar_protocol::lever::{GroupAction, TaskSummary};
-
-    for resume in [false, true] {
-        let store = store_in_temp("paused-pair");
-        let receipt = assign(&store, &["B"]).pop().unwrap();
-        let group = &receipt.id.group;
-        let task = &receipt.id.task;
-        store.set_group_pause("parent", group, true).unwrap().unwrap();
-        store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
-        let later = store.create_turn("parent", "Next", None, 12).unwrap();
-        store.stop_tasks(Some("parent"), Some(later), None).unwrap();
-        let pending = stored(&store, task);
-        assert_eq!(pending.summary.status(), Some(State::Unsent));
-        assert!(!pending.stopped && !pending.ended);
-        assert!(store.group_paused(group).unwrap());
-        let rows = store.group_tasks("parent", group).unwrap();
-        assert!(!rows[0].group_stopped);
-        assert!(rows[0].can_stop_group());
-        assert_eq!(TaskSummary::group_action(&rows), Some(GroupAction::Resume));
-        assert_eq!(TaskSummary::group_status(&rows), Some("Group paused"));
-        if resume {
-            store.set_group_pause("parent", group, false).unwrap().unwrap();
-            let rows = store.group_tasks("parent", group).unwrap();
-            assert!(!rows[0].group_stopped);
-            assert!(rows[0].can_stop_group());
-            assert_eq!(TaskSummary::group_action(&rows), Some(GroupAction::Pause));
-            assert_eq!(contact(&store, &receipt), 1);
-        } else {
-            let stop = store.group_to_stop("parent", group, true).unwrap().unwrap();
-            store.stop_group(&stop, 13).unwrap();
-            assert_eq!(stored(&store, task).summary.status(), Some(State::Stopped));
-        }
-    }
+fn a_later_parent_stop_withdraws_only_the_unsent_member_of_an_older_pair() {
+    let store = store_in_temp("working-pair");
+    let receipts = assign(&store, &["B", "C"]);
+    let running = &receipts[0];
+    let unsent = &receipts[1];
+    store
+        .reconcile_fleet(contact(&store, running), running, 11)
+        .unwrap()
+        .unwrap();
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    let later = store.create_turn("parent", "Next", None, 13).unwrap();
+    store.stop_tasks(Some("parent"), Some(later), None).unwrap();
+    let active = stored(&store, &running.id.task);
+    assert_eq!(active.summary.status(), Some(State::Working));
+    assert!(!active.stopped && !active.ended);
+    let withdrawn = stored(&store, &unsent.id.task);
+    assert_eq!(withdrawn.contact, 0);
+    assert_eq!(withdrawn.summary.status(), Some(State::Stopped));
+    assert!(withdrawn.stopped && withdrawn.ended);
+    let activity = store.activity_paired().unwrap();
+    assert_eq!(activity.len(), 1);
+    let (parent, member) = &activity[0];
+    assert_eq!(parent, "parent");
+    assert_eq!(member.task, running.id.task);
+    assert!(member.contacted && !member.stopping);
+    let group = &running.id.group;
+    let stop = store.group_to_stop("parent", group, true).unwrap().unwrap();
+    store.stop_group(&stop, 14).unwrap();
+    assert!(stored(&store, &running.id.task).stopped);
 }
 
 #[test]
@@ -774,9 +769,6 @@ fn a_suppressed_paired_group_loses_stop_when_only_independent_work_remains() {
                 .reconcile_fleet(contact(&store, receipt), receipt, 11)
                 .unwrap()
                 .unwrap();
-        }
-        for pause in [true, false] {
-            store.set_group_pause("parent", &group, pause).unwrap().unwrap();
         }
         store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
         let later = store.create_turn("parent", "Next", None, 13).unwrap();
@@ -795,6 +787,7 @@ fn a_suppressed_paired_group_loses_stop_when_only_independent_work_remains() {
                 .unwrap()
                 .unwrap();
             let attached = index + 1 < peers.len();
+            assert_eq!(store.activity_paired().unwrap().len(), peers.len() - index - 1);
             for by_person in [true, false] {
                 assert_eq!(
                     store.group_to_stop("parent", &group, by_person).unwrap().is_some(),

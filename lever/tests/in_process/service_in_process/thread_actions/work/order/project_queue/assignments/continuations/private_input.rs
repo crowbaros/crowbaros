@@ -1,40 +1,19 @@
 use super::*;
 
 #[test]
-fn group_pause_preserves_a_deferred_input_when_the_assigned_prompt_ends() {
+fn an_assigned_prompt_ending_preserves_a_deferred_input() {
     let mut plan = limited(&[assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
-    resume_deferred_input(plan, child, 1);
+    decline_deferred_input(plan, child, 1);
 }
 
 #[test]
-fn group_pause_preserves_a_deferred_input_after_the_idle_harness_closes() {
+fn a_deferred_input_survives_the_idle_harness_closing() {
     let (mut plan, child, _) = nested_group();
     plan.working.finishes(&child, 1);
     plan.working.follows_up(&child, 2);
-    resume_deferred_input(plan, child, 2);
-}
-
-#[test]
-fn group_pause_tells_the_parent_when_private_input_no_longer_holds_the_turn() {
-    let mut plan = limited(&[assign("fake")]);
-    let child = plan.child(0).unwrap();
-    plan.working.opens(&child, 1, MODEL);
-    input_card(&mut plan, &child);
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "waiting");
-    plan.told.clear();
-    detach_input(&mut plan);
-    assert!(
-        plan.told.iter().any(|task| task["id"] == plan.ids[0]
-            && task["waiting"] == true
-            && task["pause"]["state"] == "unsupported"),
-        "{:?}",
-        plan.told
-    );
-    plan.working.finishes(&child, 1);
-    assert_eq!(plan.row(0)["pause"]["state"], "waiting");
+    decline_deferred_input(plan, child, 2);
 }
 
 fn input_card(plan: &mut Plan, child: &str) -> Value {
@@ -76,23 +55,11 @@ fn detach_input(plan: &mut Plan) {
 }
 
 #[test]
-fn group_pause_keeps_an_interrupted_assignment_recoverable_with_a_deferred_input() {
-    crash_with_input(true);
-}
-
-#[test]
 fn a_deferred_input_does_not_delay_reporting_a_crashed_assignment() {
-    crash_with_input(false);
-}
-
-fn crash_with_input(paused: bool) {
     let mut plan = limited(&[assign("fake"), assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
     let card = deferred_input(&mut plan, &child);
-    if paused {
-        change(&mut plan, "pause-group");
-    }
     plan.working.pair.harness.mark_exited(&child);
     plan.until("the assigned turn was interrupted", |p| {
         p.working.turn_state(&child, 1) == "interrupted"
@@ -100,10 +67,6 @@ fn crash_with_input(paused: bool) {
     plan.rest();
     let late = json!({"op":"answer-secret","thread":child,"request":card["request"],"values":null});
     assert_eq!(by_person(&mut plan.working.pair, &late)["code"], "no-request");
-    if paused {
-        assert!(plan.child(1).is_none());
-        change(&mut plan, "resume-group");
-    }
     let row = plan.row(0);
     assert_eq!(row["state"], "interrupted", "{row}");
     assert!(row["recovery"].is_object(), "{row}");
@@ -111,20 +74,13 @@ fn crash_with_input(paused: bool) {
     assert_eq!(plan.row(0)["state"], "interrupted");
 }
 
-fn resume_deferred_input(mut plan: Plan, child: String, turn: u64) {
+fn decline_deferred_input(mut plan: Plan, child: String, turn: u64) {
     let card = deferred_input(&mut plan, &child);
     if turn == 1 {
-        change(&mut plan, "pause-group");
         let active = plan.row(0);
         assert_eq!(active["waiting"], true, "{active}");
-        assert_eq!(active["pause"]["state"], "unsupported", "{active}");
     }
     plan.working.finishes(&child, turn);
-    if turn == 2 {
-        change(&mut plan, "pause-group");
-    }
-    let row = plan.row(0);
-    assert_eq!(row["pause"]["state"], "waiting", "{row}");
     plan.rest();
     let pair = &mut plan.working.pair;
     pair.service
@@ -133,12 +89,6 @@ fn resume_deferred_input(mut plan: Plan, child: String, turn: u64) {
     pair.service.on_wake(&mut pair.log);
     assert!(pair.service.advance_quiet_for_test(&child, Duration::ZERO).is_none());
     let answer = json!({"op":"answer-secret","thread":child,"request":card["request"],"values":null});
-    assert_eq!(by_person(pair, &answer)["code"], "refused");
-    let project = clear_project(&plan);
-    assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
-    assert_eq!(by_person(&mut plan.working.pair, &answer)["code"], "refused");
-    restore_project(&plan, &project);
-    change(&mut plan, "resume-group");
     plan.rest();
     assert_eq!(plan.row(0)["state"], "working");
     assert_eq!(by_person(&mut plan.working.pair, &answer)["reply"], "ok");
@@ -149,32 +99,32 @@ fn resume_deferred_input(mut plan: Plan, child: String, turn: u64) {
 }
 
 #[test]
-fn group_pause_can_resume_private_input_without_a_registered_project() {
+fn private_input_can_start_a_turn_without_a_registered_project() {
     private_follow_up(PrivateDelivery::OutsideProjects);
 }
 
 #[test]
-fn group_pause_can_resume_private_input_in_the_same_project() {
+fn private_input_can_start_a_turn_in_the_same_project() {
     private_follow_up(PrivateDelivery::SameProject);
 }
 
 #[test]
-fn group_pause_cannot_deliver_private_input_after_the_parent_leaves_the_project() {
+fn private_input_cannot_be_delivered_after_the_parent_leaves_the_project() {
     private_follow_up(PrivateDelivery::RevokedBeforePrompt);
 }
 
 #[test]
-fn group_pause_rechecks_a_submitted_input_that_waited_for_a_turn() {
+fn a_submitted_input_checks_its_assignment_before_starting_a_turn() {
     private_follow_up(PrivateDelivery::RevokedBeforeTurn);
 }
 
 #[test]
-fn group_pause_can_resume_private_input_after_an_unrelated_project_is_removed() {
+fn private_input_can_start_a_turn_after_an_unrelated_project_is_removed() {
     private_follow_up(PrivateDelivery::UnrelatedProjectRemoved);
 }
 
 #[test]
-fn group_pause_promoting_a_private_input_turn_discards_its_old_folder_check() {
+fn promoting_a_private_input_turn_discards_its_old_folder_check() {
     private_follow_up(PrivateDelivery::PromotedDuringCheck);
 }
 
@@ -246,7 +196,6 @@ fn private_follow_up(delivery: PrivateDelivery) {
     if claimed {
         starts(&mut plan);
     }
-    change(&mut plan, "pause-group");
     if revoke {
         clear_project(&plan);
     }
@@ -257,18 +206,12 @@ fn private_follow_up(delivery: PrivateDelivery) {
             .execute_batch("DELETE FROM project_folders; DELETE FROM projects;")
             .unwrap();
     }
-    if claimed {
-        open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
-    }
-    plan.rest();
-    assert_eq!(follow_up_prompts(&plan, &middle), 0);
-    change(&mut plan, "resume-group");
-    if matches!(delivery, PrivateDelivery::PromotedDuringCheck) {
-        promote_during_folder_check(&mut plan);
-    }
     if !claimed {
         starts(&mut plan);
-        open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
+    }
+    open_on(&mut plan.working, &middle, &middle, FULL, MODEL);
+    if matches!(delivery, PrivateDelivery::PromotedDuringCheck) {
+        promote_during_folder_check(&mut plan, &middle);
     }
     let sent = plan.working.prompt_in(&middle, 2).is_some();
     assert_eq!(
@@ -282,7 +225,7 @@ fn private_follow_up(delivery: PrivateDelivery) {
 }
 
 #[test]
-fn group_pause_preserves_a_deferred_card_alongside_a_later_access_choice() {
+fn a_deferred_card_survives_a_later_access_choice() {
     let (mut plan, middle, _) = nested_group_on(HarnessKind::ClaudeCode);
     plan.working.finishes(&middle, 1);
     let follow = json!({"op":"send","thread":middle,"text":"Chapter two","mode":"auto"});
@@ -311,39 +254,22 @@ fn group_pause_preserves_a_deferred_card_alongside_a_later_access_choice() {
     });
     pair.service.on_harness_readable(&mut pair.log);
     assert_eq!(pair.count("requests WHERE state='waiting'"), 2);
-    change(&mut plan, "pause-group");
-    change(&mut plan, "resume-group");
     let cancel = json!({"op":"answer-secret","thread":middle,"request":card["request"],"values":null});
     assert_eq!(by_person(&mut plan.working.pair, &cancel)["reply"], "ok");
 }
 
 #[test]
-fn group_pause_keeps_an_earlier_private_card_when_the_next_turn_crashes() {
-    earlier_card_survives_crash(true);
-}
-
-#[test]
-fn group_pause_can_resume_an_earlier_private_card_after_a_later_crash() {
-    earlier_card_survives_crash(false);
-}
-
-fn earlier_card_survives_crash(pause_first: bool) {
+fn an_earlier_private_card_survives_a_later_crash() {
     let (mut plan, middle, _) = nested_group();
     plan.working.finishes(&middle, 1);
     plan.working.follows_up(&middle, 2);
     let card = deferred_input(&mut plan, &middle);
     plan.working.finishes(&middle, 2);
     plan.working.follows_up(&middle, 3);
-    if pause_first {
-        change(&mut plan, "pause-group");
-    }
     plan.working.pair.harness.mark_exited(&middle);
     plan.until("the later follow-up was interrupted", |p| {
         p.working.turn_state(&middle, 3) == "interrupted"
     });
-    if !pause_first {
-        change(&mut plan, "pause-group");
-    }
     plan.rest();
     assert_eq!(
         plan.working
@@ -352,11 +278,6 @@ fn earlier_card_survives_crash(pause_first: bool) {
         1
     );
     let answer = json!({"op":"answer-secret","thread":middle,"request":card["request"],"values":null});
-    assert_eq!(by_person(&mut plan.working.pair, &answer)["code"], "refused");
-    let project = clear_project(&plan);
-    assert_eq!(control(&mut plan, "resume-group")["code"], "refused");
-    restore_project(&plan, &project);
-    change(&mut plan, "resume-group");
     assert_eq!(by_person(&mut plan.working.pair, &answer)["reply"], "ok");
     assert_eq!(by_person(&mut plan.working.pair, &answer)["code"], "no-request");
     plan.rest();
@@ -376,70 +297,72 @@ fn earlier_card_survives_crash(pause_first: bool) {
 }
 
 #[test]
-fn group_pause_delivers_a_submitted_input_once_after_a_running_turn() {
-    pending_steer(false, false);
-}
-
-#[test]
-fn group_pause_cannot_steer_a_submitted_input_into_a_revoked_project() {
-    pending_steer(true, false);
-}
-
-#[test]
-fn group_pause_keeps_a_submitted_input_attached_when_its_prompt_ends() {
-    pending_steer(false, true);
-}
-
-#[test]
-fn group_pause_cannot_drop_a_submitted_inputs_project_check_when_its_prompt_ends() {
-    pending_steer(true, true);
-}
-
-fn pending_steer(revoke: bool, finish_paused: bool) {
-    let mut plan = limited(&[assign("fake")]);
-    let middle = plan.child(0).unwrap();
-    plan.working.opens(&middle, 1, MODEL);
-    let card = deferred_input(&mut plan, &middle);
-    let _runtime = submit_input(&mut plan.working.pair, &middle, &card);
-    let steers = |plan: &Plan| {
-        plan.working
-            .pair
-            .harness
-            .calls()
-            .iter()
-            .filter(|call| matches!(call, RecordedCall::Steer { thread_id, .. } if thread_id == &middle))
-            .count()
-    };
-    change(&mut plan, "pause-group");
-    if revoke {
-        clear_project(&plan);
+fn a_submitted_input_cannot_steer_an_assignment_after_its_parent_leaves_the_project() {
+    for revoke in [false, true] {
+        let mut plan = limited(&[assign("fake")]);
+        let child = plan.child(0).unwrap();
+        plan.working.opens(&child, 1, MODEL);
+        let card = deferred_input(&mut plan, &child);
+        let _runtime = submit_input(&mut plan.working.pair, &child, &card);
+        if revoke {
+            clear_project(&plan);
+            plan.until("the withdrawn assignment cannot receive the input", |p| {
+                p.working.pair.count("requests WHERE answer='undelivered'") == 1
+            });
+        }
+        plan.rest();
+        assert_eq!(plan.working.turn_state(&child, 1), "working");
+        assert_eq!(
+            plan.working
+                .pair
+                .harness
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, RecordedCall::Steer { thread_id, .. } if thread_id == &child))
+                .count(),
+            usize::from(!revoke),
+            "revoke={revoke}"
+        );
+        assert_eq!(follow_up_prompts(&plan, &child), 0);
     }
-    if finish_paused {
-        plan.working.finishes(&middle, 1);
-    }
-    plan.rest();
-    assert_eq!(steers(&plan), 0);
-    assert_eq!(follow_up_prompts(&plan, &middle), 0);
-    assert_eq!(plan.row(0)["state"], "working");
-    change(&mut plan, "resume-group");
-    plan.rest();
-    assert_eq!(steers(&plan), 0);
-    if !finish_paused {
-        plan.working.finishes(&middle, 1);
-    }
-    assert_eq!(plan.working.prompt_in(&middle, 2).is_some(), !revoke);
-    assert_eq!(follow_up_prompts(&plan, &middle), usize::from(!revoke));
-    assert_eq!(steers(&plan), 0);
 }
 
 #[test]
-fn group_pause_finishes_when_restart_withdraws_the_only_private_input() {
+fn a_submitted_input_falls_back_to_a_new_turn_when_the_prompt_ends_before_steering() {
+    for revoke in [false, true] {
+        let mut plan = limited(&[assign("fake")]);
+        let middle = plan.child(0).unwrap();
+        plan.working.opens(&middle, 1, MODEL);
+        let card = deferred_input(&mut plan, &middle);
+        let _runtime = submit_input(&mut plan.working.pair, &middle, &card);
+        let steers = |plan: &Plan| {
+            plan.working
+                .pair
+                .harness
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, RecordedCall::Steer { thread_id, .. } if thread_id == &middle))
+                .count()
+        };
+        if revoke {
+            clear_project(&plan);
+        }
+        finish_before_wake(&mut plan, &middle, 1);
+        assert_eq!(steers(&plan), 0);
+        assert_eq!(follow_up_prompts(&plan, &middle), 0);
+        assert_eq!(plan.working.prompt_in(&middle, 2).is_some(), !revoke);
+        assert_eq!(follow_up_prompts(&plan, &middle), usize::from(!revoke));
+        assert_eq!(steers(&plan), 0);
+    }
+}
+
+#[test]
+fn the_assignment_finishes_when_restart_withdraws_the_only_private_input() {
     for (state, result) in [("submitted", "restarted"), ("delivering", "uncertain")] {
         let mut plan = limited(&[assign("fake")]);
         let child = plan.child(0).unwrap();
         plan.working.opens(&child, 1, MODEL);
         let card = deferred_input(&mut plan, &child);
-        change(&mut plan, "pause-group");
         plan.working.finishes(&child, 1);
         let pair = plan.working.pair;
         let request = card["request"].as_str().unwrap();
@@ -467,24 +390,20 @@ fn group_pause_finishes_when_restart_withdraws_the_only_private_input() {
 }
 
 #[test]
-fn group_pause_rechecks_a_submitted_input_when_the_assigned_turn_was_interrupted() {
+fn a_submitted_input_checks_its_assignment_after_an_interruption() {
     for revoke in [true, false] {
         let mut plan = limited(&[assign("fake")]);
         let child = plan.child(0).unwrap();
         plan.working.opens(&child, 1, MODEL);
         let card = deferred_input(&mut plan, &child);
         let _runtime = submit_input(&mut plan.working.pair, &child, &card);
-        change(&mut plan, "pause-group");
         plan.working.pair.harness.mark_exited(&child);
         plan.until("the assigned turn was interrupted", |p| {
             p.row(0)["state"] == "interrupted"
         });
-        plan.rest();
-        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
         if revoke {
             clear_project(&plan);
         }
-        change(&mut plan, "resume-group");
         let pair = &mut plan.working.pair;
         drive_harness_start(&mut pair.service, &mut pair.log, &child);
         open_on(&mut plan.working, &child, &child, FULL, MODEL);
@@ -502,21 +421,19 @@ fn group_pause_rechecks_a_submitted_input_when_the_assigned_turn_was_interrupted
 }
 
 #[test]
-fn group_pause_leaves_the_persons_private_input_between_reports_alone() {
+fn the_persons_private_input_between_reports_survives_an_interruption() {
     let (mut plan, middle, child) = direct_turn_between_reports();
     let card = deferred_input(&mut plan, &middle);
     carry_report(&mut plan, &middle, &child);
     let _runtime = submit_input(&mut plan.working.pair, &middle, &card);
-    change(&mut plan, "pause-group");
     interrupt_report(&mut plan, &middle);
-    resume_personal_turn(&mut plan, &middle, false);
+    resume_personal_turn(&mut plan, &middle);
 }
 
 #[test]
-fn group_pause_steers_submitted_private_input_to_the_later_personal_turn() {
+fn private_input_can_steer_a_later_personal_turn() {
     let (mut plan, child) = activity::personal_turn_beside_command();
     let card = deferred_input(&mut plan, &child);
-    change(&mut plan, "pause-group");
     let _runtime = submit_input(&mut plan.working.pair, &child, &card);
     plan.rest();
     assert_eq!(plan.working.turn_state(&child, 3), "working");
@@ -530,7 +447,6 @@ fn group_pause_steers_submitted_private_input_to_the_later_personal_turn() {
             .count(),
         1
     );
-    assert_eq!(plan.row(0)["pause"]["state"], "finishing");
 }
 
 fn submitted_after_reply(interrupted: bool) -> (Plan, String, TempDir) {
@@ -543,9 +459,7 @@ fn submitted_after_reply(interrupted: bool) -> (Plan, String, TempDir) {
     };
     let card = deferred_input(&mut plan, &child);
     let runtime = submit_input(&mut plan.working.pair, &child, &card);
-    change(&mut plan, "pause-group");
-    plan.working.finishes(&child, 2);
-    plan.rest();
+    finish_before_wake(&mut plan, &child, 2);
     assert_eq!(
         plan.working
             .pair
@@ -557,17 +471,17 @@ fn submitted_after_reply(interrupted: bool) -> (Plan, String, TempDir) {
 }
 
 #[test]
-fn group_pause_stopping_a_finished_reply_retires_its_submitted_input() {
+fn stopping_a_finished_reply_retires_its_submitted_input() {
     stop_submitted_input(true, false);
 }
 
 #[test]
-fn group_pause_stopping_a_completed_assignment_retires_its_submitted_input() {
+fn stopping_a_completed_assignment_retires_its_submitted_input() {
     stop_submitted_input(false, false);
 }
 
 #[test]
-fn group_pause_stopping_the_parent_turn_retires_a_finished_replys_submitted_input() {
+fn stopping_the_parent_turn_retires_a_finished_replys_submitted_input() {
     stop_submitted_input(false, true);
 }
 
@@ -577,7 +491,7 @@ fn stop_submitted_input(interrupted: bool, parent: bool) {
         let stop = json!({"op":"stop","thread":plan.working.parent,"turn":1});
         assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
     } else {
-        change(&mut plan, "stop-group");
+        stop_group_ok(&mut plan);
     }
     plan.rest();
     assert_eq!(plan.working.pair.count("turns WHERE turn_number=3"), 0);
@@ -590,23 +504,19 @@ fn stop_submitted_input(interrupted: bool, parent: bool) {
 }
 
 #[test]
-fn group_pause_rechecks_a_completed_assignments_submitted_follow_up() {
+fn a_submitted_follow_up_checks_its_completed_assignment() {
     let (mut plan, child, _runtime) = submitted_after_reply(false);
     clear_project(&plan);
-    change(&mut plan, "resume-group");
     assert!(plan.working.prompt_in(&child, 3).is_none());
     assert_eq!(plan.working.turn_state(&child, 3), "failed");
 }
 
 #[test]
-fn group_pause_reaches_a_completed_assignments_private_follow_up() {
+fn group_stop_reaches_a_completed_assignments_private_follow_up() {
     let (mut plan, child, _runtime) = submitted_after_reply(false);
-    change(&mut plan, "resume-group");
     assert!(plan.working.prompt_in(&child, 3).is_some());
-    change(&mut plan, "pause-group");
-    assert_eq!(plan.row(0)["pause"]["state"], "unsupported");
     plan.working.pair.harness.take_calls();
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     assert!(plan.working.told_to_stop(&child));
     plan.working.stops(&child, 3);
 }

@@ -63,7 +63,6 @@ impl Service {
         };
         let record = self.recorded();
         let (parent, task) = record.task_for_child(child).ok()??;
-        let paused_setup = task.group_paused() && !self.verified_system_copy(child);
         let copy = task.system_copy?;
         if !self.experiment_current(child, turn, session, &copy)
             || !session.system_copy
@@ -86,7 +85,7 @@ impl Service {
         if owner.cwd != session.cwd {
             return None;
         }
-        if paused_setup || self.assignment_chain_starting(&parent) {
+        if self.assignment_chain_starting(&parent) {
             return (!record.stop_pending(Some(&parent))
                 && !record.being_deleted(&parent)
                 && !record.archived(&parent).ok()?

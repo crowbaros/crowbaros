@@ -33,6 +33,11 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
         (json!(null), true, None),
         (json!({"working":1}), true, Some("1 delegate working")),
         (
+            json!({"working":1,"awaited":true}),
+            false,
+            Some("Waiting for 1 delegate"),
+        ),
+        (
             json!({"working":2,"awaited":true}),
             false,
             Some("Waiting for 2 delegates"),
@@ -58,10 +63,12 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
         for width in [360., 900.] {
             drawer.win.simulate_resize(size(px(width), px(720.)));
             drawer.win.run_until_parked();
+            assert!(drawer.shows("Stop group work"), "{:?}", drawer.labels());
             let name = row(&mut drawer, "one");
             assert_eq!(name.contains("Reading notes"), activity, "{name}");
             for text in [
                 "1 delegate working",
+                "Waiting for 1 delegate",
                 "Waiting for 2 delegates",
                 "Waiting for its delegates",
                 "Waiting for 1 task to start",
@@ -83,21 +90,6 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
         name.contains("Waiting for you") && !name.contains("Waiting for 1 delegate"),
         "{name}"
     );
-}
-
-#[gpui::test]
-fn group_pause_shows_nested_work_that_may_still_be_running(cx: &mut TestAppContext) {
-    let mut drawer = Drawer::open(cx, 360.);
-    let mut waiting = task("one", &json!({"working":1,"awaited":true}));
-    waiting["pause"] = json!({"state":"paused","revision":1});
-    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[{
-        "turn":1,"message":"Split this","state":"done","tasks":[waiting]}]}));
-    let name = row(&mut drawer, "one");
-    assert!(name.contains("Waiting for 1 delegate"), "{name}");
-    assert!(drawer.win.debug_bounds("task-delegates").is_some());
-    for label in ["New starts paused", "Resume group work", "Stop group work"] {
-        assert!(drawer.shows(label), "{:?}", drawer.labels());
-    }
 }
 
 #[gpui::test]

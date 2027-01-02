@@ -1660,18 +1660,12 @@ exercise the choices and verify which prompts reach the harness.
   brief and the files it reads.
 - A [task](../../lever/README.md#tasks) the Agent gave out
   appears on the parent turn under the group's purpose and ID.
-  [**Pause group**](../../lever/README.md#pause-group-and-resume-group)
-  holds new starts and returns, including work given out under the group.
-  The rows distinguish **Paused**, a request that needs **Resume group**
-  before you can answer, an operation still finishing and a turn that
-  cannot pause. A task that ended can still show **Answer on the desktop**
-  or **Finishing an operation** beside its outcome.
-  **Resume group** leaves unanswered requests for you.
-  After a restart it also leaves interrupted work for recovery.
-  **Stop group** (`stop-group:<id>`) stops unfinished attached assignments and cancels that
-  group's automatic return. While a group of several works, its heading
-  says **Reports each result** or **Reports when all finish**. **Return
-  pending** appears when a result waits for the parent, or the report waits
+  [**Stop group**](../../lever/README.md#stop-group) (`stop-group:<id>`) withdraws
+  queued starts, stops unfinished attached assignments and the work they gave
+  out, and cancels that group's automatic return. For a group of several
+  tasks, the heading says **Reports each result** or **Reports when all
+  finish** while work continues. **Return pending** appears when a result
+  waits for the parent, or the report waits
   for independent threads to finish. With no attached work left to stop,
   **Stop group** then cancels just the report. If a task was interrupted,
   the line below the group says when the other results still return. When
@@ -2070,7 +2064,7 @@ exercise the choices and verify which prompts reach the harness.
   `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,
   `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `task-workspace:<id>` (visit or return),
   `task-preview:<id>` (show or hide), `task-preview-visit:<id>` (a live picture),
-  `task-bring:<id>:<window>`, `pause-group:<id>`, `resume-group:<id>`, `stop-group:<id>`,
+  `task-bring:<id>:<window>`, `stop-group:<id>`,
   `working-footer:<turn>`, `working-footer:<id>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,

@@ -1027,8 +1027,6 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "status",
                 "stop",
                 "stop-command",
-                "pause-group",
-                "resume-group",
                 "stop-group",
                 "stop-subagent",
                 "steer-subagent",
@@ -1707,13 +1705,11 @@ fn lever_speaks_every_message_documented_in_readme() {
         std::fs::remove_file(fixture.0.join("hold-review")).unwrap();
     }
     record(group_receipt.clone(), &mut seen_replies, &mut seen_events);
-    for op in ["pause-group", "resume-group", "stop-group"] {
-        let mut request = blocks.iter().find(|b| b["op"] == op).unwrap().clone();
-        request["thread"] = json!(parent_id);
-        request["group"] = group_receipt["group"].clone();
-        let reply = ask_lever(&mut caller, request);
-        assert_eq!(reply["reply"], "ok", "{op} {reply}");
-    }
+    let mut stop = blocks.iter().find(|b| b["op"] == "stop-group").unwrap().clone();
+    stop["thread"] = json!(parent_id);
+    stop["group"] = group_receipt["group"].clone();
+    let reply = ask_lever(&mut caller, stop);
+    assert_eq!(reply["reply"], "ok", "{reply}");
     std::fs::remove_file(group_fixture.0.join("hold-review")).unwrap();
     let book = TempDir::new();
     std::fs::create_dir(book.0.join("notes")).unwrap();

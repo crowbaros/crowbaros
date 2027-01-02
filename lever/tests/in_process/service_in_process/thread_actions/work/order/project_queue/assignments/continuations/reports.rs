@@ -1,27 +1,27 @@
 use super::*;
 
 #[test]
-fn group_pause_releases_a_nested_report_after_resuming() {
+fn an_attached_parent_receives_a_nested_report_once() {
     nested_report(false, Recipient::Attached);
 }
 
 #[test]
-fn group_pause_checks_the_assignment_before_a_nested_report() {
+fn a_nested_report_checks_the_assignment() {
     nested_report(false, Recipient::Revoked);
 }
 
 #[test]
-fn group_pause_releases_a_nested_report_that_has_already_claimed_its_turn() {
+fn an_already_claimed_nested_report_arrives_once() {
     nested_report(true, Recipient::Attached);
 }
 
 #[test]
-fn group_pause_checks_the_assignment_for_an_already_claimed_nested_report() {
+fn an_already_claimed_nested_report_checks_the_assignment() {
     nested_report(true, Recipient::Revoked);
 }
 
 #[test]
-fn group_pause_promoting_a_nested_report_supersedes_the_assignment_check() {
+fn promoting_a_nested_report_supersedes_the_assignment_check() {
     nested_report(true, Recipient::Promoted);
 }
 
@@ -33,19 +33,19 @@ enum Recipient {
 
 fn nested_report(claimed: bool, recipient: Recipient) {
     let (plan, middle, child) = nested_group();
-    resume_nested_report(plan, middle, child, claimed, recipient);
+    deliver_nested_report(plan, middle, child, claimed, recipient);
 }
 
 #[test]
-fn group_pause_rechecks_the_assignment_for_a_nested_report_in_a_copy() {
+fn a_nested_report_in_a_copy_checks_the_assignment() {
     for recipient in [Recipient::Revoked, Recipient::Attached] {
         let (mut plan, middle) = copies::running_copy();
         let (child, _) = plan.working.child_of(&middle, "index", &assign("fake"));
-        resume_nested_report(plan, middle, child, false, recipient);
+        deliver_nested_report(plan, middle, child, false, recipient);
     }
 }
 
-fn resume_nested_report(mut plan: Plan, middle: String, child: String, claimed: bool, recipient: Recipient) {
+fn deliver_nested_report(mut plan: Plan, middle: String, child: String, claimed: bool, recipient: Recipient) {
     let revoke = matches!(recipient, Recipient::Revoked);
     plan.working.finishes(&middle, 1);
     if claimed {
@@ -61,7 +61,6 @@ fn resume_nested_report(mut plan: Plan, middle: String, child: String, claimed: 
         });
         assert_eq!(plan.working.turn_state(&middle, 2), "working");
     }
-    change(&mut plan, "pause-group");
     if revoke {
         clear_project(&plan);
     }
@@ -70,11 +69,8 @@ fn resume_nested_report(mut plan: Plan, middle: String, child: String, claimed: 
     } else {
         plan.working.finishes(&child, 1);
     }
-    plan.rest();
-    assert_eq!(follow_up_prompts(&plan, &middle), 0);
-    change(&mut plan, "resume-group");
     if matches!(recipient, Recipient::Promoted) {
-        promote_during_folder_check(&mut plan);
+        promote_during_folder_check(&mut plan, &middle);
     }
     let sent = plan.working.prompt_in(&middle, 2).is_some();
     assert_eq!(

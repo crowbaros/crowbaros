@@ -147,7 +147,7 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
 }
 
 #[test]
-fn group_pause_withholds_answers_and_progress_during_a_handoff() {
+fn retired_group_requests_cannot_stop_work_or_hide_results_during_a_handoff() {
     let dir = TempDir::new();
     let other = TempDir::new();
     let (lever, mut peer, parent) = setup(&dir.0, &other.0);
@@ -164,9 +164,13 @@ fn group_pause_withholds_answers_and_progress_during_a_handoff() {
                 .unwrap()
                 == 1
     });
-    let action = |op: &str| json!({"op":op,"thread":parent,"group":receipt["group"]});
     let mut drawer = handshake(&lever.surface);
-    assert_eq!(call(&mut drawer, action("pause-group"))["reply"], "ok");
+    for client in [&mut drawer, &mut peer] {
+        for op in ["pause-group", "resume-group"] {
+            let reply = call(client, json!({"op":op,"thread":parent,"group":receipt["group"]}));
+            assert_eq!(reply["code"], "unsupported", "{reply}");
+        }
+    }
     let moved = open(&mut peer, &parent);
     assert_eq!(text_of(&turn_events(&mut peer, &parent, moved)), "answered");
     let input = &prompts(&other.0)[0];
@@ -175,17 +179,12 @@ fn group_pause_withholds_answers_and_progress_during_a_handoff() {
     assert_eq!(live.len(), 2);
     for (i, task) in live.iter().enumerate() {
         assert_eq!(task["id"], tasks[i]["task"]);
-        assert_eq!(task["pause"]["revision"], 1);
-        assert!(
-            task["answer"].is_null()
-                && task["partial"].is_null()
-                && task["progress"].is_null()
-                && task["activity"].is_null(),
-            "{live:?}"
-        );
+        assert!(task.get("pause").is_none());
     }
+    assert_eq!(live[0]["state"], "working");
+    assert_eq!(live[0]["progress"], "waiting");
     assert_eq!(live[1]["state"], "done");
-    assert_eq!(call(&mut drawer, action("resume-group"))["reply"], "ok");
+    assert_eq!(live[1]["answer"], "answered");
     assert_eq!(call(&mut drawer, json!({"op":"stop","thread":busy}))["reply"], "ok");
     let results = report(&mut peer, &parent, moved);
     assert_eq!(results[1]["answer"], "answered");

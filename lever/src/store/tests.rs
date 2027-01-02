@@ -2939,11 +2939,13 @@ fn another_version_or_any_change_to_the_schema_names_another_file() {
             "a single-target reader cannot open team choices"
         );
     }
-    assert_ne!(
-        current,
-        schema::file_name(78, whole),
-        "A Lever that cannot enforce a saved group pause must never open its queue"
-    );
+    for previous in [78, 79, 80] {
+        assert_ne!(
+            current,
+            schema::file_name(previous, whole),
+            "A Lever that cannot enforce a saved group pause must never open its queue"
+        );
+    }
     assert_eq!(database_in(Path::new("/state")), Path::new("/state").join(&current));
     assert_eq!(database_in(Path::new("/state")), database_in(Path::new("/state")));
     let fingerprint = current
@@ -3510,7 +3512,7 @@ fn three_assignments_with_queued_questions() -> Store {
 }
 
 #[test]
-fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
+fn a_suppressed_report_keeps_stop_for_an_attached_pending_return() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     store.conn.execute_batch(
@@ -3542,7 +3544,7 @@ fn a_suppressed_report_keeps_stop_for_an_attached_pause_or_pending_return() {
     }
     store
         .conn
-        .execute_batch("INSERT INTO meta(key,value) VALUES ('task_pause:nested','nested');")
+        .execute_batch("UPDATE task_groups SET delivery='held' WHERE id='nested';")
         .unwrap();
     assert!(can_stop());
     let check_scope = |attached| {
@@ -4122,14 +4124,28 @@ fn a_persons_message_releases_only_the_stopped_assignments_usable_waits() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
-#[test]
-fn group_pause_agent_cancellation_keeps_the_queue_after_resume_and_a_repeated_person_stop() {
+fn queued_assignment_answer() -> Store {
     let store = three_assignments_with_queued_questions();
+    store.bind_input_turn("one", 1, 1).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "DELETE FROM queued WHERE id='first';
+         INSERT INTO queued(id,thread_id,turn_number,text,state,created_at,return_from)
+         VALUES ('first','one',1,'Answer','queued',11,1);",
+        )
+        .unwrap();
+    store
+}
+
+#[test]
+fn agent_cancellation_keeps_the_queued_answer_across_restart_and_a_repeated_person_stop() {
+    let store = queued_assignment_answer();
     let path = store.path().to_owned();
-    store.set_group_pause("parent", "group", true).unwrap().unwrap();
     store.close().unwrap();
     let store = Store::open(&path, 12).unwrap();
-    store.set_group_pause("parent", "group", false).unwrap().unwrap();
+    assert!(store.queue_needs_recovery("one").unwrap());
+    assert!(!store.queue_needs_recovery("two").unwrap());
     assert_eq!(store.parked_assignment("one", Some("first"), None).unwrap(), Some(1));
     for by_person in [false, true] {
         let stop = store.group_to_stop("parent", "group", by_person).unwrap().unwrap();
@@ -4145,12 +4161,11 @@ fn group_pause_agent_cancellation_keeps_the_queue_after_resume_and_a_repeated_pe
 }
 
 #[test]
-fn group_pause_stop_survives_a_restart_before_the_child_is_notified() {
+fn group_stop_survives_a_restart_before_the_child_is_notified() {
     use crowbar_protocol::lever::QueuedState;
 
-    let store = three_assignments_with_queued_questions();
+    let store = queued_assignment_answer();
     let path = store.path().to_owned();
-    store.set_group_pause("parent", "group", true).unwrap().unwrap();
     store
         .conn
         .execute_batch(
@@ -4163,9 +4178,7 @@ fn group_pause_stop_survives_a_restart_before_the_child_is_notified() {
            VALUES ('ask','three',1,'{}','Check',11);",
         )
         .unwrap();
-    store.close().unwrap();
-    let store = Store::open(&path, 12).unwrap();
-    assert!(store.assignment_paused("one").unwrap());
+    assert_eq!(store.parked_assignment("one", Some("first"), None).unwrap(), Some(1));
     let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
     assert_eq!(stop.children.len(), 3);
     store.stop_group(&stop, 13).unwrap();
@@ -4197,11 +4210,11 @@ fn group_pause_stop_survives_a_restart_before_the_child_is_notified() {
             .group_tasks("parent", "group")
             .unwrap()
             .iter()
-            .all(|task| task.group_stopped && task.state.as_str() == "interrupted")
+            .all(|task| task.group_stopped && task.state.as_str() == "stopped")
     );
     assert_eq!(store.parked_assignment("one", Some("first"), None).unwrap(), None);
     assert_eq!(store.parked_assignment("two", None, Some("later")).unwrap(), None);
-    assert!(!store.assignment_paused("one").unwrap());
+    assert!(!store.queue_needs_recovery("one").unwrap());
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

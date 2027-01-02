@@ -11,18 +11,26 @@ enum Interruption {
 }
 
 #[test]
-fn group_pause_holds_a_message_after_a_native_helper_crashes() {
+fn an_assignments_queued_reply_survives_a_helper_crash() {
     queued_at_interruption(Interruption::LiveHelper);
 }
 
 #[test]
-fn group_pause_holds_a_message_when_a_native_helper_is_lost_at_restart() {
+fn an_assignments_queued_reply_survives_a_helper_lost_at_restart() {
     queued_at_interruption(Interruption::RestartHelper);
 }
 
 #[test]
-fn group_pause_holds_a_message_when_a_deferred_card_is_lost_at_restart() {
+fn an_assignments_queued_reply_survives_a_card_lost_at_restart() {
     queued_at_interruption(Interruption::RestartCard);
+}
+
+fn queue_desktop_reply(plan: &mut Plan, child: &str) {
+    let answer = activity::park_desktop_ask(plan, child);
+    answer.send(crate::common::fake_root_helper::Answer::No).unwrap();
+    plan.until("the desktop answer waits for its assignment to finish", |p| {
+        p.working.pair.count("queued WHERE state='queued' AND return_from=1") == 1
+    });
 }
 
 fn queued_at_interruption(interruption: Interruption) {
@@ -39,25 +47,18 @@ fn queued_at_interruption(interruption: Interruption) {
                 plan.rest();
             }
         }
-        queue(&mut plan, &child, "Check the next chapter.");
-        change(&mut plan, "pause-group");
-        plan.working.finishes(&child, 1);
-        plan.rest();
+        queue_desktop_reply(&mut plan, &child);
+        finish_before_wake(&mut plan, &child, 1);
         assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
         match interruption {
-            Interruption::LiveHelper => plan.working.pair.harness.mark_exited(&child),
+            Interruption::LiveHelper => {
+                plan.working.pair.harness.mark_exited(&child);
+                plan.until("the helper was interrupted", |p| p.row(0)["state"] == "interrupted");
+            }
             _ => plan = waiting::again(plan),
         }
-        plan.rest();
-        assert_eq!(
-            plan.working.pair.count("turns WHERE turn_number=2"),
-            0,
-            "{}",
-            plan.row(0)
-        );
-        assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
         if op == "stop" {
-            change(&mut plan, "stop-group");
+            stop_group_ok(&mut plan);
             plan.rest();
             assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 0);
             assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
@@ -66,7 +67,6 @@ fn queued_at_interruption(interruption: Interruption) {
         if op == "revoke" {
             clear_project(&plan);
         }
-        change(&mut plan, "resume-group");
         let pair = &mut plan.working.pair;
         drive_harness_start(&mut pair.service, &mut pair.log, &child);
         open_on(&mut plan.working, &child, &child, FULL, MODEL);
@@ -89,15 +89,13 @@ fn queued_at_interruption(interruption: Interruption) {
 }
 
 #[test]
-fn group_pause_releases_the_project_place_if_a_later_message_is_parked_after_a_crash() {
+fn a_message_parked_after_a_crash_releases_the_project_place() {
     let mut plan = limited(&[assign("fake"), assign("fake")]);
     plan.open(0);
     let child = plan.child(0).unwrap();
     queue(&mut plan, &child, "Check chapter two.");
     queue(&mut plan, &child, "Check chapter three.");
-    change(&mut plan, "pause-group");
     plan.working.finishes(&child, 1);
-    change(&mut plan, "resume-group");
     assert!(plan.working.prompt_in(&child, 2).is_some());
     plan.working.pair.harness.mark_exited(&child);
     plan.until("the second turn was interrupted", |p| {
@@ -107,18 +105,16 @@ fn group_pause_releases_the_project_place_if_a_later_message_is_parked_after_a_c
 }
 
 #[test]
-fn group_pause_releases_the_project_place_if_the_folder_was_replaced() {
+fn a_replaced_folder_releases_the_project_place() {
     let mut plan = limited(&[assign("fake"), assign("fake")]);
     plan.open(0);
     let child = plan.child(0).unwrap();
     queue(&mut plan, &child, "Check chapter two.");
-    change(&mut plan, "pause-group");
-    plan.working.finishes(&child, 1);
     let path = plan.working.pair.project.clone();
     let original = path.with_extension("original");
     std::fs::rename(&path, &original).unwrap();
     std::fs::create_dir(&path).unwrap();
-    change(&mut plan, "resume-group");
+    plan.working.finishes(&child, 1);
     plan.rest();
     assert_eq!(follow_up_prompts(&plan, &child), 0);
     assert_eq!(plan.working.pair.count("queued WHERE state='queued'"), 1);
@@ -167,18 +163,17 @@ fn personal_reminder_due(plan: &mut Plan, child: &str) {
 
 fn due_reminder(mut plan: Plan, child: String) -> (Plan, String) {
     set_reminder(&mut plan, &child);
-    change(&mut plan, "pause-group");
     reminder_due(&mut plan, &child);
     (plan, child)
 }
 
 #[test]
-fn group_pause_resumes_a_queued_message_in_the_assigned_copy() {
+fn the_assigned_copy_rechecks_a_queued_desktop_reply() {
     copy_input(false);
 }
 
 #[test]
-fn group_pause_resumes_a_due_reminder_in_the_assigned_copy() {
+fn the_assigned_copy_rechecks_a_due_reminder() {
     copy_input(true);
 }
 
@@ -188,65 +183,55 @@ fn copy_input(reminder: bool) {
         if reminder {
             (plan, _) = due_reminder(plan, child.clone());
         } else {
-            queue(&mut plan, &child, "Check this copy.");
-            change(&mut plan, "pause-group");
+            queue_desktop_reply(&mut plan, &child);
         }
-        plan.working.finishes(&child, 1);
-        plan.rest();
-        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
         if revoke {
             clear_project(&plan);
         }
-        change(&mut plan, "resume-group");
+        plan.working.finishes(&child, 1);
         assert_eq!(plan.working.prompt_in(&child, 2).is_some(), !revoke);
         assert_eq!(follow_up_prompts(&plan, &child), usize::from(!revoke));
     }
 }
 
 #[test]
-fn group_pause_keeps_an_interrupted_child_out_of_a_second_assignment() {
+fn a_parent_can_give_an_interrupted_child_a_new_assignment() {
     let mut plan = Plan::new(FULL, "group", &[assign("fake")]);
     let parent = plan.working.parent.clone();
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
-    change(&mut plan, "pause-group");
     plan.working.pair.harness.mark_exited(&child);
     plan.rest();
     assert_eq!(plan.row(0)["state"], "interrupted");
     let next = with("fake", &json!({"continue_child":child}));
-    let response = plan.working.passes_on(&parent, "sibling", &next);
-    refused(&response, "This child is busy.");
     assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
     assert_eq!(plan.working.pair.count("tasks WHERE child_thread IS NOT NULL"), 1);
-    assert_eq!(plan.row(0)["pause"]["state"], "paused");
-    change(&mut plan, "resume-group");
     let accepted = receipt(&plan.working.passes_on(&parent, "after", &next));
     assert_eq!(accepted["tasks"][0]["child"], child);
     assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
 }
 
 #[test]
-fn group_pause_keeps_a_reminder_that_falls_due_after_the_interruption() {
+fn a_reminder_due_after_an_interruption_checks_its_assignment() {
     let mut plan = limited(&[assign("fake")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
     set_reminder(&mut plan, &child);
-    change(&mut plan, "pause-group");
     plan.working.pair.harness.mark_exited(&child);
     plan.rest();
     assert_eq!(plan.row(0)["state"], "interrupted");
     let mut plan = waiting::again(plan);
     reminder_due(&mut plan, &child);
-    interrupted_with_pending_input(plan, &child, "revoke", "waits WHERE pending IS NOT NULL");
+    send_interrupted_reminder(plan, &child, "revoke");
 }
 
 #[test]
-fn group_pause_holds_a_due_reminder_when_the_assigned_turn_crashes() {
+fn a_due_reminder_checks_its_assignment_after_a_crash() {
     interrupted_reminder(false);
 }
 
 #[test]
-fn group_pause_holds_a_due_reminder_when_the_assigned_turn_is_lost_at_restart() {
+fn a_due_reminder_checks_its_assignment_after_a_restart() {
     interrupted_reminder(true);
 }
 
@@ -258,19 +243,50 @@ fn interrupted_reminder(restart: bool) {
         } else {
             plan.working.pair.harness.mark_exited(&child);
         }
-        interrupted_with_pending_input(plan, &child, outcome, "waits WHERE pending IS NOT NULL");
+        send_interrupted_reminder(plan, &child, outcome);
     }
 }
 
-fn paused_reminder() -> (Plan, String) {
+fn send_interrupted_reminder(mut plan: Plan, child: &str, outcome: &str) {
+    plan.until("the original turn was interrupted", |p| {
+        p.row(0)["state"] == "interrupted"
+    });
+    if outcome == "stop" {
+        stop_group_ok(&mut plan);
+        plan.rest();
+        assert_eq!(plan.working.pair.count("waits WHERE held='stop'"), 1);
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+    } else {
+        if outcome == "revoke" {
+            clear_project(&plan);
+        }
+        let pair = &mut plan.working.pair;
+        drive_harness_start(&mut pair.service, &mut pair.log, child);
+        open_on(&mut plan.working, child, child, FULL, MODEL);
+        assert_eq!(
+            plan.working.prompt_in(child, 2).is_some(),
+            outcome == "resume",
+            "{outcome}: {}",
+            plan.working
+                .text("SELECT error FROM turns WHERE thread_id=?1 AND turn_number=2", child)
+        );
+        plan.rest();
+        assert_eq!(plan.working.pair.count("waits WHERE pending IS NOT NULL"), 0);
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 1);
+        assert_eq!(follow_up_prompts(&plan, child), usize::from(outcome == "resume"));
+    }
+    assert_eq!(plan.row(0)["state"], "interrupted");
+}
+
+fn pending_reminder() -> (Plan, String) {
     let (mut plan, child) = reminder_during_turn();
-    plan.working.finishes(&child, 1);
-    assert_eq!(plan.row(0)["state"], "working");
+    finish_before_wake(&mut plan, &child, 1);
+    assert_eq!(plan.working.pair.count(PENDING_ASSIGNED_WAITS), 1);
     (plan, child)
 }
 
 #[test]
-fn group_pause_keeps_a_parked_reminders_assignment_through_a_restarted_access_choice() {
+fn a_parked_reminder_keeps_its_assignment_through_a_restarted_access_choice() {
     let restart = |plan: Plan| {
         plan.restart(|store, harness, fulcrum, dir, log| {
             serve_fleet(HarnessKind::ClaudeCode, store, harness, fulcrum, dir, log)
@@ -281,10 +297,8 @@ fn group_pause_keeps_a_parked_reminders_assignment_through_a_restarted_access_ch
         let child = plan.child(0).unwrap();
         plan.working.opens(&child, 1, MODEL);
         let (mut plan, child) = due_reminder(plan, child);
-        plan.working.finishes(&child, 1);
+        finish_before_wake(&mut plan, &child, 1);
         let mut plan = without_harness(plan);
-        plan.rest();
-        change(&mut plan, "resume-group");
         plan.rest();
         assert_eq!(plan.row(0)["state"], "done");
         plan.working
@@ -364,23 +378,18 @@ fn reminder_owner(plan: &Plan, child: &str) -> String {
 }
 
 #[test]
-fn group_pause_preserves_a_parked_reminders_project_during_reassignment() {
+fn a_parked_reminder_keeps_its_project_during_reassignment() {
     for remove in [true, false] {
         let (mut plan, child) = reminder_with_sibling();
-        change(&mut plan, "pause-group");
         reminder_due(&mut plan, &child);
-        plan.working.finishes(&child, 1);
-        assert_eq!(plan.row(0)["state"], "working");
         empty_catalog(&mut plan);
-        change(&mut plan, "resume-group");
+        plan.working.finishes(&child, 1);
         plan.until("the task ends with its reminder parked", |p| {
             p.row(0)["state"] == "done"
         });
         assert_eq!(reminder_owner(&plan, &child), plan.ids[0]);
-        change(&mut plan, "pause-group");
         continue_in_new_group(&mut plan, &child, remove);
         assert!(plan.working.prompt_in(&child, 2).is_some());
-        change(&mut plan, "resume-group");
         assert_eq!(reminder_owner(&plan, &child), plan.ids[0]);
         plan.working.finishes(&child, 2);
         assert_eq!(plan.working.prompt_in(&child, 3).is_some(), !remove);
@@ -393,15 +402,14 @@ fn group_pause_preserves_a_parked_reminders_project_during_reassignment() {
 }
 
 #[test]
-fn group_pause_releases_a_reminders_place_when_the_harness_offers_no_models() {
+fn a_reminder_releases_its_place_when_the_harness_offers_no_models() {
     for revoke in [false, true] {
         let mut plan = limited(&[assign("fake"), asks("codex", "parent")]);
         let child = plan.child(0).unwrap();
         plan.working.opens(&child, 1, MODEL);
         let (mut plan, child) = due_reminder(plan, child);
-        plan.working.finishes(&child, 1);
         empty_catalog(&mut plan);
-        change(&mut plan, "resume-group");
+        plan.working.finishes(&child, 1);
         plan.rest();
         assert_eq!(plan.working.pair.count("waits WHERE pending IS NOT NULL"), 1);
         assert_eq!(plan.row(0)["state"], "done");
@@ -422,28 +430,11 @@ fn group_pause_releases_a_reminders_place_when_the_harness_offers_no_models() {
 }
 
 #[test]
-fn group_pause_schedules_an_ending_when_a_resume_drain_finds_no_harness() {
-    let (plan, _) = paused_queue(false);
-    let mut plan = without_harness(plan);
-    plan.rest();
-    change(&mut plan, "resume-group");
-    let pair = &mut plan.working.pair;
-    pair.service.on_wake(&mut pair.log);
-    if pair.count("tasks WHERE ended_at IS NULL") != 0 {
-        assert_eq!(pair.service.poll_timeout_ms(), 0);
-        pair.service.on_wake(&mut pair.log);
-    }
-    assert_eq!(plan.row(0)["state"], "done");
-}
-
-#[test]
-fn group_pause_schedules_an_ending_after_a_reminder_finds_a_different_folder() {
-    let (mut plan, _) = paused_reminder();
-    plan.rest();
+fn a_reminder_schedules_an_ending_after_it_finds_a_different_folder() {
+    let (mut plan, _) = pending_reminder();
     let path = plan.working.pair.project.clone();
     std::fs::rename(&path, path.with_extension("original")).unwrap();
     std::fs::create_dir(&path).unwrap();
-    change(&mut plan, "resume-group");
     plan.until("the reminder is held", |p| {
         p.working.pair.count("waits WHERE held='moved'") == 1
     });
@@ -456,21 +447,19 @@ fn group_pause_schedules_an_ending_after_a_reminder_finds_a_different_folder() {
 }
 
 #[test]
-fn group_pause_releases_the_project_place_if_a_due_reminders_folder_was_replaced() {
+fn a_due_reminder_releases_its_place_if_the_folder_was_replaced() {
     moved_reminder(false);
 }
 
 #[test]
-fn group_pause_holds_a_parked_reminder_if_the_folder_changed_before_the_harness_returned() {
+fn a_changed_folder_holds_a_parked_reminder_when_the_harness_returns() {
     moved_reminder(true);
 }
 
 fn moved_reminder(offline: bool) {
-    let (mut plan, child) = paused_reminder();
+    let (mut plan, child) = pending_reminder();
     if offline {
         plan = without_harness(plan);
-        plan.rest();
-        change(&mut plan, "resume-group");
         plan.rest();
         assert_eq!(plan.row(0)["state"], "done");
         assert_eq!(plan.working.pair.count(PENDING_ASSIGNED_WAITS), 1);
@@ -480,8 +469,6 @@ fn moved_reminder(offline: bool) {
     std::fs::create_dir(&path).unwrap();
     if offline {
         plan = waiting::again(plan);
-    } else {
-        change(&mut plan, "resume-group");
     }
     plan.rest();
     assert_eq!(follow_up_prompts(&plan, &child), 0);
@@ -494,22 +481,29 @@ fn moved_reminder(offline: bool) {
 }
 
 #[test]
-fn group_pause_rechecks_a_reminder_parked_until_the_harness_returns() {
-    parked_follow_up(paused_reminder, "waits WHERE pending IS NOT NULL");
+fn a_parked_reminder_checks_its_assignment_when_the_harness_returns() {
+    parked_follow_up(pending_reminder, "waits WHERE pending IS NOT NULL");
 }
 
 #[test]
-fn group_pause_rechecks_a_parked_message_when_the_harness_returns() {
-    parked_follow_up(|| paused_queue(false), "queued WHERE state='queued'");
+fn a_parked_message_checks_its_assignment_when_the_harness_returns() {
+    parked_follow_up(
+        || {
+            let mut plan = limited(&[assign("fake")]);
+            let child = plan.child(0).unwrap();
+            plan.working.opens(&child, 1, MODEL);
+            queue_desktop_reply(&mut plan, &child);
+            finish_before_wake(&mut plan, &child, 1);
+            (plan, child)
+        },
+        "queued WHERE state='queued'",
+    );
 }
 
 fn parked_follow_up(start: fn() -> (Plan, String), pending: &str) {
     for revoke in [false, true] {
         let (plan, child) = start();
         let mut plan = without_harness(plan);
-        plan.rest();
-        assert_eq!(plan.row(0)["state"], "working");
-        change(&mut plan, "resume-group");
         plan.rest();
         assert_eq!(plan.row(0)["state"], "done");
         assert_eq!(plan.working.pair.count(pending), 1);
@@ -528,8 +522,9 @@ fn parked_follow_up(start: fn() -> (Plan, String), pending: &str) {
 }
 
 #[test]
-fn group_pause_does_not_keep_a_place_for_a_message_that_lost_its_caller_at_restart() {
-    let (plan, _) = paused_queue(false);
+fn a_message_that_lost_its_caller_at_restart_releases_its_place() {
+    let (mut plan, child) = queued_message(false);
+    finish_before_wake(&mut plan, &child, 1);
     assert_eq!(
         plan.working
             .pair
@@ -549,14 +544,13 @@ fn group_pause_does_not_keep_a_place_for_a_message_that_lost_its_caller_at_resta
 }
 
 #[test]
-fn group_pause_schedules_a_sibling_as_soon_as_the_due_reminder_is_delayed() {
+fn a_sibling_is_scheduled_as_soon_as_the_due_reminder_is_delayed() {
     let mut plan = limited(&[assign("fake"), asks("codex", "parent")]);
     let child = plan.child(0).unwrap();
     plan.working.opens(&child, 1, MODEL);
     let (mut plan, child) = due_reminder(plan, child);
-    plan.working.finishes(&child, 1);
     empty_catalog(&mut plan);
-    change(&mut plan, "resume-group");
+    finish_before_wake(&mut plan, &child, 1);
     check_scheduled(&mut plan);
     assert!(
         plan.child(1).is_some() || plan.working.pair.service.poll_timeout_ms() == 0,
@@ -567,13 +561,13 @@ fn group_pause_schedules_a_sibling_as_soon_as_the_due_reminder_is_delayed() {
 }
 
 #[test]
-fn group_pause_schedules_the_report_as_soon_as_a_reminder_is_held() {
-    let (mut plan, _) = paused_reminder();
+fn a_report_is_scheduled_as_soon_as_a_reminder_is_held() {
+    let (mut plan, child) = reminder_during_turn();
     plan.end_parent(1);
+    finish_before_wake(&mut plan, &child, 1);
     let path = plan.working.pair.project.clone();
     std::fs::rename(&path, path.with_extension("original")).unwrap();
     std::fs::create_dir(&path).unwrap();
-    change(&mut plan, "resume-group");
     check_scheduled(&mut plan);
     let pair = &plan.working.pair;
     assert!(
@@ -581,22 +575,59 @@ fn group_pause_schedules_the_report_as_soon_as_a_reminder_is_held() {
         "timeout {}",
         pair.service.poll_timeout_ms()
     );
+    plan.until("the report is claimed", |p| {
+        p.working.pair.count("task_groups WHERE delivery='ready'") == 0
+    });
 }
 
 fn check_scheduled(plan: &mut Plan) {
     let pair = &mut plan.working.pair;
     let deadline = Instant::now() + LIMIT;
-    while pair.count("tasks WHERE state='done'") == 0 {
+    while pair.count("tasks WHERE state='done'") == 0 || pair.service.next_project_check_for_test().is_some() {
         assert!(Instant::now() < deadline);
         pair.service.on_wake(&mut pair.log);
         std::thread::sleep(Duration::from_millis(1));
     }
 }
 
+fn restart_reminder(mut plan: Plan, child: &str, revoke: bool) -> Plan {
+    for _ in 0..2 {
+        plan = without_harness(plan);
+        plan.rest();
+        assert_eq!(plan.working.pair.count(PENDING_ASSIGNED_WAITS), 1);
+        assert_eq!(plan.working.pair.count("turns WHERE turn_number=2"), 0);
+    }
+    if revoke {
+        clear_project(&plan);
+    }
+    let mut plan = waiting::again(plan);
+    open_on(&mut plan.working, child, child, FULL, MODEL);
+    assert_eq!(plan.working.prompt_in(child, 2).is_some(), !revoke);
+    plan.rest();
+    assert_eq!(plan.working.pair.count("waits WHERE pending IS NOT NULL"), 0);
+    assert_eq!(follow_up_prompts(&plan, child), usize::from(!revoke));
+    plan
+}
+
 #[test]
 fn ownership_a_saved_reminder_goes_only_to_its_authorized_assignment_once() {
     for revoke in [false, true] {
-        let (plan, child) = paused_reminder();
-        saved_input_after_restart(plan, &child, "waits WHERE pending IS NOT NULL", revoke);
+        let (plan, child) = pending_reminder();
+        let mut plan = restart_reminder(plan, &child, revoke);
+        assert_eq!(plan.working.text(
+            "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number=2",
+            &child,
+        ), plan.ids[0]);
+        for _ in 0..2 {
+            plan = waiting::again(plan);
+            plan.rest();
+            assert_eq!(plan.working.pair.count("waits WHERE pending IS NOT NULL"), 0);
+            assert_eq!(plan.working.pair.count("turns WHERE turn_number>=2"), 1);
+            assert_eq!(follow_up_prompts(&plan, &child), 0);
+            assert_eq!(
+                plan.working.turn_state(&child, 2),
+                if revoke { "failed" } else { "interrupted" }
+            );
+        }
     }
 }

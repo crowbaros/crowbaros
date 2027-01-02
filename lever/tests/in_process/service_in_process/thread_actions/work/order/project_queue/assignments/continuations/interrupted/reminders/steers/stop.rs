@@ -58,7 +58,7 @@ fn ownership_a_suppressed_group_can_stop_its_only_deferred_reminder() {
         let row = plan.row(index);
         assert_eq!(plan.told.iter().rfind(|t| t["id"] == row["id"]), Some(&row));
     }
-    change(&mut plan, "stop-group");
+    stop_group_ok(&mut plan);
     let after: crowbar_protocol::lever::TaskSummary = serde_json::from_value(plan.row(0)).unwrap();
     assert!(!after.can_stop_group());
     assert!(after.supersedes(&before));

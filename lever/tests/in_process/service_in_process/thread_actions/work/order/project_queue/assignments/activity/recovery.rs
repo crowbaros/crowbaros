@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn recovery_a_reopened_unpaused_question_checks_access_at_submission_and_at_delivery() {
+fn recovery_a_reopened_question_checks_access_at_submission_and_at_delivery() {
     for revoke in ["before", "during", "never"] {
         let (plan, child, _original) = outstanding_desktop_ask(false);
         let mut plan = waiting::again(plan);
@@ -42,10 +42,7 @@ fn recovery_a_reopened_unpaused_question_checks_access_at_submission_and_at_deli
                 plan.working.turn_state(&child, 2),
                 if revoke == "during" { "failed" } else { "working" }
             );
-            assert_eq!(plan.working.text(
-                "SELECT d.task FROM task_input_turns d JOIN turns t ON t.id=d.turn WHERE t.thread_id=?1 AND t.turn_number=2",
-                &child,
-            ), plan.ids[0]);
+            assert_eq!(input_assignment(&plan, &child, 2), plan.ids[0]);
         }
         let mut plan = waiting::again(plan);
         plan.working.pair.service.set_root_helper_socket(helper.path.clone());

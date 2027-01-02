@@ -694,6 +694,68 @@ fn a_stop_that_cannot_be_saved_changes_no_level() {
 }
 
 #[test]
+fn retrying_a_group_stop_drops_only_a_still_attached_replys_queue() {
+    use crowbar_protocol::lever::QueuedState;
+
+    let results = ["attached", "stopped", "delivered", "independent"].map(|scope| {
+        let tree = Tree::new("retry-nested-stop");
+        tree.limits.set(BranchLimits { levels: 4, active: 4 });
+        let middle = tree.give("top", &["middle"]).remove(0);
+        let child = tree.give("middle", &["child"]).remove(0);
+        tree.end("child", &TurnState::Done);
+        tree.end("middle", &TurnState::Interrupted);
+        let turn = tree.follow_up("child");
+        let store = &tree.store;
+        store.bind_input_turn("child", turn, 1).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO queued(id,thread_id,turn_number,text,state,from_person,created_at)
+             VALUES ('next','child',2,'Read the next chapter','queued',1,22);
+             CREATE TEMP TRIGGER refuse BEFORE UPDATE OF delivery ON main.task_groups
+             WHEN OLD.parent_thread='top' BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+        let group = tree.group_of(&middle);
+        let stop = store.group_to_stop("top", &group, true).unwrap().unwrap();
+        assert!(stop.whole_threads().any(|thread| thread == "child"));
+        assert!(stop.input_owners.contains(&(child, "child".into())));
+        assert!(store.stop_group(&stop, 23).is_err());
+        assert!(store.take_stopped_group_inputs().unwrap().queues.is_empty());
+        store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+        tree.end_turn("child", &TurnState::Stopped);
+        match scope {
+            "stopped" => store
+                .conn
+                .execute_batch("UPDATE task_groups SET stopped=1,delivery='suppressed' WHERE parent_thread='top'")
+                .unwrap(),
+            "delivered" => store
+                .conn
+                .execute_batch("UPDATE task_groups SET delivery='delivered',return_turn=1 WHERE parent_thread='top'")
+                .unwrap(),
+            "independent" => assert!(!store.promote("middle", &middle).unwrap().is_empty()),
+            _ => {}
+        }
+        store.stop_group(&stop, 24).unwrap();
+        let staged = store.take_stopped_group_inputs().unwrap().queues.contains_key("child");
+        let dropped = store.drop_stopped_group_queue("child").unwrap();
+        assert_eq!(dropped.len(), usize::from(staged));
+        let state = store.queued_of("child", true).unwrap().pop().unwrap().1.state;
+        tree.close();
+        (scope, state)
+    });
+    assert_eq!(
+        results,
+        [
+            ("attached", QueuedState::Dropped),
+            ("stopped", QueuedState::Queued),
+            ("delivered", QueuedState::Queued),
+            ("independent", QueuedState::Queued),
+        ]
+    );
+}
+
+#[test]
 fn a_stop_that_names_a_turn_reaches_all_work_of_the_task_that_turn_ends() {
     for (named, reaches) in [(1, true), (2, true), (0, false)] {
         let (tree, [a, _, c, d, _, f]) = nested();
