@@ -1916,7 +1916,7 @@ mod tests {
             s.project_delegation.push(ProjectDelegation {
                 folder: "/work".into(),
                 allowed: Default::default(),
-            })
+            });
         };
         let limit_images = |s: &mut LeverSettings| {
             s.project_capabilities.push(ProjectCapabilityPolicy {
@@ -1925,7 +1925,7 @@ mod tests {
                     provider: "missing".into(),
                     model: Some("ink".into()),
                 },
-            })
+            });
         };
         let limit_depth = |s: &mut LeverSettings| s.delegation.levels = 1;
         let share_server = |s: &mut LeverSettings| s.mcp_servers.push(shared_server());
@@ -2104,6 +2104,10 @@ mod tests {
                     serde_json::json!({"mode": "provider", "provider": "local", "model": "a\nb"});
             }),
             with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "sometimes"})),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "auto", "provider":"local"})),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!({"mode": "off", "instance":"one"})),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!(["auto"])),
+            with(&|v| v["capabilities"]["image_generation"] = serde_json::json!(["harness", "opencode"])),
             with(&|v| v["providers"] = serde_json::json!({"id": "x"})),
         ];
         for bad in bad_files {

@@ -14,6 +14,16 @@ pub(super) fn parse(raw: &[u8]) -> serde_json::Result<LeverSettings> {
 
 struct Document<T>(T);
 
+macro_rules! forward_scalars {
+    ($($method:ident),*) => {
+        $(
+            fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
+                self.0.$method(visitor)
+            }
+        )*
+    };
+}
+
 impl<'de, D: Deserializer<'de>> Deserializer<'de> for Document<D> {
     type Error = D::Error;
 
@@ -43,18 +53,36 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Document<D> {
         self.0.deserialize_enum(name, variants, visitor)
     }
 
-    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.0.deserialize_option(visitor)
-    }
-
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.0.deserialize_any(visitor)
+        self.0.deserialize_map(visitor)
     }
 
-    serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf
-        unit unit_struct newtype_struct tuple tuple_struct identifier ignored_any
-    }
+    forward_scalars!(
+        deserialize_bool,
+        deserialize_i8,
+        deserialize_i16,
+        deserialize_i32,
+        deserialize_i64,
+        deserialize_i128,
+        deserialize_u8,
+        deserialize_u16,
+        deserialize_u32,
+        deserialize_u64,
+        deserialize_u128,
+        deserialize_f32,
+        deserialize_f64,
+        deserialize_char,
+        deserialize_str,
+        deserialize_string,
+        deserialize_bytes,
+        deserialize_byte_buf,
+        deserialize_option,
+        deserialize_unit,
+        deserialize_identifier,
+        deserialize_ignored_any
+    );
+
+    serde::forward_to_deserialize_any! { unit_struct newtype_struct tuple tuple_struct }
 }
 
 struct Object<V> {
@@ -78,6 +106,10 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Object<V> {
     }
 }
 
+fn short_key(key: &str) -> &str {
+    &key[..key.floor_char_boundary(80)]
+}
+
 struct Fields<A> {
     map: A,
     allowed: &'static [&'static str],
@@ -92,10 +124,10 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for Fields<A> {
             return Ok(None);
         };
         if !self.allowed.is_empty() && !self.allowed.contains(&key.as_str()) {
-            return Err(A::Error::unknown_field(&key, self.allowed));
+            return Err(A::Error::custom(format_args!("unknown field {:?}", short_key(&key))));
         }
         if self.allowed.is_empty() && !self.seen.insert(key.clone()) {
-            return Err(A::Error::custom(format_args!("duplicate key {key:?}")));
+            return Err(A::Error::custom(format_args!("duplicate key {:?}", short_key(&key))));
         }
         seed.deserialize(key.into_deserializer()).map(Some)
     }
