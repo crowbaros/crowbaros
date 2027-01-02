@@ -3780,12 +3780,14 @@ from what [Lever supports today](../lever/README.md#delegate).
   Read that grant separately from the choices that can still retry.
   A second refusal keeps a stricter reader’s limit without reviving
   the wider grant of an earlier attempt.
-  For identical readers, use the order in which the groups started.
-  A reader displaced before a fresh refusal on the same turn can
-  still limit it. If an approval moves the limit to an identical
-  reader, replacing that last reader in place clears the limit.
-  Retrying with the same access does not restore it. A retry whose
-  access narrowed keeps that narrower grant when it moves.
+  When a reader moved before a fresh refusal, save the task that
+  still limits the work in `message_member:` as `prior`. A report
+  between the refusal and the next approval cannot drop that grant.
+  A limit already transferred to an identical reader clears when
+  the person replaces that last reader in place. Retrying with
+  the same access does not restore it. A retry whose access narrowed
+  keeps that narrower grant when it moves. Send again can reopen
+  that retry without breaking its link to the earlier task.
   Record the first such successor in
   `task_replaced_by:`. Its group’s admission order (`task_groups.seq`)
   determines which grants can be retried without the old limit. The

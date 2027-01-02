@@ -99,6 +99,9 @@ impl AssignmentChoices {
         if !self.check_refused_limits(request, reviewed) {
             return false;
         }
+        for limit in request.unapproved.values_mut().flatten() {
+            self.evidence.keep_displaced_reader(limit);
+        }
         for (task, limit) in &self.evidence.limits.ordinary {
             if let Some(remaining) = self.evidence.surviving_limit(limit, |id| {
                 request.replacements.get(id).map(|replacement| replacement.in_place)
@@ -154,21 +157,12 @@ impl AssignmentChoices {
                 return false;
             };
             if source.replaced {
+                if !reviewed.is_some_and(|review| self.same_grant(review, task)) {
+                    return false;
+                }
                 if source.replaced_in_place() {
-                    if !reviewed.is_some_and(|review| self.same_grant(review, task)) {
-                        return false;
-                    }
                     retired.push(index);
                     continue;
-                }
-                if !reviewed.is_some_and(|review| review.was_replaced(task))
-                    && self
-                        .evidence
-                        .saved
-                        .iter()
-                        .any(|choice| !choice.replaced && request.replaces.contains(&choice.task))
-                {
-                    return false;
                 }
                 if !source.system_copy
                     && let Some(reader) = self.remaining_reader(source, &request.replaces)

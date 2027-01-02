@@ -72,11 +72,6 @@ fn choice_columns() -> String {
          CASE WHEN m.value->>'$.refused' IS NOT TRUE THEN (SELECT value FROM meta WHERE key='task_role:'||t.id) END AS task_role,
          t.replaced_turn IS NOT NULL AS replaced,
          g.seq AS admission, {REPLACEMENT_GROUP} AS replacement, t.child_thread, t.child_turn, t.refused_child,
-         CASE WHEN t.replaced_turn IS NOT NULL THEN (
-             SELECT later.seq FROM task_groups later JOIN tasks moved ON moved.group_id=later.id
-             WHERE later.parent_thread=g.parent_thread AND later.parent_turn=t.replaced_turn AND later.seq>g.seq
-               AND moved.replaces_task=t.id AND moved.state<>'refused'
-             ORDER BY later.seq LIMIT 1) END AS moved,
          (SELECT value FROM meta WHERE key='task_retry:'||t.id) AS retry",
     )
 }
@@ -97,7 +92,6 @@ fn standing_choice(row: &rusqlite::Row<'_>) -> rusqlite::Result<StandingChoice> 
         replaced: row.get("replaced")?,
         admission: row.get("admission")?,
         replacement: row.get("replacement")?,
-        moved: row.get("moved")?,
         retry: row.get("retry")?,
         message_member: if row.get("from_message")? {
             Some((row.get("message_turn")?, row.get("member")?))
@@ -795,7 +789,7 @@ impl Store {
                 "t.instance,t.model,t.effort,m.value->>'$.access' AS limited_to,0 AS in_system_copy,
              m.value->>'$.saved' AS choice,NULL AS task_role,
              m.value->>'$.turn' AS message_turn,m.value->>'$.member' AS member,
-             t.id,g.seq AS admission,t.replaces_task,m.value->>'$.kept' AS kept",
+             t.id,t.replaces_task,m.value->>'$.kept' AS kept,m.value->>'$.prior' AS prior",
                 "m.value->>'$.claim'='limit' AND (t.replaced_turn IS NULL OR t.replaced_turn>=?2)",
             ))
             .map_err(failed)?;
@@ -813,10 +807,11 @@ impl Store {
                     }
                     let task = row.get("id").map_err(failed)?;
                     let requested: Option<String> = row.get("replaces_task").map_err(failed)?;
-                    if let Some(earlier) = &requested
-                        && earlier != id
-                        && !limits.displaced.contains_key(earlier)
-                    {
+                    let prior: Option<String> = row.get("prior").map_err(failed)?;
+                    for earlier in requested.iter().chain(&prior) {
+                        if earlier == id || limits.displaced.contains_key(earlier) {
+                            continue;
+                        }
                         let mut named = original(earlier, None)?;
                         if named.replaced && !named.replaced_in_place() {
                             let original_access = named.target.access;
@@ -825,8 +820,6 @@ impl Store {
                                 if retry.admission <= named.admission
                                     || !named.retried_by(&retry)
                                     || retry.target.access.exceeds(named.target.access)
-                                    || !retry.replaced
-                                    || retry.replaced_in_place()
                                 {
                                     return Err("The saved retry does not match its assignment.".into());
                                 }
@@ -847,7 +840,7 @@ impl Store {
                             target,
                             kept,
                             requested,
-                            admission: Some(row.get("admission").map_err(failed)?),
+                            prior,
                         },
                     ));
                 }

@@ -217,7 +217,7 @@ pub(crate) struct RefusedLimit {
     pub target: TurnDelegate,
     pub kept: Option<String>,
     pub requested: Option<String>,
-    pub(super) admission: Option<i64>,
+    pub(super) prior: Option<String>,
 }
 
 impl RefusedLimit {
@@ -244,7 +244,7 @@ impl RefusedLimit {
             target: source.target.clone(),
             kept: Some(source.task.clone()),
             requested: requested.cloned(),
-            admission: None,
+            prior: None,
         })
     }
 }
@@ -269,6 +269,29 @@ impl AssignmentEvidence {
         })
     }
 
+    pub(crate) fn keep_displaced_reader(&self, limit: &mut RefusedLimit) {
+        let Some(kept) = limit.kept.as_deref().and_then(|task| self.limit_source(task)) else {
+            return;
+        };
+        if kept.replaced || limit.kept == limit.requested {
+            return;
+        }
+        let transferred = self
+            .limits
+            .ordinary
+            .iter()
+            .any(|(_, earlier)| earlier.kept == limit.kept);
+        let moved = self.saved.iter().filter(|item| {
+            item.replaced
+                && item.retry.is_none()
+                && item.same_target(kept)
+                && item.role() == kept.role()
+                && (!transferred || item.target != kept.target)
+        });
+        limit.prior =
+            RefusedLimit::narrowest(moved, limit.requested.as_ref(), |_| (true, false)).and_then(|item| item.kept);
+    }
+
     pub(crate) fn surviving_limit(
         &self,
         limit: &RefusedLimit,
@@ -286,16 +309,14 @@ impl AssignmentEvidence {
             let narrowed_retry = displaced.is_some_and(|choice| {
                 choice.latest.task == item.task && choice.original_access.exceeds(item.target.access)
             });
-            let moved_before_refusal = item
-                .moved
-                .zip(limit.admission)
-                .is_some_and(|(moved, refused)| moved < refused);
-            item.retry.is_none() && (item.target != kept.target || narrowed_retry || moved_before_refusal)
+            item.retry.is_none()
+                && (item.target != kept.target || narrowed_retry || Some(&item.task) == limit.prior.as_ref())
         };
         let remaining = self
             .saved
             .iter()
             .chain(displaced.map(|choice| &choice.latest))
+            .chain(limit.prior.as_deref().and_then(|task| self.limit_source(task)))
             .filter(|item| {
                 replacement_in_place(&item.task) != Some(true)
                     && item.same_target(kept)
@@ -305,7 +326,7 @@ impl AssignmentEvidence {
         let mut next = RefusedLimit::narrowest(remaining, limit.requested.as_ref(), |item| {
             (item.replaced, replacement_in_place(&item.task).is_some())
         })?;
-        next.admission = limit.admission;
+        next.prior.clone_from(&limit.prior);
         Some(next)
     }
 
@@ -341,7 +362,6 @@ pub(crate) struct StandingChoice {
     pub replaced: bool,
     pub(super) admission: i64,
     pub(super) replacement: Option<i64>,
-    pub(super) moved: Option<i64>,
     pub retry: Option<String>,
     pub(super) message_member: Option<(i64, u16)>,
     pub system_copy: bool,

@@ -1,3 +1,6 @@
+mod resuming;
+mod teammates;
+
 use super::*;
 
 fn failed_readers(has_role: bool, access: [&str; 3]) -> Working {
@@ -305,18 +308,23 @@ fn a_saved_refusal_keeps_the_narrowed_retry_of_its_reader() {
 #[test]
 fn a_fresh_refusal_after_a_reader_moves_keeps_its_limit_when_the_twin_is_replaced() {
     for has_role in [true, false] {
-        let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
-        let mut work = failed_group_in(&[reader.clone(), reader], true);
-        std::fs::write(work.pair.project.join("text"), "original").unwrap();
-        copies::repository(&work.pair.project);
-        let other = replacing(&work, 0, 1, named(asking::asks("opencode", "files-only"), "researcher"));
-        let moved = other["replaces_task"].as_str().unwrap().to_owned();
-        approve_choices(&mut work, "displace-twin", &[other], None);
-        let held = refuse_reader(&mut work, has_role, None, false);
-        replace_with_writer(&mut work, has_role, 0, 0);
-        finish_report(&mut work, 2);
-        check_default(&mut work, has_role, "files-only");
-        check_reader_limit(&work, &held, &moved);
+        for turn in [2, 3] {
+            let reader = as_reviewer(asking::asks("opencode", "files-only"), has_role);
+            let mut work = failed_group_in(&[reader.clone(), reader], true);
+            std::fs::write(work.pair.project.join("text"), "original").unwrap();
+            copies::repository(&work.pair.project);
+            let other = replacing(&work, 0, 1, named(asking::asks("opencode", "files-only"), "researcher"));
+            let moved = other["replaces_task"].as_str().unwrap().to_owned();
+            approve_choices(&mut work, "displace-twin", &[other], None);
+            let held = refuse_reader(&mut work, has_role, None, false);
+            if turn == 3 {
+                finish_report(&mut work, 2);
+            }
+            replace_with_writer(&mut work, has_role, 0, 0);
+            finish_report(&mut work, turn);
+            check_default(&mut work, has_role, "files-only");
+            check_reader_limit(&work, &held, &moved);
+        }
     }
 }
 

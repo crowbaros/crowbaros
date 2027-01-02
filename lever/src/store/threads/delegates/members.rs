@@ -185,6 +185,8 @@ pub(super) struct MessageMember {
     claim: MemberUse,
     #[serde(skip_serializing_if = "Option::is_none")]
     kept: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prior: Option<String>,
     #[serde(flatten)]
     index: Option<MemberIndex>,
     refused: bool,
@@ -199,6 +201,7 @@ impl MessageMember {
         Self {
             claim: MemberUse::Limit,
             kept: limit.kept.clone(),
+            prior: limit.prior.clone(),
             index: None,
             refused: true,
             saved: limit.target.saved.clone(),
@@ -216,6 +219,7 @@ impl MessageMember {
         Self {
             claim,
             kept: None,
+            prior: None,
             index: Some(MemberIndex { turn, member }),
             refused,
             saved,
