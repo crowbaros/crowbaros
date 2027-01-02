@@ -221,7 +221,7 @@ fn check_narrowed_retry(other_reader: OtherReader) {
             }
             match other_reader {
                 OtherReader::Replaced | OtherReader::StricterReplaced | NamedWriterLast => {
-                    give_writer(&mut work, "last-writer", second)
+                    give_writer(&mut work, "last-writer", second);
                 }
                 OtherReader::Moved | NamedMoved => {
                     let mut moved = named(asking::assign("fake"), "researcher");
